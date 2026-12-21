@@ -76,13 +76,13 @@ const CORE_ONLY_PREFIXES: readonly string[] = [
   "/api/articles",
   "/api/publishers",
   // 朋友圈图片的媒体签名 URL（认证读面，归内容域）。
-  "/api/media/:id/url",
+  "/api/v1/objects/:id/access",
   // 文件域（D6）：整域归核心。文件中心控制面（列表/改名/分享/删除）走 file.*
-  // action 打到 G04 /api/v1/files*；二进制上传/下载（/api/media）与备份清理
+  // action 打到 G04 /api/v1/files*；二进制会话上传（/api/v1/uploads）与备份清理
   // 计划（/api/backups）无 JSON 流式提供者，显式阻塞（同视频域上传口径）。
   "/api/files",
   "/api/backups",
-  "/api/media",
+  "/api/v1/uploads",
   // 发现域（D6）：整域归核心。服务目录控制面（目录/报价/订单）走 discover.*
   // action 打到 G07 服务目录服务端；识图/翻译（/api/vision，multipart + 外部
   // AI）无核心提供者，显式阻塞（同视频上传口径）。

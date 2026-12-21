@@ -59,7 +59,9 @@ fn action_for(method: &Method, path: &str) -> Option<wxlike_risk::Action> {
     use wxlike_risk::Action;
     match (method, path) {
         (&Method::POST, "/api/friends/requests") => Some(Action::FriendRequest),
-        (&Method::POST, "/api/media") => Some(Action::MediaUpload),
+        // #683：旧 `POST /api/media` 单次 multipart 上传路由已删除，媒体写面统一到
+        // server 挂载的 `/api/v1/uploads`（wxlike-media，会话分片 + 自有配额/限流）；
+        // 本中间件只覆盖 platform router，故不再保留已删路由的死映射。
         // #682 PR2.4：旧 `/api/moments` 朋友圈路由已随 platform 旧模块删除，
         // 朋友圈写面迁移到 `/api/v1/content/actions/moment.*`（content 域自有风控/鉴权），
         // 本中间件不再保留已删路由的死映射。
@@ -155,7 +157,6 @@ pub async fn gate(
 fn mapped_actions() -> &'static [(&'static str, &'static str, &'static str)] {
     &[
         ("POST", "/api/friends/requests", "friend_request"),
-        ("POST", "/api/media", "media_upload"),
         ("POST", "/api/conv/{conv}/send", "send"),
         ("POST", "/api/wallet/transfer", "send"),
         ("POST", "/api/wallet/redpacket", "send"),
@@ -202,7 +203,6 @@ mod tests {
             "/api/friends/requests",
             wxlike_risk::Action::FriendRequest,
         );
-        assert_maps(Method::POST, "/api/media", wxlike_risk::Action::MediaUpload);
         assert_maps(
             Method::POST,
             "/api/conv/d-a~b/send",
@@ -280,7 +280,6 @@ mod tests {
         // （旧 `/api/moments/feed` 已随 platform 旧模块删除，不再保留死断言）
         assert_ungated(Method::GET, "/api/keys/u1");
         assert_ungated(Method::POST, "/api/conv/d-a~b/recall");
-        assert_ungated(Method::DELETE, "/api/media/x");
 
         // 群：离开/备注/公告不是"建群拉人踢人"
         assert_ungated(Method::POST, "/api/groups/g1/leave");

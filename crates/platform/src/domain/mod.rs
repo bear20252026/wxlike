@@ -34,7 +34,9 @@ pub mod identity_admin;
 pub mod inbox;
 pub mod keys;
 pub mod live;
-pub mod media;
+// #683：旧 `domain/media.rs`（platform 私有 media 表 + LocalDirStore）已删除，
+// 头像校验 / 账号导出产物改走 [`media_port`] 端口，由 server 适配到 wxlike-media。
+pub mod media_port;
 pub mod notification;
 pub mod perms;
 pub mod profile_visibility;

@@ -8,10 +8,13 @@
 //! 与到期状态共同决定别人能不能看到。设置/清除都在事务里完成，并在成功后
 //! 通过 `StatusChanged` 系统事件推给好友（在线端立即刷新，离线端拉列表）。
 //!
-//! 背景图必须先是本人上传、经媒体表校验过的图片；草稿单独存一行，设置
-//! 失败时草稿保留，客户端不必重传。
+//! 背景图必须先是本人上传、经统一 media 管线校验过的图片；草稿单独存一行，
+//! 设置失败时草稿保留，客户端不必重传。
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::status`]。
+//!
+//! #683：图片归属/MIME 校验走 [`crate::domain::media_port::MediaAssetPort`]
+//! （server 适配 wxlike-media）；视频转码状态仍走 repo 的 `video_refs` 查询。
 
 use crate::error::{PlatformError, Result};
 use crate::validate;
@@ -19,7 +22,7 @@ use crate::{Platform, PlatformState};
 use serde::{Deserialize, Serialize};
 
 use super::repo::status::{
-    background_draft, check_media, clear_owner, delete_background, delete_background_draft,
+    background_draft, check_video_media, clear_owner, delete_background, delete_background_draft,
     expired_statuses, feed_status_views, friend_ids_for, insert_status_indexed, mark_cleared,
     mark_expired, reaction_count, status_meta, status_owner, status_row, toggle_reaction,
     upsert_background_draft,
@@ -213,8 +216,8 @@ impl Platform {
     ) -> Result<BackgroundDraft> {
         let media_id = validate::id(media_id)?.to_string();
         let now = wxlike_core::types::now_ms() as i64;
+        verify_status_image(self, owner, &media_id)?;
         let c = self.db().acquire();
-        check_media(&c, owner, &media_id, "image")?;
         upsert_background_draft(&c, owner, &media_id, now)?;
         Ok(BackgroundDraft {
             owner: owner.to_string(),
@@ -268,6 +271,27 @@ fn check_status_text(text: &str, kind: &str) -> Result<()> {
     Ok(())
 }
 
+/// 状态媒体经 media 资产端口校验存在、属主（图片额外要求 `image/*` MIME）。
+/// 端口未装配时 fail-closed（`Unavailable`），不接受未校验 id。
+fn verify_status_media(
+    platform: &Platform,
+    owner: &str,
+    media_id: &str,
+    require_image: bool,
+) -> Result<()> {
+    let port = platform
+        .media_asset()
+        .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
+    port.verify_object(owner, media_id, require_image)
+        .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
+    Ok(())
+}
+
+/// 状态图片（背景 / 图片状态）校验。
+fn verify_status_image(platform: &Platform, owner: &str, media_id: &str) -> Result<()> {
+    verify_status_media(platform, owner, media_id, true)
+}
+
 /// 背景是"草稿消费"：给定了 media 就先验证归属/图片类型，设置成功后由
 /// 事务删草稿行。空串 = 不换背景。
 fn consume_background(
@@ -279,10 +303,7 @@ fn consume_background(
         return Ok(String::new());
     }
     let id = validate::id(background_media_id)?.to_string();
-    {
-        let c = platform.db().acquire();
-        check_media(&c, owner, &id, "image")?;
-    }
+    verify_status_image(platform, owner, &id)?;
     Ok(id)
 }
 
@@ -296,14 +317,20 @@ fn resolve_status_media(
 ) -> Result<(String, String)> {
     let media_id = match kind {
         "text" => String::new(),
-        _ => {
+        "image" => {
             let media_id = validate::id(&body.media_id)?.to_string();
-            {
-                let c = platform.db().acquire();
-                check_media(&c, owner, &media_id, kind)?;
-            }
+            verify_status_image(platform, owner, &media_id)?;
             media_id
         }
+        "video" => {
+            let media_id = validate::id(&body.media_id)?.to_string();
+            // 属主/存在走 media 端口；转码可播状态仍查 video_refs。
+            verify_status_media(platform, owner, &media_id, false)?;
+            let c = platform.db().acquire();
+            check_video_media(&c, &media_id)?;
+            media_id
+        }
+        _ => return Err(PlatformError::BadInput("unknown status kind")),
     };
     let background = consume_background(platform, owner, &body.background_media_id)?;
     Ok((media_id, background))

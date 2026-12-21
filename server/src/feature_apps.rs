@@ -79,8 +79,9 @@ pub(crate) fn build_app(
             }),
         )
         .merge(wxlike_platform::Platform::router(platform.clone()))
-        // #295/G00：G04 media 域（`/api/v1/*`，29 条路由）。路径前缀与上面的
-        // `/api/media`（platform 的 WP-05 面）不重叠，两套并存的退役关系另议。
+        // #295/G00 + #683：统一 media 域（`/api/v1/*`，upload sessions +
+        // objects access/签名下载）。旧 platform 私有 `/api/media` 三路由已删除，
+        // 媒体 HTTP 面只此一处；头像公开读/账号导出产物/风控图片均由组合根适配接入。
         .merge(features.media)
         // G07/D6：服务目录域（/api/services、/api/quotes、/api/orders）。
         .merge(features.discover)

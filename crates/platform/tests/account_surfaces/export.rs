@@ -1,10 +1,61 @@
 //! export：由 account_surfaces.rs 机械拆分而来的测试子模块（只搬代码，未改断言）。
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use super::*;
+use wxlike_platform::{AvatarAsset, MediaAssetError, MediaAssetPort};
+
+/// 导出 happy-path 用的健康内存媒体端口：zip 产物按 sha256 键存内存，
+/// 供 worker `put_artifact` 与下载面 `get_artifact` 闭环（真实实现由 server
+/// 组合根适配 wxlike-media，见 `server/src/media_mount.rs`）。
+#[derive(Default)]
+struct ExportMemoryAssets {
+    blobs: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl MediaAssetPort for ExportMemoryAssets {
+    fn verify_object(
+        &self,
+        _owner: &str,
+        _object_id: &str,
+        _require_image: bool,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        Err(MediaAssetError::NotFound)
+    }
+    fn verify_avatar(
+        &self,
+        _owner: &str,
+        _object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        Err(MediaAssetError::NotFound)
+    }
+    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        self.blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key.to_string(), bytes.to_vec());
+        Ok(bytes.len() as u64)
+    }
+    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        Ok(self
+            .blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned())
+    }
+}
+
+/// 给导出作业测试装一个健康内存媒体端口（#683 后导出 zip 经 MediaAssetPort 落盘）。
+fn install_export_media(st: &PlatformState) {
+    st.set_media_asset_port(Arc::new(ExportMemoryAssets::default()));
+}
 
 #[tokio::test]
 async fn export_payload_actually_contains_the_users_data() {
     let st = platform();
+    install_export_media(&st);
     let app = app(st.clone());
     let (alice, at, _r) = login(&app, "erin", "dev-e").await;
     let (_bob, bt, _) = login(&app, "frank", "dev-f").await;
@@ -144,6 +195,7 @@ async fn export_payload_actually_contains_the_users_data() {
 #[tokio::test]
 async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
     let st = platform();
+    install_export_media(&st);
     let app = app(st.clone());
     let (_uid, tok, _) = login(&app, "gina", "dev-g").await;
 

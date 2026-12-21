@@ -249,10 +249,12 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
   | `MEDIA_NOT_OWNER` | 403 | `Permission` | 媒体不属于当前用户（`detail` 含 code 与 403） |
   | `MEDIA_TYPE_NOT_ALLOWED` | 400 | `Unexpected` | 媒体不是 `image/*` |
 
-> 头像链路当前接的是 platform 自有 `media` 表（`POST /api/media` 上传、按字节嗅探类型）。
-> v1 分片媒体 `/api/v1/uploads`（wxlike-media 独立库 `ObjectRecord`）与 platform `media` 表
-> 不互通；把 v1 `object_id` 接入头像需服务端同时访问 MediaService 或在 complete 时回写
-> platform `media` 表，列为后续 BLOCKED 项（见 `artifacts/agent-reports/ffi-server-report.md`）。
+> 头像链路在 #683 收口到统一 media v1 管线：上传走 `POST /api/v1/uploads` 会话分片
+> （FFI `media.upload.begin/part/complete`），完成后取 `object_id`（响应别名 `media_id`）
+> 调 `POST /api/profile/avatar`（body `{media_id}`，语义为 v1 object_id）；服务端经
+> `MediaAssetPort::verify_avatar` 校验属主 / `image/*` MIME，并幂等登记 `Audience::Public`
+> 头像引用，好友经 `POST /api/v1/objects/{id}/access` 取签名 URL 读取。旧 platform `media`
+> 表与 `POST /api/media` 已删除（见 `crates/platform/src/domain/media_port.rs`）。
 
 #### 2.6.5 公开 profile 可见性矩阵（服务端强制，FFI 只接收裁剪结果）
 

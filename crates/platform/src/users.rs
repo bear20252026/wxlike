@@ -285,16 +285,17 @@ async fn update_profile(
 
 #[derive(Deserialize)]
 struct AvatarBody {
-    /// 本人已上传完成的媒体 id（platform `/api/media` 链路，media 表主键）。
+    /// 本人经 `/api/v1/uploads` 会话分片上传完成的对象 id（sha256 hex）。
     media_id: String,
 }
 
-/// `POST /api/profile/avatar`：把本人上传完成的图片媒体设为头像。
+/// `POST /api/profile/avatar`：把本人上传完成的图片对象设为头像。
 ///
-/// 服务端校验（领域层 [`crate::Platform::set_avatar`]）：媒体存在、属主是本人、
-/// content-type 为 `image/*`；失败分别返回明确 code（`MEDIA_NOT_FOUND` /
-/// `MEDIA_NOT_OWNER` / `MEDIA_TYPE_NOT_ALLOWED`），而不是 200 空对象。
-/// 成功返回更新后的本人 profile（含 gender/region/phone）。
+/// #683：媒体上传/下载统一到 `/api/v1/*`（wxlike-media）；领域层
+/// [`crate::Platform::set_avatar`] 经 media 资产端口校验对象存在、属主是本人、
+/// MIME 为 `image/*`，并登记公开头像引用。失败分别返回明确 code
+/// （`MEDIA_NOT_FOUND` / `MEDIA_NOT_OWNER` / `MEDIA_TYPE_NOT_ALLOWED`），
+/// 而不是 200 空对象。成功返回更新后的本人 profile（含 gender/region/phone）。
 async fn set_avatar(
     State(platform): State<PlatformState>,
     authed: Authed,

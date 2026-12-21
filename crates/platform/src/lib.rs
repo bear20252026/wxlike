@@ -37,7 +37,8 @@ mod identity_admin;
 mod inbox;
 mod keys;
 mod live;
-mod media;
+// #683：旧 `mod media`（platform 私有 `/api/media` REST 链）已删除；
+// 媒体能力收口到 `wxlike-media`，platform 仅保留 `domain::media_port` 端口。
 mod notification;
 mod page;
 pub mod perms;
@@ -80,9 +81,9 @@ pub use crate::domain::friends::{ChangeRow, FriendRow};
 pub use crate::domain::groups::GroupQrJoinability;
 pub use crate::domain::groups_admin::GroupInvite;
 pub use crate::domain::live::{LiveSession, LiveState};
-pub use crate::domain::media::{
-    LocalDirStore, MediaStore, StoredObject, MAX_MEDIA_BYTES, THUMB_MAX_EDGE,
-};
+// #683：旧 `domain::media`（LocalDirStore/MediaStore/MAX_MEDIA_BYTES 等）已删除；
+// 头像校验与账号导出产物改走 media 端口，由 server 适配 wxlike-media。
+pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort};
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
 pub use crate::domain::read::{SyncView, UnreadView};
@@ -137,18 +138,6 @@ async fn redpacket_sweep_loop(state: PlatformState, every: std::time::Duration) 
     }
 }
 
-/// A throwaway media root for an in-memory platform, so tests never touch the
-/// caller's working directory.
-fn temp_media_dir() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "wxlike-media-{}-{}",
-        std::process::id(),
-        wxlike_core::types::now_ms()
-    ));
-    std::fs::create_dir_all(&dir).ok();
-    dir
-}
-
 /// Thirty days, as required by WP-01.
 pub const DEFAULT_SESSION_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
@@ -165,9 +154,6 @@ pub use crate::domain::sessions::SessionRow;
 pub struct PlatformOptions {
     pub session_ttl_ms: u64,
     pub pbkdf2_rounds: u32,
-    /// Upload cap enforced inside the handler. Defaults to the contract's
-    /// 100 MB; tests lower it to exercise the same 413 path without allocating.
-    pub max_media_bytes: usize,
     /// 管理端点令牌（`x-admin-token`）。`None` = 管理面关闭：P6 的 adminx
     /// 接手前，对账/审核/举报处置只能由进程内调用，不能从公网打。
     pub admin_token: Option<String>,
@@ -188,10 +174,12 @@ pub struct PlatformOptions {
     /// 默认 `false`：限流的"来源"只取连接的对端 IP，不读 `x-forwarded-for`。
     /// 直连部署下那个头是客户端随便填的，信它等于把限流桶的钥匙交出去。
     pub trust_proxy: bool,
-    /// 媒体下载签名 URL 的 HMAC 密钥（issue #14）。
+    /// 媒体签名 URL 的 HMAC 密钥（issue #14 / #683 收口）。
     ///
-    /// 空 = 每个进程随机生成（单实例部署足够，重启后旧链接失效）。
-    /// 多实例/负载均衡部署必须用 `WXLIKE_MEDIA_SECRET` 配成同一个值，
+    /// 旧 platform `/api/media/{id}/url` 已删除；该密钥现由 server 组合根
+    /// 传给 `wxlike_media::MediaService`，用于 `/api/v1/objects/{id}` 的
+    /// 短期签名下载链接。空 = 每个进程随机生成（单实例部署足够，重启后旧链接
+    /// 失效）；多实例/负载均衡部署必须用 `WXLIKE_MEDIA_SECRET` 配成同一个值，
     /// 否则 A 实例签的链接在 B 实例上验不过。
     pub media_signing_key: String,
 }
@@ -201,7 +189,6 @@ impl Default for PlatformOptions {
         Self {
             session_ttl_ms: DEFAULT_SESSION_TTL_MS,
             pbkdf2_rounds: auth::DEFAULT_ROUNDS,
-            max_media_bytes: crate::domain::media::MAX_MEDIA_BYTES,
             admin_token: None,
             report_sla_ms: wxlike_report::DEFAULT_SLA_MS,
             moderation_mode: wxlike_moderation::Mode::PreReview,
@@ -303,8 +290,10 @@ pub struct Platform {
     /// 独立第二条连接：域调用在 spawn_blocking 里持有主库锁，端口复用同一
     /// 把锁立即死锁（`domain::governance`）。
     governance: crate::domain::governance::GovernanceLinks,
-    /// swappable object store behind `/api/media` (WP-05).
-    media: std::sync::Mutex<Arc<dyn crate::domain::media::MediaStore>>,
+    /// #683 媒体资产端口（头像校验 / 账号导出产物读写）。server 组合根用
+    /// `wxlike_media::MediaService` 适配后经 [`Platform::set_media_asset_port`]
+    /// 注入；`None` 时头像设置与导出产物读写 fail-closed，不静默降级到旧目录。
+    media_asset: std::sync::Mutex<Option<Arc<dyn crate::domain::media_port::MediaAssetPort>>>,
     /// W1c 方向 2：后端中立信箱端口（async）。平台投影中已端口化的读/写
     /// （未读、已读回执、频道 append/fetch、话题 head_seq）走它。
     ///
@@ -386,10 +375,8 @@ impl Platform {
             sink: std::sync::Mutex::new(None),
             group_cache,
             governance,
-            // an in-memory platform must not write into the working directory
-            media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
-                temp_media_dir(),
-            ))),
+            // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
+            media_asset: std::sync::Mutex::new(None),
             message_store: Some(
                 sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
             ),
@@ -475,9 +462,8 @@ impl Platform {
             sink: std::sync::Mutex::new(None),
             group_cache,
             governance,
-            media: std::sync::Mutex::new(Arc::new(crate::domain::media::LocalDirStore::new(
-                crate::domain::media::default_media_dir(),
-            ))),
+            // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
+            media_asset: std::sync::Mutex::new(None),
             message_store: Some(
                 sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
             ),
@@ -572,6 +558,25 @@ impl Platform {
         &self.options
     }
 
+    /// #683 注入统一 media 管线适配的资产端口（头像校验 / 账号导出产物）。
+    ///
+    /// 由 server 组合根在 `media_mount::assemble` 中用 `wxlike_media::MediaService`
+    /// 实现后注入；平台集成测试可注入内存替身。重复注入以最后一次为准。
+    pub fn set_media_asset_port(&self, port: Arc<dyn crate::domain::media_port::MediaAssetPort>) {
+        *self
+            .media_asset
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(port);
+    }
+
+    /// 媒体资产端口的克隆句柄；未装配时返回 `None`，调用方必须 fail-closed。
+    pub fn media_asset(&self) -> Option<Arc<dyn crate::domain::media_port::MediaAssetPort>> {
+        self.media_asset
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// 读扩散信箱的**具体 SQLite** 句柄（频道时间线 / 弹幕不进时间线的断言面，
     /// 以及尚未进入 `MessageStorePort` 的 SQLite 专属操作）。
     ///
@@ -628,7 +633,8 @@ impl Platform {
             .merge(users::routes())
             .merge(friends::routes())
             .merge(groups::routes())
-            .merge(media::routes())
+            // #683：旧 `/api/media` 三条路由已删除；媒体 HTTP 面统一在 server
+            // 挂载的 `/api/v1/*`（wxlike-media），不再并入 platform router。
             .merge(wallet::routes())
             .merge(keys::routes())
             .merge(devices::routes())

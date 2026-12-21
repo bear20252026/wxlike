@@ -22,8 +22,9 @@ const FILES_ACTIONS = {
 // 服务端形状与 api.ts 期望形状有几处出入，投影在这里对齐（同钱包/内容口径）：
 // 列表 FilePage 信封 {items}→裸数组，FileItem→FileRecord（file_id→media_id、
 // object_id→digest 的内容地址、mime→content_type、created_at→uploaded_at）；
-// 分享 ShareGrant→{url, expires_at}。二进制上传/下载（/api/media）与备份清理
-// 计划（/api/backups）无 JSON 流式提供者，归 BLOCKED 显式阻塞，不在这张表里。
+// 分享 ShareGrant→{url, expires_at}。二进制会话上传/签名下载（/api/v1/uploads、
+// /api/v1/objects）与备份清理计划（/api/backups）无 JSON 流式提供者，归 BLOCKED
+// 显式阻塞，不在这张表里。
 // ---------------------------------------------------------------------------
 
 

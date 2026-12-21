@@ -8,7 +8,7 @@ use super::*;
 
 #[tokio::test]
 async fn statuses_audience_background_expiry_and_reactions() {
-    let (st, app) = scene().await;
+    let (st, app, media) = scene().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
     let (_carol, ct) = signup(&app, "carol").await;
@@ -16,8 +16,8 @@ async fn statuses_audience_background_expiry_and_reactions() {
 
     let bg = media_id(11);
     let foreign_bg = media_id(12);
-    seed_media(&st, &bg, &alice, "image/png", 1_024);
-    seed_media(&st, &foreign_bg, "somebody-else", "image/png", 1_024);
+    media.register_id(&bg, &alice, "image/png");
+    media.register_id(&foreign_bg, "somebody-else", "image/png");
 
     // 背景草稿：坏媒体被拒，已有草稿保留
     ok(
@@ -236,7 +236,7 @@ fn feed_ids(body: &serde_json::Value) -> Vec<String> {
 
 #[tokio::test]
 async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
-    let (st, app) = scene().await;
+    let (st, app, _media) = scene().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
     befriend(&app, &at, &bob, &bt).await;
@@ -347,7 +347,7 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
 
 #[tokio::test]
 async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() {
-    let (st, app) = scene().await;
+    let (st, app, _media) = scene().await;
     let (alice, at) = signup(&app, "alice").await;
     let (bob, bt) = signup(&app, "bob").await;
     let (_carol, ct) = signup(&app, "carol").await;

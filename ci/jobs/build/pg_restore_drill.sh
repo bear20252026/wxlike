@@ -15,7 +15,8 @@
 #
 # 数据断言口径（不削弱既有对象断言）：
 #   * 行数：fixture 覆盖 wallets / ledger / identity_user / identity_session_token /
-#     media_object / media_ref / mailbox / message_submit / ledger_* / import_*；
+#     mailbox / message_submit / ledger_* / import_*；
+#     （media_object/media_ref 的 PG 兼容种子随 M012 在 #683 退役，媒体统一到 wxlike-media v1）；
 #   * 金额：wallets.balance 汇总、legacy ledger.amount 汇总、ledger_entries
 #     总额与借/贷两侧合计、wallet_balances 视图汇总，源库与恢复库必须逐标量相等；
 #   * 不可变：ledger_entries / ledger_journals / ledger_closings /
@@ -91,30 +92,8 @@ SELECT 'drill-sess-' || lpad(g::text, 4, '0'),
 FROM generate_series(1, 120) AS g
 ON CONFLICT (token) DO NOTHING;
 
--- G04 媒体对象 + 逻辑引用：40 对象 / 40 引用。
-INSERT INTO media_object(object_id, owner, size, digest, mime, status, access_epoch, created_at)
-SELECT 'drill-media-' || lpad(g::text, 4, '0'),
-       'drill-u-' || lpad(((g % 60) + 1)::text, 4, '0'),
-       1024 * (g % 50 + 1),
-       'drill-digest-' || g,
-       'image/png',
-       'ready',
-       0,
-       1760000000000 + g
-FROM generate_series(1, 40) AS g
-ON CONFLICT (object_id) DO NOTHING;
-
-INSERT INTO media_ref(ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at)
-SELECT 'drill-ref-' || lpad(g::text, 4, '0'),
-       'drill-media-' || lpad(g::text, 4, '0'),
-       'conv',
-       'drill-conv-' || (g % 10),
-       'drill-u-' || lpad(((g % 60) + 1)::text, 4, '0'),
-       'conversation',
-       'attachment',
-       1760000000000 + g
-FROM generate_series(1, 40) AS g
-ON CONFLICT (ref_id) DO NOTHING;
+-- M012 media PG 兼容层已在 #683 退役：不再向 media_object/media_ref 灌演练种子
+-- （媒体运行时 schema 由 wxlike-media 的 SQLite M009 拥有；PG 原生 media 轨道待后续）。
 
 -- G03 消息时间线信箱 + 提交幂等账：200 信箱行 / 100 提交行。
 INSERT INTO mailbox(owner_type, owner_id, seq, msg_id, sender, type_id, payload,
@@ -257,8 +236,6 @@ COMPARE_TABLES=(
   ledger
   identity_user
   identity_session_token
-  media_object
-  media_ref
   mailbox
   message_submit
   ledger_accounts

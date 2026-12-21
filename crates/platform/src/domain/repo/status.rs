@@ -308,44 +308,24 @@ pub(in crate::domain) fn clear_owner(
     Ok(ids.len())
 }
 
-pub(in crate::domain) fn check_media(
+/// 状态视频媒体校验：视频转码引用必须已 `succeeded`。
+///
+/// #683：图片（状态背景 / 图片状态）的存在、属主与 MIME 校验已移到
+/// [`crate::domain::media_port::MediaAssetPort::verify_image`]，由 domain 层在
+/// 事务外经注入端口调用；旧 platform `media` 表查询已随四文件删除。
+pub(in crate::domain) fn check_video_media(
     c: &StorageConnection<'_>,
-    owner: &str,
     media_id: &str,
-    kind: &str,
 ) -> Result<()> {
-    let row: Option<(String, String)> = c
+    let state: Option<String> = c
         .query_row(
-            "SELECT uploader, content_type FROM media WHERE id = ?1",
+            "SELECT state FROM video_refs WHERE video_id = ?1",
             params![media_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| r.get(0),
         )
         .optional()?;
-    let Some((uploader, content_type)) = row else {
-        return Err(PlatformError::BadInput("unknown media id"));
-    };
-    if uploader != owner {
-        return Err(PlatformError::Forbidden);
-    }
-    match kind {
-        "image" => {
-            if !content_type.starts_with("image/") {
-                return Err(PlatformError::BadInput("background must be an image"));
-            }
-        }
-        "video" => {
-            let state: Option<String> = c
-                .query_row(
-                    "SELECT state FROM video_refs WHERE video_id = ?1",
-                    params![media_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if state.as_deref() != Some("succeeded") {
-                return Err(PlatformError::BadInput("status video is not playable"));
-            }
-        }
-        _ => return Err(PlatformError::BadInput("unknown status kind")),
+    if state.as_deref() != Some("succeeded") {
+        return Err(PlatformError::BadInput("status video is not playable"));
     }
     Ok(())
 }

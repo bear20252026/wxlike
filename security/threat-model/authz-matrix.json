@@ -1677,43 +1677,6 @@
     },
     {
       "method": "POST",
-      "path": "/api/media",
-      "handler": "upload",
-      "module": "crates/platform/src/media.rs",
-      "auth": "user",
-      "object": "endpoint",
-      "scope": "self",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "GET",
-      "path": "/api/media/{media_id}",
-      "handler": "download",
-      "module": "crates/platform/src/media.rs",
-      "auth": "public",
-      "object": "media",
-      "scope": "owner",
-      "tests": [
-        "private_media_is_owner_scoped"
-      ],
-      "public_reason": "公开对象免登录；私有对象在 handler 内按属主/引用校验（先授权再碰路径，见 AUTHZ-008）"
-    },
-    {
-      "method": "GET",
-      "path": "/api/media/{media_id}/url",
-      "handler": "signed_url",
-      "module": "crates/platform/src/media.rs",
-      "auth": "user",
-      "object": "media",
-      "scope": "owner",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "POST",
       "path": "/api/moderation/check",
       "handler": "check",
       "module": "crates/platform/src/trust.rs",

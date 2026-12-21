@@ -37,7 +37,6 @@ crate::domain::repo_modules! {
     inbox,
     keys,
     live,
-    media,
     notification,
     perms,
     qr_login,

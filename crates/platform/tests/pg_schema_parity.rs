@@ -4,8 +4,9 @@
 //! 这不能替代 PG 实跑（列类型、约束、触发器仍由 `pg-migration` 断言），
 //! 但能在本地立刻抓住“新表只加进 SQLite，忘了写 PG 迁移”的漂移。
 //!
-//! `users` / `sessions` / `media` 是 M011/M012 的兼容视图，解析器同样接受
-//! `CREATE OR REPLACE VIEW`。
+//! `users` / `sessions` 是 M011 的兼容视图，解析器同样接受
+//! `CREATE OR REPLACE VIEW`。（media 旧兼容视图 M012 已在 #683 退役删除，
+//! 媒体统一到 wxlike-media v1，不再要求 PG 兼容对象。）
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

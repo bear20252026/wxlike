@@ -355,24 +355,31 @@ impl Platform {
         let artifact = self
             .db()
             .with_tx(move |c| account_jobs::redeem_link(c, &raw, now))?;
-        self.read_artifact(&artifact).await
+        self.read_artifact(&artifact)
     }
 
-    /// 按内容摘要从媒体仓取产物。取不到就是错误——**不返回空文档假装导出成功**。
-    async fn read_artifact(&self, artifact: &str) -> Result<Vec<u8>> {
-        let store = self.media_store();
-        let size = store.size_of(artifact).await?;
-        let Some(size) = size else {
+    /// 按内容摘要从统一 media 管线取产物。取不到就是错误——**不返回空文档假装导出成功**。
+    ///
+    /// #683：旧 `MediaStore`（platform 私有 `data/media` 目录）已删除，产物经
+    /// [`crate::domain::media_port::MediaAssetPort`] 落到 wxlike-media 统一对象根；
+    /// 下载授权仍由单次能力 token（`take_export_download`）把关。
+    fn read_artifact(&self, artifact: &str) -> Result<Vec<u8>> {
+        let port = self
+            .media_asset()
+            .ok_or(PlatformError::Unavailable("export storage not wired"))?;
+        let bytes = port
+            .get_artifact(artifact)
+            .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
+        let Some(bytes) = bytes else {
             return Err(PlatformError::NotFound);
         };
         // 0 字节的产物不可能是合法导出：交出去等于一次成功的空导出。
-        if size == 0 {
+        if bytes.is_empty() {
             return Err(PlatformError::Internal(
                 "export artifact is empty".to_string(),
             ));
         }
-        let bytes = store.get(artifact, 0, size - 1).await?;
-        bytes.ok_or(PlatformError::NotFound)
+        Ok(bytes)
     }
 
     /// M-07：管理端按作业产物摘要取件（导出文档 / 注销清理摘要）。
@@ -384,7 +391,7 @@ impl Platform {
         if artifact.is_empty() {
             return Err(PlatformError::Internal("job artifact missing".to_string()));
         }
-        self.read_artifact(artifact).await
+        self.read_artifact(artifact)
     }
 
     /// 落注销标记并撤销全部会话/刷新链/step-up。返回作业与撤销的会话数。
@@ -461,14 +468,17 @@ impl Platform {
             .db()
             .with_tx(move |c| export_document_for(c, &user_id))?;
         let sha = wxlike_core::msgmeta::sha256_hex(&bytes);
-        if let Err(err) = self.media_store().put(&sha, &bytes).await {
+        // #683：产物经 media 资产端口写入统一对象根（内容寻址 sha256 键）。
+        let port = self
+            .media_asset()
+            .ok_or(PlatformError::Unavailable("export storage unreachable"))?;
+        if let Err(err) = port.put_artifact(&sha, &bytes) {
             // 底层 io/sqlite 文本只进服务端日志（它可能带路径），跨请求边界的那句
             // 用固定措辞——用户在作业列表里看得到"为什么没导出来"，
             // 但拿不到服务端文件系统形状。
-            tracing::error!(job = %job.id, error = %err, "export: 媒体仓写入失败");
-            // 媒体仓连不上是**依赖暂时不可用**（503、可重试），不是我们的代码
-            // 出错（500、不重试）。以前借用 `Internal` 表达，客户端于是不重试，
-            // 用户得手动再点一次——而存储恢复后重试本来就能成。
+            tracing::error!(job = %job.id, error = ?err, "export: 媒体资产端口写入失败");
+            // 媒体存储连不上是**依赖暂时不可用**（503、可重试），不是我们的代码
+            // 出错（500、不重试）。
             return Err(PlatformError::Unavailable("export storage unreachable"));
         }
         let now = wxlike_core::types::now_ms() as i64;

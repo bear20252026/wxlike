@@ -630,9 +630,17 @@ impl Http {
     }
 
     /// Uploads bytes as the platform's multipart form (`bytes` + `sha256`).
+    /// 上传媒体到统一 `/api/v1/*` 管线（#683 收口）。
     ///
-    /// `conv` 声明归属会话（issue #14）：下载时只有会话成员能取。
-    /// `public` 用于头像这类所有登录用户都要看的资源。
+    /// 旧单次 multipart `POST /api/media` 已删除；这里在客户端用 v1 已有
+    /// `upload_start` → 分片 `upload_chunk` → `upload_complete` 适配，调用方
+    /// 签名保持不变（UI/FFI 无需改形状）。
+    ///
+    /// * `public=true`（头像）→ `purpose=avatar`，完成后由服务端登记公开头像引用；
+    /// * 其余 → `purpose=file`（聊天附件等）。`conv` 不再是上传会话字段：会话归属
+    ///   由消息发送时的 media_ref 建立（v1 授权模型），此处仅保留参数兼容。
+    /// * 返回值在 v1 `CompletedUpload` 基础上补 `media_id` 别名（= object_id），
+    ///   旧调用方读 `media_id` 的代码继续可用。
     pub fn upload(
         &self,
         bytes: &[u8],
@@ -643,34 +651,79 @@ impl Http {
     ) -> Result<serde_json::Value, String> {
         use sha2::Digest as _;
         let digest = hex::encode(sha2::Sha256::digest(bytes).as_slice());
-        // 随机 boundary + 逐字段 CRLF/引号校验：旧实现固定 boundary 且把
-        // conv/content_type 直接拼进头/体，CRLF 可注入额外 part 或头。
-        let mut mp = MultipartBody::new()?;
-        mp.field("sha256", &sha256.map(str::to_string).unwrap_or(digest))?;
-        if let Some(conv) = conv {
-            mp.field("conv", conv)?;
-        }
-        if public {
-            mp.field("visibility", "public")?;
-        }
-        mp.file("bytes", "blob", content_type, bytes)?;
-        let (boundary, body) = mp.finish()?;
+        let _ = conv; // v1 会话不携带 conv；归属在消息发送的 media_ref 阶段建立。
+        let purpose = if public { "avatar" } else { "file" };
+        let name = format!("media-{}", &digest[..16.min(digest.len())]);
 
-        let mut resp = self
-            .req_write("POST", "/api/media")
-            .header(
-                "Content-Type",
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send(&body)
-            .map_err(|e| format!("upload: {}", transport_text(&e)))?;
-        // 3.x 的 4xx/5xx 不是错误：自己看 status 并保留服务端的 error 字段
-        if !resp.status().is_success() {
-            return Err(Self::status_error(resp));
+        // 1) 建会话：purpose/name/size/mime 必填，digest 可选（秒传/校验）。
+        let start_body = serde_json::json!({
+            "purpose": purpose,
+            "name": name,
+            "size": bytes.len() as u64,
+            "mime": content_type,
+            "digest": sha256.unwrap_or(&digest),
+        });
+        let (start_status, session) = self
+            .json("POST", "/api/v1/uploads", Some(&start_body))
+            .map_err(|e| format!("upload start: {e}"))?;
+        if !http::StatusCode::from_u16(start_status)
+            .map(|s| s.is_success())
+            .unwrap_or(false)
+        {
+            return Err(format!("upload start failed: {start_status} {session}"));
         }
-        resp.body_mut()
-            .read_json::<serde_json::Value>()
-            .map_err(|e| format!("upload decode: {e}"))
+        let upload_id = session["upload_id"]
+            .as_str()
+            .ok_or_else(|| format!("upload start 响应缺少 upload_id: {session}"))?
+            .to_string();
+        let chunk_size = session["chunk_size"]
+            .as_u64()
+            .unwrap_or(8 * 1024 * 1024)
+            .max(1);
+
+        // 2) 按服务端 chunk_size 顺序分片上传（重复 offset 幂等）。
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let end = (offset + chunk_size as usize).min(bytes.len());
+            let chunk = &bytes[offset..end];
+            let progress = self
+                .upload_chunk(&upload_id, offset as u64, chunk, None)
+                .map_err(|e| format!("upload chunk @{offset}: {e}"))?;
+            if progress["complete"].as_bool().unwrap_or(false) {
+                break;
+            }
+            offset = end;
+        }
+
+        // 3) 完成会话，拿到 object_id。
+        let complete_body = serde_json::json!({ "digest": digest });
+        let (complete_status, completed) = self
+            .json(
+                "POST",
+                &format!("/api/v1/uploads/{upload_id}/complete"),
+                Some(&complete_body),
+            )
+            .map_err(|e| format!("upload complete: {e}"))?;
+        if !http::StatusCode::from_u16(complete_status)
+            .map(|s| s.is_success())
+            .unwrap_or(false)
+        {
+            return Err(format!(
+                "upload complete failed: {complete_status} {completed}"
+            ));
+        }
+        let object_id = completed["object_id"]
+            .as_str()
+            .ok_or_else(|| format!("upload complete 响应缺少 object_id: {completed}"))?
+            .to_string();
+        Ok(serde_json::json!({
+            "media_id": object_id,
+            "object_id": object_id,
+            "size": completed["size"].as_u64().unwrap_or(bytes.len() as u64),
+            "content_type": completed["mime"].as_str().unwrap_or(content_type),
+            "digest": completed["digest"].as_str().unwrap_or(&digest),
+            "upload_id": upload_id,
+        }))
     }
 
     /// 上传 v1 可续传会话的一个分片：`PUT /api/v1/uploads/{upload_id}/chunks?offset={offset}`。
@@ -757,12 +810,43 @@ impl Http {
     }
 
     /// Downloads an object; returns (bytes, content type).
+    ///
+    /// #683：旧 `GET /api/media/{id}`（含 `?thumb=1`）已删除。统一走 v1：
+    /// 先 `POST /api/v1/objects/{id}/access` 取短期签名 URL，再 GET 该 URL
+    /// （签名即 capability）。v1 返回原始对象，不再支持服务端缩略图参数；
+    /// `thumb` 入参保留仅为调用方兼容，客户端可自行缩放。
     pub fn download(&self, media_id: &str, thumb: bool) -> Result<(Vec<u8>, String), String> {
         // media_id 拼进路径段：先过严格字符集，拒绝 `/`、`..`、`%2f` 等穿越形状。
         validate_url_path_segment(media_id, "media_id")?;
-        let suffix = if thumb { "?thumb=1" } else { "" };
+        let _ = thumb;
+
+        // 1) 鉴权取签名 URL（owner / 公开引用 / 会话成员由 media 域判定）。
+        let access_path = format!("/api/v1/objects/{media_id}/access");
+        let (access_status, access) = self
+            .json("POST", &access_path, None)
+            .map_err(|e| format!("download access: {e}"))?;
+        if access_status == http::StatusCode::NOT_FOUND.as_u16() {
+            return Err("media not found".to_string());
+        }
+        if !http::StatusCode::from_u16(access_status)
+            .map(|s| s.is_success())
+            .unwrap_or(false)
+        {
+            let detail = access
+                .get("error")
+                .and_then(|e| e.as_str())
+                .unwrap_or("access denied");
+            return Err(format!(
+                "download access failed ({access_status}): {detail}"
+            ));
+        }
+        let signed_url = access["url"]
+            .as_str()
+            .ok_or_else(|| format!("access 响应缺少 url: {access}"))?;
+
+        // 2) 用签名 URL 下载（query 内已含 exp/epoch/sig，capability 校验在服务端）。
         let resp = self
-            .req("GET", &format!("/api/media/{media_id}{suffix}"))
+            .req("GET", signed_url)
             .call()
             .map_err(|e| format!("download: {}", transport_text(&e)))?;
         if resp.status() == http::StatusCode::NOT_FOUND {

@@ -11,7 +11,7 @@ const HTTP_STATUS_NOT_IMPLEMENTED: u16 = 501;
 // sticker.pack.list 的 items→packs），以保持桥对外响应形状与既有 UI/桥 E2E 一致。
 // G05 契约面里服务端尚未对齐的部分（articles 列表/publisher 订阅/article watching）
 // 在消费侧显式阻塞，不伪造。report 走留存的 G14 /api/reports（content moment.report
-// 服务端显式 NotImplemented），媒体签名读面走留存的 /api/media/{id}/url。
+// 服务端显式 NotImplemented），媒体签名读面走 #683 统一的 POST /api/v1/objects/{id}/access。
 //
 // 凭据口径与钱包/通话/视频域相同：动作面经 g05_action_call_body（require_session +
 // call_platform），Bearer 不出 Rust。
@@ -436,7 +436,10 @@ pub(crate) fn act_sticker_packs<R: tauri::Runtime>(
 }
 
 /// 媒体签名 URL（朋友圈图片 `<img src>` 依赖）：→ {url, expires_at}。
-/// 只迁这一条媒体**读**面（认证签链接）；files 域的上传/下载二进制仍无提供者。
+///
+/// #683：旧 `GET /api/media/{id}/url` 已删除，统一走 v1 能力面
+/// `POST /api/v1/objects/{id}/access`（属主/公开引用/会话成员由 media 域判定），
+/// 响应含 `{object_id, url, expires_at, epoch}`，桥原样透传 `url`/`expires_at`。
 pub(crate) fn act_media_signed_url<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -444,7 +447,13 @@ pub(crate) fn act_media_signed_url<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let id = content_id(req, "media_id")?;
-    authed_json(state, "GET", &format!("/api/media/{id}/url"), None, None)
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/v1/objects/{id}/access"),
+        None,
+        None,
+    )
 }
 
 // ===== 合并自 domains/content.inc（B1 双套域碎片收口，符号不重叠）=====

@@ -17,11 +17,55 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use tower::ServiceExt as _;
+
 use wxlike_identity::{session, Audience};
-use wxlike_platform::PlatformState;
+use wxlike_platform::{AvatarAsset, MediaAssetError, MediaAssetPort, PlatformState};
 
 use common::{app, call, platform, req, signup};
+
+/// 管理端导出作业的健康内存媒体端口：zip 产物按 sha256 键存内存，
+/// 供 worker `put_artifact` 与管理端产物下载 `get_artifact` 闭环
+/// （真实实现由 server 组合根适配 wxlike-media）。
+#[derive(Default)]
+struct AdminExportAssets {
+    blobs: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl MediaAssetPort for AdminExportAssets {
+    fn verify_object(
+        &self,
+        _owner: &str,
+        _object_id: &str,
+        _require_image: bool,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        Err(MediaAssetError::NotFound)
+    }
+    fn verify_avatar(
+        &self,
+        _owner: &str,
+        _object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        Err(MediaAssetError::NotFound)
+    }
+    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        self.blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key.to_string(), bytes.to_vec());
+        Ok(bytes.len() as u64)
+    }
+    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        Ok(self
+            .blobs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(key)
+            .cloned())
+    }
+}
 
 fn admin_req(method: &str, path: &str, body: Option<Value>, token: &str) -> Request<Body> {
     let b = Request::builder()
@@ -80,6 +124,7 @@ fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
 #[tokio::test]
 async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() {
     let st = platform();
+    st.set_media_asset_port(Arc::new(AdminExportAssets::default()));
     let app = app(st.clone());
     let (alice, alice_token) = signup(&app, "alice").await;
     let (ops, _) = signup(&app, "opsadmin").await;

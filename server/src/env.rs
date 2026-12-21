@@ -51,9 +51,11 @@ pub(crate) fn resolve_stack_secrets(
 /// 管理面与视频回调没配就是**关闭**，不是"放行"。默认值等于把这三件事一起敞开。
 ///
 /// `WXLIKE_MEDIA_SECRET` 此前只是 `PlatformOptions::media_signing_key` 的
-/// **文档承诺**（`crates/platform/src/lib.rs:150` 写着"多实例部署必须用它配成
-/// 同一个值"），全仓 grep 零命中 = 从来没人读过它。现在它同时喂两个面：
-/// platform 的 `/api/media/{id}/url` 短期链接与 #295 挂上来的 media 域。
+/// **文档承诺**（`crates/platform/src/lib.rs` 写着"多实例部署必须用它配成
+/// 同一个值"），全仓 grep 零命中 = 从来没人读过它。#683 后 platform 私有
+/// `/api/media/{id}/url` 已删除，该密钥由 server 组合根 `media_mount` 从
+/// `PlatformOptions` 读出，作为统一 media v1 域
+/// （`POST /api/v1/objects/{id}/access` 签发的签名下载 URL）的签名密钥。
 pub(crate) fn platform_options_from_env(secrets: &AppSecrets) -> wxlike_platform::PlatformOptions {
     let mut options = wxlike_platform::PlatformOptions::default();
     if secrets.live_ingest_secret.is_empty() {

@@ -321,12 +321,13 @@ describe("钱包域 — 遗留出口已经被拆掉", () => {
       expect(isCoreOnlyPath(prefix), prefix).toBe(true);
       expect(isRoutedOrBlocked(prefix), prefix).toBe(true);
     }
-    // 文件域迁移后：媒体二进制下载面归核心拒绝面（无流式提供者→阻塞）；
-    // 媒体签名 URL 仍是内容域认证读面（路由先命中，不被粗前缀误判）。
-    expect(isCoreOnlyPath("/api/media/m1")).toBe(true);
-    expect(isRoutedOrBlocked("/api/media/m1")).toBe(true);
-    expect(isCoreOnlyPath("/api/media/m1/url")).toBe(true);
-    expect(isRoutedOrBlocked("/api/media/m1/url")).toBe(true);
+    // #683：媒体会话上传面 /api/v1/uploads 归核心拒绝面（web 无流式提供者→阻塞）；
+    // 媒体签名 URL 统一为 POST /api/v1/objects/:id/access，仍是内容域认证读面
+    // （精确路由先命中，不被粗前缀误判）。
+    expect(isCoreOnlyPath("/api/v1/uploads")).toBe(true);
+    expect(isRoutedOrBlocked("/api/v1/uploads")).toBe(true);
+    expect(isCoreOnlyPath("/api/v1/objects/m1/access")).toBe(true);
+    expect(isRoutedOrBlocked("/api/v1/objects/m1/access")).toBe(true);
     expect(walletRouteCensus()).toHaveLength(WALLET_ROUTES.length);
     expect(BLOCKED_WALLET_PREFIXES.length).toBeGreaterThan(0);
   });
@@ -587,10 +588,10 @@ describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", ()
     expect(h.requests[0]?.params).toEqual({ moment_id: "m1" });
   });
 
-  it("媒体签名 URL：dispatch moment.media_url（朋友圈图片依赖）", async () => {
+  it("媒体签名 URL：POST /api/v1/objects/:id/access dispatch moment.media_url（朋友圈图片依赖）", async () => {
     const h = makeCore(() => ok({ url: "http://x/sig", expires_at: 1 }));
     installCoreSession(h.core);
-    const body = await request<{ url: string }>("GET", "/api/media/m9/url");
+    const body = await request<{ url: string }>("POST", "/api/v1/objects/m9/access");
     expect(body.url).toBe("http://x/sig");
     expect(h.requests[0]?.action_id).toBe("moment.media_url");
     expect(h.requests[0]?.params).toEqual({ media_id: "m9" });
@@ -601,7 +602,7 @@ describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", ()
       "/api/v1/content/actions/moment.feed",
       "/api/v1/favorites/actions/favorite.list",
       "/api/v1/favorites/actions/sticker.pack.list",
-      "/api/media/m9/url",
+      "/api/v1/objects/m9/access",
     ]) {
       expect(isCoreOnlyPath(p), p).toBe(true);
       expect(isRoutedOrBlocked(p), p).toBe(true);
@@ -629,11 +630,11 @@ describe("内容域 — 控制面经核心、G05 未对齐面阻塞（D6）", ()
     expect(fetchCalls).toEqual([]);
   });
 
-  it("files 域二进制上传/下载已归核心拒绝面（无流式提供者→阻塞，不回落旧会话）", () => {
-    expect(isCoreOnlyPath("/api/media")).toBe(true);
-    expect(isCoreOnlyPath("/api/media/m9")).toBe(true);
-    expect(isRoutedOrBlocked("/api/media")).toBe(true);
-    expect(isRoutedOrBlocked("/api/media/m9")).toBe(true);
+  it("files 域二进制会话上传已归核心拒绝面（无流式提供者→阻塞，不回落旧会话）", () => {
+    expect(isCoreOnlyPath("/api/v1/uploads")).toBe(true);
+    expect(isCoreOnlyPath("/api/v1/uploads/u9/chunks")).toBe(true);
+    expect(isRoutedOrBlocked("/api/v1/uploads")).toBe(true);
+    expect(isRoutedOrBlocked("/api/v1/uploads/u9/chunks")).toBe(true);
   });
 });
 
@@ -731,8 +732,8 @@ describe("文件域 — 控制面经核心打到 G04、二进制与备份阻塞�
     const h = makeCore(() => ok({}));
     installCoreSession(h.core);
     for (const [method, p] of [
-      ["POST", "/api/media"],
-      ["GET", "/api/media/m9"],
+      ["POST", "/api/v1/uploads"],
+      ["POST", "/api/v1/uploads/u9/chunks"],
       ["GET", "/api/backups/plan"],
     ] as const) {
       const error = (await request(method, p).catch((err) => err)) as ApiError;

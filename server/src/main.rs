@@ -64,9 +64,24 @@ fn resolve() -> Config {
     } else {
         Some(db_env.clone())
     };
+    // 默认对象根与 server 组合根 `media_mount::object_root` 同口径（#683 收口）：
+    // WXLIKE_MEDIA_DIR 优先；否则与库文件同级 `media/`（内存库回退数据目录）。
+    // 这里只用于启动自检展示与预建目录；真正的对象存储根由 media_mount 解析。
     let media_dir = std::env::var("WXLIKE_MEDIA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| base.join("media"));
+        .unwrap_or_else(|_| match db_path.as_deref() {
+            Some(path) => {
+                let mut dir = PathBuf::from(path);
+                dir.pop();
+                if dir.as_os_str().is_empty() {
+                    PathBuf::from("data")
+                } else {
+                    dir
+                }
+                .join("media")
+            }
+            None => base.join("media"),
+        });
     let grace = std::env::var("WXLIKE_SHUTDOWN_GRACE")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())

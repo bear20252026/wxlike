@@ -328,7 +328,7 @@ flowchart LR
 | PUT/GET | `/api/secret/{conv}` | 成员（configure 委托域层） | `{ttl_ms,...}` | 密聊配置/状态 | 无 | `secret.rs:19-20`；`secret.rs:32-64` |
 | GET | `/api/secret/{peer}/safety-number` | 登录（peer 维度） | — | 安全码 | 无 | `secret.rs:21` |
 | PUT | `/api/secret/{peer}/verify` | 登录 | `{verified}` | 结果 | 无 | `secret.rs:22` |
-| POST/GET | `/api/media` `/api/media/{id}` `/api/media/{id}/url` | 登录+对象归属/会话 | 上传/取 URL | 媒体元数据/流 | 无 | `media.rs:23-27`；`domain/media.rs:300-340` |
+| POST/GET | `/api/v1/uploads` `/api/v1/uploads/{id}/chunks` `/complete`；`POST /api/v1/objects/{id}/access`；`GET /api/v1/objects/{id}`（签名 capability） | 登录会话（签名下载为匿名 capability 例外） | 会话分片上传 / 取签名 URL / 下载字节 | 对象元数据/流 | 无 | `crates/features/media/src/http.rs`；`server/src/media_mount.rs`（#683 收口，旧 `/api/media` 三路由已删） |
 | PUT/GET | `/api/notification-rules[/{conv_id}]` | 登录 | 通知规则 | 规则 | 无 | `notification.rs:17-25` |
 | GET/POST | `/api/notifications` `/read` | 登录 | 已读 | 通知列表 | 无 | `inbox.rs:17-18` |
 | POST/GET/DELETE | `/api/statuses[/{id}]` `/clear` `/background[/{id}]` `/react` | 登录 | 状态 | 状态 | 无 | `status.rs:19-27` |
@@ -449,7 +449,7 @@ flowchart LR
 | `GET /api/conv/{conv}/unread` `/read` `/sync` | **是（成员）** | 域层 `assert_conv_participant`（`crates/platform/src/domain/read.rs:132,159,178`），非成员 403。**[仍存在]** |
 | `GET /api/secret/{conv}` `/PUT` | **是（成员）** | `state` handler 显式 `require_conv_member`（`crates/platform/src/secret.rs:64`）；`configure` 委托 `set_secret_chat`，域层 `require_conv_member`（`crates/platform/src/domain/secret.rs`）。**[仍存在]** |
 | `GET /api/wallet/redpacket/{id}` | **是（作者或会话成员）** | `wallet.rs:202` `if packet.from_uid != actor && !p.may_read_conv(...)` → 404（不确认存在性）。**[仍存在]** |
-| `GET /api/media/{media_id}` `/url` | **是（归属/会话）** | 媒体下载走 `may_read_conv`/对象 owner（`crates/platform/src/domain/media.rs:300-340`；`crates/features/media/src/http.rs:230-235` `download_authorize`）。**[仍存在] 路径穿越待核实（S-29）** |
+| `POST /api/v1/objects/{id}/access`；`GET /api/v1/objects/{id}`（签名下载） | **是（access 需登录 + 属主/引用裁决；下载为签名 capability）** | #683 后旧 `GET /api/media/{id}` `/url` 已删除，媒体统一到 wxlike-media：access 经 `verify_owned_object` / 头像 `Public` 引用裁决，下载走签名 URL 的 `verify_signed` / `resolve_share`（`crates/features/media/src/access.rs`、`src/http.rs`）；server mount 层不再有双重鉴权闸门。对象 id 经 `validate_object_id` 校验、存储 key 内容寻址，旧面的路径穿越风险（S-29）随路由删除。 |
 
 **会话类小结**：未发现「只校验登录、不校验 conv 成员」的消息读口；`may_read_conv` 是统一闸门且被历史、密聊、钱包、媒体复用。**残留风险**：`may_read_conv` 对直聊仅校验 conv_id 两半包含 user_id，不校验两半对应用户真实存在/关系（但 conv_id 由服务端在发送时派生，攻击者难以构造他人 conv_id 且通过成员判断——属低风险，建议补用户存在性）。
 
@@ -592,7 +592,7 @@ flowchart LR
 | 27 | messaging.forward | 真实 | A | `POST /api/conv/{conv}/forward`（`history/mod.rs:75`），双会话校验 |
 | 28 | messaging.read | 真实 | A | `POST /api/conv/{conv}/read`（`read.rs:19`） |
 | 29 | media.upload.begin/part/complete + send | 真实 | A（双轨） | feature 媒体 `/api/v1/uploads*`（`feat/media/src/http.rs:98-101`）+ server 适配 `/api/v1/uploads/{id}/parts`（`media_mount.rs:133-134`），两套分片路径需统一 |
-| 30 | media.blob.get | 真实 | A | `GET /api/v1/objects/{id}`（`feat/media/src/http.rs:105`）/ `GET /api/media/{id}`（`media.rs:24`） |
+| 30 | media.blob.get | 真实 | A | 先 `POST /api/v1/objects/{id}/access` 取短期签名 URL，再 `GET /api/v1/objects/{id}` 下载字节（`crates/features/media/src/http.rs`）；#683 后旧 platform `GET /api/media/{id}`（已删的 `crates/platform/src/media.rs`）不再存在 |
 | 31 | 表情/截图/语音面板 | 未实现 | C/L | 桌面显式 toast；服务端有 sticker 路由（`stickers.rs:19-27`）但无语音消息专用面 |
 | 32 | relations.list | 真实 | A | `GET /api/friends`（`friends.rs:24`） |
 | 33 | 字母索引 | 真实 | L | 本地 DOM 滚动 |

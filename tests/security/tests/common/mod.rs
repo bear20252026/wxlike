@@ -123,47 +123,6 @@ pub async fn create_group(app: &Router, token: &str, name: &str) -> String {
         .to_string()
 }
 
-/// multipart 上传一个对象（字段名与 `media::upload` 一致）。
-pub async fn upload_media(app: &Router, token: &str, bytes: &[u8], public: bool) -> String {
-    let boundary = "----wxlike-security-boundary";
-    let mut body = Vec::new();
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"x.bin\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(bytes);
-    body.extend_from_slice(b"\r\n");
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"visibility\"\r\n\r\n{}\r\n",
-            if public { "public" } else { "private" }
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-
-    let req = Request::builder()
-        .method("POST")
-        .uri("/api/media")
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(body))
-        .unwrap();
-    let (status, resp) = call(app, req).await;
-    assert_eq!(status, StatusCode::OK, "upload: {resp}");
-    resp["media_id"]
-        .as_str()
-        .or_else(|| resp["id"].as_str())
-        .unwrap_or_else(|| panic!("upload 没返回 media_id: {resp}"))
-        .to_string()
-}
-
 /// 断言"这个响应没有把对象给出去"：越权的正确形状是 401/403/404，
 /// 而不是 200 + 数据，也不是 500（500 说明校验抛错而不是拒绝）。
 pub fn assert_denied(status: StatusCode, body: &Value, what: &str) {

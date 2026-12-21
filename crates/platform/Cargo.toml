@@ -27,7 +27,9 @@ wxlike-security = { path = "../features/security" }
 wxlike-relations = { path = "../features/relations" }
 tokio = { workspace = true }
 axum = { version = "0.8", features = ["macros", "multipart"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# #683：旧 platform 媒体上传的字节嗅探随 domain/media.rs 删除，生产依赖 image 移除；
+# 图片类型校验改由 wxlike-media 管线在对象上传/头像校验时完成。image 仅测试夹具使用，
+# 见 [dev-dependencies]。
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }
@@ -61,6 +63,8 @@ time = "0.3"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 futures-util = "0.3"
+# mobile_profile_friends 头像闭环测试用 image 生成 PNG 夹具（生产 src 不再使用）
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Windows 的加密后端必须与 rtc 一致，否则 cargo 会编两份 str0m
 [target.'cfg(windows)'.dev-dependencies]

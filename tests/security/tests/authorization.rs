@@ -17,7 +17,7 @@ use wxlike_content::favorites::{
 
 mod common;
 
-use common::{app, assert_denied, call, create_group, platform, req, signup, upload_media};
+use common::{app, assert_denied, call, create_group, platform, req, signup};
 
 /// AUTHZ-001：注册即得到可用会话，但**没有 token 的私有面一律 401**。
 #[tokio::test]
@@ -260,32 +260,12 @@ async fn admin_surface_requires_admin_token() {
     );
 }
 
-/// AUTHZ-008：媒体对象按属主隔离（未被引用的私有对象，别人拿不到）。
-#[tokio::test]
-async fn private_media_is_owner_scoped() {
-    let app = app(platform());
-    let (_a_id, a_tok) = signup(&app, "media-owner").await;
-    let (_b_id, b_tok) = signup(&app, "media-thief").await;
-    let mid = upload_media(&app, &a_tok, b"secret-bytes-for-security-suite", false).await;
-
-    let (status, body) = call(
-        &app,
-        req("GET", &format!("/api/media/{mid}"), None, Some(&a_tok)),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "属主应当能下载自己的对象：{body}");
-
-    let (status, body) = call(
-        &app,
-        req("GET", &format!("/api/media/{mid}"), None, Some(&b_tok)),
-    )
-    .await;
-    assert_denied(status, &body, "非属主下载私有对象");
-
-    // 未登录更不能拿
-    let (status, body) = call(&app, req("GET", &format!("/api/media/{mid}"), None, None)).await;
-    assert_denied(status, &body, "未登录下载对象");
-}
+// AUTHZ-008（媒体对象属主隔离）在 #683 收口后不再由本独立 security workspace 覆盖：
+// 旧 platform 私有 `POST/GET /api/media` 路由已删除，媒体 HTTP 面统一在 server 组合根
+// 挂载的 `/api/v1/*`（`wxlike-media`）。属主可读 / 外人 403 / 匿名 401 / 签名能力
+// 例外的权威回归位于 `crates/features/media`（access 授权）与
+// `server/tests/media_mount.rs`（匿名、错 token、有效会话、签名 URL 篡改与外人）。
+// 本 workspace 只挂 `Platform::router`，无法挂载 media 栈，故移除该死路由用例（不 ignore）。
 
 /// AUTHZ-009：收藏是属主私有的（跨用户按 id 直取必须 404/403，不能返回内容）。
 ///
