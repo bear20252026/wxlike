@@ -3,8 +3,8 @@
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 
 use super::panic_guard::{catch_or, catch_result};
-use super::refresh::SessionMutation;
 use super::*;
+use wxlike_client_core::refresh_kernel::SessionMutation;
 
 /// 一次性清理旧版本写入未加密 SQLite 的凭证明文（issue #514 P0-2）。
 ///
@@ -107,8 +107,7 @@ impl WxlikeClient {
                 cache,
                 sinks: Arc::new(crate::core_handle::Sinks::default()),
                 realtime: Mutex::new(None),
-                refresh: refresh::RefreshFlight::new(),
-                session_epoch: AtomicU64::new(0),
+                refresh: session_refresh::RefreshFlight::new(),
             });
             spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
             Ok(client)
@@ -192,7 +191,7 @@ impl WxlikeClient {
     ///
     /// 0.6.1 登录永久持久化：短信/密码登录成功后，壳侧经本访问器取 refresh_token，
     /// 与 access token 一并经 AndroidKeyStore AES-GCM 加密落盘；access 过期（401/EXPIRED）
-    /// 时由壳侧 SessionRefreshCoordinator 用它调 `/api/auth/refresh` 静默续期。
+    /// 时由壳侧 SessionRefreshCoordinator 用它调权威端点 `/api/sessions/refresh` 静默续期。
     /// issue #514 P0-2：refresh_token 只存 Rust 进程内存字段，不再写 SQLite meta；
     /// 本方法不打印 token，也不改变核心凭据生命周期。
     pub fn session_refresh_token(&self) -> Option<String> {
