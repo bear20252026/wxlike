@@ -60,14 +60,9 @@ fn action_for(method: &Method, path: &str) -> Option<wxlike_risk::Action> {
     match (method, path) {
         (&Method::POST, "/api/friends/requests") => Some(Action::FriendRequest),
         (&Method::POST, "/api/media") => Some(Action::MediaUpload),
-        (&Method::POST, "/api/moments") => Some(Action::MomentCreate),
-        // 点赞幂等，但刷赞同样消耗写入；评论同属朋友圈面
-        (&Method::POST, p)
-            if p.starts_with("/api/moments/")
-                && (p.ends_with("/comments") || p.ends_with("/likes")) =>
-        {
-            Some(Action::MomentCreate)
-        }
+        // #682 PR2.4：旧 `/api/moments` 朋友圈路由已随 platform 旧模块删除，
+        // 朋友圈写面迁移到 `/api/v1/content/actions/moment.*`（content 域自有风控/鉴权），
+        // 本中间件不再保留已删路由的死映射。
         // HTTP 发送面（hub 的 QUIC/WS 路径另有 send_gate 在投递时把关）
         (&Method::POST, p) if p.starts_with("/api/conv/") && p.ends_with("/send") => {
             Some(Action::Send)
@@ -161,9 +156,6 @@ fn mapped_actions() -> &'static [(&'static str, &'static str, &'static str)] {
     &[
         ("POST", "/api/friends/requests", "friend_request"),
         ("POST", "/api/media", "media_upload"),
-        ("POST", "/api/moments", "moment_create"),
-        ("POST", "/api/moments/{id}/comments", "moment_create"),
-        ("POST", "/api/moments/{id}/likes", "moment_create"),
         ("POST", "/api/conv/{conv}/send", "send"),
         ("POST", "/api/wallet/transfer", "send"),
         ("POST", "/api/wallet/redpacket", "send"),
@@ -211,21 +203,6 @@ mod tests {
             wxlike_risk::Action::FriendRequest,
         );
         assert_maps(Method::POST, "/api/media", wxlike_risk::Action::MediaUpload);
-        assert_maps(
-            Method::POST,
-            "/api/moments",
-            wxlike_risk::Action::MomentCreate,
-        );
-        assert_maps(
-            Method::POST,
-            "/api/moments/m1/likes",
-            wxlike_risk::Action::MomentCreate,
-        );
-        assert_maps(
-            Method::POST,
-            "/api/moments/m1/comments",
-            wxlike_risk::Action::MomentCreate,
-        );
         assert_maps(
             Method::POST,
             "/api/conv/d-a~b/send",
@@ -300,7 +277,7 @@ mod tests {
     #[test]
     fn read_and_callback_surfaces_stay_ungated() {
         // 读接口与已有独立闸门的路径不重复计数
-        assert_ungated(Method::GET, "/api/moments/feed");
+        // （旧 `/api/moments/feed` 已随 platform 旧模块删除，不再保留死断言）
         assert_ungated(Method::GET, "/api/keys/u1");
         assert_ungated(Method::POST, "/api/conv/d-a~b/recall");
         assert_ungated(Method::DELETE, "/api/media/x");

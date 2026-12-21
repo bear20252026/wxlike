@@ -7,8 +7,13 @@
 //! 命名与 `security/threat-model/authz-matrix.json` 的 `test` 字段一一对应；
 //! `source-audit authz check` 会双向核对（矩阵→用例、用例→矩阵）。
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use serde_json::json;
+use wxlike_content::favorites::{
+    dispatch as favorite_dispatch, FavError, Favorites, InMemoryMedia, ObjectAuthority,
+};
 
 mod common;
 
@@ -18,11 +23,13 @@ use common::{app, assert_denied, call, create_group, platform, req, signup, uplo
 #[tokio::test]
 async fn unauth_private_surfaces_are_401() {
     let app = app(platform());
+    // #682 PR2.4 B4：旧 `/api/favorites` 已随 platform 旧模块删除（收藏迁到
+    // `/api/v1/favorites/actions/*`）；其 HTTP 匿名 401 由 server 挂载层
+    // `favorites_mount` 的会话提取器测试覆盖，属主隔离见本文件 favorites_are_owner_scoped。
     for path in [
         "/api/me",
         "/api/friends",
         "/api/groups/mine",
-        "/api/favorites",
         "/api/wallet/balance",
         "/api/sessions",
         "/api/notification-rules",
@@ -280,53 +287,84 @@ async fn private_media_is_owner_scoped() {
     assert_denied(status, &body, "未登录下载对象");
 }
 
-/// AUTHZ-009：收藏是属主私有的（跨用户按 id 直取必须 404，不能返回内容）。
+/// AUTHZ-009：收藏是属主私有的（跨用户按 id 直取必须 404/403，不能返回内容）。
+///
+/// #682 PR2.4 B4：旧 platform `POST/GET /api/favorites` 路由已删除（收藏域迁到
+/// `/api/v1/favorites/actions/*`，由 server 挂载层 `favorites_mount` 经 `UserSession`
+/// 提取器鉴权）。本独立 security workspace 只挂 `Platform::router`，故这里直接驱动
+/// **真实收藏域 action 栈**（`wxlike_content::favorites::dispatch` + `Favorites` 服务
+/// + 属主过滤），保留“属主可读 / 跨用户拒绝”的等价断言；不删测、不 ignore。
+/// HTTP 层匿名 401 由 server crate 的 `favorites_mount` 会话测试覆盖。
 #[tokio::test]
 async fn favorites_are_owner_scoped() {
     let app = app(platform());
-    let (_a_id, a_tok) = signup(&app, "fav-owner").await;
-    let (_b_id, b_tok) = signup(&app, "fav-peeker").await;
+    let (a_id, _a_tok) = signup(&app, "fav-owner").await;
+    let (b_id, _b_tok) = signup(&app, "fav-peeker").await;
 
-    let (status, body) = call(
-        &app,
-        req(
-            "POST",
-            "/api/favorites",
-            Some(json!({
-                "source_conv": "d-a~b",
-                "source_msg_id": "m-1",
-                "kind": "text",
-                "text": "只有我能看",
-                "sender": "alice",
-                "sent_at_ms": 1_700_000_000_000i64
-            })),
-            Some(&a_tok),
-        ),
+    // 真实收藏服务（独立内存库）+ 允许所有对象的测试权威（本用例聚焦属主隔离）。
+    let favorites = Favorites::open(
+        None,
+        Arc::new(InMemoryMedia::default()),
+        Arc::new(AllowAllObjects),
     )
-    .await;
-    assert!(
-        status == StatusCode::CREATED || status == StatusCode::OK,
-        "建收藏：{status} {body}"
-    );
-    let fid = body["id"]
+    .expect("open favorites service");
+
+    // 属主经新 action `favorite.object.add` 建一条对象收藏（先授权后落库）。
+    let add = favorite_dispatch(
+        &favorites,
+        "favorite.object.add",
+        &json!({"kind": "moment", "id": "m-owner-1", "snapshot_label": "只有我能看"}),
+        &a_id,
+    )
+    .expect("owner add favorite via action stack");
+    let fid = add["id"]
         .as_str()
-        .or_else(|| body["favorite_id"].as_str())
-        .unwrap_or_else(|| panic!("收藏没返回 id: {body}"))
+        .unwrap_or_else(|| panic!("收藏没返回 id: {add}"))
         .to_string();
 
-    let (status, body) = call(
-        &app,
-        req("GET", &format!("/api/favorites/{fid}"), None, Some(&a_tok)),
+    // 属主经 `favorite.get` 可读自己的收藏。
+    let own = favorite_dispatch(
+        &favorites,
+        "favorite.get",
+        &json!({"id": fid}),
+        &a_id,
     )
-    .await;
-    assert_eq!(status, StatusCode::OK, "属主读自己的收藏：{body}");
+    .expect("属主读自己的收藏");
+    assert_eq!(own["id"].as_str(), Some(fid.as_str()));
 
-    let (status, body) = call(
-        &app,
-        req("GET", &format!("/api/favorites/{fid}"), None, Some(&b_tok)),
-    )
-    .await;
-    assert_denied(status, &body, "跨用户读收藏");
+    // 跨用户：b 用同一 id 直取必须被拒（域内 `WHERE id=? AND user_id=?`，NotFound 防探测）。
+    let denied = favorite_dispatch(
+        &favorites,
+        "favorite.get",
+        &json!({"id": fid}),
+        &b_id,
+    );
+    assert!(
+        matches!(denied, Err(FavError::NotFound(_)) | Err(FavError::Forbidden(_))),
+        "跨用户读收藏必须被拒（404/403 语义），实际: {denied:?}"
+    );
+}
+
+/// 测试用对象权威：允许所有对象可见（属主隔离用例不关心对象可见性裁决本身）。
+struct AllowAllObjects;
+
+impl ObjectAuthority for AllowAllObjects {
+    fn visible(
+        &self,
+        _viewer: &str,
+        _kind: &str,
+        _source_id: &str,
+    ) -> Result<bool, wxlike_content::ContentError> {
+        Ok(true)
+    }
+
+    fn snapshot_label(
+        &self,
+        _kind: &str,
+        _source_id: &str,
+    ) -> Result<String, wxlike_content::ContentError> {
+        Ok(String::new())
+    }
 }
 
 /// AUTHZ-010：余额只属于会话本人——客户端塞 `user_id` 参数不能换人。

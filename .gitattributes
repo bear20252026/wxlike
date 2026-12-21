@@ -29,6 +29,11 @@ crates/search/src/query.rs text eol=lf
 crates/search/src/unified.rs text eol=lf
 crates/search/src/trends.rs text eol=lf
 
+# 契约生成物（gen-contract.py 固定写 LF，三端逐字节基线；禁止 autocrlf 改成 CRLF）
+apps/desktop-web/src/shell/core-contract.ts text eol=lf
+ui/src-tauri/src/core_bridge/action_ids.rs text eol=lf
+ui/src-tauri/src/core_bridge/support/state.rs text eol=lf
+
 # 部署脚本/清单（docker compose、verify/smoke 脚本等）同样按 LF 检出，
 # 容器内 bash 与 Linux 值班环境不认 CRLF。
 deploy/** text eol=lf

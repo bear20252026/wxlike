@@ -231,23 +231,40 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
     befriend(&app, &bt, &alice, &at).await;
 
     put_prefs(&app, &at, json!({"patch": {"notify.group": "off"}})).await;
-    let (status, moment) = call(
-        &app,
-        req(
-            "POST",
-            "/api/moments",
-            Some(json!({"text": "周末去爬山"})),
-            Some(&at),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{moment}");
+    // #682 PR2.4 B3：旧 `/api/moments` 写/feed 路由已删除（朋友圈迁到
+    // `/api/v1/content/actions/moment.*`）。注销清理 worker 直接删平台旧表
+    // moments/content_index（account.rs PURGE_DELETES），故这里用 harness 直接 SQL
+    // 播种一条 alice 的朋友圈及其检索索引，等价旧路由写入的两行；断言不弱化。
+    st.db()
+        .lock()
+        .expect("db lock")
+        .execute(
+            "INSERT INTO moments (id, author, text, media, visibility, deleted, created_at) \
+             VALUES ('m-judy-1', ?1, '周末去爬山', '[]', 'friends', 0, 1700000000000)",
+            params![alice],
+        )
+        .expect("seed moment");
+    st.db()
+        .lock()
+        .expect("db lock")
+        .execute(
+            "INSERT INTO content_index \
+             (doc_id, kind, owner, audience, group_name, title, body, created_at, updated_at) \
+             VALUES ('idx-judy-1', 'moment', ?1, 'friends', '', '周末去爬山', '周末去爬山', \
+                      1700000000000, 1700000000000)",
+            params![alice],
+        )
+        .expect("seed content_index");
 
-    // bob 现在看得见
-    let (_, feed) = call(&app, req("GET", "/api/moments/feed", None, Some(&bt))).await;
-    assert!(
-        feed.to_string().contains("周末去爬山"),
-        "前提没成立：bob 的朋友圈里没有 alice 的内容: {feed}"
+    // 前提成立：alice 名下确有一条未删朋友圈 + 一条检索索引（后面才谈得上清掉）。
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM moments WHERE author = ?1 AND deleted = 0 AND text = '周末去爬山'",
+            &alice
+        ),
+        1,
+        "播种前提没成立：alice 的朋友圈行缺失"
     );
     assert_eq!(
         count(
@@ -269,11 +286,25 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
         "done"
     );
 
-    // 别人的视角：内容、关系都不在了
-    let (_, feed) = call(&app, req("GET", "/api/moments/feed", None, Some(&bt))).await;
-    assert!(
-        !feed.to_string().contains("周末去爬山"),
-        "清理后 bob 还能看到 alice 的朋友圈: {feed}"
+    // 别人的视角：内容、关系都不在了。旧 `/api/moments/feed` 已删，改用库内断言
+    // （清理 worker 物理删除 moments/content_index 行），强度不低于 HTTP feed 断言。
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM moments WHERE author = ?1 AND text = '周末去爬山'",
+            &alice
+        ),
+        0,
+        "清理后 alice 的朋友圈行仍在"
+    );
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM content_index WHERE owner = ?1",
+            &alice
+        ),
+        0,
+        "清理后检索索引仍在"
     );
     let (_, friends) = call(&app, req("GET", "/api/friends", None, Some(&bt))).await;
     assert!(
@@ -352,16 +383,26 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
     let app = app(st.clone());
     let (alice, at, _) = login(&app, "liam", "dev-l").await;
     put_prefs(&app, &at, json!({"patch": {"notify.dm": "off"}})).await;
-    call(
-        &app,
-        req(
-            "POST",
-            "/api/moments",
-            Some(json!({"text": "还有钱没花"})),
-            Some(&at),
+    // #682 PR2.4 B3：旧 `/api/moments` 路由已删，直接 SQL 播种一条朋友圈（不能是空播种），
+    // 并在注销前断言它确实存在；下方“失败回滚保留 1 行 / 重试成功清零”的强断言保持不变。
+    st.db()
+        .lock()
+        .expect("db lock")
+        .execute(
+            "INSERT INTO moments (id, author, text, media, visibility, deleted, created_at) \
+             VALUES ('m-liam-1', ?1, '还有钱没花', '[]', 'friends', 0, 1700000000000)",
+            params![alice],
+        )
+        .expect("seed moment");
+    assert_eq!(
+        count(
+            &st,
+            "SELECT COUNT(*) FROM moments WHERE author = ?1 AND text = '还有钱没花'",
+            &alice
         ),
-    )
-    .await;
+        1,
+        "注销前播种的朋友圈必须真实存在"
+    );
     st.fund(&alice, 700, "leftover").unwrap();
 
     let (_, body) = request_delete(&app, &at).await;

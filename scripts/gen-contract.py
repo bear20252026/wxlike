@@ -310,21 +310,21 @@ def extract_region(text: str, name: str) -> str | None:
 
 
 def write_if_changed(path: Path, content: str, check: bool, drift: list[str]) -> None:
-    current = path.read_text(encoding="utf-8") if path.exists() else None
-    if current == content:
+    raw = path.read_bytes() if path.exists() else None
+    current = raw.decode("utf-8") if raw is not None else None
+    # 比较前把既有 CRLF 归一为 LF：语义内容一致时，check 模式不算漂移；
+    # 但写模式若发现字节里仍有 CR（历史 CRLF 生成物），仍要落盘成 LF。
+    normalized = current.replace("\r\n", "\n") if current is not None else None
+    eol_dirty = raw is not None and b"\r\n" in raw
+    if normalized == content and not eol_dirty:
         return
     if check:
         drift.append(str(path.relative_to(ROOT)))
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    # 保留目标文件既有行尾（仓库内 core-contract.ts 等历史文件为 CRLF），
-    # 避免生成器把整文件 EOL 规范化成 LF 而产生无关 diff；新文件默认 LF。
-    eol = "\r\n" if path.exists() and b"\r\n" in path.read_bytes() else "\n"
-    if eol == "\r\n":
-        content = content.replace("\r\n", "\n").replace("\n", "\r\n")
-        path.write_bytes(content.encode("utf-8"))
-    else:
-        path.write_text(content, encoding="utf-8")
+    # 契约生成物三端共用、逐字节基线：生成器固定写 LF（见 .gitattributes 钉 LF）。
+    content = content.replace("\r\n", "\n")
+    path.write_text(content, encoding="utf-8", newline="\n")
 
 
 def check_region(path: Path, name: str, expected: str, drift: list[str]) -> None:
