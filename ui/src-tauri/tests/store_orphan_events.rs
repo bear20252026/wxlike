@@ -273,7 +273,7 @@ fn no_orphan_legacy_im_channel_events() {
 
     let hub_rs = read_utf8(&src.join("app_state/hub.rs"));
     assert!(
-        hub_rs.contains("flush_with("),
+        hub_rs.contains("flush_with_limiter("),
         "outbox flush (real send path) must survive im-outbox emit removal"
     );
 }
