@@ -19,6 +19,7 @@
 
 pub mod error;
 pub mod model;
+pub mod pg_store;
 pub mod sanitize;
 pub mod store;
 pub mod visibility;
@@ -38,6 +39,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rusqlite::Connection;
 
 pub use error::{ContentError, Result};
+pub use pg_store::{
+    PgContentError, PgContentStore, PgNotificationInput, PgResult as PgContentResult,
+};
+// 删帖同事务撤收藏需要与 favorites 仓储共享同一 PgConnection；再导出供 PR 2.2 mount
+// 与本 crate 集成测试直接使用，避免测试目标额外声明 dev-dependency。
 pub use favorites_adapter::{ContentMediaAuthority, ContentObjectAuthority};
 pub use http::{dispatch, CONTENT_ACTIONS};
 pub use model::{
@@ -45,6 +51,7 @@ pub use model::{
     PushAdapter, RelationGraph, SystemClock, ARTICLE_REACTIONS, MOMENT_VISIBILITIES,
     STATUS_AUDIENCES, STATUS_TTL_MS, TREND_WINDOW_MS, VIDEO_FEED_MODES,
 };
+pub use wxlike_favorites::{PgFavoritesError, PgFavoritesStore};
 // 撤权端口原定义在私有 `moments` 模块；这里在 crate 根稳定导出，
 // 供服务端挂载层命名并实现（删帖同事务撤收藏）。
 pub use moments::{FavoriteRevokePort, NoopFavoriteRevoke};

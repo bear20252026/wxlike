@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-19",
+  "updated_at": "2026-12-21",
   "note": "ADR-28 守卫扫描范围台账（第四轮审计 N1 的结构性修复）。凡生产依赖同时含 tokio 与 rusqlite 的 crate，必须在此登记：covered=已被 SCAN_ROOTS 覆盖且不被 SKIP_DIR_PARTS 跳过；exempt=显式豁免且必须给理由。新增 crate 未登记即判红（scripts/guard_scope_guard.py）。豁免不是永久状态：改造完成后把 exempt 改 covered 并删理由，陈旧豁免由守卫判红。",
   "crates": [
     {
@@ -56,6 +56,20 @@
       "src": "crates/message/src",
       "status": "covered",
       "note": "#636：SQLite 端口适配器改用 tokio::task::spawn_blocking 卸载同步 rusqlite 调用，tokio 因此成为生产依赖；crates/message/src 本就在 SCAN_ROOTS，登记 covered 以消掉未登记红并防 async 持锁退化。"
+    },
+    {
+      "crate": "wxlike-content",
+      "manifest": "crates/features/content/Cargo.toml",
+      "src": "crates/features/content/src",
+      "status": "covered",
+      "note": "#682 PR2.1：新增原生 sqlx 异步 PG 仓储 pg_store.rs，生产依赖同时含 tokio+rusqlite；crates/features 已在 ADR-28 SCAN_ROOTS（递归覆盖 content/src），登记 covered 消掉未登记红并防 async 持锁退化。"
+    },
+    {
+      "crate": "wxlike-favorites",
+      "manifest": "crates/favorites/Cargo.toml",
+      "src": "crates/favorites/src",
+      "status": "covered",
+      "note": "#682 PR2.1：新增原生 sqlx 异步 PG 仓储 pg_store.rs，生产依赖同时含 tokio+rusqlite；已把 crates/favorites/src 扩大加入 ADR-28 SCAN_ROOTS（扩大扫描，非豁免），扫描该目录 7 个生产文件 0 违规；PR2.2 合并进 content crate 后同步删除本登记。"
     },
     {
       "crate": "wxlike-ffi",

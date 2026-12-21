@@ -6,7 +6,10 @@
 #      白名单；新增 server/tests/pg_*.rs 且内含 postgres_ 测试即自动纳入，不写死名称）；
 #   3. wxlike-message 原生 PG 仓储测试：自动发现 crates/message/tests/postgres_*.rs
 #      全部测试二进制（新增 postgres_*.rs 文件自动纳入，不写死名称/数量），
-#      逐个 `cargo test --test <bin> -- postgres_` 并聚合。
+#      逐个 `cargo test --test <bin> -- postgres_` 并聚合；
+#   4. wxlike-favorites / wxlike-content 原生 PG 仓储测试（#682 PR 2.1）：
+#      分别自动发现 crates/favorites/tests/postgres_*.rs 与
+#      crates/features/content/tests/postgres_*.rs，逐二进制运行并聚合。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -25,9 +28,11 @@
 # 或选中的测试全部被忽略/跳过（没有真正连 PG 执行）。
 #
 # 汇总行（可 grep）：
-#   PG-PLATFORM-TESTS: passed=N failed=M ignored=K
-#   PG-SERVER-TESTS:   binaries=(...) passed=N failed=M ignored=K
-#   PG-MESSAGE-TESTS:  binaries=(...) passed=N failed=M ignored=K
+#   PG-PLATFORM-TESTS:   passed=N failed=M ignored=K
+#   PG-SERVER-TESTS:     binaries=(...) passed=N failed=M ignored=K
+#   PG-MESSAGE-TESTS:    binaries=(...) passed=N failed=M ignored=K
+#   PG-FAVORITES-TESTS:  binaries=(...) passed=N failed=M ignored=K
+#   PG-CONTENT-TESTS:    binaries=(...) passed=N failed=M ignored=K
 #
 # 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
 # 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
@@ -48,8 +53,10 @@ cd "${REPO_ROOT}"
 LOG_FILE="$(mktemp -t pg-platform-tests.XXXXXX.log)"
 SERVER_LOG_FILE=""
 MESSAGE_LOG_FILE=""
+FAVORITES_LOG_FILE=""
+CONTENT_LOG_FILE=""
 BIN_TMP_DIRS=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -244,5 +251,46 @@ MESSAGE_LOG_FILE="$(mktemp -t pg-message-tests.XXXXXX.log)"
 run_test_segment "PG-MESSAGE-TESTS" "wxlike-message" "postgres_" \
   "${MESSAGE_LOG_FILE}" "${MESSAGE_BINS[@]}"
 echo "PG-MESSAGE-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 4) wxlike-favorites / wxlike-content 原生 PG 仓储（issue #682 PR 2.1）：
+#    自动发现两个 feature crate tests/postgres_*.rs 全部测试二进制（不得硬编码
+#    白名单）；发现为空直接判失败；逐个运行并聚合 passed/failed/ignored。
+#    测试函数统一 postgres_ 前缀，缺 WXLIKE_TEST_PG_URL 时测试内部 early-return
+#    （不计 ignored），但 CI 已注入并迁移，run_test_segment 仍要求 executed>0。
+# ---------------------------------------------------------------------------
+FAVORITES_BINS=()
+for test_file in crates/favorites/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    FAVORITES_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#FAVORITES_BINS[@]}" -eq 0 ]]; then
+  echo "PG-FAVORITES-TESTS: FAILURE no crates/favorites/tests/postgres_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+FAVORITES_LOG_FILE="$(mktemp -t pg-favorites-tests.XXXXXX.log)"
+run_test_segment "PG-FAVORITES-TESTS" "wxlike-favorites" "postgres_" \
+  "${FAVORITES_LOG_FILE}" "${FAVORITES_BINS[@]}"
+echo "PG-FAVORITES-TESTS: OK"
+
+CONTENT_BINS=()
+for test_file in crates/features/content/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    CONTENT_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#CONTENT_BINS[@]}" -eq 0 ]]; then
+  echo "PG-CONTENT-TESTS: FAILURE no crates/features/content/tests/postgres_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+CONTENT_LOG_FILE="$(mktemp -t pg-content-tests.XXXXXX.log)"
+run_test_segment "PG-CONTENT-TESTS" "wxlike-content" "postgres_" \
+  "${CONTENT_LOG_FILE}" "${CONTENT_BINS[@]}"
+echo "PG-CONTENT-TESTS: OK"
 
 exit 0

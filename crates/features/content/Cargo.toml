@@ -14,6 +14,9 @@ rusqlite = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+# #682 PR 2.1：原生异步 PG 仓储（与 crates/message 同版本同特性）。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+tokio = { workspace = true }
 # G05-03 收藏域端口（ObjectAuthority/MediaAuthority）：content 提供真实适配器，
 # 由 server 挂载层注入 wxlike-favorites::Favorites；方向 content -> favorites 无环。
 wxlike-favorites = { path = "../../favorites" }
