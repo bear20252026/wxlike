@@ -511,6 +511,7 @@ class WorkspaceImpactTest(unittest.TestCase):
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/client-native/Cargo.toml",
                 "crates/ffi/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",

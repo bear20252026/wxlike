@@ -370,13 +370,13 @@ class ClientLayerWhitelistTests(unittest.TestCase):
         )
         self.assertEqual(
             dg.ALLOWED_EDGES["wxlike-transport-client"],
-            frozenset({"wxlike-core", "wxlike-wire"}),
+            frozenset({"wxlike-core", "wxlike-wire", "wxlike-client-core", "wxlike-types"}),
         )
 
     def test_legal_current_deps_are_allowed(self):
         for dst in ("wxlike-types", "wxlike-cmd", "wxlike-limits"):
             self.assertIn(dst, dg.ALLOWED_EDGES["wxlike-client-core"])
-        for dst in ("wxlike-core", "wxlike-wire"):
+        for dst in ("wxlike-core", "wxlike-wire", "wxlike-client-core", "wxlike-types"):
             self.assertIn(dst, dg.ALLOWED_EDGES["wxlike-transport-client"])
 
     def test_whitelist_excludes_server_ffi_ui_and_other_clients(self):

@@ -72,11 +72,15 @@ FORBIDDEN_EDGES = {
 # 2026-12-20 用纯 tomllib 静态解析三个 crate 的 Cargo.toml 生产 [dependencies] 核实：
 # - wxlike-types 是零内部依赖的共享契约叶子（wxlike-client 仅在 dev-dependencies）；
 # - wxlike-client-core 仅依赖 wxlike-types / wxlike-cmd / wxlike-limits；
-# - wxlike-transport-client 仅依赖 wxlike-core / wxlike-wire。
+# - wxlike-transport-client 依赖 wxlike-core / wxlike-wire；#685 起为实现统一
+#   EventSource 端口再依赖 wxlike-client-core / wxlike-types（适配器所需 tokio
+#   留在 transport-client，client-core 不引 tokio）。
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "wxlike-types": frozenset(),
     "wxlike-client-core": frozenset({"wxlike-types", "wxlike-cmd", "wxlike-limits"}),
-    "wxlike-transport-client": frozenset({"wxlike-core", "wxlike-wire"}),
+    "wxlike-transport-client": frozenset(
+        {"wxlike-core", "wxlike-wire", "wxlike-client-core", "wxlike-types"}
+    ),
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
