@@ -57,9 +57,7 @@ impl PgContentStore {
     /// 到期 sweep 事务原语（调用方持有事务，便于测试回滚）。
     ///
     /// 在**同一 PG 事务**内对每条 `state='active' AND expires_at<=now` 的状态：
-    /// 1. `SELECT ... FOR UPDATE` 锁定；2. 置 `state='expired'`；3. 写
-    /// `status_audit(action='expire', reason='ttl_24h')`；4. 经
-    /// [`PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销 `kind='status'` 对象收藏。
+    /// 1. `SELECT ... FOR UPDATE` 锁定；2. 置 `state='expired'`；3. 写 `status_audit(action='expire', reason='ttl_24h')`；4. 经 [`PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销 `kind='status'` 对象收藏。
     /// 任一步失败整体回滚（回滚后状态仍 active、审计与收藏均恢复）。
     pub async fn sweep_expired_statuses_in_tx(
         conn: &mut PgConnection,

@@ -336,6 +336,7 @@ mod security_tests {
     use std::collections::HashSet;
     use std::sync::Arc;
 
+    #[derive(Default)]
     struct FakeRel {
         friends: HashSet<(String, String)>,
         blocked: HashSet<(String, String)>,
