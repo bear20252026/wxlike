@@ -403,7 +403,12 @@ fn attach_upgrade(request: &IdbOpenDbRequest) {
                 if let Ok(store) = db.create_object_store(STORE_EVENTS) {
                     let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
                 }
-            } else if let Ok(store) = db.object_store(STORE_EVENTS) {
+            } else if let Some(store) = request
+                .transaction()
+                .and_then(|tx| tx.object_store(STORE_EVENTS).ok())
+            {
+                // 已存在的 store 只能经 versionchange 事务句柄检查/补索引；
+                // IdbDatabase 没有 object_store 方法（那是 IdbTransaction 的 API）。
                 if !store.index_names().contains(INDEX_BY_SEQ) {
                     let _ = store.create_index_with_str(INDEX_BY_SEQ, "_seq");
                 }

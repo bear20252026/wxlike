@@ -19,8 +19,8 @@ use wxlike_client_core::ports::StoreError;
 use super::map_sqlite;
 use super::schema::{
     BOOTSTRAP_SQL, CREATE_UNIQUE_LOCAL_MESSAGES_INDEX_SQL, DEDUP_LOCAL_MESSAGES_SQL,
-    DROP_LEGACY_LOCAL_MESSAGES_INDEX_SQL, LEGACY_LOCAL_MESSAGES_INDEX, PRAGMA_SQL,
-    PRE_V2_BACKUP_SUFFIX, SCHEMA_VERSION, UI_V2_VERSION,
+    DROP_LEGACY_LOCAL_MESSAGES_INDEX_SQL, PRAGMA_SQL, PRE_V2_BACKUP_SUFFIX, SCHEMA_VERSION,
+    UI_V2_VERSION,
 };
 
 /// 开库初始化：PRAGMA → 版本检查 → 迁移前备份 → 幂等引导 DDL → 历史列修补 →
@@ -68,7 +68,7 @@ fn read_user_version(conn: &Connection) -> Result<i64, StoreError> {
 }
 
 /// 桌面 UI v1→v2：事务内去重 + 部分唯一索引 + 版本推进。
-fn migrate_ui_v1_to_v2(conn: &Connection) -> Result<(), StoreError> {
+fn migrate_ui_v1_to_v2(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction().map_err(map_sqlite)?;
     apply_ui_v2_steps(&tx)?;
     tx.commit().map_err(map_sqlite)?;
@@ -92,7 +92,7 @@ pub(crate) fn apply_ui_v2_steps(tx: &Transaction<'_>) -> Result<(), StoreError> 
 }
 
 /// 统一版本推进（2→3）：引导 DDL 已补齐全部表，这里仅在事务内推进版本号。
-fn bump_to_current(conn: &Connection) -> Result<(), StoreError> {
+fn bump_to_current(conn: &mut Connection) -> Result<(), StoreError> {
     let tx = conn.transaction().map_err(map_sqlite)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
         .map_err(map_sqlite)?;
@@ -153,7 +153,7 @@ fn backup_before_upgrade(
 /// 事件 JSON 的会话键在当前序列化下是 `"conv"`（`EventEnvelope.conv` 无
 /// `rename`，`alias = "conv_id"` 仅反序列化生效），更旧端可能写 `"conv_id"`，
 /// 因此用 `COALESCE` 依次兼容两种形状。
-pub(crate) fn migrate_events_conv(conn: &Connection) -> Result<(), StoreError> {
+pub(crate) fn migrate_events_conv(conn: &mut Connection) -> Result<(), StoreError> {
     let mut stmt = conn
         .prepare("PRAGMA table_info(events)")
         .map_err(map_sqlite)?;
@@ -223,7 +223,7 @@ fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, StoreErr
 ///   保留全部数据，并下线旧 `outbox_due` 索引（新索引由 [`ensure_outbox_records_index`] 建）；
 /// * `outbox` 含 `task_id` 列（outbox_kernel 任务形状）→ 保留不动，bootstrap 另建 `outbox_records`；
 /// * 两者都不含（无法判定形状）→ fail-closed 报错，不删除/覆盖，避免误删用户待发队列。
-pub(crate) fn migrate_outbox_table(conn: &Connection) -> Result<(), StoreError> {
+pub(crate) fn migrate_outbox_table(conn: &mut Connection) -> Result<(), StoreError> {
     if has_table(conn, "outbox_records")? {
         return Ok(());
     }
@@ -270,6 +270,7 @@ pub(crate) fn ensure_outbox_records_index(conn: &Connection) -> Result<(), Store
 
 #[cfg(test)]
 mod tests {
+    use super::schema::LEGACY_LOCAL_MESSAGES_INDEX;
     use super::*;
     use crate::store::SqliteStore;
     use rusqlite::Connection;
