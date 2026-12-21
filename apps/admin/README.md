@@ -10,15 +10,27 @@ npm install
 npm run dev        # http://127.0.0.1:5174 ，/api 代理到 http://127.0.0.1:8090
 ```
 
-启动后端（另一个终端，需先有经 wxlike-server 迁移过的平台库）：
+启动后端（另一个终端；#683 起 admin 已嵌入 wxlike-server，默认在
+`127.0.0.1:8090` 起独立回环监听器，需先有经 wxlike-server 迁移过的平台库）：
+
+```bash
+# 本机一键起 server（含嵌入式 admin，自动设 WXLIKE_ADMIN_TOKEN=dev-local-admin-token）
+scripts/dev-local-server.sh
+```
+
+也可直接跑 server 二进制并显式给令牌（`WXLIKE_ADMIN_HTTP` 必须是回环地址，
+非回环会被拒绝；旧变量 `WXLIKE_ADMIN_BIND` 仅作兼容解析）：
 
 ```bash
 WXLIKE_ADMIN_TOKEN=<openssl rand -hex 32> \
-WXLIKE_ADMIN_BIND=127.0.0.1:8090 \
-cargo run -p wxlike-admin
-# 建管理员（口令从环境变量读，不进 argv/history）：
-WXLIKE_ADMIN_NEW_PASSWORD=<至少10位> cargo run -p wxlike-admin account add --name admin --role superadmin
+WXLIKE_ADMIN_HTTP=127.0.0.1:8090 \
+cargo run -p wxlike-server
 ```
+
+> 旧的独立 `cargo run -p wxlike-admin` 二进制仍可用于本地调试，但**不再作为部署
+> 路径**（`containers/admin/` 独立镜像/服务已在 #683 PR2 退场）；生产统一由
+> `wxlike-server` 进程内嵌 admin 承载。建管理员账号仍可用
+> `WXLIKE_ADMIN_NEW_PASSWORD=<至少10位> cargo run -p wxlike-admin account add --name admin --role superadmin`。
 
 代理目标可用 `VITE_ADMIN_API_TARGET` 覆盖。生产构建：`npm run build`（先 `tsc --noEmit` 再 `vite build`）。
 

@@ -1,6 +1,6 @@
 # 本地开发环境
 
-本地用仓库根目录的 `docker-compose.yml`（Redis + server + adminx + SeaweedFS S3，NATS 为可选 profile），不要在这里再造一份：
+本地用仓库根目录的 `docker-compose.yml`（Redis + server（含嵌入式回环 admin）+ SeaweedFS S3，NATS 为可选 profile），不要在这里再造一份：
 
 ```bash
 cp deploy/dev/wxlike.env.example .env      # 仅第一次

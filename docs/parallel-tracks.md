@@ -36,8 +36,8 @@
 | 工作树 | `/d/mimo/test/worktrees/admin`，分支 `feat/adminx` |
 | 所有权 | `crates/admin/**`（新建）、`Cargo.toml`（workspace members 一行）、`docs/adminx.md` |
 | 受限改动 | 若必须加 Platform 读接口：只允许**新建** `crates/platform/src/admin_read.rs`，并在 `crates/platform/src/lib.rs` 加 `mod admin_read;` + 一行 `pub use` |
-| 交付 | 独立二进制 `wxlike-admin`：`WXLIKE_ADMIN_BIND`（默认 127.0.0.1:8090）+ `WXLIKE_ADMIN_TOKEN`（必填，缺失拒绝启动）；`GET /health`、`/api/stats`、`/api/users`、`/api/groups`、`/api/audit`，单页 HTML |
-| 验收 | 6 项以上测试；只读（任何写路径都不存在）；token 缺失拒绝启动 |
+| 交付 | 原始轨道：独立二进制 `wxlike-admin`（`WXLIKE_ADMIN_BIND` 默认 127.0.0.1:8090 + `WXLIKE_ADMIN_TOKEN` 必填）；`GET /health`、`/api/stats`、`/api/users`、`/api/groups`、`/api/audit`，单页 HTML。**#683 现状**：admin 已嵌入 `wxlike-server` 进程，由 `WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`，强制回环、不并入公网 router）承载，复用共享 `PlatformState`；独立容器/`adminx` compose 服务已退场，旧 `WXLIKE_ADMIN_BIND` 仅兼容解析 |
+| 验收 | 6 项以上测试；只读（任何写路径都不存在）；token 缺失拒绝启动；嵌入式回环/失败关闭由 `server/tests/admin_embed.rs` 覆盖 |
 
 ### 轨道 B：点播 HLS（`crates/video`）— 待启动
 
@@ -112,6 +112,12 @@ Cargo.lock                      # 各轨道都会改，合并时以 main 为准�
      现在按 `WXLIKE_ADMIN_TOKEN` 接线，未设置 = 管理面关闭。
 - 加权进度约 **58%**（P1 90% / P2 80% / P3 75% / P4 65% / P5 45% / P6 35%，
   权重取蓝图工期）。
+
+> **2026-12-22（#683 收口）**：上文轨道 A 的"独立二进制 `wxlike-admin` + 独立容器/
+> compose 服务"部署形态已退场。admin 现嵌入 `wxlike-server` 进程，经 `WXLIKE_ADMIN_HTTP`
+> （默认 `127.0.0.1:8090`，强制回环、不并入公网 router）提供服务并共享 `PlatformState`；
+> 独立 `containers/admin/` 镜像与 compose `adminx` 服务已删除，旧 `WXLIKE_ADMIN_BIND` 仅兼容。
+> 详见 [`adminx.md`](adminx.md) §3.2 与 [`architecture-boundaries.md`](architecture-boundaries.md) §3。
 
 ### 2026-10-20（轨道开工前，留作对照）
 

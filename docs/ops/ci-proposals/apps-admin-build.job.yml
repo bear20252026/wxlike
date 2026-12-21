@@ -6,10 +6,11 @@
 #       App.tsx 类型错误：JSX.Element -> ReactNode）补 CI 编译作业。
 # 现状：apps/admin 在 ci/jobs 与 .github/workflows/ci.yml 中没有任何构建作业
 #       （全仓 grep 仅命中 .github/dependabot.yml）。
-#       注意：image 作业里的 `C9 build adminx image` 构建的是
-#       containers/admin/Dockerfile 中的 Rust 二进制 `wxlike-admin`
-#       （cargo build -p wxlike-admin），**不是** apps/admin 这个 React/Vite 前端，
-#       二者同名易混，勿误以为 adminx 镜像覆盖了本目录。
+#       注意（2026-12-18 历史记录）：image 作业里曾有 `C9 build adminx image` 构建
+#       containers/admin/Dockerfile 中的 Rust 二进制 `wxlike-admin`（cargo build -p
+#       wxlike-admin），**不是** apps/admin 这个 React/Vite 前端，二者同名易混。
+#       【2026-12-22 #683 PR2 更新】该独立 admin 镜像与 containers/admin/ 已删除，
+#       admin 嵌入 wxlike-server 镜像；本提案仍未激活，激活时按 server 镜像现状核对。
 #
 # 激活步骤（需 web 线 / G00 域主，且 .github/workflows 推送需 workflow scope）：
 #   1. 复制本文件到 ci/jobs/build/apps_admin.job.yml；

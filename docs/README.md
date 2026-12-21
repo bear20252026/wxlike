@@ -16,7 +16,7 @@
 
 1. [architecture-boundaries.md](architecture-boundaries.md) — 四处新旧并存边界（storage 端口化、UI v2、adminx、SQLite/PG 双栈），带代码符号锚点
 2. [code-quality-audit.md](code-quality-audit.md) — 质量总账：探针/门禁口径、unwrap 清零勘误、文件体量门禁（第九节）
-3. [adminx.md](adminx.md) — 现行管理面 adminx（独立进程 `wxlike-admin`，只读平台库 + 写转发 + RBAC/MFA）
+3. [adminx.md](adminx.md) — 现行管理面 adminx（#683 起嵌入 `wxlike-server` 进程、独立回环端口，只读平台库 + 共享平台句柄 + RBAC/MFA）
 4. [threat-model.md](threat-model.md) — E2EE 威胁模型（只覆盖 E2EE，不宣称覆盖全部安全面）
 5. [ai-command-surface.md](ai-command-surface.md) — IM 的 AI 命令面（命令/MCP tools 计数与代码同源，测试锁定）
 6. [platform-facades.md](platform-facades.md) — Platform 门面归属表
@@ -39,7 +39,7 @@
 | --- | --- |
 | [architecture-boundaries.md](architecture-boundaries.md) | 四处新旧并存边界：storage 端口化、UI v2、adminx、SQLite/PG 双栈；每条带代码符号锚点 |
 | [code-quality-audit.md](code-quality-audit.md) | 质量总账：探针/门禁口径、unwrap 清零勘误、文件体量门禁（第九节） |
-| [adminx.md](adminx.md) | 现行管理面 adminx（独立进程 `wxlike-admin`，只读平台库 + 写转发 + RBAC/MFA） |
+| [adminx.md](adminx.md) | 现行管理面 adminx（#683 起嵌入 `wxlike-server` 进程、独立回环端口，只读平台库 + 共享平台句柄 + RBAC/MFA） |
 | [threat-model.md](threat-model.md) | E2EE 威胁模型（只覆盖 E2EE，不宣称覆盖全部安全面） |
 | [platform-facades.md](platform-facades.md) | Platform 门面归属表 |
 | [platform-surface.md](platform-surface.md) | `Platform` 公开面收缩记录 |

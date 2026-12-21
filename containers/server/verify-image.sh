@@ -2,12 +2,14 @@
 # Verify an image before it is allowed to be published.
 #
 #   ./containers/server/verify-image.sh wxlike-server:test
-#   ./containers/admin/verify-image.sh wxlike-admin:test
 #
-# The second and third arguments are the in-image binary and the argument used
-# for the read-only-rootfs probe (default: wxlike-server `--check`). They exist
-# so the admin image can reuse these invariants with a probe that needs no
-# database (`wxlike-admin --help`).
+# The optional second and third arguments override the in-image binary and the
+# argument used for the read-only-rootfs probe (default: wxlike-server `--check`).
+# They exist so the same invariant checks can be reused for another image with a
+# probe that binds nothing and writes nothing.
+#
+# #683：独立 admin 镜像（containers/admin/）已退场，admin 嵌入 server 镜像，
+# 因此本脚本只校验 wxlike-server 镜像；保留可选参数仅为通用复用。
 #
 # Requires a running Docker daemon. Checks are deliberately observable rather
 # than "trust the Dockerfile": the Dockerfile can be edited, the image cannot
@@ -52,8 +54,8 @@ fi
 say "no secret-looking ENV"
 
 # The command must run with a read-only rootfs. The probe (`--check` for the
-# server, `--help` for adminx) binds nothing and writes nothing, so a failure
-# here means the image needs a writable root.
+# server, or an optional override) binds nothing and writes nothing, so a
+# failure here means the image needs a writable root.
 docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   --user 10001:10001 --entrypoint "$BIN" "$IMAGE" "$PROBE" >/dev/null \
   || fail "image cannot run with a read-only root filesystem"

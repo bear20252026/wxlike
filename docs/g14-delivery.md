@@ -36,9 +36,11 @@
 ## 2. 架构与三条边界
 
 ```
-运维浏览器 ──HTTP──> adminx (:8090) ──┬── 平台库 SQLite（只读）
-                                     ├── adminx.db（账号 / 会话 / g14_* 运营域表）
-                                     └── 命令转发 x-admin-token ──> wxlike-server (:8099)
+运维浏览器/隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
+                                     ├── 共享 PlatformState（平台库/连接与内存态）
+                                     ├── adminx.db（账号 / 会话 / g14_* 运营域表；WXLIKE_ADMIN_DB）
+                                     └── 写操作经共享平台句柄 / x-admin-token ──> server 平台管理面
+公网 router 0.0.0.0:8099 不含 admin 路由；8090 不发布到主机/公网（#683 起）。
 ```
 
 1. **不写平台库**。G14 只在自己的 `adminx.db` 里建 `g14_*` 表（`0001` 迁移，
@@ -51,14 +53,16 @@
    动态码（step-up，15 分钟窗口）。`g14_audit` 与 `g14_journal` 由 SQLite 触发器
    拒绝 `UPDATE/DELETE`。
 
-**部署接线（2026-11-21 补）**：`containers/admin/Dockerfile` 构建并运行
-`wxlike-admin`，`containers/server/compose.prod.yml` 新增 `adminx` 服务
-（`WXLIKE_ADMIN_DB` / `WXLIKE_ADMIN_TOKEN` / `WXLIKE_ADMIN_PLATFORM_TOKEN`
-显式接线；平台库与 server 共享 `/data` 卷，adminx 只读打开、只写自己的
-`adminx.db`），`docker-compose.yml` 增加开发用 adminx；镜像不变量由
-`containers/admin/verify-image.sh` 校验，冒烟见 `containers/admin/smoke.sh`。
-`WXLIKE_ADMIN_PLATFORM_TOKEN` 必须是 identity 域签发的 **Admin audience
-会话令牌**（PR #453），静态 `WXLIKE_ADMIN_TOKEN` 打治理端点会 401。
+**部署接线（2026-11-21 初版，2026-12-22 #683 收口）**：初版曾用独立
+`containers/admin/Dockerfile` 构建 `wxlike-admin` 并在 compose 定义 `adminx` 服务；
+**#683 PR2 已删除该独立镜像/服务**，admin 现嵌入 `wxlike-server` 进程（PR1 #702）：
+`WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`，强制回环、不并入公网 router）由 server
+组合根单独监听，复用共享 `PlatformState`；`WXLIKE_ADMIN_DB=/data/adminx.db`、
+`WXLIKE_ADMIN_TOKEN`、`WXLIKE_ADMIN_PLATFORM_TOKEN` 归并到 server 服务与
+`deploy/production/wxlike.env.example`，compose 不发布 8090。admin PG schema 见
+`migrations/0002_admin_native.sql`。`WXLIKE_ADMIN_PLATFORM_TOKEN` 必须是 identity 域签发的
+**Admin audience 会话令牌**（PR #453），静态 `WXLIKE_ADMIN_TOKEN` 打治理端点会 401。
+旧 `WXLIKE_ADMIN_BIND` 仅保留兼容解析且同样强制回环。
 
 模块与路由：
 
@@ -147,7 +151,8 @@
   （拒绝在更新结构上按旧代码写数据），单测 `newer_schema_is_refused_instead_of_guessed`。
 - 回滚：`0001_g14_ops.down.sql` 先删触发器再删表，最后 `user_version = 0`；
   单测 `rollback_removes_only_its_own_tables` 验证"只删自己、既有表还在、可再次升级"。
-- 生产回滚步骤（写进 PR 说明）：① 停 adminx 写（单写者，WAL 下换 schema 会与在途事务冲突）
+- 生产回滚步骤（写进 PR 说明）：① 停 `wxlike-server`（嵌入式 admin 随进程停写；单写者，
+  WAL 下换 schema 会与在途事务冲突）
   ② `sqlite3 adminx.db "VACUUM INTO 'adminx-<ts>.bak'"` 归档（含审计链，删表即销毁证据）
   ③ 跑 down 脚本 ④ 回退二进制。
 
@@ -193,7 +198,8 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_ADMIN_DB` / 
    `G14-04.yaml` 的 G06-03 出账端点（目标错位已按第四轮审计 N2 纠正，见 §1）。
    合入后把 `App::open` 用 `G14::with_http`（已是生产路径）跑一遍真实平台，
    并把对应用例的 fixture 注入换成 `common::serve_platform`。
-2. **G00-02 网关 audience**：adminx 端口不应直接对公网；网关层要拒用户令牌。
+2. **G00-02 网关 audience**：嵌入式 admin 仅监听回环 `127.0.0.1:8090`、不并入公网 router，
+   不应直接对公网暴露；若经反代/网关暴露，网关层要拒用户令牌（只放行 Admin audience）。
 3. **G00-03 迁移编号**：给 `0001_g14_ops` 登记串行编号。
 4. **G00-03 契约命名**：本卡引入的 action 词表（`admin.login` / `operator.role` /
    `audit.query` / `admin.user.suspend` / `device.revoke` / `review.case` /

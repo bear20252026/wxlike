@@ -376,6 +376,10 @@ cd ../worktrees/<card-id>
 
 ### Zone D：运营后台 adminx（Rust，独立进程）
 
+> **2026-12-22 #683 现状**：本标题与下文为 2026-10 轨道开工时的历史分工记录。adminx 现嵌入
+> `wxlike-server` 进程（独立回环监听器 `127.0.0.1:8090`，不并入公网 router、共享 `PlatformState`），
+> 独立容器/`adminx` compose 服务已退场；当前权威部署口径见 [`adminx.md`](adminx.md) §3.2。
+
 > 负责人：1 人。**D1 已在进行中**（`worktrees/admin`，分支 `feat/adminx`）。
 
 **D1 · 只读后台**（进行中）

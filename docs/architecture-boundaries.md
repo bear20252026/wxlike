@@ -20,7 +20,7 @@
 | --- | --- | --- | --- |
 | ① storage 端口化 | `Storage`/`StorageConnection` 端口 + SQLite/PG 双后端脚手架 | **迁移进行中，G00-04-PG 仍 open** | `crates/platform/src/storage.rs`、`crates/platform/src/db.rs` |
 | ② UI v2 | `apps/desktop-web` + Tauri 宿主 `core_dispatch` | **未完成**：101 卡 = 35 LANDED / 53 PARTIAL / 1 SEAM / 12 RETIRED | `apps/desktop-web/src/shell/`、`ui/src-tauri/src/commands.rs` |
-| ③ 管理面 admin | **adminx 是现行管理面**（独立进程 `wxlike-admin`） | 现行可用；无独立旧 admin 二进制 | `crates/admin/src/bin/wxlike_admin.rs`、[`adminx.md`](adminx.md) |
+| ③ 管理面 admin | **adminx 是现行管理面**（#683 起嵌入 `wxlike-server` 进程，独立回环监听器 `127.0.0.1:8090`，不并入公网 router） | 现行可用；独立 admin 容器/镜像已退场，`wxlike-admin` crate 二进制保留为嵌入式实现/本地调试入口 | `server/src/admin_mount.rs`、`crates/admin/src/bin/wxlike_admin.rs`、[`adminx.md`](adminx.md) |
 | ④ SQLite/PG 双栈 | 同一端口两套方言；SQLite 为主路径，PG 脚手架 + schema 校验 | **PG 割接未完成**，SQLite-only 链按受控错误处理 | `StorageProfile`、`Db::lock`、`StorageSqlExec` |
 
 > ① 与 ④ 是同一存储迁移的两面：① 讲"端口化迁了多少、怎么迁"，④ 讲"两套栈各自支持什么、失败时什么语义"。
@@ -128,9 +128,9 @@
 ### 2.2 现行桌面/网页入口
 
 - 桌面/网页产品 UI：`apps/desktop-web/`（React 19.2 + Vite 7），是**桌面产品**唯一发布路径。
-  另有 `apps/admin/` 管理台 SPA（React 18.3 + Vite 8，由 `crates/admin` adminx 托管 `apps/admin/dist`，
-  见 [`adminx.md`](adminx.md) 与 [`plan/admin.md`](plan/admin.md)），属运营管理面，**不是桌面产品发布轨**；
-  二者不要混为一个"唯一前端"。
+  另有 `apps/admin/` 管理台 SPA（React 18.3 + Vite 8，由嵌入式 admin（`crates/admin`）托管
+  `apps/admin/dist`，见 [`adminx.md`](adminx.md) 与 [`plan/admin.md`](plan/admin.md)），属运营管理面，
+  **不是桌面产品发布轨**；二者不要混为一个"唯一前端"。
   - `apps/desktop-web/src/shell/core-contract.ts::CoreHandle`：`dispatch(request)` /
     `subscribe(cursor, handler)`，信封契约 v1（`ActionRequest`/`ActionResponse`/`EventEnvelope`）。
   - `apps/desktop-web/src/shell/platform/port.ts::PlatformPort`：窗口/托盘/自启/快捷键/通知等平台能力。
@@ -161,13 +161,20 @@
 
 ### 3.1 现行形态
 
-- 管理面是 **adminx**：Rust crate `crates/admin`，独立进程二进制 `wxlike-admin`
-  （`crates/admin/src/bin/wxlike_admin.rs`，`crates/admin/Cargo.toml` 的 `[[bin]] name = "wxlike-admin"`），
-  默认 `127.0.0.1:8090`；权威文档 [`adminx.md`](adminx.md)（`test_docs_truth` 锁定其三条边界表述）。
+- 管理面是 **adminx**：Rust crate `crates/admin`。**#683 起嵌入 `wxlike-server` 进程**
+  （`server/src/admin_mount.rs` 装配，`server/src/stack/mod.rs` 托管生命周期），在进程内独立
+  回环监听器 `WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`）上提供 HTTP 面，**仅回环、不并入公网
+  `build_app` router、不发布 8090 端口**，并复用 server 的同一个 `PlatformState`。
+  `crates/admin/src/bin/wxlike_admin.rs`（`[[bin]] name = "wxlike-admin"`）仍保留为 crate 二进制/
+  本地调试入口，但**不再是独立部署的服务进程**；独立容器 `containers/admin/` 与 compose `adminx`
+  服务已在 #683 PR2 删除。权威文档 [`adminx.md`](adminx.md)（`test_docs_truth` 锁定其三条边界表述）。
 - 配置（`crates/admin/src/config.rs`，全走环境变量）：`WXLIKE_ADMIN_TOKEN`（**必填**读面令牌，
-  缺失拒绝启动）、`WXLIKE_ADMIN_BIND`、`WXLIKE_ADMIN_DB`（adminx 自有账号库，默认 `adminx.db`）、
-  `WXLIKE_DB`（平台库**只读**打开）、`WXLIKE_ADMIN_PLATFORM_TOKEN`、`WXLIKE_PLATFORM_URL`
-  （默认 `http://127.0.0.1:8099`）。
+  缺失 server 启动 fail-fast）、`WXLIKE_ADMIN_HTTP`（嵌入式正式监听变量，强制回环）、
+  旧 `WXLIKE_ADMIN_BIND`（仅兼容解析，同样强制回环，不得改 `0.0.0.0`）、
+  `WXLIKE_ADMIN_DB`（admin 自有账号库，compose 设 `/data/adminx.db`）、
+  `WXLIKE_ADMIN_PLATFORM_TOKEN`、`WXLIKE_PLATFORM_URL`（默认 `http://127.0.0.1:8099`）。
+  嵌入式下平台库句柄由组合根对齐到 server 的持久 `WXLIKE_DB`，admin PG schema 在
+  `migrations/0002_admin_native.sql`。
 - 三条不可动摇边界（[`adminx.md`](adminx.md) 第 1 节）：
   1. **adminx 不写平台库**：`crates/admin/src/read/mod.rs::strict_read_only_path_blocks_writes` /
      `fallback_path_also_blocks_writes`（`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）；
@@ -175,7 +182,8 @@
   3. **没有 MFA 就不能写**：`crates/admin/src/rbac.rs::authorize` 一处生效（RBAC + MFA）。
 - HTTP 面：`crates/admin/src/http/mod.rs`、`crates/admin/src/web.rs`；G14 运营闭环在
   `crates/admin/src/g14/`（`commerce` / `identity` / `jobs_privacy` / `publishing` 等）。
-- 写操作转发到 `wxlike-server` 的 `/api/admin/*`：
+- 写操作落点：嵌入式下 admin 经共享 `PlatformState` 复用 server 平台句柄（`App::open_with_platform`）；
+  独立 `wxlike-admin` 二进制的旧转发路径仍指向 `wxlike-server` 的 `/api/admin/*`：
   - `crates/platform/src/identity_admin.rs::routes`（`/api/admin/identity/users/{id}/suspend`、
     `devices/{id}/revoke`、`groups/{id}/govern`、`privacy/...` 等）；
   - `crates/platform/src/groups_admin.rs::routes`；
@@ -185,11 +193,15 @@
 
 - 当前 workspace 的二进制仅：`wxlike-admin`（`crates/admin`）、`wxlike-cli`（`crates/cli`）、
   `wxlike-mcp`（`crates/mcp`）、`wxlike-server`（`server`）、`uniffi-bindgen` /
-  `uniffi-bindgen-dart`（`crates/ffi`）——**没有第二个独立 admin 二进制**。
+  `uniffi-bindgen-dart`（`crates/ffi`）——**没有第二个独立 admin 二进制**。其中 `wxlike-admin`
+  二进制在 #683 后仅作嵌入式管理面实现与本地调试入口，**不再有独立容器/服务部署**
+  （`containers/admin/` 与 compose `adminx` 已删）；生产由 `wxlike-server` 进程内嵌承载。
 - 全仓（排除 `target/`、`node_modules/`）未发现 `*admin*.html` / `*admin*.js` 形式的旧 admin 静态页；
   `server/src/web_static.rs` 托管的是 `apps/desktop-web/dist`。
-- **结论：当前树内未发现"未注册的旧 admin 入口"。** adminx 就是现行管理面，**不要把它当成待清理的
-  "旧 admin"**。若后续在部署脚本、Dockerfile、`server/src` 或静态资源里发现历史 admin SPA / 旧路由：
+- **结论：当前树内未发现"未注册的旧 admin 入口"。** adminx 就是现行管理面（#683 起嵌入 server
+  回环端口），**不要把它当成待清理的"旧 admin"**；但独立 admin 容器/对外 `0.0.0.0:8090` 部署路径
+  已退场，不得在部署配置里复活。若后续在部署脚本、Dockerfile、`server/src` 或静态资源里发现历史
+  admin SPA / 旧路由：
   1. 先 `grep -rn "<入口名>"` 全仓（含 `ci/jobs/`、`deploy/`、`docs/`、`integration-requests/`）确认引用；
   2. 核对 CI / 部署 / 测试断言与 `ci/jobs/policy/known-gaps.json` 的 G14 关闭条件；
   3. 在本文档 §3.2 如实登记路径 + 符号与清理建议；**Rust/部署代码由对应 owner agent 处理，本文档任务不改 `.rs`**。

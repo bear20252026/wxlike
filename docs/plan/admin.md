@@ -196,8 +196,10 @@
   无第三方 UI 库，样式集中在 `src/styles.css`，降低依赖与构建风险。
 - 本地开发：`cd apps/admin && npm install && npm run dev`（监听 `127.0.0.1:5174`），
   Vite 把 `/api` 代理到 `http://127.0.0.1:8090`（可用 `VITE_ADMIN_API_TARGET` 覆盖）；
-  需先启动 adminx：`WXLIKE_ADMIN_TOKEN=<token> cargo run -p wxlike-admin`，
-  并用 `wxlike-admin account add --name <u> --role superadmin` 建号。
+  #683 起后端为嵌入 `wxlike-server` 的 admin 回环监听器，优先 `scripts/dev-local-server.sh`
+  （自动设 `WXLIKE_ADMIN_TOKEN=dev-local-admin-token`）；也可
+  `WXLIKE_ADMIN_TOKEN=<token> WXLIKE_ADMIN_HTTP=127.0.0.1:8090 cargo run -p wxlike-server`，
+  并用 `wxlike-admin account add --name <u> --role superadmin` 建号（CLI 二进制保留）。
 - 构建：`npm run build`（先 `tsc --noEmit` 再 `vite build`）；类型检查 `npx tsc --noEmit`。
 
 ### 3.2 目录结构
@@ -257,13 +259,14 @@ apps/admin/
    --test g14_04_commerce --test g14_05_jobs`；五卡验收面全在这批 HTTP 路由测试里，无需外部服务。
 4. **REQ-G17-03-adminx-routes-in-authz-matrix（G17-03，非阻塞）**：把 adminx 的 `/api/*`、`/api/g14/*`
    写路由登记进 `security/threat-model/authz-matrix.json`（`auth=admin`），补齐 `sourceaudit` 扫不到 adminx 的门禁缺口。
-5. **前端静态托管 / 同源部署（部署注册，代码已就绪）**：adminx 已内嵌静态托管（见 §7.1），
+5. **前端静态托管 / 同源部署（部署注册，代码已就绪）**：admin 已内嵌静态托管（见 §7.1），
    构建 `apps/admin/dist` 后默认回退仓库内 `apps/admin/dist`，也可用 `WXLIKE_ADMIN_WEB_DIR` 显式指定；
-   `/api/*` 与 SPA 同源同进程（无需真 proxy）。剩余部署侧事项：生产用 `npm run build` 产出 dist、
-   以 `WXLIKE_ADMIN_WEB_DIR` 指向发布目录（或由 nginx 托管 dist 并把 `/api` 反代到 adminx `127.0.0.1:8090`）；
-   `docker-compose.yml` 已有 `adminx` 服务与 `containers/admin/Dockerfile`，需在镜像构建里加入前端 build 与
-   `WXLIKE_ADMIN_WEB_DIR`（参考 `docs/adminx.md`、`deploy/production/wxlike-admin.env.example`）。
-   目录缺失时 adminx 不 panic：`/`、`/assets/*`、SPA 回退返回 503 `ADMIN_WEB_DIR_MISSING` 并在启动日志写明路径。
+   `/api/*` 与 SPA 同源同进程（嵌入式 server 回环监听器，无需真 proxy）。#683 起 admin 随
+   `wxlike-server` 镜像部署（独立 `containers/admin/` 镜像与 compose `adminx` 服务已删除）：生产用
+   `npm run build` 产出 dist、在 server 镜像构建里加入前端 build 并以 `WXLIKE_ADMIN_WEB_DIR` 指向发布目录
+   （或由 nginx 托管 dist 并把 `/api` 反代到 server 进程内回环 `127.0.0.1:8090`，经隧道/堡垒机访问）；
+   环境变量统一在 `deploy/production/wxlike.env.example`（参考 `docs/adminx.md` §3.2）。
+   目录缺失时 admin 不 panic：`/`、`/assets/*`、SPA 回退返回 503 `ADMIN_WEB_DIR_MISSING` 并在启动日志写明路径。
 6. **跨组上游端点（PARTIAL 剩余面）**：G02-05（用户/设备/群/会话）、G05-05（内容审核）、G08-04（小程序）、
    G07-07（服务目录）、G06-05/G06-03（商户/退款/提现/账本）、G02/G05/G07/G08 作业执行器；
    adminx 侧端口与冻结契约已就位，上游合入后替换 fixture 适配器即可，前端与路由不变。
