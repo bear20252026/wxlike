@@ -262,6 +262,7 @@ async fn postgres_all_registered_actions_have_real_pg_arms() {
     // 唯一登记例外：`channel.review` 与 SQLite `http.rs` 一致为诚实 501（审核状态机/admin gate
     // 未接线，契约 registry 标记 stubbed），此处锁定它仍是明确的 NotImplemented 而非静默成功。
     for action in wxlike_content::CONTENT_ACTIONS {
+        let action = *action;
         match cdisp.dispatch(action, &json!({}), &viewer).await {
             Ok(_) => {
                 assert_ne!(action, "channel.review", "channel.review 不得伪造成功");
