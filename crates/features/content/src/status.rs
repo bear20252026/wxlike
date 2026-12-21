@@ -332,6 +332,7 @@ fn map_status(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 mod security_tests {
     use super::*;
     use crate::model::RelationGraph;
+    use crate::FavoriteRevokePort;
     use std::collections::HashSet;
     use std::sync::Arc;
 

@@ -60,7 +60,8 @@ pub enum PgFavoritesError {
 /// 收藏权威端口错误 → PG 仓储错误：存储/内部故障保持 500，不被误判成 404。
 fn map_authority_error(err: ContentError) -> PgFavoritesError {
     match err {
-        ContentError::Storage(m) | ContentError::Internal(m) => PgFavoritesError::Internal(m),
+        ContentError::Internal(m) => PgFavoritesError::Internal(m),
+        ContentError::Storage(e) => PgFavoritesError::Internal(e.to_string()),
         ContentError::Forbidden(m) => PgFavoritesError::Forbidden(m),
         ContentError::NotFound(m) => PgFavoritesError::NotFound(m),
         ContentError::BadInput(m) => PgFavoritesError::BadInput(m),
