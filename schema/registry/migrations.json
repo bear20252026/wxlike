@@ -41,5 +41,27 @@
     {"id": "M030", "name": "pg-message-device-local", "module": "schema/proposals/G03/0003_message_device_local.sql", "description": "会话列表设备本地语义两表：session_unread_flag（本机手动未读基线 manual_unread_seq，不回写共享 read_cursor）与 session_local_delete（仅本机删除墓碑 status/recover_until_ms，默认隐藏窗口内 deleted、回收站可见、过期或 restored 恢复）。对齐 crates/message SCHEMA_SQL 与 session_manage/conversations 读路径，#571 方向 2 补齐 PG 物理落点后从 DEVICE_LOCAL_TABLES 豁免移除。expand-only、CREATE TABLE/INDEX IF NOT EXISTS 可重入；回滚 DROP TABLE。", "introduced": "#571 方向 2"}
   ],
   "next_id": "M031",
-  "postgres_cutover": "见 G00-04（#104）；PG 迁移沿用本编号线，SQLite→PG 一致性对账由该卡交付"
+  "postgres_cutover": "见 G00-04（#104）；PG 迁移沿用本编号线，SQLite→PG 一致性对账由该卡交付",
+  "root_pg_migrations": {
+    "contract_version": "root-pg-migrations-v1",
+    "introduced": "#682 PR 2.1",
+    "directory": "migrations/",
+    "naming": "NNNN_snake_name.sql（4 位数字版本号前缀，按文件名排序顺序应用）",
+    "runner": "scripts/pg_apply_root_migrations.sh",
+    "applied_by": "scripts/pg_apply_migrations.sh 在 M025 之后调用；CI pg-migration/pg-integration job 经 pg_apply_migrations.sh 自动应用",
+    "version_table": "public.schema_migrations(version TEXT PK, name TEXT, applied_at BIGINT)",
+    "serialization": "每个文件在同一 psql 事务内先取 pg_advisory_xact_lock(hashtext('wxlike_root_migrations')::bigint)，再查版本表；并发执行器串行化，重放按版本跳过，文件本身亦全部 IF NOT EXISTS/CREATE OR REPLACE 幂等",
+    "relationship_to_m_line": "M001-M030 是 SQLite 迁移与 schema/proposals/Gxx PG 草稿/兼容层编号线（本文件 migrations 数组，append-only、next_id=M031）；根 migrations/ 是 #682 起新 PG 原生域的正式运行时迁移轨道，使用独立的 0001 版本序列与 public.schema_migrations 账本，不占用 M 编号（故 next_id 保持 M031，media 域登记一致性测试的连续编号断言不受影响）。两条轨道在同一 PG 库共存：根迁移的 content/favorites 原生表位于专用 schema content/favorites，避免与 M014（schema/proposals/G05/0003_content_pg_compat.sql）在 public 的同名 compat 表冲突；PR 2.2 切换 server 挂载到原生 PG 仓储，PR 2.4 清理 M014 compat 后再评估并入 public。",
+    "native_tables": [
+      "favorites.favorites", "favorites.notes", "favorites.note_versions",
+      "favorites.sticker_packs", "favorites.stickers", "favorites.user_stickers",
+      "content.moments", "content.moment_likes", "content.moment_comments", "content.moment_drafts",
+      "content.content_media_refs", "content.publishers", "content.articles", "content.article_versions",
+      "content.publisher_follows", "content.article_reads", "content.publisher_read_cursors",
+      "content.article_reactions", "content.video_posts", "content.video_likes", "content.video_comments",
+      "content.video_follows", "content.statuses", "content.status_reactions",
+      "content.status_background_drafts", "content.status_audit", "content.notifications", "content.content_index"
+    ],
+    "atomic_revoke": "favorites.revoke_object_favorites(p_user_id, p_source_kind, p_source_id) 为条件 UPDATE 原语；删帖/删内容由 PG 仓储在同一 PgTransaction 内先软删内容再调用本函数，失败整体回滚（#682 验收：回滚后对象收藏仍在）"
+  }
 }

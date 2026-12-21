@@ -15,3 +15,7 @@ rusqlite = { workspace = true }
 thiserror = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+# #682 PR 2.1：原生异步 PG 仓储（与 crates/message 同版本同特性）。
+# 仅服务端运行期由 PgPool 驱动；SQLite 实现继续服务本地单测/桌面端。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+tokio = { workspace = true }

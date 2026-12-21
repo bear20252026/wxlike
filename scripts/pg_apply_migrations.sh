@@ -129,6 +129,12 @@ for _ in 1 2; do
   psql_run "M025 import_run_lease ($_/2)" -f schema/proposals/G00/0003_import_run_lease.sql
 done
 
+# 正式根 migrations/ 轨道（issue #682 PR 2.1）：PG 原生 content/favorites 表。
+# 由 scripts/pg_apply_root_migrations.sh 用 public.schema_migrations 版本防重 +
+# pg_advisory_xact_lock 串行化执行（并发/重放幂等）；与上方 M010-M030 proposals 轨道
+# 并存（原生表在 content/favorites 专用 schema，避免与 M014 public compat 同名表冲突）。
+bash scripts/pg_apply_root_migrations.sh
+
 if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
   for a in \
     ci/jobs/build/pg_migration_asserts.sql \

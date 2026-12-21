@@ -15,6 +15,7 @@
 pub mod error;
 pub mod http;
 pub mod model;
+pub mod pg_store;
 pub mod service;
 pub mod store;
 
@@ -26,4 +27,5 @@ pub use model::{
     Note, NoteVersion, ObjectFavoriteInput, Sticker, StickerInput, StickerPack, StickerPackInput,
     STICKER_LICENSE_WHITELIST, STICKER_MAX_BYTES, STICKER_MAX_PER_PACK,
 };
+pub use pg_store::{PgFavoritesError, PgFavoritesStore, PgResult as PgFavoritesResult};
 pub use service::{revoke_object_on_conn, DenyObject, Favorites, ObjectAuthority};
