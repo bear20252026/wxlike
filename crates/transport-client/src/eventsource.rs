@@ -125,7 +125,7 @@ impl EventSource for RealtimeEventSource {
             match rx.recv().await {
                 Some(event) => {
                     if let Some(outcome) = map_realtime_event(event) {
-                        return outcome;
+                        return outcome.map(Some);
                     }
                     // 连接态/重连控制事件跳过，继续等下一条消息。
                 }
