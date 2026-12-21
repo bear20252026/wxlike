@@ -122,10 +122,6 @@ pub(crate) fn p_i64(p: &Value, key: &str) -> Option<i64> {
     })
 }
 
-pub(crate) fn req_i64(p: &Value, key: &str) -> Result<i64, ContentError> {
-    p_i64(p, key).ok_or_else(|| ContentError::BadInput(format!("{key} 必须是整数")))
-}
-
 pub(crate) fn p_bool(p: &Value, key: &str) -> bool {
     p.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -147,16 +143,7 @@ pub(crate) fn p_str_arr(p: &Value, key: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn p_obj<'a>(p: &'a Value, key: &str) -> Option<&'a Value> {
-    p.get(key).filter(|v| v.is_object())
-}
-
 /// 从 `params` 取分页 limit（默认 20，钳制 1..=100）。
 pub(crate) fn page_limit(p: &Value) -> i64 {
     p_i64(p, "limit").unwrap_or(20).clamp(1, 100)
-}
-
-/// 从 `params` 取游标字符串（复合游标 `created_at:id` 或单 id）。
-pub(crate) fn p_cursor(p: &Value) -> Option<String> {
-    p_str(p, "cursor").map(str::to_string)
 }

@@ -1041,6 +1041,7 @@ async fn postgres_favorite_reorder_batch_atomic_rollback() {
 
     let sort_of = |id: String| {
         let pool = favorites.pool().clone();
+        let owner = owner.clone();
         async move {
             sqlx::query_scalar::<_, i64>(
                 "SELECT sort_order FROM favorites.favorites WHERE id=$1 AND user_id=$2",
