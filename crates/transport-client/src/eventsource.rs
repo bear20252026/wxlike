@@ -53,10 +53,14 @@ impl RealtimeEventSource {
     /// 启动并等待**首次握手结果**：成功返回事件源；建连/凭据失败返回
     /// [`TransportError`] 并停止后台重连任务（不在失败路径上空转）。
     ///
-    /// 等待上限取 `connect_timeout + send_timeout`（与 `connect_and_hello`
-    /// 的两次超时之和对齐），超时按 [`TransportError::Timeout`] 处理。
+    /// 等待上限覆盖 `connect_and_hello` 的三段串行超时
+    /// （TCP connect + Hello send + HelloAck 读取），超时按
+    /// [`TransportError::Timeout`] 处理。
     pub async fn connect(config: RealtimeConfig) -> Result<Self, TransportError> {
-        let ready_timeout = config.connect_timeout + config.send_timeout;
+        let ready_timeout = config
+            .connect_timeout
+            .saturating_add(config.send_timeout)
+            .saturating_add(config.connect_timeout);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         let ready = Arc::new(std::sync::Mutex::new(Some(ready_tx)));
@@ -175,6 +179,10 @@ fn classify_connect_failure(reason: &str) -> TransportError {
         "dns",
         "timed out",
         "io error",
+        "connection closed",
+        "unexpected eof",
+        "broken pipe",
+        "closed by peer",
     ];
     if NETWORK_MARKERS.iter().any(|marker| lower.contains(marker)) {
         TransportError::Offline(reason.to_string())
@@ -185,8 +193,8 @@ fn classify_connect_failure(reason: &str) -> TransportError {
 
 /// 把已连接的 QUIC+TOFU [`Client`] 包装成 [`EventSource`]。
 ///
-/// 与桌面宿主历史上的 `QuicEventSource` 行为一致：`next()` 拉一条信封并映射；
-/// 连接断开时返回 `Ok(None)`（流结束），由调用方负责重连/重订阅。建连与
+/// `next()` 拉一条信封并映射；连接/协议错误按网络或协议分类返回
+/// [`TransportError`]，由调用方决定重连/失败。建连与
 /// 重连生命周期仍由宿主通过 [`Client::connect_verified`] /
 /// [`Client::connect_retry_verified`] 持有。
 pub struct QuicEventSource {
@@ -214,8 +222,7 @@ impl EventSource for QuicEventSource {
         }
         match self.client.next_envelope().await {
             Ok(env) => Ok(Some(envelope_to_event(&env))),
-            // 连接断了：流结束（None），调用方据此重连/重订阅。
-            Err(_) => Ok(None),
+            Err(err) => Err(classify_connect_failure(&format!("{err:#}"))),
         }
     }
 
