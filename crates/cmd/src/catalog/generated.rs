@@ -693,7 +693,7 @@ const VIDEO_JOB_CREATE: CommandSpec = with_host(spec(&SpecInput {
         Param::req("path", ParamType::Str, "本地文件路径"),
         Param::opt("callback_url", ParamType::Str, "完成后回调地址"),
     ],
-}, HostCapability::FilePicker);
+}), HostCapability::FilePicker);
 
 /// 重试一个失败的转码作业（同一条作业，不新建）
 const VIDEO_JOB_RETRY: CommandSpec = spec(&SpecInput {

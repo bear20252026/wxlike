@@ -43,6 +43,80 @@ EXPECTED_OVERLAP = {
 }
 
 
+def _strip_rust_noise(text: str) -> str:
+    """剥离 Rust 字符串/字符字面量与注释，只留代码骨架，供括号平衡检查。
+
+    generated.rs 的 summary/params 字符串里含 ``{...}`` 等字符，直接数括号会误判，
+    因此先按词法状态机跳过字符串与 ``//``、``/* */`` 注释。
+    """
+    out: list[str] = []
+    i, n = 0, len(text)
+    state = "code"
+    while i < n:
+        c = text[i]
+        if state == "code":
+            if c == "/" and i + 1 < n and text[i + 1] == "/":
+                state = "line"
+                i += 2
+                continue
+            if c == "/" and i + 1 < n and text[i + 1] == "*":
+                state = "block"
+                i += 2
+                continue
+            if c == '"':
+                state = "str"
+                out.append(" ")
+                i += 1
+                continue
+            if c == "'":
+                state = "char"
+                out.append(" ")
+                i += 1
+                continue
+            out.append(c)
+            i += 1
+            continue
+        if state == "line":
+            if c == "\n":
+                state = "code"
+                out.append("\n")
+            i += 1
+            continue
+        if state == "block":
+            if c == "*" and i + 1 < n and text[i + 1] == "/":
+                state = "code"
+                i += 2
+                continue
+            if c == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        if state == "str":
+            if c == "\\":
+                i += 2
+                continue
+            if c == '"':
+                state = "code"
+                out.append(" ")
+                i += 1
+                continue
+            if c == "\n":
+                out.append("\n")
+            i += 1
+            continue
+        # char 字面量
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'":
+            state = "code"
+            out.append(" ")
+            i += 1
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _load_module(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -140,6 +214,49 @@ class RegistryUnificationTest(unittest.TestCase):
         refs = re.findall(r"\b([A-Z][A-Z0-9_]*)\b", block.group(1))
         self.assertEqual(len(refs), EXPECTED_CMD)
         self.assertEqual(len(refs), len(set(refs)))
+
+    def test_generated_rust_delimiters_and_host_calls_closed(self):
+        """generated.rs 必须括号平衡，且每个 with_host(spec(...)) 都正确闭合。
+
+        回归：host 分支曾漏写 spec( 的右括号，生成 ``with_host(spec(&SpecInput {...},
+        HostCapability::X);`` 导致整文件 unclosed delimiter，CI clippy 必红。
+        """
+        text = GENERATED_RS.read_text(encoding="utf-8")
+        code = _strip_rust_noise(text)
+        for open_ch, close_ch, label in (("(", ")", "paren"), ("[", "]", "bracket"),
+                                         ("{", "}", "brace")):
+            self.assertEqual(
+                code.count(open_ch), code.count(close_ch),
+                f"generated.rs {label} 括号不平衡：{code.count(open_ch)} vs {code.count(close_ch)}",
+            )
+        # 缺 spec 闭合括号的错误形状 ``}, HostCapability::`` 不得出现。
+        self.assertNotRegex(
+            text, r"\}\s*,\s*HostCapability::",
+            "with_host(spec(...)) 疑似缺 spec( 右括号（应为 `}), HostCapability::`）",
+        )
+        host_cmds = [e for e in self.cmd_entries if e["cmd"].get("host", "none") != "none"]
+        self.assertEqual(
+            len(re.findall(r"\bwith_host\(", text)), len(host_cmds),
+            "generated.rs 的 with_host 调用数与 registry cmd.host 非 none 条目数不一致",
+        )
+        for entry in host_cmds:
+            cmd = entry["cmd"]
+            variant = codegen._enum(codegen._RUST_HOST, cmd["host"])
+            const = cmd["const"]
+            open_pat = (
+                r"const " + re.escape(const) + r":\s*CommandSpec\s*=\s*"
+                r"with_host\(spec\(&SpecInput \{"
+            )
+            m = re.search(open_pat, text)
+            self.assertIsNotNone(m, f"{const} 未以 with_host(spec(&SpecInput {{ 开头")
+            semi = text.find(";", m.start())
+            self.assertGreater(semi, m.start(), f"{const} 缺语句结束分号")
+            block = text[m.start():semi + 1]
+            expected_tail = f"}}), HostCapability::{variant});"
+            self.assertTrue(
+                block.rstrip().endswith(expected_tail),
+                f"{const} 闭合错误，期望尾缀 {expected_tail!r}，实际尾部 {block[-80:]!r}",
+            )
 
     def test_codegen_check_zero_diff(self):
         proc = subprocess.run(

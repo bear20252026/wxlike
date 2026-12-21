@@ -278,7 +278,10 @@ def emit_rust_catalog(cmds: list[dict]) -> str:
         if host_variant == "None":
             out.append("});")
         else:
-            out.append(f"}}, HostCapability::{host_variant});")
+            # with_host(spec(&SpecInput { ... }), HostCapability::X)：
+            # 先闭合 SpecInput 结构体 `}` 与 spec( 的 `)`，再以逗号接 host 实参，
+            # 最后闭合 with_host( 的 `)`。少写 spec 的 `)` 会导致 generated.rs 括号不闭合。
+            out.append(f"}}), HostCapability::{host_variant});")
         out.append("")
     return "\n".join(out) + "\n"
 
