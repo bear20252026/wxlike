@@ -220,7 +220,7 @@ impl FavoriteRevokePort for FavoritesRevoke {
         // 复用 content 删帖事务连接：共享内存库下 favorites 表与 content 表同库，
         // 撤权 UPDATE 参与当前事务；任一步失败 `?` 传播 → 事务回滚，收藏恢复未撤状态。
         let n = wxlike_content::favorites::revoke_object_on_conn(conn, kind, source_id)
-            .map_err(|e| ContentError::Storage(format!("同事务撤收藏失败: {e}")))?;
+            .map_err(|e| ContentError::Internal(format!("同事务撤收藏失败: {e}")))?;
         Ok(n)
     }
 }

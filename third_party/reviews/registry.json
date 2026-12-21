@@ -228,7 +228,7 @@
       "commit": "9502a1a15fe63f6342fb1e2d8068346a82f278d8",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "bdf46578e12d85392e4aec47d2e62097a048097ac21ec90360e6b0ae122e6769",
+      "local_sha256": "216ffc292e33a6fa2b1f3898eac95c6eb885831620518051f6e36e5f8eb5048b",
       "patchlog": "third_party/reviews/patches/UP-OPENIM-query.md",
       "used_by": "crates/search/src/unified.rs（TimeRange 双闸）、crates/search/src/trends.rs（窗口求交与日桶键）；G02 消息检索与 G05 内容检索共用同一条校验闸"
     },

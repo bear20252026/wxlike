@@ -87,7 +87,7 @@ fn revoke_rolls_back_when_content_transaction_aborts() {
         Arc::new(DenyObject),
     )
     .expect("favorites open");
-    let content = open_conn(Some(&uri)).expect("content open");
+    let mut content = open_conn(Some(&uri)).expect("content open");
     seed_object_favorite(&content, "m-rb");
 
     // 模拟 content 删帖事务：同一事务内执行撤权。
@@ -125,7 +125,7 @@ fn revoke_commits_atomically_with_content_transaction() {
         Arc::new(DenyObject),
     )
     .expect("favorites open");
-    let content = open_conn(Some(&uri)).expect("content open");
+    let mut content = open_conn(Some(&uri)).expect("content open");
     seed_object_favorite(&content, "m-ok");
 
     let tx = content.transaction().expect("begin content tx");
