@@ -8,7 +8,7 @@
 
 use rusqlite::Connection;
 
-use crate::error::Result;
+use crate::favorites::error::Result;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS favorites (

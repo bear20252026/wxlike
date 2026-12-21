@@ -1,4 +1,4 @@
-//! 面向外部 crate（wxlike-favorites / wxlike-search）的稳定只读入口。
+//! 面向外部 crate（wxlike-content::favorites / wxlike-search）的稳定只读入口。
 //!
 //! 这里集中实现两类复用：
 //! * [`Content::object_visible`] / [`Content::object_snapshot_label`]：
@@ -364,11 +364,11 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use crate::favorites::ObjectAuthority;
     use crate::favorites_adapter::ContentObjectAuthority;
     use crate::model::{DenyMedia, DenyRelations};
     use crate::moments::NoopFavoriteRevoke;
     use serde_json::json;
-    use wxlike_favorites::ObjectAuthority;
 
     fn svc() -> Arc<Content> {
         Arc::new(
@@ -424,9 +424,12 @@ mod tests {
 
         // 收藏权威适配器复用同一裁决；快照标签取正文。
         let auth = ContentObjectAuthority::new(Arc::clone(&c));
-        assert!(auth.visible("bob", "moment", &pub_id));
-        assert!(!auth.visible("bob", "moment", &priv_id));
-        assert_eq!(auth.snapshot_label("moment", &pub_id), "rustlang alpha");
+        assert!(auth.visible("bob", "moment", &pub_id).unwrap());
+        assert!(!auth.visible("bob", "moment", &priv_id).unwrap());
+        assert_eq!(
+            auth.snapshot_label("moment", &pub_id).unwrap(),
+            "rustlang alpha"
+        );
     }
 
     #[test]

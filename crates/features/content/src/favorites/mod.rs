@@ -1,9 +1,9 @@
-//! `wxlike-favorites` — G05-03 收藏 / 笔记 / 表情包域（favorites-v1）。
+//! `wxlike_content::favorites` — G05-03 收藏 / 笔记 / 表情包域（favorites-v1）。
 //!
-//! 独立 feature crate（G00 纯拆分波次）。当前**未加入**根 workspace members，
-//! 注册动作（workspace member、`server/src/favorites_mount.rs`、桥碎片
-//! `domains/content.inc` 的 favorite/note/sticker 臂）见
-//! `integration-requests/G05/G05-registration-round2.yaml`。
+//! #682 PR2.2：原独立 `wxlike-favorites` crate 合并进 `wxlike-content` 为本子模块
+//! （保留 model/service/http/store/pg_store 文件结构与职责）。服务端挂载仍为
+//! `server/src/favorites_mount.rs`（转发 `favorites::http::dispatch`），桥碎片
+//! `domains/content.inc` 的 favorite/note/sticker 臂不变。
 //!
 //! 三条核心不变式（契约 favorites-v1）：
 //! 1. 消息收藏是快照（源删不撤）；对象收藏是引用（源删同事务撤权清正文）；

@@ -6,9 +6,9 @@
 
 use serde_json::{json, Value};
 
-use crate::error::{FavError, Result};
-use crate::model::*;
-use crate::service::Favorites;
+use crate::favorites::error::{FavError, Result};
+use crate::favorites::model::*;
+use crate::favorites::service::Favorites;
 
 fn s<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
     params

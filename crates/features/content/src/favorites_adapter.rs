@@ -1,7 +1,8 @@
 //! 收藏域端口的内容域真实适配器（G05-03 ↔ G05-01/02/04）。
 //!
-//! 收藏域（`wxlike-favorites`）只定义 [`ObjectAuthority`] / [`MediaAuthority`] 端口，
-//! 默认 [`wxlike_favorites::DenyObject`] / [`wxlike_favorites::DenyMedia`] 诚实拒绝。
+//! 收藏域（#682 PR2.2 起为 `wxlike-content::favorites` 子模块）只定义
+//! [`ObjectAuthority`] / [`MediaAuthority`] 端口，默认 [`crate::favorites::DenyObject`]
+//! / [`crate::favorites::DenyMedia`] 诚实拒绝。
 //! 本模块在**内容域 crate 内**提供可注入实现，复用 content 已有的读时可见性裁决与
 //! 媒体闸，不重复写一套：
 //!
@@ -24,7 +25,8 @@
 
 use std::sync::Arc;
 
-use wxlike_favorites::{MediaAuthority, ObjectAuthority};
+use crate::error::ContentError;
+use crate::favorites::{MediaAuthority, ObjectAuthority};
 
 use crate::Content;
 
@@ -43,17 +45,16 @@ impl ContentObjectAuthority {
 }
 
 impl ObjectAuthority for ContentObjectAuthority {
-    fn visible(&self, viewer: &str, kind: &str, source_id: &str) -> bool {
-        // 存储错误 fail-closed：宁可拒绝收藏，也不在权威表故障时放行。
-        self.content
-            .object_visible(viewer, kind, source_id)
-            .unwrap_or(false)
+    fn visible(&self, viewer: &str, kind: &str, source_id: &str) -> Result<bool, ContentError> {
+        // 直接传播内容域裁决结果：`Ok(false)` 明确不可见（收藏域转 404 防探测）；
+        // `Err(ContentError::Storage)` 等权威故障原样上抛（收藏域转 500），
+        // 绝不在此 `.unwrap_or(false)` 把 DB 故障静默成"不可见"。
+        self.content.object_visible(viewer, kind, source_id)
     }
 
-    fn snapshot_label(&self, kind: &str, source_id: &str) -> String {
-        self.content
-            .object_snapshot_label(kind, source_id)
-            .unwrap_or_default()
+    fn snapshot_label(&self, kind: &str, source_id: &str) -> Result<String, ContentError> {
+        // 快照标签查询故障同样上抛，不静默吞成空串。
+        self.content.object_snapshot_label(kind, source_id)
     }
 }
 
@@ -79,5 +80,69 @@ impl MediaAuthority for ContentMediaAuthority {
 
     fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{DenyMedia, DenyRelations};
+    use crate::moments::NoopFavoriteRevoke;
+    use serde_json::json;
+
+    fn content() -> Arc<Content> {
+        Arc::new(
+            Content::open_with_ports(
+                None,
+                Arc::new(DenyRelations),
+                Arc::new(DenyMedia),
+                Arc::new(NoopFavoriteRevoke),
+            )
+            .expect("in-memory content"),
+        )
+    }
+
+    /// 适配器必须把内容域存储故障原样上抛（`ContentError::Storage`），
+    /// 而不是 `.unwrap_or(false)` / `.unwrap_or_default()` 静默吞成"不可见/空标签"。
+    #[test]
+    fn adapter_propagates_storage_error_instead_of_swallowing() {
+        let c = content();
+        // 确定性存储故障：删掉 moments 表，后续可见性/标签查询必报 rusqlite 错误。
+        c.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE moments;")
+            .expect("drop moments to inject fault");
+        let auth = ContentObjectAuthority::new(Arc::clone(&c));
+
+        let vis = auth.visible("bob", "moment", "m1");
+        assert!(
+            matches!(vis, Err(ContentError::Storage(_))),
+            "可见性存储故障必须上抛 ContentError::Storage，不得静默 Ok(false): {vis:?}"
+        );
+        let label = auth.snapshot_label("moment", "m1");
+        assert!(
+            matches!(label, Err(ContentError::Storage(_))),
+            "快照标签存储故障必须上抛，不得静默 Ok(空串): {label:?}"
+        );
+    }
+
+    /// 健康库上的 happy path：公开可见、缺失对象明确 false、标签取正文。
+    #[test]
+    fn adapter_visible_false_and_label_happy_path() {
+        let c = content();
+        let id = c
+            .moment_publish(
+                "alice",
+                &json!({"text":"adapter-label","visibility":"public"}),
+            )
+            .unwrap()["moment_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let auth = ContentObjectAuthority::new(Arc::clone(&c));
+        assert!(auth.visible("bob", "moment", &id).unwrap());
+        assert!(!auth.visible("bob", "moment", "missing").unwrap());
+        assert_eq!(auth.snapshot_label("moment", &id).unwrap(), "adapter-label");
     }
 }

@@ -294,6 +294,88 @@ impl Content {
         Ok(json!({ "comment_id": cid, "id": cid, "depth": depth, "comment_count": count }))
     }
 
+    /// 视频评论列表（旧 `GET /api/videos/{id}/comments` parity）。
+    ///
+    /// 先做视频可见性裁决（不可见/不存在 → 404 防探测），再按 `created_at DESC, id DESC`
+    /// keyset 分页；`cursor` 为上一页最后一条评论的 `created_at`（毫秒），空页返回
+    /// `next_cursor=null`。存储错误经 `?` 上抛为 500，不折叠成空页/404。
+    pub fn video_comments_list(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        cursor: Option<i64>,
+        limit: i64,
+    ) -> Result<Value> {
+        let conn = self.lock();
+        self.assert_video_visible(&conn, viewer, video_id)?;
+        let limit = limit.clamp(1, 100);
+        let before = cursor.unwrap_or(i64::MAX);
+        let mut stmt = conn.prepare(
+            "SELECT id,video_id,author_id,parent_id,depth,text,created_at
+             FROM video_comments
+             WHERE video_id=?1 AND state='active' AND created_at < ?2
+             ORDER BY created_at DESC, id DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![video_id, before, limit], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "video_id": r.get::<_, String>(1)?,
+                "author_id": r.get::<_, String>(2)?,
+                "parent_id": r.get::<_, String>(3)?,
+                "depth": r.get::<_, i64>(4)?,
+                "text": r.get::<_, String>(5)?,
+                "created_at": r.get::<_, i64>(6)?,
+            }))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row?);
+        }
+        let next_cursor = items.last().and_then(|v| v["created_at"].as_i64());
+        Ok(json!({ "items": items, "next_cursor": next_cursor }))
+    }
+
+    /// 删除视频评论（旧 `DELETE /api/videos/{id}/comments/{comment_id}` parity）。
+    ///
+    /// 视频作者或评论作者可删；软删除（`state='deleted'`）保留分页/计数稳定，
+    /// 随后在同一事务内重算 `comment_count`。评论/视频不存在或无权 → 404/403。
+    pub fn video_comment_delete(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        comment_id: &str,
+    ) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let (video_author, comment_author): (String, String) = tx
+            .query_row(
+                "SELECT v.author_id, c.author_id
+                 FROM video_posts v
+                 JOIN video_comments c ON c.video_id = v.id
+                 WHERE v.id=?1 AND c.id=?2 AND c.state='active'",
+                params![video_id, comment_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| ContentError::NotFound("评论不存在".into()))?;
+        if video_author != viewer && comment_author != viewer {
+            return Err(ContentError::Forbidden(
+                "只能删除自己的评论或自己视频下的评论".into(),
+            ));
+        }
+        let affected = tx.execute(
+            "UPDATE video_comments SET state='deleted'
+             WHERE id=?1 AND video_id=?2 AND state='active'",
+            params![comment_id, video_id],
+        )?;
+        if affected == 0 {
+            return Err(ContentError::NotFound("评论不存在".into()));
+        }
+        recompute_video_comments(&tx, video_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn video_follow(&self, viewer: &str, creator_id: &str) -> Result<Value> {
         if viewer == creator_id {
             return Err(ContentError::BadInput("不能关注自己".into()));

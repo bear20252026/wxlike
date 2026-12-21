@@ -310,10 +310,10 @@ pub(crate) fn act_media_signed_url<R: tauri::Runtime>(
 //    G05_CONTENT_ACTIONS / G05_FAVORITES_ACTIONS / G05_SEARCH_ACTIONS 清单。
 // 4. 服务端挂载（父代理另行注册，本代理禁止改 server/src/*_mount.rs 与 lib.rs）：
 //      server/src/content_mount.rs    → wxlike_content::http::dispatch
-//      server/src/favorites_mount.rs  → wxlike_favorites::http::dispatch
+//      server/src/favorites_mount.rs  → wxlike_content::favorites::http::dispatch
 //      server/src/search_mount.rs     → wxlike_search 统一检索/热搜源
-//    并把 crates/features/content、crates/favorites 加入根 Cargo.toml members
-//    （当前两 crate 为独立 manifest 以便独立 cargo check，入册时转回 workspace 继承）。
+//    并把 crates/features/content 加入根 Cargo.toml members
+//    （#682 PR2.2 起 favorites 已并入 wxlike-content::favorites，不再是独立 crate）。
 //
 // 数据通路（与服务端动作面 对齐）：
 //   前端 core_dispatch("<family>.<action>", params)

@@ -1,13 +1,14 @@
 //! G05 内容域挂载：`POST /api/v1/content/actions/{action}` 转发
 //! `wxlike_content::http::dispatch`（朋友圈/相册/文章/视频号/状态/通知）。
 //!
-//! 鉴权：平台会话 actor（`actor_or_response`/`actor_of_checked`），viewer 只来自令牌；域内做读时可见性过滤
-//! （作者本人/好友/分组/双向拉黑/删除态），服务端不把无权内容返回给调用方。
+//! 鉴权：`wxlike_api::UserSession` 提取器（#682 PR2.2 起统一鉴权脊柱），viewer 只来自
+//! 令牌解析出的可信主体；会话后端故障由提取器映射 503（不折叠成 401），未登录/无效令牌 401。
+//! 域内做读时可见性过滤（作者本人/好友/分组/双向拉黑/删除态），服务端不把无权内容返回给调用方。
 //!
 //! 真实装配（G05 领域侧阻塞解除后）：
 //! * 持久化走 `Content::open_with_ports`，库文件放在现有 server 数据目录下的
 //!   `g05/g05.db`，与 favorites **共用同一 SQLite 文件**——内容删帖在事务内经
-//!   `FavoriteRevokePort` 调 `wxlike_favorites::revoke_object_on_conn`，该原语在
+//!   `FavoriteRevokePort` 调 `wxlike_content::favorites::revoke_object_on_conn`，该原语在
 //!   传入的内容事务连接上 `UPDATE favorites`，同文件才能落在同一事务（见 favorites
 //!   crate 对 `revoke_object_on_conn` 的文档）。
 //! * 关系图 `RelationGraph` 由平台库 `friends`/`blocks` 只读适配（G02 好友/分组/拉黑）；
@@ -15,30 +16,44 @@
 //! * 收藏撤权端口 `FavoritesRevoke` 内部透传内容事务连接到 favorites 原语，
 //!   rusqlite 错误经 `ContentError::Storage` 上抛（`?` 直接转换）。
 //!
-//! 降级：数据目录不可创建或内容库打开失败时，启动日志写明原因并退回 `Content::in_memory()`
-//! （fail-closed 端口默认拒绝），不静默、不伪造持久化。
+//! 启动失败语义（#682 PR2.2）：数据目录不可创建或内容库打开失败时，`assemble` 直接
+//! 返回 `Err` 中止启动（`?`/anyhow context），**不再** `tracing::warn!` 后静默退回
+//! `Content::in_memory()` 掩盖持久化故障；内存库只允许显式测试/演示路径使用。
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{FromRef, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use wxlike_api::{SessionResolver, UserSession};
+use wxlike_content::favorites::Favorites;
 use wxlike_content::http::dispatch;
-use wxlike_content::{Content, FavoriteRevokePort, MediaGate, RelationGraph};
-use wxlike_favorites::Favorites;
+use wxlike_content::{
+    Content, ContentError, ContentReportPort, FavoriteRevokePort, MediaGate, RelationGraph,
+};
 use wxlike_media::MediaService;
-use wxlike_platform::{AdminAccess, PlatformState, SocialGraph, SocialRelations};
+use wxlike_platform::{AdminAccess, PlatformState, ReportDesk, SocialGraph, SocialRelations};
 
-use crate::mount_common::{actor_or_response, err_response, parse_json};
+use crate::mount_common::{err_response, parse_json};
+use crate::platform_sessions::PlatformSessions;
 
 #[derive(Clone)]
 struct ContentState {
     content: Arc<Content>,
     platform: PlatformState,
+    /// 统一会话解析端口（`UserSession` 提取器经 `FromRef` 取用）。
+    resolver: Arc<dyn SessionResolver>,
+}
+
+/// 让 `UserSession` 提取器能从本 mount 的 state 取出会话解析器。
+impl FromRef<ContentState> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &ContentState) -> Self {
+        state.resolver.clone()
+    }
 }
 
 /// content 装配产物：路由 + 共享的 `Arc<Content>`（favorites/search 复用同一实例）
@@ -69,47 +84,41 @@ pub(crate) fn assemble(
     let media_gate = Arc::new(ContentMediaGate { media });
 
     let shared_path = g05_db_path(db_path);
-    let mut shared_db: Option<PathBuf> = None;
-    let content = match std::fs::create_dir_all(
-        shared_path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new(".")),
-    ) {
-        Ok(()) => {
-            let path_str = shared_path.to_string_lossy();
-            match Content::open_with_ports(
-                Some(path_str.as_ref()),
-                relations,
-                media_gate,
-                revoke.clone(),
-            ) {
-                Ok(c) => {
-                    shared_db = Some(shared_path.clone());
-                    Arc::new(c)
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        path = %shared_path.display(),
-                        "G05 content 持久化打开失败，降级为内存库（收藏撤权同事务不可用，仅用于演示/只读环境）"
-                    );
-                    Arc::new(Content::in_memory()?)
-                }
-            }
-        }
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                path = %shared_path.display(),
-                "G05 content 数据目录不可创建，降级为内存库"
-            );
-            Arc::new(Content::in_memory()?)
-        }
-    };
+    // 持久化目录/库打开失败必须中止启动（fail-fast）：不得 warn 后静默退回内存库，
+    // 否则收藏撤权同事务、持久化与重启数据都被悄悄绕过（#682 PR2.2）。
+    let parent = shared_path
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| anyhow::anyhow!("G05 content 数据目录创建失败 {}: {e}", parent.display()))?;
+    let path_str = shared_path.to_string_lossy();
+    // 举报工单端口：content 动作面只做可见性授权，工单落库走平台 ReportDesk（G14）。
+    let report_port = Arc::new(PlatformReportAdapter {
+        platform: platform.clone(),
+    });
+    let content = Arc::new(
+        Content::open_with_ports(
+            Some(path_str.as_ref()),
+            relations,
+            media_gate,
+            revoke.clone(),
+        )
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "G05 content 持久化库打开失败 {}: {e}",
+                shared_path.display()
+            )
+        })?
+        .with_report_port(report_port),
+    );
+    // content 已成功落盘：favorites 与它共用同一文件（同事务撤对象收藏）。
+    let shared_db = Some(shared_path.clone());
 
+    let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     let state = ContentState {
         content: content.clone(),
         platform: platform.clone(),
+        resolver,
     };
     let router = Router::new()
         .route("/api/v1/content/actions/{action}", post(content_action))
@@ -122,17 +131,18 @@ pub(crate) fn assemble(
     })
 }
 
-/// `POST /api/v1/content/actions/{action}`：会话鉴权 + 域 dispatch。
+/// `POST /api/v1/content/actions/{action}`：`UserSession` 提取器鉴权 + 域 dispatch。
+///
+/// 提取器在进入 handler 前完成：缺失/无效令牌 → 401；会话后端 DB 故障 → 503
+/// （`AUTH_BACKEND_UNAVAILABLE`，不折叠成 401）；受众固定 User。`x-admin-token`
+/// 的 `status.sweep` 闸仍在 handler 内保留（见 [`status_sweep_admin_gate`]）。
 async fn content_action(
     State(state): State<ContentState>,
     Path(action): Path<String>,
+    UserSession(actor): UserSession,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
-        Ok(actor) => actor,
-        Err(resp) => return *resp,
-    };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
@@ -199,7 +209,7 @@ fn status_sweep_admin_gate(platform: &PlatformState, headers: &HeaderMap) -> Opt
 /// 本适配器构造，Favorites 建好后由组合根 [`FavoritesRevoke::bind`] 注入。
 ///
 /// 运行期撤权仍调用 favorites 域提供的同连接原语
-/// [`wxlike_favorites::revoke_object_on_conn`]：content 删帖把自己的事务连接透传进来，
+/// [`wxlike_content::favorites::revoke_object_on_conn`]：content 删帖把自己的事务连接透传进来，
 /// 使「删内容 → 撤对象收藏」落在同一 SQLite 事务，无异步窗口。
 pub(crate) struct FavoritesRevoke {
     favorites: Arc<OnceLock<Arc<Favorites>>>,
@@ -228,7 +238,47 @@ impl FavoriteRevokePort for FavoritesRevoke {
         // 运行期 favorites 已 bind；读取句柄仅用于保持存活/自检，真正撤权用传入事务连接。
         let _bound = self.favorites.get();
         // rusqlite::Error 经 ContentError::Storage(#[from]) 由 `?` 直接上抛。
-        Ok(wxlike_favorites::revoke_object_on_conn(conn, kind, source_id)? as u64)
+        Ok(wxlike_content::favorites::revoke_object_on_conn(conn, kind, source_id)? as u64)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 举报工单端口：content 动作面 → 平台 ReportDesk（G14/report）
+// ---------------------------------------------------------------------------
+
+/// 把 content 域的 [`ContentReportPort`] 适配到平台 [`ReportDesk`]。
+///
+/// reason 字符串在适配器内解析为 `wxlike_report::Reason`（非法值 → 400）；
+/// 平台工单后端故障映射为 [`ContentError::Internal`]（HTTP 500），绝不误变 404/成功。
+struct PlatformReportAdapter {
+    platform: PlatformState,
+}
+
+impl ContentReportPort for PlatformReportAdapter {
+    fn create_report(
+        &self,
+        reporter: &str,
+        target_kind: &str,
+        target_id: &str,
+        reason: &str,
+        detail: &str,
+    ) -> wxlike_content::Result<serde_json::Value> {
+        let reason = wxlike_report::Reason::parse(reason)
+            .ok_or_else(|| ContentError::BadInput("unknown report reason".into()))?;
+        let ticket = ReportDesk::create_report(
+            self.platform.as_ref(),
+            reporter,
+            target_kind,
+            target_id,
+            reason,
+            detail,
+        )
+        .map_err(|e| ContentError::Internal(format!("举报工单创建失败: {e}")))?;
+        Ok(serde_json::json!({
+            "ticket_id": ticket.id,
+            "state": format!("{:?}", ticket.state).to_lowercase(),
+            "created_at": ticket.created_at,
+        }))
     }
 }
 
@@ -395,5 +445,127 @@ mod status_sweep_gate_tests {
             status_sweep_admin_gate(&platform, &good).is_none(),
             "正确 admin token 放行给内部/管理员调用"
         );
+    }
+}
+
+#[cfg(test)]
+mod handler_session_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    use wxlike_api::{Audience, AuthError, FnResolver, SessionInfo};
+    use wxlike_platform::{Platform, PlatformOptions};
+
+    fn test_platform() -> PlatformState {
+        Platform::in_memory_with(PlatformOptions {
+            session_ttl_ms: 60_000,
+            pbkdf2_rounds: 1_000,
+            ..Default::default()
+        })
+        .expect("in-memory platform")
+        .shared()
+    }
+
+    fn test_content() -> Arc<Content> {
+        Arc::new(
+            Content::open_with_ports(
+                None,
+                Arc::new(wxlike_content::DenyRelations),
+                Arc::new(wxlike_content::DenyMedia),
+                Arc::new(wxlike_content::NoopFavoriteRevoke),
+            )
+            .expect("in-memory content"),
+        )
+    }
+
+    fn router_with(resolver: Arc<dyn SessionResolver>) -> Router {
+        let state = ContentState {
+            content: test_content(),
+            platform: test_platform(),
+            resolver,
+        };
+        Router::new()
+            .route("/api/v1/content/actions/{action}", post(content_action))
+            .with_state(state)
+    }
+
+    /// 会话后端（DB）故障：提取器必须映射 503，绝不折叠成 401。
+    fn backend_resolver() -> Arc<dyn SessionResolver> {
+        Arc::new(FnResolver(|_token: &str| {
+            Err(AuthError::Backend("session db down".into()))
+        }))
+    }
+
+    fn user_resolver() -> Arc<dyn SessionResolver> {
+        Arc::new(FnResolver(|_token: &str| {
+            Ok(Some(SessionInfo {
+                user_id: "u1".into(),
+                audience: Audience::User,
+            }))
+        }))
+    }
+
+    async fn post_action(
+        app: Router,
+        uri: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method("POST").uri(uri);
+        if let Some(token) = auth {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let req = builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn anonymous_request_is_401_not_500() {
+        let app = router_with(backend_resolver());
+        let (status, body) =
+            post_action(app, "/api/v1/content/actions/moment.feed", None, "{}").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "UNAUTHORIZED");
+    }
+
+    #[tokio::test]
+    async fn session_backend_failure_is_503_not_401() {
+        let app = router_with(backend_resolver());
+        let (status, body) = post_action(
+            app,
+            "/api/v1/content/actions/moment.feed",
+            Some("any-token"),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "会话 DB 故障必须 503，不得折叠成 401"
+        );
+        assert_eq!(body["error"], "AUTH_BACKEND_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn valid_user_session_passes_extractor_to_handler() {
+        let app = router_with(user_resolver());
+        let (status, _body) = post_action(
+            app,
+            "/api/v1/content/actions/moment.feed",
+            Some("good-token"),
+            "{}",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED);
+        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

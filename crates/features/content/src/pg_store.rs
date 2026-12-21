@@ -11,7 +11,7 @@
 //!   先 `SELECT ... FOR UPDATE` 校验作者与 active 状态（不存在/越权返回 NotFound，不做
 //!   TOCTOU 先查后写），再软删内容、同事务清 `content_index`/`content_media_refs`，随后在
 //!   **同一 `PgConnection` 事务**内调用
-//!   [`wxlike_favorites::PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销所有收藏者的
+//!   [`crate::favorites::PgFavoritesStore::revoke_object_favorites_in_tx`] 撤销所有收藏者的
 //!   对象收藏；任一步失败整体回滚（回滚后收藏、索引、媒体引用均恢复）。
 //! * 点赞/评论计数在事务内随唯一约束增删（`moment_likes`/`moment_comments` 主键去重），
 //!   不依赖前端本地 +1；并发重复点赞由主键冲突兜底。
@@ -27,7 +27,7 @@
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
-use wxlike_favorites::PgFavoritesStore;
+use crate::favorites::PgFavoritesStore;
 
 /// PG 内容仓储错误：sqlx 错误透传，未找到/冲突/入参非法显式区分（fail-closed）。
 #[derive(Debug, thiserror::Error)]
@@ -47,13 +47,13 @@ pub type PgResult<T> = std::result::Result<T, PgContentError>;
 
 /// 收藏仓储错误并入内容仓储错误：按变体一一映射，不丢错、不把存储错误伪装成成功
 /// （fail-closed）。`Sql` 透传同一个 `sqlx::Error`，业务变体保留原始消息与语义。
-impl From<wxlike_favorites::PgFavoritesError> for PgContentError {
-    fn from(err: wxlike_favorites::PgFavoritesError) -> Self {
+impl From<crate::favorites::PgFavoritesError> for PgContentError {
+    fn from(err: crate::favorites::PgFavoritesError) -> Self {
         match err {
-            wxlike_favorites::PgFavoritesError::Sql(e) => PgContentError::Sql(e),
-            wxlike_favorites::PgFavoritesError::NotFound(m) => PgContentError::NotFound(m),
-            wxlike_favorites::PgFavoritesError::Conflict(m) => PgContentError::Conflict(m),
-            wxlike_favorites::PgFavoritesError::BadInput(m) => PgContentError::BadInput(m),
+            crate::favorites::PgFavoritesError::Sql(e) => PgContentError::Sql(e),
+            crate::favorites::PgFavoritesError::NotFound(m) => PgContentError::NotFound(m),
+            crate::favorites::PgFavoritesError::Conflict(m) => PgContentError::Conflict(m),
+            crate::favorites::PgFavoritesError::BadInput(m) => PgContentError::BadInput(m),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! 原生 PostgreSQL 收藏仓储（issue #682 PR 2.1）。
 //!
-//! 与 SQLite 版 [`crate::store`] / 同步 [`crate::Favorites`] 并存：SQLite 实现继续
+//! 与 SQLite 版 [`crate::favorites::store`] / 同步 [`crate::favorites::Favorites`] 并存：SQLite 实现继续
 //! 服务本地单测与桌面端，本模块只在服务端运行期由 `sqlx::PgPool` 驱动。所有 SQL 都是
 //! sqlx 原生异步查询、`$1/$2` 占位符，不做运行时方言字符串改写，不包 `spawn_blocking`，
 //! 复用 server 主 tokio runtime（零独立 runtime）。
@@ -27,7 +27,7 @@
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
-use crate::model::{
+use crate::favorites::model::{
     AuthoritativeMessage, FavoriteRecord, InstalledSticker, MessageFavoriteInput, Note,
     NoteVersion, Sticker, StickerPack, StickerPackInput, STICKER_LICENSE_WHITELIST,
 };
@@ -81,7 +81,7 @@ impl PgFavoritesStore {
 
     // ------------------------------------------------------------------ favorites
 
-    /// 消息收藏（快照）：权威消息由服务端 [`crate::MessageAuthority`] 回查后传入，
+    /// 消息收藏（快照）：权威消息由服务端 [`crate::favorites::MessageAuthority`] 回查后传入，
     /// 仓储绝不信任客户端请求体。按消息唯一索引幂等。
     pub async fn add_message_favorite(
         &self,

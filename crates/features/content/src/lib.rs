@@ -18,6 +18,9 @@
 //! 诚实降级；服务端挂载层在 `server/src/content_mount.rs` 装配真实实现。
 
 pub mod error;
+/// #682 PR2.2：原独立 `wxlike-favorites` crate 合并为本子模块（收藏/笔记/表情包），
+/// 保留 model/service/http/store/pg_store 结构与职责；稳定导出见下方 `pub use`。
+pub mod favorites;
 pub mod model;
 pub mod pg_store;
 pub mod sanitize;
@@ -29,6 +32,7 @@ mod external_read;
 mod favorites_adapter;
 mod moments;
 mod notifications;
+mod report_port;
 mod status;
 mod videos;
 
@@ -44,6 +48,7 @@ pub use pg_store::{
 };
 // 删帖同事务撤收藏需要与 favorites 仓储共享同一 PgConnection；再导出供 PR 2.2 mount
 // 与本 crate 集成测试直接使用，避免测试目标额外声明 dev-dependency。
+pub use favorites::{PgFavoritesError, PgFavoritesStore};
 pub use favorites_adapter::{ContentMediaAuthority, ContentObjectAuthority};
 pub use http::{dispatch, CONTENT_ACTIONS};
 pub use model::{
@@ -51,10 +56,11 @@ pub use model::{
     PushAdapter, RelationGraph, SystemClock, ARTICLE_REACTIONS, MOMENT_VISIBILITIES,
     STATUS_AUDIENCES, STATUS_TTL_MS, TREND_WINDOW_MS, VIDEO_FEED_MODES,
 };
-pub use wxlike_favorites::{PgFavoritesError, PgFavoritesStore};
 // 撤权端口原定义在私有 `moments` 模块；这里在 crate 根稳定导出，
 // 供服务端挂载层命名并实现（删帖同事务撤收藏）。
 pub use moments::{FavoriteRevokePort, NoopFavoriteRevoke};
+// 举报工单端口（#682 PR2.2 parity）：server 挂载层注入 ReportDesk 适配器。
+pub use report_port::{ContentReportPort, NotImplementedReport};
 pub use visibility::{moment_visible, public_content_visible, status_visible};
 
 use crate::model::{
@@ -75,6 +81,8 @@ pub struct Content {
     pub(crate) push: Arc<dyn PushAdapter>,
     /// 对象收藏撤权端口（G05-03 favorites crate；删除内容同事务撤收藏）。
     pub(crate) favorites: Arc<dyn crate::moments::FavoriteRevokePort>,
+    /// 举报工单端口（G14/report；未注入时诚实 501，不伪造工单）。
+    pub(crate) reports: Arc<dyn ContentReportPort>,
 }
 
 /// [`Content::open`] 的全部入参：数据库路径与关系/媒体/时钟/事件/推送/收藏端口。
@@ -108,7 +116,15 @@ impl Content {
             events,
             push,
             favorites,
+            reports: Arc::new(NotImplementedReport),
         })
+    }
+
+    /// 注入举报工单端口（server 挂载层装配真实 ReportDesk 适配器后调用）。
+    /// 未注入时举报动作返回诚实 501，绝不伪造成功。
+    pub fn with_report_port(mut self, reports: Arc<dyn ContentReportPort>) -> Self {
+        self.reports = reports;
+        self
     }
 
     /// 内存库（测试/演示；端口用默认拒绝实现，需显式注入真实/测试端口）。

@@ -17,6 +17,9 @@ pub enum ContentError {
     NotImplemented(String),
     #[error("storage: {0}")]
     Storage(#[from] rusqlite::Error),
+    /// 注入端口/外部服务故障（如举报工单后端不可用）：HTTP 500，不得误判为 404/400。
+    #[error("internal: {0}")]
+    Internal(String),
 }
 
 impl ContentError {
@@ -28,6 +31,7 @@ impl ContentError {
             ContentError::Conflict(_) => "conflict",
             ContentError::NotImplemented(_) => "not_implemented",
             ContentError::Storage(_) => "internal",
+            ContentError::Internal(_) => "internal",
         }
     }
 
@@ -39,11 +43,12 @@ impl ContentError {
             ContentError::Conflict(_) => 409,
             ContentError::NotImplemented(_) => 501,
             ContentError::Storage(_) => 500,
+            ContentError::Internal(_) => 500,
         }
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, ContentError::Storage(_))
+        matches!(self, ContentError::Storage(_) | ContentError::Internal(_))
     }
 
     pub fn body(&self) -> Value {

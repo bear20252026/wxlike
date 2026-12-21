@@ -4,8 +4,9 @@
 //! notification.*` POST 到 `/api/v1/content/actions/<action>`，挂载层会话鉴权后调
 //! [`dispatch`]。未挂载前桥侧收到 404/501，UI 如实显示「待注册/未接入」，不伪造。
 //!
-//! 注意：`favorite.* / note.* / sticker.*` 由 `wxlike-favorites` 的动作面承载
-//! （`/api/v1/favorites/actions/<action>`）；`search.*` 由 `wxlike-search` 承载。
+//! 注意：`favorite.* / note.* / sticker.*` 由本 crate 的 `favorites` 子模块动作面承载
+//! （`wxlike_content::favorites::http::dispatch`，挂载于
+//! `/api/v1/favorites/actions/<action>`）；`search.*` 由 `wxlike-search` 承载。
 
 use serde_json::{json, Value};
 
@@ -58,13 +59,14 @@ fn str_list(p: &Value, k: &str) -> Vec<String> {
 /// 「未注册动作」错误。分组之间动作前缀互不重叠，因此尝试顺序不影响路由结果，
 /// 错误码与响应 JSON 与历史单一 match 完全一致。
 pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    let groups: [ActionGroup; 8] = [
+    let groups: [ActionGroup; 9] = [
         dispatch_moments_mutations,
         dispatch_moments_reads,
         dispatch_official_publishers,
         dispatch_official_articles,
         dispatch_channel_media,
         dispatch_channel_social,
+        dispatch_channel_governance,
         dispatch_status,
         dispatch_notifications,
     ];
@@ -108,12 +110,13 @@ fn dispatch_moments_mutations(
             svc.moment_comment_delete(viewer, s(params, "moment_id")?, s(params, "comment_id")?)?;
             json!({ "deleted": true })
         }
-        "moment.report" => {
-            // 举报工单流由 G14/report 域承载（crates/report TARGET_KINDS 需加 moment）。
-            return Err(ContentError::NotImplemented(
-                "朋友圈举报走 G14/report 工单流（/api/reports）；content 动作面不重复实现，待 G14 注册 target_kind=moment".into(),
-            ));
-        }
+        "moment.report" => svc.report_content(
+            viewer,
+            "moment",
+            s(params, "moment_id")?,
+            s(params, "reason")?,
+            opt_s(params, "detail").unwrap_or(""),
+        )?,
         _ => return Ok(None),
     };
     Ok(Some(out))
@@ -267,6 +270,51 @@ fn dispatch_channel_social(
     Ok(Some(out))
 }
 
+/// 视频号评论治理与举报/审核动作（评论列表/软删、举报、审核）。
+///
+/// 从 [`dispatch_channel_social`] 拆出，避免社交动作 match 过长触发认知复杂度红线；
+/// 分组前缀仍为 `channel.`，与其它 channel 组互不重叠。
+fn dispatch_channel_governance(
+    svc: &Content,
+    action: &str,
+    params: &Value,
+    viewer: &str,
+) -> Result<Option<Value>> {
+    let out = match action {
+        // 旧 GET /api/videos/{id}/comments parity：评论列表（keyset 分页）。
+        "channel.comments" => svc.video_comments_list(
+            viewer,
+            s(params, "video_id")?,
+            opt_i64(params, "cursor"),
+            limit(params, 20, 100),
+        )?,
+        // 旧 DELETE /api/videos/{id}/comments/{comment_id} parity：软删评论。
+        "channel.comment.delete" => {
+            svc.video_comment_delete(viewer, s(params, "video_id")?, s(params, "comment_id")?)?;
+            json!({ "deleted": true })
+        }
+        // 旧 POST /api/videos/{id}/report parity：走注入的举报工单端口（server 接 ReportDesk）。
+        "channel.report" => svc.report_content(
+            viewer,
+            "video",
+            s(params, "video_id")?,
+            s(params, "reason")?,
+            opt_s(params, "detail").unwrap_or(""),
+        )?,
+        // 旧 POST /api/videos/{id}/review：审核状态机（pending→published/rejected、
+        // 索引/撤权/通知/审计）与 admin gate 尚未迁入 content 域；此处诚实 501，
+        // 不伪造审核成功。PR2.4 随 platform review_video 迁移 + PG 仓储补齐（见 parity 矩阵）。
+        "channel.review" => {
+            return Err(ContentError::NotImplemented(
+                "视频审核（channel.review）状态机与 admin gate 待 PR2.4 接入；当前不伪造审核结果"
+                    .into(),
+            ));
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
+
 /// 我的状态动作（发布/列表/详情/清除/背景/反应/过期清扫）。
 fn dispatch_status(
     svc: &Content,
@@ -354,6 +402,10 @@ pub const CONTENT_ACTIONS: &[&str] = &[
     "channel.like",
     "channel.unlike",
     "channel.comment",
+    "channel.comments",
+    "channel.comment.delete",
+    "channel.report",
+    "channel.review",
     "channel.follow",
     "channel.unfollow",
     "channel.delete",

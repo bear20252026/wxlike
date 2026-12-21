@@ -3,7 +3,7 @@
 //! 三类资源共存于一张 `favorites` 表，靠 `source_kind` 区分：
 //! * `message` —— 消息收藏**快照**：源消息 recall/删除后副本仍在（`source_id=''`）；
 //! * `object`  —— 对象收藏**引用**：同一 (user, kind, source_id) 唯一，源删除时
-//!   由 [`crate::Favorites::revoke_object`] 同事务撤权（revoked=1、正文清空）。
+//!   由 [`crate::favorites::Favorites::revoke_object`] 同事务撤权（revoked=1、正文清空）。
 //!
 //! 笔记走乐观锁版本；表情包走许可白名单 + 每用户安装序。
 

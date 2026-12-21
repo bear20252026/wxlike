@@ -47,9 +47,8 @@ SCAN_ROOTS = (
     "crates/rtc/src",
     "crates/video/src",
     "crates/ledger/src",
-    # #682 PR2.1：favorites 新增原生 sqlx 异步 PG 仓储（pg_store.rs），生产依赖同时含
-    # tokio+rusqlite；扩大扫描域（非豁免），与 guard-scope-ledger.json 的 covered 登记一致。
-    "crates/favorites/src",
+    # #682 PR2.2：favorites 已并入 crates/features/content/src/favorites/，
+    # 而 crates/features 已在上方 SCAN_ROOTS 递归覆盖，无需单独登记。
     "server/src",
     # #639：桌面 Tauri 壳与 features/media 不再用 skip 名单悄悄跳过，按守卫语义
     # （async 上下文持同步连接锁 / 裸阻塞调用）统一扫描；台账同步改 covered。

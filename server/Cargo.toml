@@ -40,8 +40,8 @@ wxlike-vision = { path = "../crates/vision" }
 # G07/第四轮审计：文本翻译编排域首次进组合根；无供应商凭据诚实拒绝
 wxlike-translation = { path = "../crates/translation" }
 # G05：内容/收藏域首次进组合根（content_mount / favorites_mount，转发域 http::dispatch）
+# #682 PR2.2：favorites 已并入 wxlike-content::favorites，不再单独依赖 wxlike-favorites。
 wxlike-content = { path = "../crates/features/content" }
-wxlike-favorites = { path = "../crates/favorites" }
 # G02：身份域（登录挑战/扫码/会话）与安全域（隐私纯函数评估）首次进组合根
 wxlike-identity = { path = "../crates/features/identity" }
 wxlike-security = { path = "../crates/features/security" }

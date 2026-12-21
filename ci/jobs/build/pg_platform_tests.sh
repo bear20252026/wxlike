@@ -7,9 +7,9 @@
 #   3. wxlike-message 原生 PG 仓储测试：自动发现 crates/message/tests/postgres_*.rs
 #      全部测试二进制（新增 postgres_*.rs 文件自动纳入，不写死名称/数量），
 #      逐个 `cargo test --test <bin> -- postgres_` 并聚合；
-#   4. wxlike-favorites / wxlike-content 原生 PG 仓储测试（#682 PR 2.1）：
-#      分别自动发现 crates/favorites/tests/postgres_*.rs 与
-#      crates/features/content/tests/postgres_*.rs，逐二进制运行并聚合。
+#   4. wxlike-content 原生 PG 仓储测试（#682 PR 2.1；PR2.2 起 favorites 并入
+#      wxlike-content::favorites）：自动发现 crates/features/content/tests/ 下
+#      postgres_favorites_*.rs 与 postgres_content_*.rs，逐二进制运行并聚合。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -253,38 +253,39 @@ run_test_segment "PG-MESSAGE-TESTS" "wxlike-message" "postgres_" \
 echo "PG-MESSAGE-TESTS: OK"
 
 # ---------------------------------------------------------------------------
-# 4) wxlike-favorites / wxlike-content 原生 PG 仓储（issue #682 PR 2.1）：
-#    自动发现两个 feature crate tests/postgres_*.rs 全部测试二进制（不得硬编码
-#    白名单）；发现为空直接判失败；逐个运行并聚合 passed/failed/ignored。
+# 4) wxlike-content 原生 PG 仓储（issue #682 PR 2.1；#682 PR2.2 起 favorites 已并入
+#    wxlike-content::favorites，测试二进制同处 crates/features/content/tests/）：
+#    按 postgres_favorites_* / postgres_content_* 两段自动发现全部测试二进制（不得
+#    硬编码白名单）；任一段发现为空直接判失败；逐个运行并聚合 passed/failed/ignored。
 #    测试函数统一 postgres_ 前缀，缺 WXLIKE_TEST_PG_URL 时测试内部 early-return
 #    （不计 ignored），但 CI 已注入并迁移，run_test_segment 仍要求 executed>0。
 # ---------------------------------------------------------------------------
 FAVORITES_BINS=()
-for test_file in crates/favorites/tests/postgres_*.rs; do
+for test_file in crates/features/content/tests/postgres_favorites_*.rs; do
   if [[ -e "${test_file}" ]]; then
     FAVORITES_BINS+=("$(basename "${test_file}" .rs)")
   fi
 done
 
 if [[ "${#FAVORITES_BINS[@]}" -eq 0 ]]; then
-  echo "PG-FAVORITES-TESTS: FAILURE no crates/favorites/tests/postgres_*.rs test binaries discovered" >&2
+  echo "PG-FAVORITES-TESTS: FAILURE no crates/features/content/tests/postgres_favorites_*.rs test binaries discovered" >&2
   exit 1
 fi
 
 FAVORITES_LOG_FILE="$(mktemp -t pg-favorites-tests.XXXXXX.log)"
-run_test_segment "PG-FAVORITES-TESTS" "wxlike-favorites" "postgres_" \
+run_test_segment "PG-FAVORITES-TESTS" "wxlike-content" "postgres_" \
   "${FAVORITES_LOG_FILE}" "${FAVORITES_BINS[@]}"
 echo "PG-FAVORITES-TESTS: OK"
 
 CONTENT_BINS=()
-for test_file in crates/features/content/tests/postgres_*.rs; do
+for test_file in crates/features/content/tests/postgres_content_*.rs; do
   if [[ -e "${test_file}" ]]; then
     CONTENT_BINS+=("$(basename "${test_file}" .rs)")
   fi
 done
 
 if [[ "${#CONTENT_BINS[@]}" -eq 0 ]]; then
-  echo "PG-CONTENT-TESTS: FAILURE no crates/features/content/tests/postgres_*.rs test binaries discovered" >&2
+  echo "PG-CONTENT-TESTS: FAILURE no crates/features/content/tests/postgres_content_*.rs test binaries discovered" >&2
   exit 1
 fi
 
