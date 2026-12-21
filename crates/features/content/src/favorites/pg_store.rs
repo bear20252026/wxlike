@@ -27,10 +27,12 @@
 use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
 use sqlx::Row;
 
+use crate::error::ContentError;
 use crate::favorites::model::{
     AuthoritativeMessage, FavoriteRecord, InstalledSticker, MessageFavoriteInput, Note,
     NoteVersion, Sticker, StickerPack, StickerPackInput, STICKER_LICENSE_WHITELIST,
 };
+use crate::favorites::ObjectAuthority;
 
 /// PG 仓储错误：sqlx 错误透传，业务冲突/未找到/入参非法显式区分（fail-closed）。
 #[derive(Debug, thiserror::Error)]
@@ -47,6 +49,27 @@ pub enum PgFavoritesError {
     /// 入参非法（license 不在白名单、visibility 非法等）。
     #[error("bad_input: {0}")]
     BadInput(String),
+    /// 权威端口/外部依赖故障：HTTP 500（不得伪装成 not_found 404，#682 PR2.5 §9.3③）。
+    #[error("internal: {0}")]
+    Internal(String),
+    /// 权威裁决明确拒绝（viewer 无权）：HTTP 403。
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+}
+
+/// 收藏权威端口错误 → PG 仓储错误：存储/内部故障保持 500，不被误判成 404。
+fn map_authority_error(err: ContentError) -> PgFavoritesError {
+    match err {
+        ContentError::Internal(m) => PgFavoritesError::Internal(m),
+        ContentError::Storage(e) => PgFavoritesError::Internal(e.to_string()),
+        ContentError::Forbidden(m) => PgFavoritesError::Forbidden(m),
+        ContentError::NotFound(m) => PgFavoritesError::NotFound(m),
+        ContentError::BadInput(m) => PgFavoritesError::BadInput(m),
+        ContentError::Conflict(m) => PgFavoritesError::Conflict(m),
+        ContentError::NotImplemented(m) => {
+            PgFavoritesError::Internal(format!("权威裁决未实现: {m}"))
+        }
+    }
 }
 
 /// PG 收藏仓储结果别名。
@@ -197,6 +220,44 @@ impl PgFavoritesStore {
         .fetch_one(&self.pool)
         .await?;
         decode_favorite(&row)
+    }
+
+    /// 对象收藏（引用）**落库前授权**（#682 PR2.5 §9.3③，fail-closed）。
+    ///
+    /// 先经 [`ObjectAuthority::visible`] 做 viewer/关系/媒体可见性裁决：
+    /// * `Ok(false)`：明确不可见/不存在 → [`PgFavoritesError::NotFound`]（404 防探测）；
+    /// * `Err`：权威仓储/依赖故障 → [`PgFavoritesError::Internal`]/[`PgFavoritesError::Forbidden`]
+    ///   （500/403），**绝不**被 `.unwrap_or(false)` 吞成 404；
+    /// * `Ok(true)`：再取权威快照标签（客户端显式传入非空时沿用，否则查权威表），
+    ///   最后走 [`Self::add_object_favorite`] 的幂等落库（部分唯一索引 + 撤销恢复）。
+    pub async fn add_object_favorite_authorized(
+        &self,
+        user_id: &str,
+        kind: &str,
+        source_id: &str,
+        snapshot_label: &str,
+        authority: &dyn ObjectAuthority,
+    ) -> PgResult<FavoriteRecord> {
+        if source_id.is_empty() {
+            return Err(PgFavoritesError::BadInput(
+                "object favorite source_id must be non-empty".into(),
+            ));
+        }
+        let visible = authority
+            .visible(user_id, kind, source_id)
+            .map_err(map_authority_error)?;
+        if !visible {
+            return Err(PgFavoritesError::NotFound("对象不存在或无权收藏".into()));
+        }
+        let label = if snapshot_label.trim().is_empty() {
+            authority
+                .snapshot_label(kind, source_id)
+                .map_err(map_authority_error)?
+        } else {
+            snapshot_label.to_string()
+        };
+        self.add_object_favorite(user_id, kind, source_id, &label)
+            .await
     }
 
     /// 列出用户收藏（用户隔离）；`source_kind=Some("message"/"object")` 时过滤。

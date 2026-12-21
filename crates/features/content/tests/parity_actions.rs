@@ -110,7 +110,19 @@ fn channel_comments_list_and_soft_delete() {
         .expect("list comments");
     assert_eq!(listed["items"].as_array().map(|a| a.len()), Some(1));
     assert_eq!(listed["items"][0]["id"], cid);
-    assert!(listed["next_cursor"].is_i64());
+    // 复合游标 `created_at:id`（可还原，同毫秒跨页不丢/重）；空页才为 null。
+    let cursor = listed["next_cursor"]
+        .as_str()
+        .expect("next_cursor 为复合字符串");
+    let (cursor_ts, cursor_id) = cursor
+        .split_once(':')
+        .expect("cursor 必须是 created_at:id 形状");
+    assert_eq!(cursor_id, cid);
+    assert_eq!(
+        cursor_ts.parse::<i64>().ok(),
+        listed["items"][0]["created_at"].as_i64(),
+        "游标时间戳必须等于本页末条评论 created_at"
+    );
 
     // 评论作者可软删；删除后列表为空。
     c.video_comment_delete("bob", &vid, &cid)

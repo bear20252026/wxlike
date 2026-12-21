@@ -437,6 +437,10 @@ async fn assemble_apps(
     // （#636 P2），不再 drop 句柄让 worker detached 写库。
     let mut workers = Vec::new();
     workers.extend(spawn_background_workers(platform, &media_service));
+    // #682 PR2.5 §9.3①：状态到期周期 sweep（SQLite 同事务撤收藏+审计），句柄随栈停机 abort。
+    workers.push(content_mount::spawn_status_sweep_worker(
+        content_asm.content.clone(),
+    ));
     // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
     // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
     workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(

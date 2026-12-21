@@ -61,6 +61,26 @@ pub trait PushAdapter: Send + Sync {
     fn push(&self, user: &str, title: &str, body: &str) -> Result<(), crate::error::ContentError>;
 }
 
+/// 作者显示名投影端口（#682 PR2.5 §9.3⑤）。
+///
+/// content 域只持久化 `author_id`，昵称/显示名由平台用户目录（G02 profile）持有；
+/// 视频评论列表等读模型经本端口做 `author_name` 投影，避免在 content 库冗余用户表。
+/// 未注入时默认 [`DenyAuthorNames`] 返回 `None`（投影为空串），不伪造昵称。
+/// 显示名属于装饰性读模型：实现方在目录查询故障时可返回 `None`（调用方投影空串，
+/// 不因此让整页评论 500）；但**不得**把存储故障伪装成某个具体作者名。
+pub trait AuthorNamePort: Send + Sync {
+    /// 解析作者显示名；未知/未接入/查询失败返回 `None`（调用方投影为空串）。
+    fn author_name(&self, author_id: &str) -> Option<String>;
+}
+
+/// 默认作者名端口：不投影任何昵称（content 库无用户目录时的诚实降级）。
+pub struct DenyAuthorNames;
+impl AuthorNamePort for DenyAuthorNames {
+    fn author_name(&self, _author_id: &str) -> Option<String> {
+        None
+    }
+}
+
 /// 默认关系图：全部拒绝（G02 未接入时不放行任何好友可见内容）。
 pub struct DenyRelations;
 impl RelationGraph for DenyRelations {

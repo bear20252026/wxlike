@@ -36,10 +36,14 @@ pub enum PgContentError {
     Sql(#[from] sqlx::Error),
     #[error("not_found: {0}")]
     NotFound(String),
+    #[error("forbidden: {0}")]
+    Forbidden(String),
     #[error("conflict: {0}")]
     Conflict(String),
     #[error("bad_input: {0}")]
     BadInput(String),
+    #[error("internal: {0}")]
+    Internal(String),
 }
 
 /// PG 内容仓储结果别名。
@@ -54,6 +58,8 @@ impl From<crate::favorites::PgFavoritesError> for PgContentError {
             crate::favorites::PgFavoritesError::NotFound(m) => PgContentError::NotFound(m),
             crate::favorites::PgFavoritesError::Conflict(m) => PgContentError::Conflict(m),
             crate::favorites::PgFavoritesError::BadInput(m) => PgContentError::BadInput(m),
+            crate::favorites::PgFavoritesError::Internal(m) => PgContentError::Internal(m),
+            crate::favorites::PgFavoritesError::Forbidden(m) => PgContentError::Forbidden(m),
         }
     }
 }
@@ -1034,21 +1040,6 @@ impl PgContentStore {
             .fetch_optional(&self.pool)
             .await?;
         row.map(|r| decode_status(&r)).transpose()
-    }
-
-    /// 清除状态（仅 owner，state=cleared + cleared_at）。
-    pub async fn clear_status(&self, owner_id: &str, status_id: &str) -> PgResult<bool> {
-        let now = crate::now_ms_global();
-        let affected = sqlx::query(
-            "UPDATE content.statuses SET state='cleared', cleared_at=$1 WHERE id=$2 AND owner_id=$3 AND state='active'",
-        )
-        .bind(now)
-        .bind(status_id)
-        .bind(owner_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(affected > 0)
     }
 
     /// 状态反应（幂等，主键 (status_id,user_id)）。

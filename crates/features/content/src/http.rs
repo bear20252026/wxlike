@@ -285,7 +285,7 @@ fn dispatch_channel_governance(
         "channel.comments" => svc.video_comments_list(
             viewer,
             s(params, "video_id")?,
-            opt_i64(params, "cursor"),
+            opt_s(params, "cursor"),
             limit(params, 20, 100),
         )?,
         // 旧 DELETE /api/videos/{id}/comments/{comment_id} parity：软删评论。
