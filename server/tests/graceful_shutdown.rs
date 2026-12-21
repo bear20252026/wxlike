@@ -65,6 +65,8 @@ mod unix {
         let media = std::env::temp_dir().join(format!("wxlike-grace-{}", std::process::id()));
         let mut child = Command::new(exe)
             .env("WXLIKE_DB", ":memory:")
+            // 内存平台库不得启用嵌入式 admin（生产默认开启，内存库会 fail-fast）。
+            .env("WXLIKE_ADMIN_HTTP", "off")
             // 测试画像显式 opt-in 非持久 content 后端（生产入口默认 fail-closed）。
             .env("WXLIKE_ALLOW_NONPERSISTENT_CONTENT", "1")
             .env("WXLIKE_HTTP", "127.0.0.1:0")

@@ -219,6 +219,21 @@ impl Signals {
     }
 }
 
+/// 嵌入式默认把 adminx.db 放在平台库同目录（容器里是 /data，而不是只读 HOME）；
+/// 显式 WXLIKE_ADMIN_DB 优先，不被覆盖。
+fn align_embedded_admin_accounts_db(cfg: &Config, admin: &mut wxlike_admin::Config) {
+    if std::env::var_os("WXLIKE_ADMIN_DB").is_some() {
+        return;
+    }
+    if let Some(db) = cfg.db_path.as_deref() {
+        if let Some(parent) = std::path::Path::new(db).parent() {
+            if !parent.as_os_str().is_empty() {
+                admin.accounts_db = parent.join("adminx.db");
+            }
+        }
+    }
+}
+
 async fn run(cfg: Config) -> anyhow::Result<()> {
     // 先装信号，再启动：注册前收到的 SIGTERM 会直接杀进程
     let mut signals = Signals::install();
@@ -266,6 +281,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         let mut admin_cfg = wxlike_admin::Config::from_env()
             .map_err(|err| anyhow::anyhow!("嵌入式 admin 配置无效: {err}"))?;
         admin_cfg.bind = addr.to_string();
+        align_embedded_admin_accounts_db(&cfg, &mut admin_cfg);
         // 平台库与日志归属由下面的组合根统一对齐到实际运行的 db_path。
         Some(admin_cfg)
     };
