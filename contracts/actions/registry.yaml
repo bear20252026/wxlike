@@ -369,6 +369,22 @@ actions:
     additionalProperties: true
   contract_ref: null
   unavailable_reason: null
+- id: channel.comment.delete
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.comments
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: channel.delete
   domain: channel
   status: implemented
@@ -425,6 +441,23 @@ actions:
     additionalProperties: true
   contract_ref: null
   unavailable_reason: null
+- id: channel.report
+  domain: channel
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: channel.review
+  domain: channel
+  status: stubbed
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason:
+    message_key: unavailable.channel.review
 - id: channel.unfollow
   domain: channel
   status: implemented

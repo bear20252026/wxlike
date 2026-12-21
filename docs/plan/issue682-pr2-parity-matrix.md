@@ -132,3 +132,73 @@ PG 动作分发尚未接线（PR2.1 明确「PG 仓储已落但尚未接 server 
 - `video_comments_list` 同毫秒 keyset：当前 `WHERE created_at < ?` + `ORDER BY created_at DESC, id DESC`，同毫秒跨页可能丢行；PR2.4 PG 评论仓储落地前改为 `(created_at, id)` 复合游标或单调 `seq`，并补同毫秒跨页测试（同时补旧 `author_name` 投影）。
 - `FavoritesMessageAuthority` 将消息仓储/secret_state 后端故障折叠为 `None`（收藏被 fail-closed 拒绝，但响应 404 而非 500）；PR2.4 改端口返回 `Result<Option<_>, _>` 区分“不可见/不存在”与后端故障。
 - 其余 parity 留项（`channel.review` 501、PG 动作仓储/分发、contract registry+TS 生成物、SBOM 清 `wxlike-favorites`）见 §5–§7。
+
+## 9. PR 2.4 落地记录（2026-12-21，分支 `fix/682-pr24`，基线 `d5ab2326`）
+
+> 本节为 PR2.4 实际交付与诚实留项；§1–§8 为 PR2.2 历史记录，其中 §5.4（契约本 PR 未改）、§7（SBOM 仍含 wxlike-favorites）已被本节取代。
+
+### 9.1 已完成
+
+1. **g05.db SQLite 侧车拆除（无静默降级）**
+   - `server/src/content_mount.rs`：删除 `sidecar_dir(..,"g05")` / `g05_db_path` / `Content::open_with_ports(Some(path))` 落盘与 `shared_db` 字段；`assemble` 改为显式 `Content::open_with_ports(None, relations, media_gate, revoke)`（content_mount.rs:101），关系图/媒体闸/撤权/举报端口真实注入，启动 `tracing::warn!`（content_mount.rs:92-99）明示非持久化、PG 割接未完成；**未用 `Content::in_memory()` 字面量掩盖**。
+   - `server/src/favorites_mount.rs`：删除 `shared_db` 参数与文件打开，`Favorites::in_memory(media_auth, object_auth)?.with_message_authority(message_auth)`（favorites_mount.rs:183）。
+   - `server/src/stack/mod.rs:344-345` 更新两处调用；`db_path` 仍被 discover/mini/commerce/withdrawal/media 等 mount 使用（与 g05 无关，保留）。`rg` 确认 server 内无 `"g05"` / `g05_db_path` / `sidecar_dir(...,"g05")` 实际调用（仅 content_mount.rs:10 文档注释）。
+   - `FavoritesRevoke::revoke_object`（content_mount.rs:220-234）改为调用绑定的 `favorites.revoke_object(kind, source_id)`（独立连接 best-effort，非跨库原子；生产 PG 同事务撤权由 `PgContentStore::delete_*_and_revoke_favorites_in_tx` 承担）。
+   - **生产原生 PG 装配尚未接线**：server 仍走内存 SQLite `Content`/`Favorites`（见 §9.3④），本 PR 不伪造全量 PG。
+
+2. **旧 platform 7313 行 / 64 路由 / 旧导出删除**
+   - `git rm` 21 个源文件（`crates/platform/src/{articles,content_index,favorites,moments,notes,stickers,video_feed}.rs` + `domain/{...}.rs` + `domain/repo/{...}.rs`），共 **7313 行**。
+   - `crates/platform/src/lib.rs` 删 7 个 `mod`、7 处 `.merge(...)`、旧导出 `Favorite`/`FavoriteInput`/`MAX_FAVORITE_PAGE` 与 facade `Favorites` re-export；`domain/mod.rs`、`domain/repo/mod.rs` 各删 7 条；`facade/social.rs`、`facade/mod.rs` 删 `Favorites` trait/impl。`server/src/feature_apps.rs:81` 合并整个 `Platform::router`，删模块即移除 64 路由。
+   - 解耦旧 status 模块对已删 repo 的依赖：`domain/status.rs`、`domain/repo/status.rs` 的 `clear_status`/`sweep_expired_statuses`/`insert_status`/`clear_owner` 移除对 `content_index::*` / `favorites::revoke_source` 的调用（保留 statuses 表写入、mark_expired、audit）。`crates/search/src/query.rs` 文档注释同步。
+
+3. **8 个旧测试（1780 行）+ videos_search（463 行）删除并等价迁移**
+   - 新建 `crates/features/content/tests/legacy_platform_parity.rs`（578 行，8 个 `#[test]`，无 `#[ignore]/#[allow]/#[skip]`），用真实内存 SQLite `Content`/`Favorites` + `favorites::http::dispatch` + 自定义 `MockRelations`/`AllowMedia` 接线，非空断言迁移。矩阵见 §9.2。
+   - 另删 `crates/platform/tests/g05_content/videos_search.rs`（测已删 `/api/videos`、`/api/search/*`）；其视频评论/举报断言已由 PR2.2 `parity_actions.rs` 与本文件覆盖。`g05_content/main.rs` 删 3 个 mod；`status_scopes.rs` 移除测已删路由的 `scopes_album_and_admin_review_endpoints`（保留 3 个 status-only 用例）；`write_gates.rs` 移除两个 `/api/moments` 限流用例（保留 friends/groups/community/live/call）。
+
+4. **契约 / authz / SBOM / 草稿**
+   - 契约：`contracts/actions/registry.yaml` 补 `channel.comments`、`channel.comment.delete`、`channel.report`（`implemented`）与 `channel.review`（`stubbed` + `unavailable_reason.message_key: unavailable.channel.review`，对齐 `http.rs:307-312` 诚实 501）；`moment.report` 已存在。运行 `python3 scripts/gen-contract.py` 重生成 `apps/desktop-web/src/shell/core-contract.ts`、`ui/src-tauri/src/core_bridge/action_ids.rs`、`ui/src-tauri/src/core_bridge/support/state.rs`（仅生成物，action_ids 为纯新增）。`check-contract-authority.py` 与 `check-core-transport.mjs` 绿。
+   - authz：`PYTHONPATH=tools/source-audit python3 -m sourceaudit authz sync --write` 从源码重建，删 64 行（265→201，均属 7 个已删 module），剩余 201 行对象零改动；`authz check` PASS（fail=0，无 AUTHZ-STALE/UNREGISTERED/GHOST-TEST）。
+   - SBOM：本 PR 未改 `Cargo.lock`/workspace 成员（仍 42），`third_party/reviews/sbom/wxlike.cdx.json` 保持 1456 组件 / license-coverage 1358/1456 / dependency-edges 4225；`python3 -m sourceaudit sbom check --root .` PASS。PR2.2 已移除 `wxlike-favorites` 组件，§7 旧描述作废。
+   - G05 草稿**保留**：`schema/proposals/G05/content.sql` 仍被 `schema/registry/pg-table-map.json`、`schema/registry/migrations.json`、`scripts/pg_apply_migrations.sh`、`migrations/0001_content_favorites_native.sql`、`docs/ops/pg-cutover-runbook.md` 等 10+ 处引用；`0003_content_pg_compat.sql` 虽被 0001 取代但作历史提案保留。
+
+### 9.2 测试迁移矩阵（8 旧 → 新文件/用例）
+
+| 旧测试文件（删除） | 新用例（`crates/features/content/tests/legacy_platform_parity.rs`） |
+| --- | --- |
+| `crates/platform/tests/favorites.rs` | `legacy_favorites_message_snapshot_paging_and_privacy`（:149） |
+| `crates/platform/tests/moments/feed_auth.rs` | `legacy_moments_feed_order_paging_and_unknown_404`（:251） |
+| `crates/platform/tests/moments/publish_media.rs` | `legacy_moments_publish_validation_and_media_gate`（:300） |
+| `crates/platform/tests/moments/visibility_friends.rs` | `legacy_moments_friend_public_private_and_block`（:343） |
+| `crates/platform/tests/moments/likes_comments.rs` | `legacy_moments_like_idempotent_and_comment_delete`（:419） |
+| `crates/platform/tests/g05_content/moments_articles.rs` | `legacy_g05_moments_and_article_lifecycle`（:465） |
+| `crates/platform/tests/g05_content/notes_stickers.rs` | `legacy_g05_notes_actions_and_version_conflict`（:500） |
+| `crates/platform/tests/moments/main.rs` | `legacy_action_registry_wiring`（:553） |
+
+PG 真测试由 `crates/features/content/tests/postgres_content_pg.rs`、`postgres_favorites_pg.rs` 承担（`WXLIKE_TEST_PG_URL` 存在时运行，CI pg-integration 自动发现 `tests/postgres_*.rs`，无 ignore）。
+
+### 9.3 PG 割接验收项：本 PR 未完成（诚实阻断，附证据）
+
+> 禁编译环境无法安全盲改 46+25 动作分发与多文件 trait 端口；按父 agent 授权 fallback，本 PR 优先保证删侧车 / 删旧码 / 守卫绿，以下项**未伪造完成**，留后续 PR（建议 PR2.5）在可编译 + 真 PG 环境落地。
+
+1. **status 过期 sweep 事务原语 + 调度器 + 回滚测试 — 未完成**。`PgContentStore` 无批量 expire/sweep 方法（`pg_store.rs` 仅有 `set_status`:982、`list_statuses`:1017、`get_status`:1031、`clear_status`:1040、`react_status`:1055），无批量 `status_audit` 写入、无同事务撤 `kind='status'` 收藏；server 调度器未接线；无回滚测试。SQLite 侧 `Content::status_sweep_expired` 存在但未与 PG 统一。
+2. **PG `clear_status` 补 `status_audit` — 未完成**。`pg_store.rs:1040-1053` 仅 `UPDATE content.statuses SET state='cleared'`，无 `status_audit` INSERT（SQLite 已对齐写 audit，PG 未对齐；手动清除本身不撤收藏的语义需在 PG 保持）。
+3. **对象收藏 PG 落库前授权钩子（fail-closed）— 未完成**。`PgFavoritesStore::add_object_favorite`（`favorites/pg_store.rs:140-185`）仅校验 `source_id` 非空后 INSERT，签名无 viewer/关系/媒体闸，无可见性裁决；PG mount 未接。SQLite `Favorites::add_object` 经 `self.objects.visible(user,kind,id)?` 裁决（Err→500）。
+4. **content/favorites action→repo 映射（Content 46 / Favorites 25 + 新 parity 动作）— 未完成**。`content_mount.rs:101` 与 `favorites_mount.rs:183` 仍 dispatch 到 SQLite `Content`/`Favorites`；`PgPool`/`PgContentStore`/`PgFavoritesStore` 仅为数据访问层，缺 action→PG service 分发 / JSON 形状编排；本 PR 不盲写 46+25 动作 PG 分发。
+5. **PG 评论列表/软删 + 复合游标 `(created_at,id)` + `author_name` 投影 — 未完成**。`PgContentStore` 无 `video_comments_list`/`video_comment_delete`（仅 `comment_moment`:334）；SQLite `videos.rs:302-329` 仍用 `created_at < ?` + `ORDER BY created_at DESC,id DESC`，`next_cursor` 仅取 `created_at`（非复合游标，同毫秒跨页可能丢/重），投影仅 `author_id`、缺 `author_name`。SQLite/PG 需同步修并补同毫秒跨页测试。
+6. **`MessageAuthority` 仓储故障返回 500 而非 404 — 未完成**。`favorites/model.rs:94-99` trait 返回 `Option<AuthoritativeMessage>`，无 `Result<_,_>` 故障通道；`DenyMessage`:101、`InMemoryMessage`:113 及测试 mock 均无 Err 分支；仓储故障当前折叠为 `None`（收藏被 fail-closed 拒绝但响应 404）。改端口为 `Result<Option<_>,_>` 需同步全部 impl/mock/测试，禁编译环境盲改风险高。
+
+### 9.4 仍引用已删路由的非指定测试（CI 运行时风险，本 PR 未改）
+
+以下不在任务指定的 8 个旧测试内，且多为独立 workspace / HTTP 播种，禁编译环境无法验证，**未盲目改写**，登记为后续 CI 跟进：
+
+- `crates/platform/tests/account_surfaces/export.rs:17`：`POST /api/favorites`（旧路由已删，经 HTTP 播种）。
+- `crates/platform/tests/account_surfaces/delete.rs:238,247,273,359`：`/api/moments`、`/api/moments/feed`。
+- `tests/security/tests/authorization.rs:25,294,319,326`：`/api/favorites`（`tests/security` 为独立 workspace，非根 `Cargo.toml` 成员，root `cargo metadata` 不覆盖）。
+- `ui/src-tauri/tests/p2_messages.rs:362`：调用已删面但断言 `.is_err()`，大概率仍通过（未编译验证）。
+
+account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）仍 SQL 读写旧 `favorites`/`moments` 等表（`SQL_MESSAGES`:231 选 `source_kind/source_id/snapshot_label/revoked`，purge DELETE 在 :357/:422/:426/:427/:435）；删 Rust 模块不删表，旧表仍由 `db/schema.rs` 创建。其与 `schema.rs` favorites 列的既有不一致（未见 source_kind/revoked 列）属基线遗留，未在本 PR 深究。
+
+### 9.5 静态门禁与未编译风险
+
+- 已跑（云主机禁 build/check/test/clippy/npm/tsc）：`cargo fmt --all --check` ✅；root 与 `ui` 双 `cargo metadata --locked --offline` ✅；`guard_scope_guard.py`（13 crate / 0 违规）✅；`adr28_async_db_guard.py`（667 文件 / 0 违规）✅；`dep_graph_guard.py`（42 成员 / 无环）✅；`quality-gate.py --diff --slack 5`（硬红线全过；`!` 为软观测：认知复杂度 +40、`favorites/pg_store.rs` 与 `favorites/service.rs` 新增 >800 行、`videos.rs` +82，均不阻断）✅；`check-core-transport.mjs` ✅；`check-contract-authority.py` ✅；`bash -n` 对改动 shell 不适用（本 PR 无 .sh 改动）。
+- **未编译风险**：所有 Rust 改动仅经 `cargo fmt`（语法解析）与 `cargo metadata`（清单/锁）验证；类型/借用/trait 实现/测试编译均未执行。合并后需在允许编译环境跑 `cargo test -p wxlike-platform -p wxlike-content -p wxlike-server`，并补 `account_surfaces`、`tests/security` 独立 workspace、`ui/src-tauri` 测试（见 §9.4）。
