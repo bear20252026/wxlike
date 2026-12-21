@@ -45,6 +45,19 @@ pub enum PgContentError {
 /// PG 内容仓储结果别名。
 pub type PgResult<T> = std::result::Result<T, PgContentError>;
 
+/// 收藏仓储错误并入内容仓储错误：按变体一一映射，不丢错、不把存储错误伪装成成功
+/// （fail-closed）。`Sql` 透传同一个 `sqlx::Error`，业务变体保留原始消息与语义。
+impl From<wxlike_favorites::PgFavoritesError> for PgContentError {
+    fn from(err: wxlike_favorites::PgFavoritesError) -> Self {
+        match err {
+            wxlike_favorites::PgFavoritesError::Sql(e) => PgContentError::Sql(e),
+            wxlike_favorites::PgFavoritesError::NotFound(m) => PgContentError::NotFound(m),
+            wxlike_favorites::PgFavoritesError::Conflict(m) => PgContentError::Conflict(m),
+            wxlike_favorites::PgFavoritesError::BadInput(m) => PgContentError::BadInput(m),
+        }
+    }
+}
+
 /// 朋友圈行（media_ids 为 JSON 字符串，与 SQLite `media_ids TEXT DEFAULT '[]'` 对齐）。
 #[derive(Clone, Debug)]
 pub struct PgMoment {

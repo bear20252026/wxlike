@@ -49,11 +49,13 @@ apply_one() {
     printf '%s\n' "    name       TEXT NOT NULL,"
     printf '%s\n' "    applied_at BIGINT NOT NULL"
     printf '%s\n' ");"
-    # 已应用则 \gset 得到 already=1，\if 为真走跳过分支；零行时变量不设置，走应用分支。
+    # 始终返回【一行】布尔（EXISTS），避免零行时 \gset 报 "no rows returned for \gset"
+    # （psql exit 3）。\gset 把 already 置为文本 'true'/'false'，\if :already 按布尔判定：
+    # 已应用 → true 走 skip；未应用 → false 走 \else 执行文件并写版本行。
     # 注意：SELECT 行尾【不能】加分号——\gset 依赖当前查询缓冲，分号会先终止并清空缓冲。
-    printf '%s\n' "SELECT 1 AS already FROM public.schema_migrations WHERE version = '${version}'"
+    printf '%s\n' "SELECT CASE WHEN EXISTS (SELECT 1 FROM public.schema_migrations WHERE version = '${version}') THEN 'true' ELSE 'false' END AS already"
     printf '%s\n' "\\gset"
-    printf '%s\n' "\\if :{?already}"
+    printf '%s\n' "\\if :already"
     printf '%s\n' "SELECT 'root migration ${version} already applied, skipping' AS note;"
     printf '%s\n' "\\else"
     cat "${file}"
