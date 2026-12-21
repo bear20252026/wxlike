@@ -1,58 +1,7 @@
-//! 列表端点共用的小工具：游标解析、LIKE 转义、默认页大小、统一响应尾。
+//! 列表端点共用的分页默认值。
 //!
-//! 这些不是业务逻辑，是"每个列表端点都要写一遍"的机械件。集中一处的原因
-//! 很实际：九个 G05 模块各自抄一份后，跨文件重复窗口和质量闸门先红给你看。
-//!
-//! 写路径的对应机械件（"影响行数为 0"怎么翻译）不在这里，在 [`crate::db`]：
-//! 那不是列表语义，是任何写操作都共用的判定。
-
-use axum::Json;
-
-use crate::error::{PlatformError, Result};
-use crate::validate;
+//! 旧的 G05 列表 helper（游标解析/LIKE 转义/统一响应尾）已随旧 HTTP 路由删除；
+//! 这里只保留仍在使用的默认页大小。
 
 /// 未显式给 limit 时的默认页大小。
 pub(crate) const DEFAULT_PAGE: i64 = 20;
-
-/// `"{created_at}:{id}"` 两段游标。空游标 = 从头开始（哨兵值取最大）。
-pub(crate) fn parse_cursor(cursor: Option<&str>) -> Result<(i64, String)> {
-    match cursor {
-        None | Some("") => Ok((i64::MAX, "\u{10ffff}".to_string())),
-        Some(c) => {
-            let (at, id) = c
-                .split_once(':')
-                .ok_or(PlatformError::BadInput("malformed cursor"))?;
-            let at: i64 = at
-                .parse()
-                .map_err(|_| PlatformError::BadInput("malformed cursor"))?;
-            let id = validate::id(id)?;
-            Ok((at, id.to_string()))
-        }
-    }
-}
-
-/// LIKE 的通配符 `%`/`_`/`\` 一律按字面量转义（用户输入不当模式用）。
-pub(crate) fn escape_like(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
-        if matches!(ch, '%' | '_' | '\\') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// 列表端点统一的响应尾：items + 游标 + 快照版本。
-pub(crate) fn listing_response<T: serde::Serialize, C: serde::Serialize>(
-    items: Vec<T>,
-    next_cursor: C,
-    has_more: bool,
-) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "items": items,
-        "next_cursor": next_cursor,
-        "has_more": has_more,
-        "snapshot_version": wxlike_core::types::now_ms(),
-    }))
-}
