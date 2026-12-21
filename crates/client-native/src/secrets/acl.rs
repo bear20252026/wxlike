@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+#[cfg(target_os = "windows")]
 use super::redact_log_text;
 
 /// Windows 密钥文件 ACL 收紧的真实结果（供宿主记账/告警，不假装生效）。
