@@ -340,5 +340,89 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 2. **PG 测试本机未运行**：无 `WXLIKE_TEST_PG_URL`/未确认本地 PG；6 个新 env-gated 测试与 A–C PG 测试需在注入该变量的 PG CI（`pg_platform_tests.sh`）实跑，确认 executed>0 且全绿。
 3. **ObjectAuthority 同步/异步错配**：见 §10.7.3 设计取舍；server PG mount 用异步可见性闸而非同步 authorized 原语，合并后需复核两条授权路径语义一致（尤其关系/媒体故障的 500 vs 404 边界）。
 4. **server mount 未注入 author_name 投影端口**：`PgContentDispatcher::with_author_names`（`pg_dispatch/mod.rs:53`）与 PG store `video_comments_list` 的 `author_names` 参数已就绪（`channel.rs:203` 调用），但 `content_mount.rs` 与既有 SQLite mount 一样未接 server 侧 `AuthorNamePort` 适配器（仓内仅有 `DenyAuthorNames` 与测试 mock），故 HTTP mount 层 `channel.comments` 的 `author_name` 当前为空串；投影正确性在 store/单测层验证（§9.3⑤）。若产品要求 HTTP 层返回作者名，需另开切片接用户仓储适配器（非 #682 阻断项）。
-5. **`status.sweep`/`channel.review` 会话层安全分支**：feature dispatch 对这两个动作在会话 dispatch 内返回 `Forbidden`（与 SQLite `http.rs` 一致）；真正管理员路径在 server mount 经 `platform.admin_ok` 后直调 store（`content_mount.rs:227` status.sweep；channel.review 管理员路径沿用既有 mount 守卫），未在 PG dispatcher 内重复鉴权。
+5. **`status.sweep`/`channel.review` 会话层分支**：`status.sweep` 管理员路径在 server mount 经 `platform.admin_ok` 后直调 store（`content_mount.rs` PG sweep worker / 通用分派）；`channel.review` 经独立 verifier 复核后**已诚实化**：PG 会话分发与 SQLite `http.rs` 一致返回 **501**（`pg_dispatch/channel.rs:38`），`PgContentStore::review_video` 仓储原语保留但全仓无 HTTP 调用方，**审核状态机/admin gate 未接线**，不再声称 mount 存在管理员路径（详见 §10.8 NON-BLOCKING #1）。
 6. **零 GitHub**：仅本地 commit，未 push、未建/评论 PR、未调任何 GitHub 写接口；旧 `wt/682-pr4`（HEAD `86c6bac5`）未进入、未修改。
+
+---
+
+## 10.8 独立 verifier CHANGES_REQUIRED 返工（2026-12-22，追加 commit `51330da3`，不 amend / 不 push / 禁编译测试 / 零 GitHub）
+
+> 本轮在同一分支 `fix/682-pr25` 追加提交 `51330da3`（9 文件，+744/-149）。所有修复均在**禁 `cargo build/check/test/clippy`** 约束下完成，仅经 `cargo fmt` 语法解析、`cargo metadata` 清单校验与人工静态复核；真 PG 负向测试由 `WXLIKE_TEST_PG_URL` 门控，需在 PG CI 实跑。
+
+### 10.8.1 BLOCKING 修复记录（逐项 file:line + 测试名）
+
+**B1 `channel.comments` PG 列表读越权（无视频可见性闸）**
+- 根因：`pg_dispatch/channel.rs` 评论列表弃用 `_viewer`，直接调 `video_comments_list`；PG store SQL 本身无 published/关系谓词（与 SQLite 评论 SQL 同构——SQLite 同样靠编排层 `video_comments_list` 先 `assert_video_visible`，故裁决放在 dispatch 层而非改 SQL）。
+- 修复：新增 `assert_video_visible`（`crates/features/content/src/pg_dispatch/channel.rs:103`），与 SQLite `Content::assert_video_visible`（`videos.rs:460`）同语义：存在 + `state='published'` + `public_content_visible(viewer,author,rel)`；不存在/草稿/被拉黑统一 **404 防探测**，且**无 owner 草稿豁免**（SQLite 作者本人草稿同样 404）。`comments`（`channel.rs:220`，闸在 `:224`）先过闸再 keyset 分页。
+- 测试：`postgres_channel_video_visibility_gate_negative`（`tests/postgres_content_dispatch.rs:632`）——陌生人对草稿、被拉黑者对已发布、作者本人对草稿的 `channel.comments` 均 404，且 `content.video_comments` 零行；正向对照陌生人/作者对已发布视频评论列表 200。
+
+**B2 `official.publisher.articles` 草稿 IDOR（客户端 state 直传、无 viewer 谓词）**
+- 根因：`pg_dispatch/official.rs` 弃用 `_viewer`；`pg_store.rs::list_articles_by_publisher` 两分支均无 viewer 谓词，`state=draft` 或不传都返回全部草稿。
+- 修复：`list_articles_by_publisher(publisher_id, viewer, state, limit, offset)`（`crates/features/content/src/pg_store.rs:715`）SQL 强制 `(state='published' OR (author_id=$viewer AND ($3 IS NULL OR state=$3)))`：published 恒可见；草稿仅作者且匹配可选 state 过滤。非属主传 `state=draft` 仍只拿到 published（他人草稿绝不泄漏），属主可查自己草稿/按 state 过滤。分发侧 `publisher_articles`（`official.rs:157`，传 viewer 在 `:169`）。
+- 测试：`postgres_official_publisher_articles_draft_idor`（`tests/postgres_content_dispatch.rs:844`）——非属主 `state=draft` 与不带 state 均只见 published、不见草稿；属主 `state=draft` 与不带 state 均含草稿；草稿对非作者 `article.get/read/react` 均 404。
+
+**B3 channel 写/播放侧 PG 闸门弱于 SQLite**
+- 统一闸门：`assert_video_visible`（`channel.rs:103`）应用于 `detail`（`:163`，对齐 SQLite 无 owner 豁免）、`play`（`:170`）、`like`（`:180`）、`unlike`（`:192`）、`comment`（`:204`）、`comments`（`:220`）、`follow`（`:273`）、`unfollow`（`:298`）。
+- `channel.play`：过闸前绝不返回 `play_url`；过闸后与 SQLite `video_play` 一致诚实返回 **501 NotImplemented**（`channel.rs:175`，播放器/转码流未接入），不再 200 泄漏全量 `play_url`。
+- `follow/unfollow` 契约对齐 SQLite `http.rs:262-263`：入参由 `video_id` 改为 **`creator_id`**；`follow` 增加 self→400、拉黑/关系闸→404、创作者存在性校验（新增 `PgContentStore::video_creator_exists`，`pg_store_video_extra.rs:81`，查 `video_posts.author_id`）；`unfollow` 与 SQLite `video_unfollow` 一致仅 DELETE 本人关注行、不加可见性闸（被拉黑后仍可取消）。
+- `comment` 写路径在 dispatch 先过闸（store `create_video_comment` 仅拦非 published、不查拉黑，关系闸由编排层补齐）。
+- 测试：`postgres_channel_video_visibility_gate_negative`（`:632`）——被拉黑者对已发布视频 `play/like/unlike/comment/follow` 全 404，`video_likes`/`video_comments` 零行、`like_count`/`comment_count` 不变；陌生人对草稿 `play/like/unlike/comment` 全 404 且零写入；作者播放已发布视频过闸后为 501（非 200、无 play_url），作者点赞成功（闸门不误伤正常写）。
+
+**静态编译错误（重复 await）核查**
+- verifier 所报 `postgres_content_dispatch.rs` moment 测试重复 `.await.await`（约 :278）：本轮用正则全仓扫描 `crates/features/content/src`、`tests`、`server/src` 的 `.await.await` / `await.await` 及单行双 await，**均无命中**；当前 `moment.like`（`tests/postgres_content_dispatch.rs` 内 `postgres_content_moment_crud_and_private_visibility`）为单次 `.await`。判断 verifier 所见为旧提交状态。本轮仍对全部新增/改动 Rust 做了人工静态复核（见 §10.8.4）。
+
+### 10.8.2 NON-BLOCKING 处置
+
+1. **`channel.review` 诚实化（已修）**：会话分发由 403 改为与 SQLite 一致的 **501**（`channel.rs:38`），模块头注释（`channel.rs:1-8`）更正为“审核状态机/admin gate 未接线、`review_video` 仓储原语无 HTTP 调用方”；不再保留失实的“mount 已接管理员路径”表述。`PgContentStore::review_video`（`pg_store_video_extra.rs:95` 一带）保留供未来接线。
+2. **`favorite.reorder` 单事务（已修）**：新增 `PgFavoritesStore::reorder_favorites_batch`（`favorites/pg_store.rs:325`），单事务逐条 UPDATE `WHERE id AND user_id`，任一 id 不存在/越权返回 `NotFound` 并整体回滚，单次 ≤500；分发器 `fav_reorder`（`favorites/pg_dispatch.rs:186`）改为调用批量方法、`?` 上抛。测试 `postgres_favorite_reorder_batch_atomic_rollback`（`tests/postgres_content_dispatch.rs:984`）：合法重排后坏 id 批次 404，前序部分 UPDATE 回滚（f1 保持 sort=1、f2 保持 0）。
+3. **`note.update` 原子事务（已修）**：新增 `PgFavoritesStore::update_note_and_version`（`favorites/pg_store.rs:551`），同一事务内 CAS UPDATE（`version=version+1 RETURNING *`）成功后才写 `note_versions` 快照，冲突返回当前版本、不存在返回 NotFound，失败整体回滚；`note.update` 分发（`favorites/pg_dispatch.rs:326`，调用 `:334`）改走该方法，`note.autosave` 仍走不写版本的 `update_note_optimistic`。既有 `postgres_note_optimistic_lock_conflict_and_update` 增补“成功后同事务写一条新版本快照”断言。
+4. **`sticker.install/uninstall` 循环无事务（本轮留残余）**：`install_sticker`/`uninstall_sticker` 仍逐条自动提交，失败可能部分安装/卸载；受 5000 行余量与本轮工作量限制未包事务，后续切片处理（store 层已有单条幂等语义）。
+5. **`content_mount.rs` 失实注释（已修）**：`:152` 改为“PG sweep 已由 `spawn_status_sweep_worker_pg` 承担并在 `build_content_stack` 按后端选用”；`:181` 改为“单事务批量原语（置 expired + status_audit + 撤对象收藏，失败回滚）”，与 `pg_store_status.rs::sweep_expired_statuses` 的 `begin→_in_tx→commit` 一致。
+6. **article 可见性 / feed 稀疏过滤（部分修）**：新增 `assert_article_visible`（`official.rs:65`）覆盖 `article.get`（`:266`）/`article.read`（`:276`）/`article.react`（`:290`），草稿越权与被拉黑统一 404；`channel.feed` follow 模式“先 LIMIT 后内存 retain”的稀疏过滤（`channel.rs:148-155`）本轮未改（与 SQLite 同构，follow 创作者集合在内存过滤），留残余。
+7. **HTTP `author_name` mount 未注入（维持残余，verifier 同意非阻断）**：`PgContentDispatcher::with_author_names` 与 store 投影参数已就绪，但 `content_mount.rs` 与 SQLite mount 一样未接 server 侧 `AuthorNamePort` 适配器（仓内仅有 `DenyAuthorNames` 与测试 mock），HTTP 层 `channel.comments.author_name` 当前为空串；仓内无现成可直接同步调用的用户目录查询，避免本轮大改，后续另开切片接用户仓储适配器。
+
+### 10.8.3 静态门禁复跑（提交树 `51330da3`，代码门禁；文档提交后仅补跑 `git diff --check`）
+
+- `cargo fmt --all --check`：exit 0。
+- `cargo metadata --locked --offline`：root 与 `ui/src-tauri` 均 exit 0（`tests-security` 目录在本 worktree 不存在，跳过）。
+- `guard_scope_guard.py`：13 个 async+DB crate，违规 0；`adr28_async_db_guard.py`：680 个生产文件违规 0；`dep_graph_guard.py`：42 成员无环、分层合规（孤儿/孤岛均在基线登记）。
+- `quality-gate.py --diff --slack 5`：**质量闸门通过（硬红线全部通过，容错 +5）**；`count_len_gt100=0`、`prod_files_over_1200=0`、`test_files_over_1200=0`；`!` 软观测（认知 +45、`favorites/pg_store.rs` 856→985、`content_mount.rs` 366→483、`stack/mod.rs` 514→619、测试文件 >800）仅趋势提示，不阻断。
+- `check-core-transport.mjs`：OK（已迁移域零遗留 HTTP，四份 action 名单同源）；`check-contract-authority.py`：通过。
+- `sourceaudit sbom check`：PASS（1456 components，fail=0）；`authz check`：PASS（201 路由 / 1931 测试函数，fail=0）；`provenance check`：PASS（4 条既有 EXEMPT，fail=0）。
+- `git diff --check`：clean。
+
+### 10.8.4 静态编译复核结论与未编译风险（诚实声明）
+
+本轮**未执行** `cargo build/check/test/clippy`（硬约束）。人工复核覆盖：字段名（`PgVideoPost`/`PgArticle`/`Note`/`PgPublisher`）、导入（`public_content_visible`、`PgArticle`、`ContentError` 变体）、trait object（`&*d.relations` 为 `&dyn RelationGraph`）、方法签名（`list_articles_by_publisher` 五参、`reorder_favorites_batch`、`update_note_and_version -> PgResult<Result<Note,i64>>`、`video_creator_exists`）、返回值与类型转换（`rows_affected() as i64`、`Option<&str>` 绑定 `$3::text`、`decode_note(&row)`）、async/await（无重复 await）。**仍无法静态确认、需合并后在可编译环境验证的点**：
+1. 全部 Rust 类型/借用/trait object-safety/async/sqlx 宏与 serde 仅经人工 + `cargo fmt`/`metadata`，未编译器确认；合并后必须 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets`。
+2. 新增 SQL 未在真实 PG 执行：`$3::text IS NULL` 可空文本绑定、`UPDATE ... RETURNING *` + `decode_note`、`INSERT ... ON CONFLICT (note_id,version) DO NOTHING`、`video_follows(creator_id,user_id)` 列名（已据 migration 核对）；需 PG CI（`pg_platform_tests.sh`，`postgres_content_*.rs` glob 自动发现，fn 须 `postgres_` 前缀且 executed>0）实跑 3 个新测试与既有 PG 测试。
+3. `channel.follow` 入参由 `video_id` 改为 `creator_id`（对齐 SQLite）；若现有 HTTP/客户端仍传 `video_id`，会因缺 `creator_id` 返回 400，需客户端/契约同步（core-transport 门禁只校验路由归属，不校验 action 入参 schema）。
+4. `channel.play` 过闸后恒 501（有意对齐 SQLite、不泄漏 play_url）；若 HTTP 层此前依赖 200+`play_url` 需同步改为处理 501。
+5. 本轮删除了 `pg_store_publishers.rs` 中**重复定义且引用不存在列 `like_count/read_count`** 的 6 参 `create_article`（Rust E0592 重复 inherent 方法 + 运行期列缺失）；唯一调用方 `official.article.create` 已改 5 参 draft 创建 + 条件 `publish_article`（`official.rs:218-234`）；`postgres_content_pg.rs:516` 本就用 5 参，无需改测试。
+6. `favorite.reorder` 由逐条自动提交改为单事务批量、`note.update` 改走合并事务方法；旧 `reorder_favorite`（单条）已删除、`add_note_version` 保留为 pub 仓储原语但分发不再调用（pub 不产生 dead_code 警告）。
+
+### 10.8.5 最终 churn 与 stacked 切分建议（供 Organizer 决定 push 顺序）
+
+- 相对基线 main `5a9037b2`：**30 文件，+5379/-162（add+del=5541）**；本轮修复 commit `51330da3` 为 +744/-149（893）。verifier 上轮记录的 4858（+4740/-118）为修复前累计。
+- 同一分支 `fix/682-pr25` 上的 commit 边界与逐 commit churn（add+del）：
+
+| commit | 内容 | 文件 | churn |
+|---|---|---|---|
+| `bb7b1944` | §9.3①②③⑤⑥ PG/SQLite 存储与服务切片 | 15 | 1117 |
+| `14b5fe84` | 拆分 PgContentStore 评论/status 方法至独立模块（前置重构） | 4 | 458 |
+| `49c3a4a0` | §9.3 状态更新 + 新增 §10 文档 | 1 | 80 |
+| `9fb4894c` | §10.4 门禁标注 | 1 | 2 |
+| `1e87c180` | 切片 D：content/favorites 原生 PG action 分发 + server mount 割接 | 20 | 3509 |
+| `20693b1f` | 拆分 PG favorites dispatch 长函数过 quality-gate | 1 | 515 |
+| `710e9a82` | §10.7 切片 D 交付文档 | 1 | 87 |
+| `33f79912` | 校正 §9.3① 行号 | 1 | 2 |
+| `51330da3` | verifier B1/B2/B3 + NON-BLOCKING 修复与测试 | 9 | 893 |
+
+- **建议 stacked 切分（本轮不物理 rebase/cherry-pick，不 amend；由 Organizer 决定 push 顺序）**：
+  - **PR2.5a（存储/服务/评论/审计/授权 + §9.3 文档，基线 `5a9037b2`）**：`bb7b1944` + `14b5fe84` + `49c3a4a0` + `9fb4894c` = **1657 churn**（`14b5fe84` 是 `1e87c180` 的模块拆分前置，必须在 a）。
+  - **PR2.5b（PG dispatch + server mount 割接 + verifier 修复 + §10.7/§10.8 文档，stacked on 2.5a）**：`1e87c180` + `20693b1f` + `710e9a82` + `33f79912` + `51330da3` = **5006 churn**（insertions 4561）。若严格按 add+del <5000，把 `710e9a82`+`33f79912`（89 churn，切片 D 文档）挪入 PR2.5a 或独立 docs PR，则 b 代码 = **4917 churn**。
+  - 物理切分需新建分支按上述 commit 区间 cherry-pick；当前 9 个 commit 全部保留在同一本地分支，**未 push、未建 PR、零 GitHub 写入**。
+
+### 10.8.6 零 GitHub 声明
+
+本轮仅本地 `git commit`（`51330da3` 及文档提交），未 push、未建/评论 PR、未调用任何 GitHub 写接口；旧 `wt/682-pr4`（HEAD `86c6bac5`）未进入、未修改。
