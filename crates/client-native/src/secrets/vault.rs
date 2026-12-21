@@ -40,8 +40,21 @@ pub const SECRETS_AAD: &[u8] = b"wxlike-desktop-secrets-v1";
 /// # Errors
 /// 临时文件写入、权限设置或 rename 失败。
 pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), SecretError> {
+    use std::io::Write as _;
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes)
+    // 直接以 0600 创建临时文件，避免"先按默认 0644 写、再 chmod"的短暂宽权限窗口。
+    // 已存在的陈旧 tmp 不会因 create 改变 mode，故写后再显式收紧一次兜底。
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&tmp)
+        .map_err(|e| SecretError::Unavailable(format!("创建 {} 失败：{e}", tmp.display())))?;
+    file.write_all(bytes)
         .map_err(|e| SecretError::Unavailable(format!("写 {} 失败：{e}", tmp.display())))?;
     #[cfg(unix)]
     {
@@ -175,12 +188,18 @@ impl SecretVault {
         let value: Value = serde_json::from_slice(&bytes)
             .map_err(|e| SecretError::Unavailable(format!("密钥文件不是合法 JSON：{e}")))?;
 
-        // 新密文信封：同时带 alg/nonce/ct（v 由解密函数校验）。
-        let is_envelope = value.is_object()
+        // 新密文信封：同时带 alg/nonce/ct。版本号 v 必须先在入口判定，未知版本
+        // fail-closed：既不尝试解密，也绝不落到下面的旧明文迁移分支把它当 map 覆盖。
+        let looks_like_envelope = value.is_object()
             && value.get("alg").is_some()
             && value.get("nonce").is_some()
             && value.get("ct").is_some();
-        if is_envelope {
+        if looks_like_envelope {
+            if value.get("v").and_then(Value::as_i64) != Some(1) {
+                return Err(SecretError::Unavailable(
+                    "密文版本不认识（v!=1），拒绝解密或迁移；不会覆盖原文件".to_string(),
+                ));
+            }
             // 密文在但密钥文件缺失：明确报错，绝不新建空密钥去"解密"或覆盖密文。
             if !self.key_path.exists() {
                 return Err(SecretError::Unavailable(
@@ -437,6 +456,27 @@ mod tests {
         std::fs::write(vault.key_path(), [9u8; SECRETS_KEY_BYTES]).expect("replace key");
         let err = vault.get("k").expect_err("错误密钥必须解密失败");
         assert!(err.to_string().contains("AEAD"), "{err}");
+    }
+
+    #[test]
+    fn unknown_envelope_version_is_rejected_fail_closed() {
+        let (dir, _lock) = temp_dir("unknown-version");
+        let vault = vault_in(&dir);
+        vault.set("k", "v").expect("seed");
+        let original = std::fs::read(vault.data_path()).expect("read seeded envelope");
+        // 把 v 改成未知版本 2，但保留 alg/nonce/ct 信封外形。
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&original).expect("parse envelope");
+        envelope["v"] = serde_json::json!(2);
+        let v2_bytes = serde_json::to_vec(&envelope).expect("encode v2");
+        std::fs::write(vault.data_path(), &v2_bytes).expect("write v2 envelope");
+
+        let err = vault.get("k").expect_err("未知版本必须 fail-closed 拒绝");
+        assert!(err.to_string().contains("版本"), "{err}");
+
+        // 拒绝后不得覆盖/迁移原文件：字节仍是写入的 v2 信封。
+        let after = std::fs::read(vault.data_path()).expect("read after rejection");
+        assert_eq!(after, v2_bytes, "未知版本不得被就地迁移或覆盖");
     }
 
     #[test]

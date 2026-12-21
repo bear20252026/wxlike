@@ -38,7 +38,7 @@ pub enum SecretRead {
 }
 
 /// 删除结果：各后端是否实际删除/存在，供宿主拼 `deleted` 回执。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EraseOutcome {
     /// 任一后端原本存在（keyring 删除成功 / NoEntry 视为已删 / 文件删除命中）。
     pub existed: bool,
@@ -48,6 +48,11 @@ pub struct EraseOutcome {
     pub keyring_no_entry: bool,
     /// 加密文件删除命中。
     pub file_deleted: bool,
+    /// keyring 明确删除失败的**脱敏**原因（`None` 表示成功 / NoEntry / 未尝试）。
+    ///
+    /// 宿主必须据此判断：keyring 失败时即使回退文件已清，也不能向调用方报完全成功，
+    /// 否则 OS 钥匙串里可能仍残留旧凭据（假成功）。
+    pub keyring_error: Option<String>,
 }
 
 /// keyring 读操作的结构化结果（错误串为原始 Display，由编排层脱敏后落日志）。
@@ -264,6 +269,7 @@ impl OsSecrets {
     pub fn erase(&self, key: &str) -> Result<EraseOutcome, SecretError> {
         let mut keyring_deleted = false;
         let mut keyring_no_entry = false;
+        let mut keyring_error: Option<String> = None;
         match self.keyring.delete(key) {
             KeyringDelete::Deleted => {
                 keyring_deleted = true;
@@ -273,20 +279,23 @@ impl OsSecrets {
                 keyring_no_entry = true;
             }
             KeyringDelete::Failed(err) => {
+                // 错误 Display 可能内嵌 key/secret，先脱敏再落日志与回传宿主。
+                let redacted = redact_log_text(&err);
                 eprintln!(
-                    "[platform.secrets] keyring 删除失败，继续清文件存储 key={} err={}",
-                    redact_log_text(key),
-                    redact_log_text(&err)
+                    "[platform.secrets] keyring 删除失败，继续清文件存储 key={} err={redacted}",
+                    redact_log_text(key)
                 );
+                keyring_error = Some(redacted);
             }
         }
-        // 无论 keyring 成功 / 不存在 / 失败，都同步清回退加密文件；错误必须上抛。
+        // 无论 keyring 成功 / 不存在 / 失败，都同步清回退加密文件；文件错误必须上抛。
         let file_deleted = self.vault_delete(key)?;
         Ok(EraseOutcome {
             existed: keyring_deleted || keyring_no_entry || file_deleted,
             keyring_deleted,
             keyring_no_entry,
             file_deleted,
+            keyring_error,
         })
     }
 
@@ -526,6 +535,33 @@ mod tests {
             .erase("auth_token")
             .expect_err("文件删除错误必须上抛");
         assert!(matches!(err, SecretError::Unavailable(_)), "{err:?}");
+    }
+
+    #[test]
+    fn keyring_failure_is_observable_but_file_still_cleared() {
+        // 窗口：keyring 明确删除失败 + 回退文件删除成功。编排层必须把 keyring 失败
+        // 经 EraseOutcome.keyring_error 暴露给宿主，不得让宿主仅凭 existed 报假成功。
+        let dir = temp_dir("delete-keyring-fail");
+        let vault = SecretVault::new(
+            dir.join(SECRETS_DATA_FILE),
+            dir.join("keys").join(SECRETS_KEY_FILE),
+        );
+        vault.set("auth_token", "old").expect("seed");
+
+        let mock = Arc::new(
+            MockKeyring::default().with_delete(KeyringDelete::Failed("keychain locked".into())),
+        );
+        let secrets = OsSecrets::with_port(Some(&dir), mock);
+        let outcome = secrets
+            .erase("auth_token")
+            .expect("keyring 失败时仍应清文件并返回 outcome");
+
+        assert!(outcome.keyring_error.is_some(), "keyring 失败必须可观测");
+        assert!(!outcome.keyring_deleted);
+        assert!(!outcome.keyring_no_entry);
+        assert!(outcome.file_deleted, "回退加密文件仍须被清理");
+        assert!(outcome.existed);
+        assert_eq!(vault.get("auth_token").expect("after erase"), None);
     }
 
     #[test]

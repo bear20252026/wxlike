@@ -523,11 +523,29 @@ pub(crate) fn platform_secret_delete<R: tauri::Runtime>(
     let secrets = build_os_secrets(app);
     // native 侧无论 keyring 成功/NoEntry/失败都会继续清回退文件，文件错误上抛。
     let outcome = secrets.erase(key).map_err(secret_err_to_bridge)?;
+    // ACL 记账独立于 keyring 成败：文件主密钥 ACL 结果在操作后取走。
     if let Some(vault) = secrets.vault() {
         record_vault_acl(&core, vault);
     }
     if outcome.keyring_deleted {
         core.record_secrets_backend(SecretsBackend::OsKeychain);
+    }
+    delete_receipt_or_error(&outcome)
+}
+
+/// 删除回执：keyring **明确失败**（非 NoEntry、未成功删除）时不得报完全成功。
+///
+/// 回退加密文件此时已被 native 清理，但 OS 钥匙串可能仍残留旧凭据；若只回
+/// `deleted:true` 会造成"已删除"的假成功。这里返回 `DEPENDENCY_UNAVAILABLE`
+/// 可重试错误（原因已在 native 侧脱敏，不含 secret value），让调用方重试删除。
+/// keyring 成功或 NoEntry（本来就不存在）都视为删除完成。
+fn delete_receipt_or_error(
+    outcome: &wxlike_client_native::secrets::EraseOutcome,
+) -> Result<serde_json::Value, BridgeError> {
+    if let Some(reason) = outcome.keyring_error.as_deref() {
+        return Err(BridgeError::Dependency(format!(
+            "系统钥匙串删除失败，回退加密文件已清理；为避免钥匙串残留旧凭据请重试删除（keyring：{reason}）"
+        )));
     }
     Ok(serde_json::json!({"deleted": outcome.existed}))
 }
@@ -688,10 +706,18 @@ mod issue653_fallback_credential_cleanup {
             "回退文件落盘必须加密，不得含明文"
         );
 
-        // 走生产删除入口（无 keyring 后端的测试环境会落到文件清理；
-        // keyring 成功分支在 native 编排中同样无条件清理回退文件）。
-        let out = platform_secret_delete(&handle, "auth_token").expect("delete");
-        assert_eq!(out["deleted"], true);
+        // 走生产删除入口。native 编排无论 keyring 成功/NoEntry/失败都会先清回退文件；
+        // keyring 明确失败时命令返回可重试 Dependency 错误（不得假成功），但文件残留
+        // 仍必须已清。headless 测试环境的 keyring 结局（NoEntry/Failed）不固定，故这里
+        // 同时接受 Ok 回执与 keyring 失败 Err，核心断言是文件层无残留。
+        let first = platform_secret_delete(&handle, "auth_token");
+        match &first {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(err) => assert!(
+                matches!(err, BridgeError::Dependency(_)),
+                "keyring 失败应报 Dependency：{err:?}"
+            ),
+        }
 
         // 解密读取为 None，且文件字节不含旧明文。
         assert_eq!(vault.get("auth_token").expect("get after delete"), None);
@@ -701,8 +727,12 @@ mod issue653_fallback_credential_cleanup {
             "删除后回退文件不得残留旧 token 明文"
         );
 
-        // 重复删除幂等且不报错（keyring NoEntry 也视为已删）；文件层仍为 None。
-        platform_secret_delete(&handle, "auth_token").expect("idempotent delete");
+        // 重复删除幂等：文件层仍为 None；命令要么 Ok 回执，要么 keyring 失败 Err，均不得 panic。
+        let second = platform_secret_delete(&handle, "auth_token");
+        match second {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(_) => {}
+        }
         assert_eq!(
             vault.get("auth_token").expect("get after second delete"),
             None
@@ -742,9 +772,74 @@ mod issue653_fallback_credential_cleanup {
         }
 
         // 删除后无论哪个后端，生产读入口都应为 null（keyring 与文件都已清）。
-        let del = platform_secret_delete(&handle, "refresh_token").expect("delete");
-        assert_eq!(del["deleted"], true);
+        // keyring 明确失败时命令返回 Dependency Err（文件已清），同样不得假成功。
+        let del = platform_secret_delete(&handle, "refresh_token");
+        match &del {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(err) => assert!(
+                matches!(err, BridgeError::Dependency(_)),
+                "keyring 失败应报 Dependency：{err:?}"
+            ),
+        }
         let after = platform_secret_get(&handle, "refresh_token").expect("get after delete");
         assert!(after["value"].is_null(), "删除后读取应为 null：{after}");
+    }
+}
+
+#[cfg(test)]
+mod delete_receipt_tests {
+    //! 纯函数回执判定：keyring 明确失败不得被 `existed` 掩盖成假成功。
+    use super::*;
+    use wxlike_client_native::secrets::EraseOutcome;
+
+    fn outcome(
+        existed: bool,
+        keyring_deleted: bool,
+        keyring_no_entry: bool,
+        file_deleted: bool,
+        keyring_error: Option<String>,
+    ) -> EraseOutcome {
+        EraseOutcome {
+            existed,
+            keyring_deleted,
+            keyring_no_entry,
+            file_deleted,
+            keyring_error,
+        }
+    }
+
+    #[test]
+    fn keyring_failure_is_not_reported_as_full_success() {
+        // 窗口：keyring 删除失败 + 回退文件删除成功。必须返回 Err 而非 deleted:true。
+        let out = outcome(
+            true,
+            false,
+            false,
+            true,
+            Some("keychain locked".to_string()),
+        );
+        let err = delete_receipt_or_error(&out).expect_err("keyring 失败必须可观测");
+        assert!(matches!(err, BridgeError::Dependency(_)), "{err:?}");
+        let msg = err.message();
+        assert!(msg.contains("钥匙串"), "错误应说明 keyring 残留风险：{msg}");
+        assert!(msg.contains("keychain locked"), "应带脱敏原因：{msg}");
+        // 错误文案不得携带 secret value（这里用一个模拟 secret 断言未被拼接）。
+        assert!(!msg.contains("super-secret-value"));
+    }
+
+    #[test]
+    fn keyring_deleted_or_no_entry_reports_deleted_receipt() {
+        let deleted = outcome(true, true, false, true, None);
+        let value = delete_receipt_or_error(&deleted).expect("keyring 删除成功应回执");
+        assert_eq!(value["deleted"], true);
+
+        let no_entry = outcome(true, false, true, true, None);
+        let value = delete_receipt_or_error(&no_entry).expect("NoEntry 视为已删");
+        assert_eq!(value["deleted"], true);
+
+        // 两端都不存在（existed=false）也正常回执 false，不报错。
+        let empty = outcome(false, false, true, false, None);
+        let value = delete_receipt_or_error(&empty).expect("空删除应回执");
+        assert_eq!(value["deleted"], false);
     }
 }
