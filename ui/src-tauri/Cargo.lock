@@ -8590,11 +8590,11 @@ dependencies = [
  "hex",
  "rand 0.8.8",
  "rusqlite",
+ "serde",
  "serde_json",
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
- "wxlike-favorites",
 ]
 
 [[package]]
@@ -8644,20 +8644,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zstd",
-]
-
-[[package]]
-name = "wxlike-favorites"
-version = "0.1.0"
-dependencies = [
- "hex",
- "rand 0.8.8",
- "rusqlite",
- "serde",
- "serde_json",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -8970,7 +8956,6 @@ dependencies = [
  "wxlike-core",
  "wxlike-discovery",
  "wxlike-dpage",
- "wxlike-favorites",
  "wxlike-identity",
  "wxlike-media",
  "wxlike-message",

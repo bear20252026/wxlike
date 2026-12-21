@@ -65,13 +65,6 @@
       "note": "#682 PR2.1：新增原生 sqlx 异步 PG 仓储 pg_store.rs，生产依赖同时含 tokio+rusqlite；crates/features 已在 ADR-28 SCAN_ROOTS（递归覆盖 content/src），登记 covered 消掉未登记红并防 async 持锁退化。"
     },
     {
-      "crate": "wxlike-favorites",
-      "manifest": "crates/favorites/Cargo.toml",
-      "src": "crates/favorites/src",
-      "status": "covered",
-      "note": "#682 PR2.1：新增原生 sqlx 异步 PG 仓储 pg_store.rs，生产依赖同时含 tokio+rusqlite；已把 crates/favorites/src 扩大加入 ADR-28 SCAN_ROOTS（扩大扫描，非豁免），扫描该目录 7 个生产文件 0 违规；PR2.2 合并进 content crate 后同步删除本登记。"
-    },
-    {
       "crate": "wxlike-ffi",
       "manifest": "crates/ffi/Cargo.toml",
       "src": "crates/ffi/src",

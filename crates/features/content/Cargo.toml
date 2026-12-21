@@ -9,6 +9,7 @@ license.workspace = true
 # 与依赖统一继承根 workspace（与 crates/features/commerce 同范式）。
 
 [dependencies]
+serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
@@ -17,6 +18,6 @@ hex = { workspace = true }
 # #682 PR 2.1：原生异步 PG 仓储（与 crates/message 同版本同特性）。
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 tokio = { workspace = true }
-# G05-03 收藏域端口（ObjectAuthority/MediaAuthority）：content 提供真实适配器，
-# 由 server 挂载层注入 wxlike-favorites::Favorites；方向 content -> favorites 无环。
-wxlike-favorites = { path = "../../favorites" }
+# #682 PR 2.2：原独立 wxlike-favorites crate 已合并为本 crate 的 `src/favorites/`
+# 子模块（收藏/笔记/表情包），不再有 path 依赖；ObjectAuthority/MediaAuthority 端口
+# 与 content 适配器同 crate，方向无环。

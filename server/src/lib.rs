@@ -24,7 +24,7 @@ pub mod commerce_mount;
 pub mod content_mount;
 /// G07/D6 + 第四轮审计：发现/服务目录单一入口（服务目录 catalog + 扫码/附近/摇一摇 discovery）。
 pub mod discover_mount;
-/// G05：收藏域组合根装配（转发 `wxlike_favorites::http::dispatch`，按 actor 过滤）。
+/// G05：收藏域组合根装配（转发 `wxlike_content::favorites::http::dispatch`，按 actor 过滤）。
 pub mod favorites_mount;
 mod history_archive;
 /// G02：身份域组合根装配（登录挑战/校验/重发、登录方式、密钥轮换、扫码登录、隐私评估）。

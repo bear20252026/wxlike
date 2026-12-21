@@ -8,27 +8,71 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::error::{FavError, Result};
-use crate::model::*;
-use crate::store::open_conn;
+use crate::error::ContentError;
+use crate::favorites::error::{FavError, Result};
+use crate::favorites::model::*;
+use crate::favorites::store::open_conn;
 
 /// 对象收藏权威端口：收藏前先过内容可见性表（防探测：不可见一律 404）。
 ///
 /// 真实实现由服务端挂载层注入 `wxlike-content` 的读时可见性裁决；
 /// 默认 [`DenyObject`] 表示未接入时**拒绝**对象收藏，不伪造可收藏。
+///
+/// # fail-closed 错误语义（#682 PR2.2）
+///
+/// 端口方法返回 `Result`：权威存储/裁决故障必须以 `Err` 上抛（服务层映射为
+/// HTTP 500），**不得**在适配器里 `.unwrap_or(false)` / `.unwrap_or_default()`
+/// 静默吞错把 DB 故障伪装成"不可见"（那会误回 404，掩盖存储事故）。只有明确
+/// 裁决为不可见时才返回 `Ok(false)`，由服务层转 404 防探测。
 pub trait ObjectAuthority: Send + Sync {
-    fn visible(&self, viewer: &str, kind: &str, source_id: &str) -> bool;
-    fn snapshot_label(&self, kind: &str, source_id: &str) -> String;
+    /// 可见性裁决。`Ok(false)` = 明确不可见（→404）；`Err` = 权威故障（→500）。
+    fn visible(
+        &self,
+        viewer: &str,
+        kind: &str,
+        source_id: &str,
+    ) -> std::result::Result<bool, ContentError>;
+    /// 收藏快照标签；权威查询故障返回 `Err`，不得静默吞成空串。
+    fn snapshot_label(
+        &self,
+        kind: &str,
+        source_id: &str,
+    ) -> std::result::Result<String, ContentError>;
 }
 
 /// 默认拒绝所有对象收藏（G05-01/02/04 权威表未接入时的诚实降级）。
 pub struct DenyObject;
 impl ObjectAuthority for DenyObject {
-    fn visible(&self, _viewer: &str, _kind: &str, _source_id: &str) -> bool {
-        false
+    fn visible(
+        &self,
+        _viewer: &str,
+        _kind: &str,
+        _source_id: &str,
+    ) -> std::result::Result<bool, ContentError> {
+        Ok(false)
     }
-    fn snapshot_label(&self, _kind: &str, _source_id: &str) -> String {
-        String::new()
+    fn snapshot_label(
+        &self,
+        _kind: &str,
+        _source_id: &str,
+    ) -> std::result::Result<String, ContentError> {
+        Ok(String::new())
+    }
+}
+
+/// 内容域权威错误 → 收藏域错误：存储故障保持 500（不被误判成 404），
+/// 业务语义变体一一对应（不可见/不存在仍走 404 防探测）。
+impl From<ContentError> for FavError {
+    fn from(err: ContentError) -> Self {
+        match err {
+            ContentError::Storage(e) => FavError::Storage(e),
+            ContentError::NotFound(m) => FavError::NotFound(m),
+            ContentError::Forbidden(m) => FavError::Forbidden(m),
+            ContentError::BadInput(m) => FavError::BadInput(m),
+            ContentError::Conflict(m) => FavError::Conflict(m),
+            ContentError::NotImplemented(m) => FavError::NotImplemented(m),
+            ContentError::Internal(m) => FavError::Internal(m),
+        }
     }
 }
 
@@ -117,11 +161,14 @@ impl Favorites {
             return Err(FavError::BadInput("kind/id 必填".into()));
         }
         // 先授权后落库：不可见（含陌生人私密内容）一律 404，不确认存在性。
-        if !self.objects.visible(user, &input.kind, &input.id) {
+        // 权威端口故障（Err）经 `?` 映射为 FavError::Storage → HTTP 500，
+        // 绝不把存储故障误当成"不可见"回 404。
+        let visible = self.objects.visible(user, &input.kind, &input.id)?;
+        if !visible {
             return Err(FavError::NotFound("对象不存在或无权收藏".into()));
         }
         let label = if input.snapshot_label.trim().is_empty() {
-            self.objects.snapshot_label(&input.kind, &input.id)
+            self.objects.snapshot_label(&input.kind, &input.id)?
         } else {
             input.snapshot_label.clone()
         };
@@ -1002,7 +1049,7 @@ mod tests {
 
     #[test]
     fn revoke_object_on_conn_clears_row_in_shared_connection() {
-        let conn = crate::store::open_conn(None).unwrap();
+        let conn = crate::favorites::store::open_conn(None).unwrap();
         conn.execute(
             "INSERT INTO favorites(id,user_id,source_kind,source_conv,source_msg_id,source_id,kind,text,media_id,sender,sent_at_ms,snapshot_label,sort_order,revoked,created_at,updated_at)
              VALUES('f1','u','object','','','m1','moment','hello','','',0,'hello',0,0,1,1)",
@@ -1167,5 +1214,110 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, FavError::BadInput(_)));
+    }
+
+    /// 可注入的对象权威 mock：`allow` 控制明确可见性，`fail_storage` 模拟权威存储故障。
+    struct MockObjectAuthority {
+        allow: bool,
+        fail_storage: bool,
+        label: String,
+    }
+
+    impl ObjectAuthority for MockObjectAuthority {
+        fn visible(
+            &self,
+            _viewer: &str,
+            _kind: &str,
+            _source_id: &str,
+        ) -> std::result::Result<bool, ContentError> {
+            if self.fail_storage {
+                Err(storage_content_error())
+            } else {
+                Ok(self.allow)
+            }
+        }
+
+        fn snapshot_label(
+            &self,
+            _kind: &str,
+            _source_id: &str,
+        ) -> std::result::Result<String, ContentError> {
+            if self.fail_storage {
+                Err(storage_content_error())
+            } else {
+                Ok(self.label.clone())
+            }
+        }
+    }
+
+    /// 用一条必失败的 SQL 构造确定性的 `ContentError::Storage`（不依赖真实磁盘故障）。
+    fn storage_content_error() -> ContentError {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let err = conn
+            .execute("SELECT * FROM no_such_table_for_fault_injection", [])
+            .unwrap_err();
+        ContentError::Storage(err)
+    }
+
+    fn object_input() -> ObjectFavoriteInput {
+        ObjectFavoriteInput {
+            kind: "moment".into(),
+            id: "m1".into(),
+            snapshot_label: String::new(),
+        }
+    }
+
+    fn svc_with_objects(objects: Arc<dyn ObjectAuthority>) -> Favorites {
+        Favorites::in_memory(Arc::new(InMemoryMedia::default()), objects).unwrap()
+    }
+
+    #[test]
+    fn add_object_visible_false_returns_404_not_success() {
+        let s = svc_with_objects(Arc::new(MockObjectAuthority {
+            allow: false,
+            fail_storage: false,
+            label: String::new(),
+        }));
+        let err = s.add_object("u", &object_input()).unwrap_err();
+        assert!(matches!(err, FavError::NotFound(_)), "{err:?}");
+        assert_eq!(err.status(), 404, "明确不可见必须 404 防探测");
+    }
+
+    #[test]
+    fn add_object_authority_storage_failure_returns_500_not_404() {
+        let s = svc_with_objects(Arc::new(MockObjectAuthority {
+            allow: false,
+            fail_storage: true,
+            label: String::new(),
+        }));
+        let err = s.add_object("u", &object_input()).unwrap_err();
+        assert!(
+            matches!(err, FavError::Storage(_)),
+            "权威存储故障必须映射为 Storage(500)，不得被误判成 404: {err:?}"
+        );
+        assert_eq!(err.status(), 500);
+    }
+
+    #[test]
+    fn add_object_success_uses_authority_snapshot_label() {
+        let s = svc_with_objects(Arc::new(MockObjectAuthority {
+            allow: true,
+            fail_storage: false,
+            label: "权威快照标题".into(),
+        }));
+        let rec = s.add_object("u", &object_input()).unwrap();
+        assert_eq!(rec.snapshot_label, "权威快照标题");
+    }
+
+    #[test]
+    fn add_object_label_storage_failure_returns_500() {
+        let s = svc_with_objects(Arc::new(MockObjectAuthority {
+            allow: true,
+            fail_storage: true,
+            label: String::new(),
+        }));
+        let err = s.add_object("u", &object_input()).unwrap_err();
+        assert!(matches!(err, FavError::Storage(_)), "{err:?}");
+        assert_eq!(err.status(), 500);
     }
 }

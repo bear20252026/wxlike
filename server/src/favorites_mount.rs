@@ -1,38 +1,53 @@
 //! G05 收藏域挂载：`POST /api/v1/favorites/actions/{action}` 转发
-//! `wxlike_favorites::http::dispatch`（收藏/笔记/表情包）。
+//! `wxlike_content::favorites::http::dispatch`（收藏/笔记/表情包）。
 //!
-//! 鉴权：平台会话 actor；收藏前的对象可见性权威端口 `ObjectAuthority` 用内容域
-//! `ContentObjectAuthority`（复用同一个 `Arc<Content>`，走内容读时可见性裁决）；
-//! 媒体端口 `MediaAuthority` 用 server 侧 `FavoritesMediaAuthority`，复用组合根
-//! 同一个 `Arc<MediaService>`，提供本人图片归属与**真实字节大小**（表情包 5MiB 上限）。
+//! 鉴权：`wxlike_api::UserSession` 提取器（#682 PR2.2 统一鉴权脊柱）；会话后端 DB 故障
+//! 由提取器映射 503（不折叠成 401），未登录/无效令牌 401。收藏前的对象可见性权威端口
+//! `ObjectAuthority` 用内容域 `ContentObjectAuthority`（复用同一个 `Arc<Content>`，走内容
+//! 读时可见性裁决，权威故障 fail-closed 上抛 500）；媒体端口 `MediaAuthority` 用 server 侧
+//! `FavoritesMediaAuthority`，复用组合根同一个 `Arc<MediaService>`，提供本人图片归属与
+//! **真实字节大小**（表情包 5MiB 上限）。
 //!
 //! 持久化：与 content 共用同一个 G05 SQLite 文件（`shared_db`），使内容删帖事务能经
-//! `revoke_object_on_conn` 在同一连接上撤对象收藏；content 降级内存时 favorites 也用内存库。
+//! `revoke_object_on_conn` 在同一连接上撤对象收藏。content 装配失败时组合根 `?` 中止启动，
+//! 不会走到本 mount（不再有"content 降级内存、favorites 跟着内存"的静默路径）。
 //! 读接口（收藏列表/笔记）由域内按 actor 过滤，不返回他人收藏。
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{FromRef, Path, State};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
+use wxlike_api::{SessionResolver, UserSession};
+use wxlike_content::favorites::http::dispatch;
+use wxlike_content::favorites::{
+    AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority,
+};
 use wxlike_content::Content;
 use wxlike_content::ContentObjectAuthority;
 use wxlike_core::Store;
-use wxlike_favorites::http::dispatch;
-use wxlike_favorites::{AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority};
 use wxlike_media::MediaService;
 use wxlike_platform::{ConversationAccess, GovernanceGate, PlatformState};
 
-use crate::mount_common::{actor_or_response, err_response, parse_json};
+use crate::mount_common::{err_response, parse_json};
+use crate::platform_sessions::PlatformSessions;
 
 #[derive(Clone)]
 struct FavoritesState {
     favorites: Arc<Favorites>,
-    platform: PlatformState,
+    /// 统一会话解析端口（`UserSession` 提取器经 `FromRef` 取用）。
+    resolver: Arc<dyn SessionResolver>,
+}
+
+/// 让 `UserSession` 提取器能从本 mount 的 state 取出会话解析器。
+impl FromRef<FavoritesState> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &FavoritesState) -> Self {
+        state.resolver.clone()
+    }
 }
 
 /// 基于 G04 media 服务的收藏媒体权威：本人图片归属 + 真实字节大小。
@@ -145,8 +160,9 @@ fn parse_message_id_hex(value: &str) -> Option<wxlike_core::MsgId> {
     Some(id)
 }
 
-/// 装配收藏域路由。`shared_db` 为 content/favorites 共用的持久化文件；`None` 表示
-/// content 已降级内存，favorites 同样用内存库。`message_store` 为 core 消息仓库，
+/// 装配收藏域路由。`shared_db` 为 content/favorites 共用的持久化文件；生产组合根在
+/// content 成功落盘后总传 `Some`（content 装配失败会先 `?` 中止，不会走到这里）。
+/// `None` 仅用于独立/测试装配（favorites 自身内存库）。`message_store` 为 core 消息仓库，
 /// 供消息收藏权威端口回查（#654 HIGH 8）。返回路由与 `Arc<Favorites>`（供组合根
 /// 晚绑定到 content 的撤权端口）。
 pub(crate) fn assemble(
@@ -175,9 +191,10 @@ pub(crate) fn assemble(
         Arc::new(fav.with_message_authority(message_auth))
     };
 
+    let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     let state = FavoritesState {
         favorites: favorites.clone(),
-        platform: platform.clone(),
+        resolver,
     };
     let router = Router::new()
         .route("/api/v1/favorites/actions/{action}", post(favorites_action))
@@ -185,17 +202,16 @@ pub(crate) fn assemble(
     Ok((router, favorites))
 }
 
-/// `POST /api/v1/favorites/actions/{action}`：会话鉴权 + 域 dispatch。
+/// `POST /api/v1/favorites/actions/{action}`：`UserSession` 提取器鉴权 + 域 dispatch。
+///
+/// 提取器在进入 handler 前完成：缺失/无效令牌 → 401；会话后端 DB 故障 → 503
+/// （`AUTH_BACKEND_UNAVAILABLE`，不折叠成 401）；受众固定 User。
 async fn favorites_action(
     State(state): State<FavoritesState>,
     Path(action): Path<String>,
-    headers: HeaderMap,
+    UserSession(actor): UserSession,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
-        Ok(actor) => actor,
-        Err(resp) => return *resp,
-    };
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
@@ -405,5 +421,108 @@ mod tests {
         assert!(parse_message_id_hex("not-hex").is_none());
         assert!(parse_message_id_hex("00").is_none());
         assert!(parse_message_id_hex(&"ab".repeat(16)).is_some());
+    }
+}
+
+#[cfg(test)]
+mod handler_session_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{header, Request};
+    use http_body_util::BodyExt as _;
+    use tower::ServiceExt as _;
+    use wxlike_api::{Audience, AuthError, FnResolver, SessionInfo};
+    use wxlike_content::favorites::{DenyObject, Favorites, InMemoryMedia};
+
+    fn test_favorites() -> Arc<Favorites> {
+        Favorites::in_memory(Arc::new(InMemoryMedia::default()), Arc::new(DenyObject))
+            .expect("in-memory favorites")
+    }
+
+    fn router_with(resolver: Arc<dyn SessionResolver>) -> Router {
+        let state = FavoritesState {
+            favorites: test_favorites(),
+            resolver,
+        };
+        Router::new()
+            .route("/api/v1/favorites/actions/{action}", post(favorites_action))
+            .with_state(state)
+    }
+
+    fn backend_resolver() -> Arc<dyn SessionResolver> {
+        Arc::new(FnResolver(|_token: &str| {
+            Err(AuthError::Backend("session db down".into()))
+        }))
+    }
+
+    fn user_resolver() -> Arc<dyn SessionResolver> {
+        Arc::new(FnResolver(|_token: &str| {
+            Ok(Some(SessionInfo {
+                user_id: "u1".into(),
+                audience: Audience::User,
+            }))
+        }))
+    }
+
+    async fn post_action(
+        app: Router,
+        uri: &str,
+        auth: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method("POST").uri(uri);
+        if let Some(token) = auth {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let req = builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn anonymous_request_is_401_not_500() {
+        let app = router_with(backend_resolver());
+        let (status, body) =
+            post_action(app, "/api/v1/favorites/actions/favorite.list", None, "{}").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "UNAUTHORIZED");
+    }
+
+    #[tokio::test]
+    async fn session_backend_failure_is_503_not_401() {
+        let app = router_with(backend_resolver());
+        let (status, body) = post_action(
+            app,
+            "/api/v1/favorites/actions/favorite.list",
+            Some("any-token"),
+            "{}",
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "会话 DB 故障必须 503，不得折叠成 401"
+        );
+        assert_eq!(body["error"], "AUTH_BACKEND_UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn valid_user_session_passes_extractor_to_handler() {
+        let app = router_with(user_resolver());
+        let (status, _body) = post_action(
+            app,
+            "/api/v1/favorites/actions/favorite.list",
+            Some("good-token"),
+            "{}",
+        )
+        .await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED);
+        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

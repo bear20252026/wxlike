@@ -17,12 +17,13 @@ use std::hash::{Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sqlx::Acquire;
-use wxlike_favorites::{
+use wxlike_content::favorites::{
     AuthoritativeMessage, MessageFavoriteInput, PgFavoritesStore, StickerPackInput,
 };
 
 /// 根迁移 SQL（与 scripts/pg_apply_root_migrations.sh 应用的是同一份文件）。
-const MIGRATION_SQL: &str = include_str!("../../../migrations/0001_content_favorites_native.sql");
+const MIGRATION_SQL: &str =
+    include_str!("../../../../migrations/0001_content_favorites_native.sql");
 
 fn pg_url() -> Option<String> {
     std::env::var("WXLIKE_TEST_PG_URL")

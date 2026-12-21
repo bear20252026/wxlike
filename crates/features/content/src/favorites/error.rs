@@ -20,6 +20,9 @@ pub enum FavError {
     NotImplemented(String),
     #[error("storage: {0}")]
     Storage(#[from] rusqlite::Error),
+    /// 注入端口/外部服务故障：HTTP 500（与 content 域 `ContentError::Internal` 对齐）。
+    #[error("internal: {0}")]
+    Internal(String),
 }
 
 impl FavError {
@@ -31,6 +34,7 @@ impl FavError {
             FavError::VersionConflict { .. } => "conflict",
             FavError::NotImplemented(_) => "not_implemented",
             FavError::Storage(_) => "internal",
+            FavError::Internal(_) => "internal",
         }
     }
 
@@ -43,11 +47,12 @@ impl FavError {
             FavError::VersionConflict { .. } => 409,
             FavError::NotImplemented(_) => 501,
             FavError::Storage(_) => 500,
+            FavError::Internal(_) => 500,
         }
     }
 
     pub fn retryable(&self) -> bool {
-        matches!(self, FavError::Storage(_))
+        matches!(self, FavError::Storage(_) | FavError::Internal(_))
     }
 
     /// 错误信封体（`{"error": code, "message": ..., "current_version"?}`）。
