@@ -77,6 +77,15 @@ impl PgContentStore {
         Ok(comment)
     }
 
+    /// 创作者是否存在（`video_posts.author_id` 维度；对齐 SQLite video_follow 的存在性校验）。
+    pub async fn video_creator_exists(&self, creator_id: &str) -> PgResult<bool> {
+        let row = sqlx::query("SELECT 1 FROM content.video_posts WHERE author_id=$1 LIMIT 1")
+            .bind(creator_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
     /// 当前用户关注的视频创作者 id 集合（follow 信息流过滤用）。
     pub async fn list_followed_video_creators(&self, user_id: &str) -> PgResult<Vec<String>> {
         let rows = sqlx::query(

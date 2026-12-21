@@ -1,14 +1,18 @@
 //! `channel.*` 视频号动作的原生 PG 分发（#682 PR2.5 §9.3④）。
 //!
 //! 评论列表使用复合游标 `(created_at,id)`（与 SQLite 同构），作者名经注入端口投影；
-//! 审核 `channel.review` 的管理员路径在 server mount 经 `platform.admin_ok` 后直接调
-//! `PgContentStore::review_video`，会话分发内保留 fail-closed 安全分支（同 SQLite http.rs）。
+//! 视频读/写/播放动作统一先过 [`assert_video_visible`]（与 SQLite
+//! `Content::assert_video_visible` 同语义：存在 + `state='published'` + 未被作者拉黑，
+//! 不可见/不存在统一 404 防探测；SQLite 无 owner 草稿豁免，PG 同样不豁免）。
+//! `channel.review` 会话分发与 SQLite `http.rs` 一致返回 501（审核状态机/admin gate
+//! 尚未在 HTTP mount 接线；`PgContentStore::review_video` 仓储原语已备但无调用方）。
 
 use serde_json::{json, Value};
 
 use crate::error::ContentError;
 use crate::pg_store::PgVideoPost;
 use crate::pg_store_comments::PgVideoComment;
+use crate::visibility::public_content_visible;
 
 use super::{map_pg_err, p_i64, p_str, page_limit, req_str, PgContentDispatcher};
 
@@ -29,8 +33,10 @@ pub(crate) async fn handle(
         "channel.comments" => comments(d, p, viewer).await,
         "channel.comment.delete" => comment_delete(d, p, viewer).await,
         "channel.report" => report(d, p, viewer).await,
-        "channel.review" => Err(ContentError::Forbidden(
-            "channel.review 仅管理员经挂载层审核路径调用".into(),
+        // 与 SQLite http.rs::dispatch_channel_governance 一致：审核状态机/admin gate
+        // 尚未在 HTTP 动作面接线，诚实 501，不伪造审核成功（仓储 review_video 已备）。
+        "channel.review" => Err(ContentError::NotImplemented(
+            "视频审核（channel.review）状态机与 admin gate 尚未接入；当前不伪造审核结果".into(),
         )),
         "channel.follow" => follow(d, p, viewer).await,
         "channel.unfollow" => unfollow(d, p, viewer).await,
@@ -90,6 +96,25 @@ async fn require_video(
         .ok_or_else(|| ContentError::NotFound(format!("video {video_id}")))
 }
 
+/// 与 SQLite `Content::assert_video_visible`（videos.rs:460）同语义的 PG 可见性闸：
+/// 视频必须存在、`state='published'`、且 viewer 未被作者拉黑（`public_content_visible`
+/// 对作者本人放行关系闸，但**不**豁免 published 状态——草稿对作者同样 404）。
+/// 不存在/草稿/被拉黑统一返回 404，避免探测泄漏；仓储故障经 `map_pg_err` 保持 500。
+async fn assert_video_visible(
+    d: &PgContentDispatcher,
+    viewer: &str,
+    video_id: &str,
+) -> Result<PgVideoPost, ContentError> {
+    let v = require_video(d, video_id).await?;
+    if v.state != "published" {
+        return Err(ContentError::NotFound(format!("video {video_id}")));
+    }
+    if !public_content_visible(viewer, &v.author_id, &*d.relations) {
+        return Err(ContentError::NotFound(format!("video {video_id}")));
+    }
+    Ok(v)
+}
+
 async fn publish(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let media_id = req_str(p, "media_id")?;
     if !d.media.transcode_succeeded(&media_id) {
@@ -137,22 +162,24 @@ async fn feed(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
 
 async fn detail(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
-    let v = require_video(d, &video_id).await?;
-    if v.state != "published" && v.author_id != viewer {
-        return Err(ContentError::NotFound(format!("video {video_id}")));
-    }
+    // 与 SQLite video_detail 一致：仅 published + 未拉黑可见（无 owner 草稿豁免）。
+    let v = assert_video_visible(d, viewer, &video_id).await?;
     Ok(video_json(&v))
 }
 
-async fn play(d: &PgContentDispatcher, p: &Value, _viewer: &str) -> Result<Value, ContentError> {
+async fn play(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
-    let v = d.store.play_video(&video_id).await.map_err(map_pg_err)?;
-    Ok(video_json(&v))
+    // 先过可见性闸（不存在/草稿/被拉黑 → 404，绝不向无权者泄漏 play_url）；
+    // 播放权通过后与 SQLite video_play 一致诚实返回 501（桌面播放器/转码流未接入）。
+    assert_video_visible(d, viewer, &video_id).await?;
+    Err(ContentError::NotImplemented(
+        "视频播放权已校验，但桌面播放器/转码流播放未接入（G05-04 仅提供创作者流与播放权裁决）；请在 G04 播放器注册后启用 channel.play".into(),
+    ))
 }
 
 async fn like(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
-    require_video(d, &video_id).await?;
+    assert_video_visible(d, viewer, &video_id).await?;
     let inserted = d
         .store
         .like_video(viewer, &video_id)
@@ -164,7 +191,7 @@ async fn like(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
 
 async fn unlike(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
-    require_video(d, &video_id).await?;
+    assert_video_visible(d, viewer, &video_id).await?;
     let removed = d
         .store
         .unlike_video(viewer, &video_id)
@@ -177,7 +204,7 @@ async fn unlike(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
 async fn comment(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
     let text = req_str(p, "text")?;
-    require_video(d, &video_id).await?;
+    assert_video_visible(d, viewer, &video_id).await?;
     let parent_id = p_str(p, "parent_id");
     let depth = p_i64(p, "depth")
         .unwrap_or(0)
@@ -190,12 +217,11 @@ async fn comment(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Val
     Ok(comment_json(&c))
 }
 
-async fn comments(
-    d: &PgContentDispatcher,
-    p: &Value,
-    _viewer: &str,
-) -> Result<Value, ContentError> {
+async fn comments(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let video_id = req_str(p, "video_id")?;
+    // B1 修复：评论列表先做与 SQLite video_comments_list 相同的视频可见性裁决
+    // （存在 + published + 未拉黑），不可见/不存在统一 404，不返回任何评论行。
+    assert_video_visible(d, viewer, &video_id).await?;
     let limit = page_limit(p);
     let cursor = p_str(p, "cursor").and_then(parse_comment_cursor);
     let rows = d
@@ -245,24 +271,40 @@ async fn report(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
 }
 
 async fn follow(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
-    let video_id = req_str(p, "video_id")?;
-    let v = require_video(d, &video_id).await?;
+    // 与 SQLite dispatch_channel_social 一致：follow 以 creator_id 为入参（非 video_id）。
+    let creator_id = req_str(p, "creator_id")?;
+    if viewer == creator_id {
+        return Err(ContentError::BadInput("不能关注自己".into()));
+    }
+    // 关系/拉黑闸：被拉黑创作者不可关注（public_content_visible 同口径，blocked→404）。
+    if !public_content_visible(viewer, &creator_id, &*d.relations) {
+        return Err(ContentError::NotFound("创作者不存在".into()));
+    }
+    if !d
+        .store
+        .video_creator_exists(&creator_id)
+        .await
+        .map_err(map_pg_err)?
+    {
+        return Err(ContentError::NotFound("创作者不存在".into()));
+    }
     d.store
-        .follow_video(viewer, &v.author_id)
+        .follow_video(viewer, &creator_id)
         .await
         .map_err(map_pg_err)?;
-    Ok(json!({ "followed": true, "creator_id": v.author_id }))
+    Ok(json!({ "followed": true, "creator_id": creator_id }))
 }
 
 async fn unfollow(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
-    let video_id = req_str(p, "video_id")?;
-    let v = require_video(d, &video_id).await?;
+    // 与 SQLite video_unfollow 一致：creator_id 入参，DELETE 本人关注行（幂等，无可见性闸；
+    // 被拉黑后仍允许取消关注）。
+    let creator_id = req_str(p, "creator_id")?;
     let removed = d
         .store
-        .unfollow_video(viewer, &v.author_id)
+        .unfollow_video(viewer, &creator_id)
         .await
         .map_err(map_pg_err)?;
-    Ok(json!({ "unfollowed": removed, "creator_id": v.author_id }))
+    Ok(json!({ "unfollowed": removed, "creator_id": creator_id }))
 }
 
 async fn delete(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {

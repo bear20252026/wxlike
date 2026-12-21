@@ -73,7 +73,7 @@ async fn cleanup(content: &PgContentStore, tag: &str) {
         "DELETE FROM content.publishers WHERE owner_id LIKE $1",
         "DELETE FROM content.video_likes WHERE video_id IN (SELECT id FROM content.video_posts WHERE author_id LIKE $1)",
         "DELETE FROM content.video_comments WHERE video_id IN (SELECT id FROM content.video_posts WHERE author_id LIKE $1)",
-        "DELETE FROM content.video_follows WHERE video_id IN (SELECT id FROM content.video_posts WHERE author_id LIKE $1)",
+        "DELETE FROM content.video_follows WHERE creator_id IN (SELECT id FROM content.video_posts WHERE author_id LIKE $1) OR user_id LIKE $1",
         "DELETE FROM content.video_posts WHERE author_id LIKE $1",
         "DELETE FROM content.status_reactions WHERE status_id IN (SELECT id FROM content.statuses WHERE owner_id LIKE $1)",
         "DELETE FROM content.status_audit WHERE owner_id LIKE $1",
@@ -122,6 +122,25 @@ impl RelationGraph for DenyRelations {
     }
     fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
+    }
+}
+
+/// 定向拉黑关系图：`blocked_viewer` 与 `blocked_author` 任一方向互查均返回 true，
+/// 其余关系放行（用于 B1/B3 拉黑负向测试）。
+struct BlockRelations {
+    blocked_viewer: String,
+    blocked_author: String,
+}
+impl RelationGraph for BlockRelations {
+    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+        false
+    }
+    fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
+        None
+    }
+    fn blocked_either(&self, a: &str, b: &str) -> bool {
+        (a == self.blocked_viewer && b == self.blocked_author)
+            || (a == self.blocked_author && b == self.blocked_viewer)
     }
 }
 
@@ -511,6 +530,17 @@ async fn postgres_note_optimistic_lock_conflict_and_update() {
         .expect("正确版本应更新");
     assert_eq!(updated["version"].as_i64(), Some(version + 1));
 
+    // 显式 note.update 必须在同一事务写一条新版本快照（CAS 成功后才写版本）。
+    let version_rows = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM favorites.note_versions WHERE note_id=$1 AND version=$2",
+    )
+    .bind(&nid)
+    .bind(version + 1)
+    .fetch_one(favorites.pool())
+    .await
+    .unwrap_or(0);
+    assert_eq!(version_rows, 1, "note.update 应同事务写版本快照");
+
     cleanup(&content, &tag).await;
 }
 
@@ -568,6 +598,463 @@ async fn postgres_sticker_pack_install_list_send_uninstall() {
         .await
         .expect("sticker.uninstall");
     assert_eq!(uninstalled["uninstalled"], true);
+
+    cleanup(&content, &tag).await;
+}
+
+/// 统计某视频的点赞行（测试直查，验证负向动作零写入）。
+async fn count_video_likes(content: &PgContentStore, video_id: &str, user_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM content.video_likes WHERE video_id=$1 AND user_id=$2",
+    )
+    .bind(video_id)
+    .bind(user_id)
+    .fetch_one(content.pool())
+    .await
+    .unwrap_or(0)
+}
+
+/// 统计某视频的评论行总数。
+async fn count_video_comments(content: &PgContentStore, video_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM content.video_comments WHERE video_id=$1")
+        .bind(video_id)
+        .fetch_one(content.pool())
+        .await
+        .unwrap_or(0)
+}
+
+/// B1+B3：channel.comments 读越权闸 + channel 写/播放侧可见性闸（真 PG 负向测试）。
+///
+/// 覆盖：陌生人/拉黑/作者本人对草稿视频的 comments 列表一律 404 且零评论行；
+/// 被拉黑者对已发布视频的 play/like/unlike/comment/follow 一律 404，且无 like/comment
+/// 行、计数不变；play 过闸后对齐 SQLite 诚实 501（绝不向无权者泄漏 play_url）。
+#[tokio::test]
+async fn postgres_channel_video_visibility_gate_negative() {
+    let Some((content, _favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 channel 可见性负向测试");
+        return;
+    };
+    let owner = tag.clone();
+    let stranger = format!("stranger-{tag}");
+    let blocked = format!("blocked-{tag}");
+
+    // 一条已发布视频（含敏感 play_url）+ 一条草稿视频（直接 SQL 造 state='draft'）。
+    let pub_vid = content
+        .publish_video(
+            &owner,
+            &format!("{tag}-m-pub"),
+            "公开视频",
+            "http://secret-play-url.example/never-leak",
+            1234,
+        )
+        .await
+        .expect("seed published video");
+    let draft_id = format!("vid-draft-{tag}");
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    sqlx::query(
+        "INSERT INTO content.video_posts \
+         (id,author_id,media_id,caption,state,play_url,duration_ms,like_count,comment_count,created_at,published_at) \
+         VALUES ($1,$2,$3,'草稿视频','draft','http://draft-play.example',0,0,0,$4,$4)",
+    )
+    .bind(&draft_id)
+    .bind(&owner)
+    .bind(format!("{tag}-m-draft"))
+    .bind(now_ms)
+    .execute(content.pool())
+    .await
+    .expect("seed draft video");
+
+    let allow = content_dispatcher(&content, Arc::new(AllowRelations));
+    let block = content_dispatcher(
+        &content,
+        Arc::new(BlockRelations {
+            blocked_viewer: blocked.clone(),
+            blocked_author: owner.clone(),
+        }),
+    );
+
+    // ---- B1：comments 列表读越权 ----
+    // 陌生人对草稿：404（草稿不公开，防探测）。
+    let r = allow
+        .dispatch(
+            "channel.comments",
+            &json!({ "video_id": draft_id }),
+            &stranger,
+        )
+        .await
+        .expect_err("陌生人不得列出草稿视频评论");
+    assert_eq!(r.status(), 404);
+    // 被拉黑者对已发布视频：404（关系闸）。
+    let r = block
+        .dispatch(
+            "channel.comments",
+            &json!({ "video_id": pub_vid.id }),
+            &blocked,
+        )
+        .await
+        .expect_err("被拉黑者不得列出评论");
+    assert_eq!(r.status(), 404);
+    // 作者本人对自己的草稿：同样 404（SQLite assert_video_visible 无 owner 草稿豁免）。
+    let r = allow
+        .dispatch("channel.comments", &json!({ "video_id": draft_id }), &owner)
+        .await
+        .expect_err("作者本人对草稿评论列表也必须 404");
+    assert_eq!(r.status(), 404);
+    assert_eq!(
+        count_video_comments(&content, &draft_id).await,
+        0,
+        "草稿视频不得有任何评论行"
+    );
+    assert_eq!(
+        count_video_comments(&content, &pub_vid.id).await,
+        0,
+        "被拉黑访问不得触发评论查询/写入"
+    );
+
+    // 正向对照：陌生人/作者对已发布视频 comments 正常返回空列表（闸不误伤公开内容）。
+    let ok = allow
+        .dispatch(
+            "channel.comments",
+            &json!({ "video_id": pub_vid.id, "limit": 20 }),
+            &stranger,
+        )
+        .await
+        .expect("公开视频评论列表应对陌生人开放");
+    assert!(ok["items"].as_array().is_some());
+    let ok_owner = allow
+        .dispatch(
+            "channel.comments",
+            &json!({ "video_id": pub_vid.id }),
+            &owner,
+        )
+        .await
+        .expect("作者对已发布视频评论列表应开放");
+    assert!(ok_owner["items"].as_array().is_some());
+
+    // ---- B3：写/播放侧闸门（被拉黑者对已发布视频）----
+    let play = block
+        .dispatch("channel.play", &json!({ "video_id": pub_vid.id }), &blocked)
+        .await
+        .expect_err("被拉黑者播放必须 404");
+    assert_eq!(play.status(), 404, "播放闸必须先于 501/200");
+    let like = block
+        .dispatch("channel.like", &json!({ "video_id": pub_vid.id }), &blocked)
+        .await
+        .expect_err("被拉黑者点赞必须 404");
+    assert_eq!(like.status(), 404);
+    let unlike = block
+        .dispatch(
+            "channel.unlike",
+            &json!({ "video_id": pub_vid.id }),
+            &blocked,
+        )
+        .await
+        .expect_err("被拉黑者取消赞必须 404");
+    assert_eq!(unlike.status(), 404);
+    let comment = block
+        .dispatch(
+            "channel.comment",
+            &json!({ "video_id": pub_vid.id, "text": "拉黑者评论" }),
+            &blocked,
+        )
+        .await
+        .expect_err("被拉黑者评论必须 404");
+    assert_eq!(comment.status(), 404);
+    let follow = block
+        .dispatch("channel.follow", &json!({ "creator_id": owner }), &blocked)
+        .await
+        .expect_err("被拉黑者关注创作者必须 404");
+    assert_eq!(follow.status(), 404);
+
+    // 零写入 + 计数不变。
+    assert_eq!(
+        count_video_likes(&content, &pub_vid.id, &blocked).await,
+        0,
+        "被拉黑点赞不得落库"
+    );
+    assert_eq!(
+        count_video_comments(&content, &pub_vid.id).await,
+        0,
+        "被拉黑评论不得落库"
+    );
+    let fresh = content
+        .get_video(&pub_vid.id)
+        .await
+        .expect("get_video")
+        .expect("video exists");
+    assert_eq!(fresh.like_count, 0, "被拉黑点赞不得改变 like_count");
+    assert_eq!(fresh.comment_count, 0, "被拉黑评论不得改变 comment_count");
+
+    // ---- B3：草稿视频写/播放侧（陌生人）----
+    for action in [
+        "channel.play",
+        "channel.like",
+        "channel.unlike",
+        "channel.comment",
+    ] {
+        let params = if action == "channel.comment" {
+            json!({ "video_id": draft_id, "text": "草稿评论" })
+        } else {
+            json!({ "video_id": draft_id })
+        };
+        let err = allow
+            .dispatch(action, &params, &stranger)
+            .await
+            .expect_err(&format!("{action} 对草稿必须拒绝"));
+        assert_eq!(err.status(), 404, "{action} 对草稿必须 404");
+    }
+    assert_eq!(
+        count_video_likes(&content, &draft_id, &stranger).await,
+        0,
+        "草稿点赞不得落库"
+    );
+    assert_eq!(
+        count_video_comments(&content, &draft_id).await,
+        0,
+        "草稿评论不得落库"
+    );
+
+    // 正向对照：作者播放已发布视频过闸后对齐 SQLite 诚实 501（不返回 play_url）。
+    let play_owner = allow
+        .dispatch("channel.play", &json!({ "video_id": pub_vid.id }), &owner)
+        .await
+        .expect_err("播放器未接入应诚实 501");
+    assert!(
+        matches!(play_owner, ContentError::NotImplemented(_)),
+        "过可见性闸后应为 501，实际 {play_owner:?}"
+    );
+    // 作者点赞已发布视频成功（闸门不误伤正常写）。
+    let liked = allow
+        .dispatch("channel.like", &json!({ "video_id": pub_vid.id }), &owner)
+        .await
+        .expect("作者点赞公开视频应成功");
+    assert_eq!(liked["liked"], true);
+
+    cleanup(&content, &tag).await;
+}
+
+/// B2：official.publisher.articles 草稿 IDOR 修复（真 PG 负向测试）。
+///
+/// 非属主传 `state=draft` 只能看到 published（他人草稿不泄漏）；属主可见自己的草稿；
+/// 草稿文章对非作者 article.get/read/react 一律 404。
+#[tokio::test]
+async fn postgres_official_publisher_articles_draft_idor() {
+    let Some((content, _favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过公众号草稿 IDOR 测试");
+        return;
+    };
+    let owner = tag.clone();
+    let stranger = format!("stranger-{tag}");
+
+    let publisher = content
+        .create_publisher(&owner, &format!("{tag}-pub"), "")
+        .await
+        .expect("seed publisher");
+    let draft = content
+        .create_article(&publisher.id, &owner, "草稿标题", "{}", "<p>draft</p>")
+        .await
+        .expect("seed draft article");
+    let published = content
+        .create_article(&publisher.id, &owner, "已发标题", "{}", "<p>pub</p>")
+        .await
+        .expect("seed second article");
+    content
+        .publish_article(&published.id, &publisher.id)
+        .await
+        .expect("publish article");
+
+    let disp = content_dispatcher(&content, Arc::new(AllowRelations));
+
+    // 非属主显式 state=draft：只见 published，绝不见他人草稿。
+    let r = disp
+        .dispatch(
+            "official.publisher.articles",
+            &json!({ "publisher_id": publisher.id, "state": "draft" }),
+            &stranger,
+        )
+        .await
+        .expect("非属主查询不应报错");
+    let ids: Vec<String> = r["items"]
+        .as_array()
+        .expect("items array")
+        .iter()
+        .map(|a| a["id"].as_str().expect("article id").to_string())
+        .collect();
+    assert!(
+        ids.contains(&published.id),
+        "非属主 state=draft 仍应看到已发布文章，实际 {ids:?}"
+    );
+    assert!(
+        !ids.contains(&draft.id),
+        "非属主不得看到他人草稿，实际 {ids:?}"
+    );
+
+    // 非属主不带 state：同样只有 published。
+    let r = disp
+        .dispatch(
+            "official.publisher.articles",
+            &json!({ "publisher_id": publisher.id }),
+            &stranger,
+        )
+        .await
+        .expect("非属主列表");
+    let ids: Vec<String> = r["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ids.contains(&published.id));
+    assert!(!ids.contains(&draft.id));
+
+    // 属主 state=draft：可见自己的草稿。
+    let r = disp
+        .dispatch(
+            "official.publisher.articles",
+            &json!({ "publisher_id": publisher.id, "state": "draft" }),
+            &owner,
+        )
+        .await
+        .expect("属主查草稿");
+    let ids: Vec<String> = r["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        ids.contains(&draft.id),
+        "属主必须可见自己的草稿，实际 {ids:?}"
+    );
+
+    // 属主不带 state：草稿与已发布都可见。
+    let r = disp
+        .dispatch(
+            "official.publisher.articles",
+            &json!({ "publisher_id": publisher.id }),
+            &owner,
+        )
+        .await
+        .expect("属主全量列表");
+    let ids: Vec<String> = r["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(ids.contains(&draft.id) && ids.contains(&published.id));
+
+    // 草稿文章对非作者的 get/read/react 均 404（NON-BLOCKING #6 可见性收口）。
+    let get = disp
+        .dispatch(
+            "official.article.get",
+            &json!({ "article_id": draft.id }),
+            &stranger,
+        )
+        .await
+        .expect_err("非作者读草稿必须 404");
+    assert_eq!(get.status(), 404);
+    let read = disp
+        .dispatch(
+            "official.article.read",
+            &json!({ "article_id": draft.id }),
+            &stranger,
+        )
+        .await
+        .expect_err("非作者读草稿(mark read)必须 404");
+    assert_eq!(read.status(), 404);
+    let react = disp
+        .dispatch(
+            "official.article.react",
+            &json!({ "article_id": draft.id, "kind": "wow" }),
+            &stranger,
+        )
+        .await
+        .expect_err("非作者对草稿反应必须 404");
+    assert_eq!(react.status(), 404);
+
+    cleanup(&content, &tag).await;
+}
+
+/// NON-BLOCKING #2：favorite.reorder PG 单事务 + 未知 id 404 整体回滚。
+#[tokio::test]
+async fn postgres_favorite_reorder_batch_atomic_rollback() {
+    let Some((content, favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 favorite.reorder 事务测试");
+        return;
+    };
+    let owner = tag.clone();
+    let cdisp = content_dispatcher(&content, Arc::new(AllowRelations));
+    let fdisp = favorites_dispatcher(
+        &favorites,
+        Some(&content),
+        Arc::new(AllowRelations),
+        MsgMode::Visible,
+    );
+
+    let mut fav_ids = Vec::new();
+    for i in 0..2 {
+        let m = cdisp
+            .dispatch(
+                "moment.publish",
+                &json!({ "text": format!("reorder-m{i}"), "visibility": "public" }),
+                &owner,
+            )
+            .await
+            .expect("publish moment");
+        let mid = m["id"].as_str().expect("mid");
+        let rec = fdisp
+            .dispatch(
+                "favorite.object.add",
+                &json!({ "kind": "moment", "id": mid }),
+                &owner,
+            )
+            .await
+            .expect("favorite add");
+        fav_ids.push(rec["id"].as_str().expect("fav id").to_string());
+    }
+
+    // 合法重排 [f2, f1]：f2→sort 0，f1→sort 1。
+    let ok = fdisp
+        .dispatch(
+            "favorite.reorder",
+            &json!({ "ids": [&fav_ids[1], &fav_ids[0]] }),
+            &owner,
+        )
+        .await
+        .expect("合法重排应成功");
+    assert_eq!(ok["reordered"], 2);
+
+    // 坏 id 批次：第一条先 UPDATE，第二条未知 → NotFound，事务整体回滚。
+    let bad = fdisp
+        .dispatch(
+            "favorite.reorder",
+            &json!({ "ids": [&fav_ids[0], "missing-id-xyz"] }),
+            &owner,
+        )
+        .await
+        .expect_err("未知 id 必须 404");
+    assert_eq!(bad.status(), 404);
+
+    let sort_of = |id: String| {
+        let pool = favorites.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT sort_order FROM favorites.favorites WHERE id=$1 AND user_id=$2",
+            )
+            .bind(id)
+            .bind(&owner)
+            .fetch_one(&pool)
+            .await
+            .expect("sort_order")
+        }
+    };
+    // 回滚后 f1 保持上一次已提交的 sort=1，f2 保持 0（坏批次的部分 UPDATE 被撤销）。
+    assert_eq!(sort_of(fav_ids[0].clone()).await, 1);
+    assert_eq!(sort_of(fav_ids[1].clone()).await, 0);
 
     cleanup(&content, &tag).await;
 }

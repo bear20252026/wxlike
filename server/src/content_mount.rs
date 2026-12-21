@@ -149,8 +149,8 @@ pub(crate) fn assemble(
 /// 写 status_audit + 撤 `kind='status'` 对象收藏，失败整体回滚）。间隔由
 /// `WXLIKE_STATUS_SWEEP_INTERVAL_SECS` 配置（默认 300s；非法/0 打印警告并回退默认，
 /// 不静默吞错）。句柄由组合根收集进 `Stack.workers`，停机时 abort。PG 模式的批量 sweep
-/// 由 `PgContentStore::sweep_expired_statuses` 承担，其 mount 接线随 PG action 分发切片
-/// 落地（见 parity-matrix §10 残余）。
+/// 由 [`spawn_status_sweep_worker_pg`] 承担并已在 `build_content_stack` 按后端选用接线
+/// （`PgContentStore::sweep_expired_statuses` 单事务原语）。
 pub(crate) fn spawn_status_sweep_worker(content: Arc<Content>) -> tokio::task::JoinHandle<()> {
     let interval_secs = match std::env::var("WXLIKE_STATUS_SWEEP_INTERVAL_SECS") {
         Ok(raw) => match raw.parse::<u64>() {
@@ -178,7 +178,8 @@ pub(crate) fn spawn_status_sweep_worker(content: Arc<Content>) -> tokio::task::J
 
 /// PG 模式周期状态到期 sweep worker（#682 PR2.5 §9.3①/④）。
 ///
-/// 调 [`PgContentStore::sweep_expired_statuses`]（自动提交批量原语；事务版
+/// 调 [`PgContentStore::sweep_expired_statuses`]（单事务批量原语：置 expired + 写
+/// status_audit + 撤 `kind='status'` 对象收藏，失败整体回滚；事务版
 /// `sweep_expired_statuses_in_tx` 供测试/显式事务复用）。间隔与非法值回退同 SQLite worker。
 pub(crate) fn spawn_status_sweep_worker_pg(store: PgContentStore) -> tokio::task::JoinHandle<()> {
     let interval_secs = match std::env::var("WXLIKE_STATUS_SWEEP_INTERVAL_SECS") {

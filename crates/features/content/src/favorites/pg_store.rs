@@ -318,24 +318,35 @@ impl PgFavoritesStore {
         Ok(affected > 0)
     }
 
-    /// 调整收藏排序（仅本人）。
-    pub async fn reorder_favorite(
-        &self,
-        user_id: &str,
-        id: &str,
-        sort_order: i64,
-    ) -> PgResult<bool> {
-        let affected = sqlx::query(
-            "UPDATE favorites.favorites SET sort_order=$1, updated_at=$2 WHERE id=$3 AND user_id=$4",
-        )
-        .bind(sort_order)
-        .bind(now_ms())
-        .bind(id)
-        .bind(user_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(affected > 0)
+    /// 批量调整收藏排序（单事务，对齐 SQLite `Favorites::reorder`）。
+    ///
+    /// 逐条 `UPDATE ... WHERE id=$3 AND user_id=$4`；任一 id 不存在/不属于本人则
+    /// 返回 [`PgFavoritesError::NotFound`] 并整体回滚（已更新的前序行一并撤销）。
+    /// 单次最多 500 条（与 SQLite 一致）。
+    pub async fn reorder_favorites_batch(&self, user_id: &str, ids: &[String]) -> PgResult<()> {
+        if ids.len() > 500 {
+            return Err(PgFavoritesError::BadInput("单次排序最多 500 条".into()));
+        }
+        let mut tx = self.pool.begin().await?;
+        for (order, id) in ids.iter().enumerate() {
+            let affected = sqlx::query(
+                "UPDATE favorites.favorites SET sort_order=$1, updated_at=$2 WHERE id=$3 AND user_id=$4",
+            )
+            .bind(order as i64)
+            .bind(now_ms())
+            .bind(id)
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if affected == 0 {
+                return Err(PgFavoritesError::NotFound(format!(
+                    "收藏 {id} 不属于本人或不存在"
+                )));
+            }
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// 收藏搜索（本人范围内 ILIKE，转义通配符）。
@@ -531,6 +542,64 @@ impl PgFavoritesStore {
             Some(row) => Ok(Err(row.try_get::<i64, _>("version")?)),
             None => Err(PgFavoritesError::NotFound(format!("note {id}"))),
         }
+    }
+
+    /// 显式更新笔记并在**同一事务**内写历史版本（§9.3④ NON-BLOCKING：CAS 成功后才写
+    /// 版本快照，失败整体回滚，避免“更新已提交但版本写入失败”的两段自动提交）。
+    ///
+    /// 返回 `Ok(Note)`；乐观锁冲突返回 `Err(current_version)`；笔记不存在返回 NotFound。
+    /// `note.autosave` 不写版本，仍走 [`Self::update_note_optimistic`]。
+    pub async fn update_note_and_version(
+        &self,
+        user_id: &str,
+        id: &str,
+        expected_version: i64,
+        title: &str,
+        body: &str,
+    ) -> PgResult<Result<Note, i64>> {
+        let now = now_ms();
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
+            "UPDATE favorites.notes SET title=$1, body=$2, version=version+1, updated_at=$3 \
+             WHERE id=$4 AND user_id=$5 AND version=$6 RETURNING *",
+        )
+        .bind(title)
+        .bind(body)
+        .bind(now)
+        .bind(id)
+        .bind(user_id)
+        .bind(expected_version)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = updated else {
+            // 无更新：先在事务内区分版本冲突（409）与不存在（404），再回滚（无写入）。
+            let current =
+                sqlx::query("SELECT version FROM favorites.notes WHERE id=$1 AND user_id=$2")
+                    .bind(id)
+                    .bind(user_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            tx.rollback().await?;
+            return match current {
+                Some(r) => Ok(Err(r.try_get::<i64, _>("version")?)),
+                None => Err(PgFavoritesError::NotFound(format!("note {id}"))),
+            };
+        };
+        let note = decode_note(&row)?;
+        sqlx::query(
+            "INSERT INTO favorites.note_versions (note_id, user_id, version, title, body, created_at) \
+             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (note_id, version) DO NOTHING",
+        )
+        .bind(&note.id)
+        .bind(user_id)
+        .bind(note.version)
+        .bind(&note.title)
+        .bind(&note.body)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Ok(note))
     }
 
     /// 删除笔记（仅本人）；同时删除其历史版本（同事务）。

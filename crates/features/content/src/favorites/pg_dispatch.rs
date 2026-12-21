@@ -185,12 +185,11 @@ impl PgFavoritesDispatcher {
 
     async fn fav_reorder(&self, p: &Value, viewer: &str) -> Result<Value, FavError> {
         let ids = fav_str_array(p, "ids")?;
-        for (idx, id) in ids.iter().enumerate() {
-            self.store
-                .reorder_favorite(viewer, id, idx as i64)
-                .await
-                .map_err(map_fav_err)?;
-        }
+        // 单事务批量重排：未知 id/越权 → NotFound 并整体回滚（对齐 SQLite Favorites::reorder）。
+        self.store
+            .reorder_favorites_batch(viewer, &ids)
+            .await
+            .map_err(map_fav_err)?;
         Ok(json!({ "reordered": ids.len() }))
     }
 
@@ -329,14 +328,20 @@ impl PgFavoritesDispatcher {
                 let title = fav_opt_str(p, "title").unwrap_or_default();
                 let body = fav_opt_str(p, "body").unwrap_or_default();
                 let expected = fav_req_i64(p, "expected_version")?;
-                let note = self
-                    .update_note(viewer, &id, expected, &title, &body)
-                    .await?;
-                // 显式更新写一条历史版本（autosave 不写，见 note.autosave）。
-                self.store
-                    .add_note_version(viewer, &note.id, note.version, &note.title, &note.body)
+                // CAS 更新 + 历史版本在同一事务（失败整体回滚）；autosave 走 update_note。
+                let note = match self
+                    .store
+                    .update_note_and_version(viewer, &id, expected, &title, &body)
                     .await
-                    .map_err(map_fav_err)?;
+                    .map_err(map_fav_err)?
+                {
+                    Ok(note) => note,
+                    Err(current) => {
+                        return Err(FavError::Conflict(format!(
+                            "笔记版本冲突：expected {expected}, current {current}"
+                        )));
+                    }
+                };
                 Ok(json!(note))
             }
             "note.autosave" => {

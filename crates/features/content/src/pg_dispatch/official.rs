@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use crate::error::ContentError;
 use crate::model::ARTICLE_REACTIONS;
 use crate::pg_store::{PgArticle, PgPublisher};
+use crate::visibility::public_content_visible;
 
 use super::{map_pg_err, p_i64, p_str, page_limit, req_str, PgContentDispatcher};
 
@@ -57,6 +58,28 @@ fn article_json(a: &PgArticle) -> Value {
         "updated_at": a.updated_at,
         "published_at": a.published_at,
     })
+}
+
+/// 文章读/互动可见性闸：存在 + (`published` 或作者本人) + 未被作者拉黑；
+/// 不存在/草稿越权/被拉黑统一 404 防探测（与视频 `assert_video_visible` 同思路）。
+async fn assert_article_visible(
+    d: &PgContentDispatcher,
+    viewer: &str,
+    article_id: &str,
+) -> Result<PgArticle, ContentError> {
+    let a = d
+        .store
+        .get_article(article_id)
+        .await
+        .map_err(map_pg_err)?
+        .ok_or_else(|| ContentError::NotFound(format!("article {article_id}")))?;
+    if a.state != "published" && a.author_id != viewer {
+        return Err(ContentError::NotFound(format!("article {article_id}")));
+    }
+    if !public_content_visible(viewer, &a.author_id, &*d.relations) {
+        return Err(ContentError::NotFound(format!("article {article_id}")));
+    }
+    Ok(a)
 }
 
 async fn publisher_create(
@@ -134,15 +157,16 @@ async fn publisher_unfollow(
 async fn publisher_articles(
     d: &PgContentDispatcher,
     p: &Value,
-    _viewer: &str,
+    viewer: &str,
 ) -> Result<Value, ContentError> {
     let publisher_id = req_str(p, "publisher_id")?;
     let state = p_str(p, "state");
     let limit = page_limit(p);
     let offset = p_i64(p, "offset").unwrap_or(0).max(0);
+    // B2 修复：viewer 传入仓储，SQL 强制 (published OR author=viewer)，非属主 state=draft 不泄漏。
     let rows = d
         .store
-        .list_articles_by_publisher(&publisher_id, state, limit, offset)
+        .list_articles_by_publisher(&publisher_id, viewer, state, limit, offset)
         .await
         .map_err(map_pg_err)?;
     Ok(json!({
@@ -190,18 +214,24 @@ async fn article_create(
             pub_row.id
         }
     };
-    let article = d
+    // 统一 5 参 draft 创建（列与迁移对齐）；需要直接发布时再走 publish_article 状态机。
+    let mut article = d
         .store
-        .create_article(
-            &publisher_id,
-            viewer,
-            &title,
-            &doc_json,
-            &body_html,
-            publish,
-        )
+        .create_article(&publisher_id, viewer, &title, &doc_json, &body_html)
         .await
         .map_err(map_pg_err)?;
+    if publish {
+        d.store
+            .publish_article(&article.id, &publisher_id)
+            .await
+            .map_err(map_pg_err)?;
+        article = d
+            .store
+            .get_article(&article.id)
+            .await
+            .map_err(map_pg_err)?
+            .ok_or_else(|| ContentError::NotFound("文章发布后缺失".into()))?;
+    }
     Ok(article_json(&article))
 }
 
@@ -239,16 +269,7 @@ async fn article_get(
     viewer: &str,
 ) -> Result<Value, ContentError> {
     let article_id = req_str(p, "article_id")?;
-    let a = d
-        .store
-        .get_article(&article_id)
-        .await
-        .map_err(map_pg_err)?
-        .ok_or_else(|| ContentError::NotFound(format!("article {article_id}")))?;
-    // 草稿仅作者可见；已发布公开。
-    if a.state != "published" && a.author_id != viewer {
-        return Err(ContentError::NotFound(format!("article {article_id}")));
-    }
+    let a = assert_article_visible(d, viewer, &article_id).await?;
     Ok(article_json(&a))
 }
 
@@ -258,11 +279,7 @@ async fn article_read(
     viewer: &str,
 ) -> Result<Value, ContentError> {
     let article_id = req_str(p, "article_id")?;
-    d.store
-        .get_article(&article_id)
-        .await
-        .map_err(map_pg_err)?
-        .ok_or_else(|| ContentError::NotFound(format!("article {article_id}")))?;
+    assert_article_visible(d, viewer, &article_id).await?;
     d.store
         .mark_article_read(viewer, &article_id)
         .await
@@ -280,6 +297,7 @@ async fn article_react(
     if !ARTICLE_REACTIONS.contains(&kind.as_str()) {
         return Err(ContentError::BadInput(format!("非法 reaction: {kind}")));
     }
+    assert_article_visible(d, viewer, &article_id).await?;
     d.store
         .react_article(viewer, &article_id, &kind)
         .await

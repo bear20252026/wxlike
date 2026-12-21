@@ -46,41 +46,9 @@ impl PgContentStore {
         decode_publisher(&row)
     }
 
-    /// 创建文章（`publish=true` 直接 published，否则 draft）；seq 取该公众号当前最大值 +1。
-    pub async fn create_article(
-        &self,
-        publisher_id: &str,
-        author_id: &str,
-        title: &str,
-        doc_json: &str,
-        body_html: &str,
-        publish: bool,
-    ) -> PgResult<PgArticle> {
-        let now = crate::now_ms_global();
-        let id = crate::new_id("art");
-        let state = if publish { "published" } else { "draft" };
-        sqlx::query(
-            "INSERT INTO content.articles \
-             (id, publisher_id, author_id, title, doc_json, body_html, state, version, seq, \
-              like_count, read_count, created_at, updated_at, published_at) \
-             VALUES ($1,$2,$3,$4,$5,$6,$7,1, \
-                     (SELECT COALESCE(MAX(seq),0)+1 FROM content.articles WHERE publisher_id=$2), \
-                     0,0,$8,$8,CASE WHEN $7='published' THEN $8 ELSE NULL END)",
-        )
-        .bind(&id)
-        .bind(publisher_id)
-        .bind(author_id)
-        .bind(title)
-        .bind(doc_json)
-        .bind(body_html)
-        .bind(state)
-        .bind(now)
-        .execute(&self.pool)
-        .await?;
-        self.get_article(&id)
-            .await?
-            .ok_or_else(|| PgContentError::NotFound("inserted article missing".into()))
-    }
+    // 注：文章创建统一用 pg_store.rs 的 5 参 `create_article`（draft，列与
+    // migrations/0001 的 content.articles 对齐）；draft→published 走 `publish_article`。
+    // 本文件不再重复定义同名方法（Rust 不支持按参数个数重载，重复 inherent 方法是 E0592）。
 
     /// 列出公众号（名称 ILIKE 可选过滤，创建时间倒序）。
     pub async fn list_publishers(&self, q: &str, limit: i64) -> PgResult<Vec<PgPublisher>> {

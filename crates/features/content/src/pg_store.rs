@@ -705,40 +705,36 @@ impl PgContentStore {
         row.map(|r| decode_article(&r)).transpose()
     }
 
-    /// 列出公众号文章（state 过滤可选）。
+    /// 列出公众号文章（§9.3④ B2 修复：viewer 可见性强制）。
+    ///
+    /// 与 SQLite `articles.rs::publisher_articles` 同口径：已发布文章对所有人可见；
+    /// 非 published 草稿仅 `author_id=$viewer` 可见。客户端 `state` 过滤只作用于**作者本人
+    /// 草稿分支**（`author_id=$2 AND ($3 IS NULL OR state=$3)`），不会把 published 行过滤掉，
+    /// 因此非属主传 `state=draft` 仍只拿到 published（他人草稿绝不泄漏）；属主传
+    /// `state=draft` 可筛出自己的草稿。
     pub async fn list_articles_by_publisher(
         &self,
         publisher_id: &str,
+        viewer: &str,
         state: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> PgResult<Vec<PgArticle>> {
         let limit = limit.clamp(1, 200);
-        let rows = match state {
-            Some(s) => {
-                sqlx::query(
-                    "SELECT * FROM content.articles WHERE publisher_id=$1 AND state=$2 \
-                     ORDER BY seq DESC, created_at DESC LIMIT $3 OFFSET $4",
-                )
-                .bind(publisher_id)
-                .bind(s)
-                .bind(limit)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await?
-            }
-            None => {
-                sqlx::query(
-                    "SELECT * FROM content.articles WHERE publisher_id=$1 \
-                     ORDER BY seq DESC, created_at DESC LIMIT $2 OFFSET $3",
-                )
-                .bind(publisher_id)
-                .bind(limit)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await?
-            }
-        };
+        let rows = sqlx::query(
+            "SELECT * FROM content.articles \
+             WHERE publisher_id=$1 \
+               AND ( state='published' \
+                     OR (author_id=$2 AND ($3::text IS NULL OR state=$3)) ) \
+             ORDER BY seq DESC, created_at DESC LIMIT $4 OFFSET $5",
+        )
+        .bind(publisher_id)
+        .bind(viewer)
+        .bind(state)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter().map(decode_article).collect()
     }
 
