@@ -574,7 +574,7 @@ mod tests {
         vault.set("file_key", "from-file").expect("seed file");
 
         // keyring 命中。
-        let mut mock = MockKeyring::default();
+        let mock = MockKeyring::default();
         mock.store
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -599,7 +599,7 @@ mod tests {
         );
 
         // keyring 不可用 + 文件无 → Unavailable。
-        let mut bad = MockKeyring::default();
+        let bad = MockKeyring::default();
         *bad.read_override.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(KeyringRead::Unavailable("locked".into()));
         let secrets = OsSecrets::with_port(Some(&dir), Arc::new(bad));
