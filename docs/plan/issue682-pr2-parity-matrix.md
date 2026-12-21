@@ -381,7 +381,7 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 6. **article 可见性 / feed 稀疏过滤（部分修）**：新增 `assert_article_visible`（`official.rs:65`）覆盖 `article.get`（`:266`）/`article.read`（`:276`）/`article.react`（`:290`），草稿越权与被拉黑统一 404；`channel.feed` follow 模式“先 LIMIT 后内存 retain”的稀疏过滤（`channel.rs:148-155`）本轮未改（与 SQLite 同构，follow 创作者集合在内存过滤），留残余。
 7. **HTTP `author_name` mount 未注入（维持残余，verifier 同意非阻断）**：`PgContentDispatcher::with_author_names` 与 store 投影参数已就绪，但 `content_mount.rs` 与 SQLite mount 一样未接 server 侧 `AuthorNamePort` 适配器（仓内仅有 `DenyAuthorNames` 与测试 mock），HTTP 层 `channel.comments.author_name` 当前为空串；仓内无现成可直接同步调用的用户目录查询，避免本轮大改，后续另开切片接用户仓储适配器。
 
-### 10.8.3 静态门禁复跑（提交树 `51330da3`，代码门禁；文档提交后仅补跑 `git diff --check`）
+### 10.8.3 静态门禁复跑（最终提交树 `adf9d6d4` 全量复跑，均 exit 0）
 
 - `cargo fmt --all --check`：exit 0。
 - `cargo metadata --locked --offline`：root 与 `ui/src-tauri` 均 exit 0（`tests-security` 目录在本 worktree 不存在，跳过）。
@@ -403,7 +403,7 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 
 ### 10.8.5 最终 churn 与 stacked 切分建议（供 Organizer 决定 push 顺序）
 
-- 相对基线 main `5a9037b2`：**30 文件，+5379/-162（add+del=5541）**；本轮修复 commit `51330da3` 为 +744/-149（893）。verifier 上轮记录的 4858（+4740/-118）为修复前累计。
+- 相对基线 main `5a9037b2`（最终提交树 `adf9d6d4`，含 §10.8 文档）：**30 文件，+5463/-162（端点 add+del=5625）**；其中代码修复 commit `51330da3` 为 +744/-149（893），§10.8 文档 commit `adf9d6d4` 为 +85/-1；不含 §10.8 文档的代码树（`51330da3`）端点为 +5379/-162（5541）。verifier 上轮记录的 4858（+4740/-118）为修复前累计。
 - 同一分支 `fix/682-pr25` 上的 commit 边界与逐 commit churn（add+del）：
 
 | commit | 内容 | 文件 | churn |
@@ -420,8 +420,8 @@ account 导出/注销 worker（`crates/platform/src/domain/repo/account.rs`）�
 
 - **建议 stacked 切分（本轮不物理 rebase/cherry-pick，不 amend；由 Organizer 决定 push 顺序）**：
   - **PR2.5a（存储/服务/评论/审计/授权 + §9.3 文档，基线 `5a9037b2`）**：`bb7b1944` + `14b5fe84` + `49c3a4a0` + `9fb4894c` = **1657 churn**（`14b5fe84` 是 `1e87c180` 的模块拆分前置，必须在 a）。
-  - **PR2.5b（PG dispatch + server mount 割接 + verifier 修复 + §10.7/§10.8 文档，stacked on 2.5a）**：`1e87c180` + `20693b1f` + `710e9a82` + `33f79912` + `51330da3` = **5006 churn**（insertions 4561）。若严格按 add+del <5000，把 `710e9a82`+`33f79912`（89 churn，切片 D 文档）挪入 PR2.5a 或独立 docs PR，则 b 代码 = **4917 churn**。
-  - 物理切分需新建分支按上述 commit 区间 cherry-pick；当前 9 个 commit 全部保留在同一本地分支，**未 push、未建 PR、零 GitHub 写入**。
+  - **PR2.5b（PG dispatch + server mount 割接 + verifier 修复 + §10.7/§10.8 文档，stacked on 2.5a）**：`1e87c180` + `20693b1f` + `710e9a82` + `33f79912` + `51330da3` + `adf9d6d4`，逐 commit add+del 合计约 **5092**（含跨 commit 移动/重构的重复计数；端点净 diff 以 `git diff <a-tip>...<b-tip>` 为准）。若严格按单 PR add+del <5000，把文档 commit `710e9a82`+`33f79912`+`adf9d6d4`（约 176 churn）挪入 PR2.5a 或独立 docs PR，则 b 代码（`1e87c180`+`20693b1f`+`51330da3`）逐 commit 约 **4917**。
+  - 物理切分需新建分支按上述 commit 区间 cherry-pick；当前 10 个 commit 全部保留在同一本地分支，**未 push、未建 PR、零 GitHub 写入**。逐 commit churn 表含移动/重构的重复计数，PR 实际体量以切分后 `git diff <base>...<head> --stat` 端点值为准。
 
 ### 10.8.6 零 GitHub 声明
 
