@@ -14,7 +14,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use wxlike_content::{PgContentStore, PgFavoritesStore, PgNotificationInput};
+use wxlike_content::favorites::ObjectAuthority;
+use wxlike_content::{
+    AuthorNamePort, ContentError, PgContentError, PgContentStore, PgFavoritesError,
+    PgFavoritesStore, PgNotificationInput,
+};
 
 fn pg_url() -> Option<String> {
     std::env::var("WXLIKE_TEST_PG_URL")
@@ -53,7 +57,9 @@ async fn cleanup(content: &PgContentStore, _favorites: &PgFavoritesStore, tag: &
         "DELETE FROM content.content_index WHERE author_id LIKE $1",
         "DELETE FROM content.content_media_refs WHERE owner_id LIKE $1",
         "DELETE FROM content.articles WHERE author_id LIKE $1",
+        "DELETE FROM content.video_comments WHERE video_id IN (SELECT id FROM content.video_posts WHERE author_id LIKE $1)",
         "DELETE FROM content.video_posts WHERE author_id LIKE $1",
+        "DELETE FROM content.status_audit WHERE owner_id LIKE $1",
         "DELETE FROM content.statuses WHERE owner_id LIKE $1",
         "DELETE FROM favorites.favorites WHERE user_id LIKE $1",
     ];
@@ -556,6 +562,392 @@ async fn postgres_delete_article_revoke_rollback_keeps_favorite() {
         count_media_refs(content.pool(), "article", &article.id).await,
         1
     );
+
+    cleanup(&content, &favorites, &tag).await;
+}
+
+/// 测试用作者名投影：content schema 不冗余用户表，经端口注入。
+struct TagAuthorNames;
+impl AuthorNamePort for TagAuthorNames {
+    fn author_name(&self, author_id: &str) -> Option<String> {
+        Some(format!("pg-name-{author_id}"))
+    }
+}
+
+/// §9.3⑤ PG 视频评论：复合游标 (created_at,id) 同毫秒跨页不丢/不重 + author_name 投影
+/// + 软删（视频作者可删、他人越权 Forbidden、计数重算）。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_video_comments_composite_cursor_and_soft_delete() {
+    let Some((content, _favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过视频评论复合游标测试");
+        return;
+    };
+    let author = format!("{tag}-author");
+    let other = format!("{tag}-other");
+    let video = content
+        .publish_video(&author, "vid-comment-media", "评论游标视频", "", 0)
+        .await
+        .expect("publish video");
+
+    // 五条评论同一毫秒 1_700_000_000_000，id 字典序 vc1..vc5；DESC 应为 vc5..vc1。
+    let ts = 1_700_000_000_000_i64;
+    let mut ids = Vec::new();
+    for i in 1..=5 {
+        let cid = format!("{tag}-vc{i}");
+        ids.push(cid.clone());
+        sqlx::query(
+            "INSERT INTO content.video_comments (id,video_id,author_id,parent_id,depth,text,state,created_at) \
+             VALUES ($1,$2,$3,'',0,$4,'active',$5)",
+        )
+        .bind(&cid)
+        .bind(&video.id)
+        .bind(&author)
+        .bind(format!("comment-{i}"))
+        .bind(ts)
+        .execute(content.pool())
+        .await
+        .expect("seed video comment");
+    }
+
+    // 每页 2 条，用复合游标翻完，断言无丢/重且顺序为 id DESC。
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor: Option<(i64, String)> = None;
+    let mut pages = 0;
+    loop {
+        let page = content
+            .video_comments_list(&video.id, cursor, 2, Some(&TagAuthorNames))
+            .await
+            .expect("list comments page");
+        if page.is_empty() {
+            break;
+        }
+        for c in &page {
+            seen.push(c.id.clone());
+            assert_eq!(
+                c.author_name,
+                format!("pg-name-{author}"),
+                "author_name 投影"
+            );
+            assert_eq!(c.created_at, ts);
+        }
+        pages += 1;
+        let last = page.last().expect("last");
+        cursor = Some((last.created_at, last.id.clone()));
+        if page.len() < 2 {
+            break;
+        }
+        assert!(pages <= 10);
+    }
+    let expected: Vec<String> = (1..=5).rev().map(|i| format!("{tag}-vc{i}")).collect();
+    assert_eq!(seen, expected, "同毫秒复合游标跨页必须有序且不丢/重");
+    assert_eq!(pages, 3);
+
+    // 视频作者软删 vc1：成功且列表只剩 4 条，comment_count 重算为 4。
+    let vc1 = format!("{tag}-vc1");
+    content
+        .video_comment_delete(&author, &video.id, &vc1)
+        .await
+        .expect("video author deletes comment");
+    let remaining = content
+        .video_comments_list(&video.id, None, 100, Some(&TagAuthorNames))
+        .await
+        .expect("list after delete");
+    assert_eq!(remaining.len(), 4);
+    assert!(remaining.iter().all(|c| c.id != vc1));
+    let count: i64 =
+        sqlx::query_scalar("SELECT comment_count FROM content.video_posts WHERE id=$1")
+            .bind(&video.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("comment_count");
+    assert_eq!(count, 4, "软删后 comment_count 同事务重算");
+
+    // 非视频作者、非评论作者 → Forbidden（不被 NotFound 掩盖）。
+    let vc2 = format!("{tag}-vc2");
+    let err = content
+        .video_comment_delete(&other, &video.id, &vc2)
+        .await
+        .expect_err("stranger cannot delete");
+    assert!(
+        matches!(err, PgContentError::Forbidden(_)),
+        "越权删除必须 Forbidden，实际: {err:?}"
+    );
+
+    cleanup(&content, &_favorites, &tag).await;
+}
+
+/// §9.3① PG 到期 sweep：同事务置 expired + 写 status_audit(expire/ttl_24h)
+/// + 撤销 kind='status' 对象收藏，提交后全部可见。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_status_sweep_expires_audits_and_revokes_in_one_tx() {
+    let Some((content, favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 status sweep 成功测试");
+        return;
+    };
+    let owner = format!("{tag}-owner");
+    let fan = format!("{tag}-fan");
+    let status = content
+        .set_status(
+            &owner,
+            "text",
+            "即将过期",
+            "",
+            "friends",
+            "",
+            24 * 3600 * 1000,
+        )
+        .await
+        .expect("set status");
+    sqlx::query("UPDATE content.statuses SET expires_at=0 WHERE id=$1")
+        .bind(&status.id)
+        .execute(content.pool())
+        .await
+        .expect("force expired");
+    let fav_id = seed_rich_object_favorite(content.pool(), &tag, &fan, "status", &status.id).await;
+
+    let swept = content
+        .sweep_expired_statuses(1_700_000_000_000)
+        .await
+        .expect("sweep");
+    assert_eq!(swept, 1);
+
+    let state: String = sqlx::query_scalar("SELECT state FROM content.statuses WHERE id=$1")
+        .bind(&status.id)
+        .fetch_one(content.pool())
+        .await
+        .expect("state");
+    assert_eq!(state, "expired");
+    let action: String =
+        sqlx::query_scalar("SELECT action FROM content.status_audit WHERE status_id=$1")
+            .bind(&status.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("audit action");
+    assert_eq!(action, "expire");
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM content.status_audit WHERE status_id=$1")
+            .bind(&status.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("audit reason");
+    assert_eq!(reason, "ttl_24h");
+    let fav = favorites
+        .get_favorite(&fan, &fav_id)
+        .await
+        .expect("get fav")
+        .expect("fav");
+    assert!(fav.revoked, "sweep 必须撤销 kind=status 对象收藏");
+
+    cleanup(&content, &favorites, &tag).await;
+}
+
+/// §9.3① PG sweep 回滚：调用事务原语后 rollback，状态仍 active、无审计、收藏未撤。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_status_sweep_rollback_keeps_status_audit_and_favorite() {
+    let Some((content, favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 status sweep 回滚测试");
+        return;
+    };
+    let owner = format!("{tag}-owner");
+    let fan = format!("{tag}-fan");
+    let status = content
+        .set_status(
+            &owner,
+            "text",
+            "回滚状态",
+            "",
+            "friends",
+            "",
+            24 * 3600 * 1000,
+        )
+        .await
+        .expect("set status");
+    sqlx::query("UPDATE content.statuses SET expires_at=0 WHERE id=$1")
+        .bind(&status.id)
+        .execute(content.pool())
+        .await
+        .expect("force expired");
+    let fav_id = seed_rich_object_favorite(content.pool(), &tag, &fan, "status", &status.id).await;
+
+    let mut tx = content.pool().begin().await.expect("begin");
+    let swept = PgContentStore::sweep_expired_statuses_in_tx(&mut tx, 1_700_000_000_000)
+        .await
+        .expect("in-tx sweep");
+    assert_eq!(swept, 1);
+    tx.rollback().await.expect("rollback");
+
+    let state: String = sqlx::query_scalar("SELECT state FROM content.statuses WHERE id=$1")
+        .bind(&status.id)
+        .fetch_one(content.pool())
+        .await
+        .expect("state");
+    assert_eq!(state, "active", "回滚后状态恢复 active");
+    let audit_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM content.status_audit WHERE status_id=$1")
+            .bind(&status.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("audit count");
+    assert_eq!(audit_count, 0, "回滚后审计不残留");
+    let fav = favorites
+        .get_favorite(&fan, &fav_id)
+        .await
+        .expect("get fav")
+        .expect("fav");
+    assert!(!fav.revoked, "回滚后收藏恢复未撤销");
+
+    cleanup(&content, &favorites, &tag).await;
+}
+
+/// §9.3② PG 手动 clear_status：写 status_audit(clear/manual)，但**不**撤销对象收藏。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_clear_status_writes_audit_without_revoking_favorite() {
+    let Some((content, favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 clear_status 审计测试");
+        return;
+    };
+    let owner = format!("{tag}-owner");
+    let fan = format!("{tag}-fan");
+    let status = content
+        .set_status(
+            &owner,
+            "text",
+            "手动清除",
+            "",
+            "friends",
+            "",
+            24 * 3600 * 1000,
+        )
+        .await
+        .expect("set status");
+    let fav_id = seed_rich_object_favorite(content.pool(), &tag, &fan, "status", &status.id).await;
+
+    let cleared = content
+        .clear_status(&owner, &status.id)
+        .await
+        .expect("clear");
+    assert!(cleared);
+    let state: String = sqlx::query_scalar("SELECT state FROM content.statuses WHERE id=$1")
+        .bind(&status.id)
+        .fetch_one(content.pool())
+        .await
+        .expect("state");
+    assert_eq!(state, "cleared");
+    let action: String =
+        sqlx::query_scalar("SELECT action FROM content.status_audit WHERE status_id=$1")
+            .bind(&status.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("audit action");
+    assert_eq!(action, "clear");
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM content.status_audit WHERE status_id=$1")
+            .bind(&status.id)
+            .fetch_one(content.pool())
+            .await
+            .expect("audit reason");
+    assert_eq!(reason, "manual");
+    let fav = favorites
+        .get_favorite(&fan, &fav_id)
+        .await
+        .expect("get fav")
+        .expect("fav");
+    assert!(!fav.revoked, "手动清除不得撤销对象收藏");
+
+    cleanup(&content, &favorites, &tag).await;
+}
+
+/// 测试用对象收藏权威端口：可注入 允许/明确不可见/仓储故障 三种裁决。
+#[derive(Clone, Copy)]
+enum StubAuthVerdict {
+    Allow,
+    Deny,
+    Fail,
+}
+struct StubObjectAuthority {
+    verdict: StubAuthVerdict,
+}
+impl ObjectAuthority for StubObjectAuthority {
+    fn visible(&self, _viewer: &str, _kind: &str, _source_id: &str) -> Result<bool, ContentError> {
+        match self.verdict {
+            StubAuthVerdict::Allow => Ok(true),
+            StubAuthVerdict::Deny => Ok(false),
+            StubAuthVerdict::Fail => Err(ContentError::Storage("authority db down".into())),
+        }
+    }
+    fn snapshot_label(&self, _kind: &str, _source_id: &str) -> Result<String, ContentError> {
+        Ok("权威摘要".to_string())
+    }
+}
+
+/// §9.3③ PG 对象收藏落库前授权（fail-closed）：
+/// 允许→落库且快照取自权威端口；明确不可见→NotFound(404) 且不写行；
+/// 权威仓储故障→Internal(500)，不得伪装成 NotFound，且不写行。
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn postgres_object_favorite_authority_fail_closed() {
+    let Some((content, favorites, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过对象收藏授权测试");
+        return;
+    };
+    let fan = format!("{tag}-fan");
+    let oid = format!("{tag}-obj-1");
+
+    let allowed = favorites
+        .add_object_favorite_authorized(
+            &fan,
+            "moment",
+            &oid,
+            "",
+            &StubObjectAuthority {
+                verdict: StubAuthVerdict::Allow,
+            },
+        )
+        .await
+        .expect("allow 裁决应落库");
+    assert_eq!(allowed.source_id, oid);
+    assert_eq!(
+        allowed.snapshot_label, "权威摘要",
+        "空客户端标签时取权威快照"
+    );
+
+    let deny = favorites
+        .add_object_favorite_authorized(
+            &fan,
+            "moment",
+            &format!("{tag}-obj-2"),
+            "",
+            &StubObjectAuthority {
+                verdict: StubAuthVerdict::Deny,
+            },
+        )
+        .await;
+    assert!(
+        matches!(deny, Err(PgFavoritesError::NotFound(_))),
+        "明确不可见必须 NotFound(404)，实际: {deny:?}"
+    );
+
+    let fail = favorites
+        .add_object_favorite_authorized(
+            &fan,
+            "moment",
+            &format!("{tag}-obj-3"),
+            "",
+            &StubObjectAuthority {
+                verdict: StubAuthVerdict::Fail,
+            },
+        )
+        .await;
+    assert!(
+        matches!(fail, Err(PgFavoritesError::Internal(_))),
+        "权威仓储故障必须 Internal(500)，不得伪装成 NotFound，实际: {fail:?}"
+    );
+
+    let rows = favorites
+        .list_favorites(&fan, 100, 0, Some("object"))
+        .await
+        .expect("list object favorites");
+    assert_eq!(rows.len(), 1, "仅 allow 裁决落库一条");
+    assert_eq!(rows[0].source_id, oid);
 
     cleanup(&content, &favorites, &tag).await;
 }

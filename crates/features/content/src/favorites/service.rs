@@ -131,9 +131,12 @@ impl Favorites {
         if input.source_conv.trim().is_empty() || input.source_msg_id.trim().is_empty() {
             return Err(FavError::BadInput("source_conv/source_msg_id 必填".into()));
         }
+        // §9.3⑥：权威端口仓储故障（Err）→ Internal/500，绝不折叠成 404；
+        // 仅 Ok(None)（查无/非成员/撤回/过期）才是防探测 404。
         let auth = self
             .messages
             .authoritative_message(user, &input.source_conv, &input.source_msg_id)
+            .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
             .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
         let now = now_ms();
         let id = new_id("fav");

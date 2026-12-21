@@ -52,9 +52,9 @@ pub use favorites::{PgFavoritesError, PgFavoritesStore};
 pub use favorites_adapter::{ContentMediaAuthority, ContentObjectAuthority};
 pub use http::{dispatch, CONTENT_ACTIONS};
 pub use model::{
-    Clock, DenyMedia, DenyRelations, EventSink, MediaGate, NoopEvents, NotImplementedPush,
-    PushAdapter, RelationGraph, SystemClock, ARTICLE_REACTIONS, MOMENT_VISIBILITIES,
-    STATUS_AUDIENCES, STATUS_TTL_MS, TREND_WINDOW_MS, VIDEO_FEED_MODES,
+    AuthorNamePort, Clock, DenyAuthorNames, DenyMedia, DenyRelations, EventSink, MediaGate,
+    NoopEvents, NotImplementedPush, PushAdapter, RelationGraph, SystemClock, ARTICLE_REACTIONS,
+    MOMENT_VISIBILITIES, STATUS_AUDIENCES, STATUS_TTL_MS, TREND_WINDOW_MS, VIDEO_FEED_MODES,
 };
 // 撤权端口原定义在私有 `moments` 模块；这里在 crate 根稳定导出，
 // 供服务端挂载层命名并实现（删帖同事务撤收藏）。
@@ -64,8 +64,8 @@ pub use report_port::{ContentReportPort, NotImplementedReport};
 pub use visibility::{moment_visible, public_content_visible, status_visible};
 
 use crate::model::{
-    Clock as ClockTrait, EventSink as EventSinkTrait, MediaGate as MediaGateTrait,
-    RelationGraph as RelationGraphTrait,
+    AuthorNamePort as AuthorNamePortTrait, Clock as ClockTrait, DenyAuthorNames,
+    EventSink as EventSinkTrait, MediaGate as MediaGateTrait, RelationGraph as RelationGraphTrait,
 };
 
 /// 内容域组合根。
@@ -83,6 +83,8 @@ pub struct Content {
     pub(crate) favorites: Arc<dyn crate::moments::FavoriteRevokePort>,
     /// 举报工单端口（G14/report；未注入时诚实 501，不伪造工单）。
     pub(crate) reports: Arc<dyn ContentReportPort>,
+    /// 作者显示名投影端口（#682 PR2.5 §9.3⑤）；未注入时评论 `author_name` 投影为空串。
+    pub(crate) author_names: Arc<dyn AuthorNamePortTrait>,
 }
 
 /// [`Content::open`] 的全部入参：数据库路径与关系/媒体/时钟/事件/推送/收藏端口。
@@ -117,6 +119,7 @@ impl Content {
             push,
             favorites,
             reports: Arc::new(NotImplementedReport),
+            author_names: Arc::new(DenyAuthorNames),
         })
     }
 
@@ -124,6 +127,13 @@ impl Content {
     /// 未注入时举报动作返回诚实 501，绝不伪造成功。
     pub fn with_report_port(mut self, reports: Arc<dyn ContentReportPort>) -> Self {
         self.reports = reports;
+        self
+    }
+
+    /// 注入作者显示名投影端口（#682 PR2.5 §9.3⑤；server 挂载层接平台用户目录后调用）。
+    /// 未注入时视频评论 `author_name` 投影为空串，不伪造昵称。
+    pub fn with_author_name_port(mut self, names: Arc<dyn AuthorNamePortTrait>) -> Self {
+        self.author_names = names;
         self
     }
 

@@ -438,4 +438,118 @@ mod security_tests {
             "拉黑后公开状态也不得反应"
         );
     }
+
+    /// 记录撤权调用、可注入失败的收藏撤权端口，用于验证 sweep 同事务语义。
+    #[derive(Default)]
+    struct RecordingRevoke {
+        calls: std::sync::Mutex<Vec<(String, String)>>,
+        fail: bool,
+    }
+    impl FavoriteRevokePort for RecordingRevoke {
+        fn revoke_object(
+            &self,
+            _conn: &rusqlite::Connection,
+            kind: &str,
+            source_id: &str,
+        ) -> Result<u64> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((kind.to_string(), source_id.to_string()));
+            if self.fail {
+                return Err(ContentError::Internal("revoke boom".into()));
+            }
+            Ok(1)
+        }
+    }
+
+    fn content_with_revoke(revoke: Arc<dyn FavoriteRevokePort>) -> Content {
+        Content::open_with_ports(
+            None,
+            Arc::new(FakeRel::default()),
+            Arc::new(crate::model::DenyMedia),
+            revoke,
+        )
+        .unwrap()
+    }
+
+    fn audit_count(content: &Content, status_id: &str, action: &str, reason: &str) -> i64 {
+        content
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM status_audit \
+                 WHERE status_id=?1 AND action=?2 AND reason=?3",
+                params![status_id, action, reason],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn status_state(content: &Content, status_id: &str) -> String {
+        content
+            .lock()
+            .query_row(
+                "SELECT state FROM statuses WHERE id=?1",
+                params![status_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn sweep_expired_writes_audit_and_revokes_status_favorites() {
+        let revoke = Arc::new(RecordingRevoke::default());
+        let content = content_with_revoke(revoke.clone());
+        let sid = set_status(&content, "alice", "friends");
+        content
+            .lock()
+            .execute("UPDATE statuses SET expires_at=0 WHERE id=?1", params![sid])
+            .unwrap();
+
+        let out = content.status_sweep_expired().unwrap();
+        assert_eq!(out["swept"], 1);
+        assert_eq!(status_state(&content, &sid), "expired");
+        assert_eq!(audit_count(&content, &sid, "expire", "ttl_24h"), 1);
+        let calls = revoke.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "sweep 必须同事务撤 kind=status 收藏");
+        assert_eq!(calls[0], ("status".to_string(), sid.clone()));
+    }
+
+    #[test]
+    fn sweep_revoke_failure_rolls_back_status_and_audit() {
+        let revoke = Arc::new(RecordingRevoke {
+            fail: true,
+            ..Default::default()
+        });
+        let content = content_with_revoke(revoke);
+        let sid = set_status(&content, "alice", "friends");
+        content
+            .lock()
+            .execute("UPDATE statuses SET expires_at=0 WHERE id=?1", params![sid])
+            .unwrap();
+
+        assert!(
+            content.status_sweep_expired().is_err(),
+            "撤权失败必须向上传播"
+        );
+        // 事务回滚：状态仍 active、审计未写入。
+        assert_eq!(status_state(&content, &sid), "active");
+        assert_eq!(audit_count(&content, &sid, "expire", "ttl_24h"), 0);
+    }
+
+    #[test]
+    fn manual_clear_writes_audit_but_does_not_revoke_favorites() {
+        let revoke = Arc::new(RecordingRevoke::default());
+        let content = content_with_revoke(revoke.clone());
+        let sid = set_status(&content, "alice", "friends");
+
+        let cleared = content.status_clear("alice", &sid).unwrap();
+        assert_eq!(cleared["cleared"].as_bool(), Some(true));
+        assert_eq!(status_state(&content, &sid), "cleared");
+        assert_eq!(audit_count(&content, &sid, "clear", "manual"), 1);
+        assert!(
+            revoke.calls.lock().unwrap().is_empty(),
+            "手动清除不得撤销对象收藏"
+        );
+    }
 }

@@ -118,6 +118,39 @@ pub(crate) fn assemble(
     Ok(ContentAssembly { router, content })
 }
 
+/// 周期状态到期 sweep 后台 worker（#682 PR2.5 §9.3① 调度器接线）。
+///
+/// 复用 content 域 [`Content::status_sweep_expired`]（SQLite 同事务：置 expired +
+/// 写 status_audit + 撤 `kind='status'` 对象收藏，失败整体回滚）。间隔由
+/// `WXLIKE_STATUS_SWEEP_INTERVAL_SECS` 配置（默认 300s；非法/0 打印警告并回退默认，
+/// 不静默吞错）。句柄由组合根收集进 `Stack.workers`，停机时 abort。PG 模式的批量 sweep
+/// 由 `PgContentStore::sweep_expired_statuses` 承担，其 mount 接线随 PG action 分发切片
+/// 落地（见 parity-matrix §10 残余）。
+pub(crate) fn spawn_status_sweep_worker(content: Arc<Content>) -> tokio::task::JoinHandle<()> {
+    let interval_secs = match std::env::var("WXLIKE_STATUS_SWEEP_INTERVAL_SECS") {
+        Ok(raw) => match raw.parse::<u64>() {
+            Ok(n) if n > 0 => n,
+            _ => {
+                tracing::warn!("WXLIKE_STATUS_SWEEP_INTERVAL_SECS={raw:?} 非法，回退默认 300s");
+                300
+            }
+        },
+        Err(_) => 300,
+    };
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(interval_secs));
+        loop {
+            ticker.tick().await;
+            let content = content.clone();
+            match tokio::task::spawn_blocking(move || content.status_sweep_expired()).await {
+                Ok(Ok(value)) => tracing::debug!(?value, "status sweep 完成"),
+                Ok(Err(err)) => tracing::warn!("status sweep 失败: {err}"),
+                Err(join_err) => tracing::warn!("status sweep 任务 join 失败: {join_err}"),
+            }
+        }
+    })
+}
+
 /// `POST /api/v1/content/actions/{action}`：`UserSession` 提取器鉴权 + 域 dispatch。
 ///
 /// 提取器在进入 handler 前完成：缺失/无效令牌 → 401；会话后端 DB 故障 → 503

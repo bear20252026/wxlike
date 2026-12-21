@@ -25,7 +25,7 @@ use axum::{Json, Router};
 use wxlike_api::{SessionResolver, UserSession};
 use wxlike_content::favorites::http::dispatch;
 use wxlike_content::favorites::{
-    AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority,
+    AuthoritativeMessage, Favorites, MediaAuthority, MessageAuthority, MessageAuthorityError,
 };
 use wxlike_content::Content;
 use wxlike_content::ContentObjectAuthority;
@@ -104,45 +104,57 @@ impl MessageAuthority for FavoritesMessageAuthority {
         viewer: &str,
         conv: &str,
         msg_id: &str,
-    ) -> Option<AuthoritativeMessage> {
-        // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员 fail-closed。
+    ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
+        // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员是业务不可见
+        //    （Ok(None) → 404 防探测），不是基础设施故障。
         if !self.platform.may_read_conv(viewer, conv) {
-            return None;
+            return Ok(None);
         }
         // 2. 解析 16 字节 hex msg_id（与 history 同一形状；非法即查不到，不确认存在性）。
-        let id = parse_message_id_hex(msg_id)?;
-        // 3. 按 msg_id 主键取权威消息；缺失或 DB 错误一律 None（fail-closed，不确认存在性）。
+        let Some(id) = parse_message_id_hex(msg_id) else {
+            return Ok(None);
+        };
+        // 3. 按 msg_id 主键取权威消息：缺失 → Ok(None)；**仓储错误 → Err（服务层 500）**，
+        //    不得吞成 None 误回 404（#682 PR2.5 §9.3⑥）。
         let row = match self.store.message_by_id(&id) {
             Ok(Some(row)) => row,
-            Ok(None) => return None,
-            Err(_) => return None,
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                return Err(MessageAuthorityError::Storage(format!(
+                    "message_by_id 失败: {err}"
+                )))
+            }
         };
         // 4. 跨会话消息拒绝：知道 msg_id 也不能收藏别的会话的消息。
         if row.envelope.conv_id != conv {
-            return None;
+            return Ok(None);
         }
         // 5. 已撤回消息不可收藏。
         if row.withdrawn {
-            return None;
+            return Ok(None);
         }
-        // 6. 阅后即焚过期消息不可收藏；secret_state 查询失败同样 fail-closed。
+        // 6. 阅后即焚过期消息不可收藏；secret_state 仓储故障 → Err（500），不伪装成过期。
         let ttl_ms = match self.platform.secret_state(conv) {
             Ok(state) => state.ttl_ms,
-            Err(_) => return None,
+            Err(err) => {
+                return Err(MessageAuthorityError::Storage(format!(
+                    "secret_state 失败: {err}"
+                )))
+            }
         };
         let rendered = crate::history::message_json_with_seq(&row, row.seq);
         if crate::history::secret_ttl_expired(ttl_ms, &rendered) {
-            return None;
+            return Ok(None);
         }
         // 7. 映射为收藏域权威快照：kind/text/media_id 取自服务端渲染，
         //    sender/时间戳取自信封（均不来自客户端）。
-        Some(AuthoritativeMessage {
+        Ok(Some(AuthoritativeMessage {
             kind: rendered["kind"].as_str().unwrap_or("").to_string(),
             text: rendered["text"].as_str().unwrap_or("").to_string(),
             media_id: rendered["media_id"].as_str().unwrap_or("").to_string(),
             sender: row.envelope.sender.clone(),
             sent_at_ms: row.envelope.sent_at_ms as i64,
-        })
+        }))
     }
 }
 
@@ -279,6 +291,7 @@ mod tests {
         let auth = authority(&platform, store);
         let got = auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .expect("权威端口不应故障")
             .expect("成员应看到权威快照");
         // 快照字段全部来自服务端 StoredMessage，端口根本不接收客户端字段。
         assert_eq!(got.kind, "text");
@@ -309,6 +322,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&carol, &conv, &hex::encode(msg_id))
+            .expect("权威端口不应故障")
             .is_none());
     }
 
@@ -335,6 +349,7 @@ mod tests {
         // alice 是 conv_ac 成员，但消息属于 conv_ab：跨会话必须拒绝。
         assert!(auth
             .authoritative_message(&alice, &conv_ac, &hex::encode(msg_id))
+            .expect("权威端口不应故障")
             .is_none());
     }
 
@@ -361,6 +376,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .expect("权威端口不应故障")
             .is_none());
     }
 
@@ -390,11 +406,13 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(
             auth.authoritative_message(&alice, &conv, &hex::encode(old_id))
+                .expect("权威端口不应故障")
                 .is_none(),
             "过期阅后即焚消息必须 None"
         );
         let fresh = auth
             .authoritative_message(&alice, &conv, &hex::encode(fresh_id))
+            .expect("权威端口不应故障")
             .expect("未过期消息仍可见");
         assert_eq!(fresh.text, "fresh");
     }
@@ -409,6 +427,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode([99u8; 16]))
+            .expect("权威端口不应故障")
             .is_none());
     }
 

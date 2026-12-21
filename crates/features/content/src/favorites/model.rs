@@ -8,6 +8,7 @@
 //! 笔记走乐观锁版本；表情包走许可白名单 + 每用户安装序。
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 /// 收藏来源种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,9 +87,21 @@ pub struct AuthoritativeMessage {
     pub sent_at_ms: i64,
 }
 
+/// 消息权威端口的**基础设施故障**（仓储/依赖不可用）。
+///
+/// 与"查无此消息 / 非会话成员 / 已撤回 / 已过期"等业务不可见（`Ok(None)` → 404）
+/// 严格区分：故障必须由服务层映射为 HTTP 500，**不得**折叠成 `None` 误回 404
+/// （#682 PR2.5 §9.3⑥）。枚举 object-safe（无泛型 E），可放进 `Arc<dyn MessageAuthority>`。
+#[derive(Debug, Clone, Error)]
+pub enum MessageAuthorityError {
+    #[error("消息权威仓储故障: {0}")]
+    Storage(String),
+}
+
 /// 消息收藏权威端口：校验 `viewer` 是会话成员并回查权威消息快照。
 ///
-/// 查不到消息、或 `viewer` 不是会话成员时返回 `None`（fail-closed，不确认存在性）。
+/// 查不到消息、或 `viewer` 不是会话成员时返回 `Ok(None)`（fail-closed，不确认存在性）；
+/// 权威仓储/依赖故障返回 `Err(MessageAuthorityError::Storage)`（服务层 → 500）。
 /// 真实实现由服务端挂载层注入（复用 history 消息读端口 + `Platform::may_read_conv`）；
 /// 未注入时默认 [`DenyMessage`]——**拒绝**消息收藏，而不是信任客户端字段。
 pub trait MessageAuthority: Send + Sync {
@@ -97,7 +110,7 @@ pub trait MessageAuthority: Send + Sync {
         viewer: &str,
         conv: &str,
         msg_id: &str,
-    ) -> Option<AuthoritativeMessage>;
+    ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError>;
 }
 
 /// 默认拒绝所有消息收藏（消息权威端口未接入时的诚实降级）。
@@ -108,8 +121,8 @@ impl MessageAuthority for DenyMessage {
         _viewer: &str,
         _conv: &str,
         _msg_id: &str,
-    ) -> Option<AuthoritativeMessage> {
-        None
+    ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
+        Ok(None)
     }
 }
 
@@ -134,17 +147,19 @@ impl MessageAuthority for InMemoryMessage {
         viewer: &str,
         conv: &str,
         msg_id: &str,
-    ) -> Option<AuthoritativeMessage> {
-        let msg = self.messages.get(&Self::key(conv, msg_id))?.clone();
+    ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
+        let Some(msg) = self.messages.get(&Self::key(conv, msg_id)) else {
+            return Ok(None);
+        };
         let is_member = self
             .members
             .get(conv)
             .map(|m| m.iter().any(|u| u == viewer))
             .unwrap_or(false);
         if !is_member {
-            return None;
+            return Ok(None);
         }
-        Some(msg)
+        Ok(Some(msg.clone()))
     }
 }
 
