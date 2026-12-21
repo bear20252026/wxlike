@@ -149,9 +149,12 @@ impl PgContentStore {
         comment_id: &str,
     ) -> PgResult<bool> {
         let mut tx = self.pool.begin().await?;
+        // 对齐 SQLite moment_comment_delete：评论作者本人 **或** 朋友圈作者均可删除。
         let locked = sqlx::query(
-            "SELECT id FROM content.moment_comments \
-             WHERE id=$1 AND moment_id=$2 AND author_id=$3 AND state='active' FOR UPDATE",
+            "SELECT c.id FROM content.moment_comments c \
+             JOIN content.moments m ON m.id = c.moment_id \
+             WHERE c.id=$1 AND c.moment_id=$2 AND c.state='active' \
+               AND (c.author_id=$3 OR m.author_id=$3) FOR UPDATE",
         )
         .bind(comment_id)
         .bind(moment_id)
@@ -160,7 +163,7 @@ impl PgContentStore {
         .await?;
         if locked.is_none() {
             return Err(PgContentError::NotFound(format!(
-                "active comment {comment_id} for moment {moment_id} author {author_id}"
+                "active comment {comment_id} for moment {moment_id} by user {author_id}"
             )));
         }
         let now = crate::now_ms_global();

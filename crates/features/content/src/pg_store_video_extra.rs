@@ -86,6 +86,30 @@ impl PgContentStore {
         Ok(row.is_some())
     }
 
+    /// detail  viewer 标记：是否已赞该视频、是否已关注其创作者（对齐 SQLite video_detail）。
+    pub async fn video_viewer_flags(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        creator_id: &str,
+    ) -> PgResult<(bool, bool)> {
+        let liked = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM content.video_likes WHERE video_id=$1 AND user_id=$2)",
+        )
+        .bind(video_id)
+        .bind(viewer)
+        .fetch_one(&self.pool)
+        .await?;
+        let following = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM content.video_follows WHERE creator_id=$1 AND user_id=$2)",
+        )
+        .bind(creator_id)
+        .bind(viewer)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((liked, following))
+    }
+
     /// 当前用户关注的视频创作者 id 集合（follow 信息流过滤用）。
     pub async fn list_followed_video_creators(&self, user_id: &str) -> PgResult<Vec<String>> {
         let rows = sqlx::query(

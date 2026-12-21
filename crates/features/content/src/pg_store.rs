@@ -675,6 +675,19 @@ impl PgContentStore {
         doc_json: &str,
         body_html: &str,
     ) -> PgResult<PgArticle> {
+        // 写 IDOR 双保险：若 publisher 行存在则 owner 必须为发文者（对齐 SQLite articles.rs）；
+        // 动作分发层已强制 publisher 存在性与归属，此处仅对真实 publisher 行做仓储级拦截，
+        // 兼容仓储测试使用的合成 publisher_id（无 publishers 行）。
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT owner_id FROM content.publishers WHERE id=$1")
+                .bind(publisher_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some(owner) = owner {
+            if owner != author_id {
+                return Err(PgContentError::Forbidden("只能在自己的发布者下发文".into()));
+            }
+        }
         let now = crate::now_ms_global();
         let id = crate::new_id("art");
         sqlx::query(

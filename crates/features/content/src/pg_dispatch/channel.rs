@@ -48,6 +48,8 @@ pub(crate) async fn handle(
 }
 
 fn video_json(v: &PgVideoPost) -> Value {
+    // 刻意不输出 play_url：播放地址只能经 channel.play 播放权裁决（当前诚实 501），
+    // detail/feed/publish 均不得绕过裁决泄漏播放地址（对齐 SQLite map_video）。
     json!({
         "id": v.id,
         "author_id": v.author_id,
@@ -55,7 +57,6 @@ fn video_json(v: &PgVideoPost) -> Value {
         "caption": v.caption,
         "title": v.caption,
         "state": v.state,
-        "play_url": v.play_url,
         "duration_ms": v.duration_ms,
         "like_count": v.like_count,
         "comment_count": v.comment_count,
@@ -140,11 +141,16 @@ async fn feed(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
     let limit = page_limit(p);
     let offset = p_i64(p, "offset").unwrap_or(0).max(0);
     let mode = p_str(p, "mode").unwrap_or("hot");
+    if !crate::model::VIDEO_FEED_MODES.contains(&mode) {
+        return Err(ContentError::BadInput(format!("非法 mode: {mode}")));
+    }
     let mut rows = d
         .store
         .list_video_feed(limit, offset)
         .await
         .map_err(map_pg_err)?;
+    // 先做拉黑/关系可见性过滤（对齐 SQLite feed 的 visible 裁决），再按 follow 模式过滤关注。
+    rows.retain(|v| public_content_visible(viewer, &v.author_id, &*d.relations));
     if mode == "follow" {
         let creators = d
             .store
@@ -164,7 +170,15 @@ async fn detail(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
     let video_id = req_str(p, "video_id")?;
     // 与 SQLite video_detail 一致：仅 published + 未拉黑可见（无 owner 草稿豁免）。
     let v = assert_video_visible(d, viewer, &video_id).await?;
-    Ok(video_json(&v))
+    let (my_liked, my_following_creator) = d
+        .store
+        .video_viewer_flags(viewer, &v.id, &v.author_id)
+        .await
+        .map_err(map_pg_err)?;
+    let mut out = video_json(&v);
+    out["my_liked"] = json!(my_liked);
+    out["my_following_creator"] = json!(my_following_creator);
+    Ok(out)
 }
 
 async fn play(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
@@ -292,19 +306,20 @@ async fn follow(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
         .follow_video(viewer, &creator_id)
         .await
         .map_err(map_pg_err)?;
-    Ok(json!({ "followed": true, "creator_id": creator_id }))
+    // 响应键对齐 SQLite video_follow：{following:true, creator_id}。
+    Ok(json!({ "following": true, "creator_id": creator_id }))
 }
 
 async fn unfollow(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     // 与 SQLite video_unfollow 一致：creator_id 入参，DELETE 本人关注行（幂等，无可见性闸；
     // 被拉黑后仍允许取消关注）。
     let creator_id = req_str(p, "creator_id")?;
-    let removed = d
-        .store
+    d.store
         .unfollow_video(viewer, &creator_id)
         .await
         .map_err(map_pg_err)?;
-    Ok(json!({ "unfollowed": removed, "creator_id": creator_id }))
+    // 响应键对齐 SQLite video_unfollow：{following:false, creator_id}。
+    Ok(json!({ "following": false, "creator_id": creator_id }))
 }
 
 async fn delete(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {

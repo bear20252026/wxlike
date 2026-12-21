@@ -214,6 +214,17 @@ async fn article_create(
             pub_row.id
         }
     };
+    // 写 IDOR 防护：无论客户端显式传入还是自动创建，都校验公众号归属
+    // （自动创建的主体 owner 必为 viewer；显式传入他人 publisher_id → 403，不存在 → 404）。
+    let publisher = d
+        .store
+        .get_publisher(&publisher_id)
+        .await
+        .map_err(map_pg_err)?
+        .ok_or_else(|| ContentError::NotFound(format!("publisher {publisher_id}")))?;
+    if publisher.owner_id != viewer {
+        return Err(ContentError::Forbidden("只能在自己的发布者下发文".into()));
+    }
     // 统一 5 参 draft 创建（列与迁移对齐）；需要直接发布时再走 publish_article 状态机。
     let mut article = d
         .store

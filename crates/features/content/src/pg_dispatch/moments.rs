@@ -6,6 +6,7 @@
 use serde_json::{json, Value};
 
 use crate::error::ContentError;
+use crate::model::{MOMENT_MAX_MEDIA, MOMENT_VISIBILITIES};
 use crate::pg_store::{PgMoment, PgMomentComment};
 use crate::visibility::moment_visible;
 
@@ -103,24 +104,45 @@ async fn publish(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Val
             "text 与 media_ids 不能同时为空".into(),
         ));
     }
+    // 对齐 SQLite validate_moment_text：≤5000 字、拒绝除 \n 外控制字符。
+    if text.chars().count() > 5000 {
+        return Err(ContentError::BadInput("text 最长 5000 字".into()));
+    }
+    if text.contains(|c: char| c.is_control() && c != '\n') {
+        return Err(ContentError::BadInput("text 含非法控制字符".into()));
+    }
+    if media_ids.len() > MOMENT_MAX_MEDIA {
+        return Err(ContentError::BadInput(format!(
+            "最多 {MOMENT_MAX_MEDIA} 张图"
+        )));
+    }
     for mid in &media_ids {
         if !d.media.owns_uploaded(viewer, mid) {
             return Err(ContentError::Forbidden(format!("媒体 {mid} 非本人上传")));
         }
     }
-    let visibility = p_str(p, "visibility").unwrap_or("public").to_string();
-    if !crate::model::MOMENT_VISIBILITIES.contains(&visibility.as_str()) {
+    // 缺省可见性为 friends（防默认泄露），对齐 SQLite parse_visibility；groups 必须带 audience_group。
+    let visibility = p_str(p, "visibility").unwrap_or("friends").to_string();
+    if !MOMENT_VISIBILITIES.contains(&visibility.as_str()) {
         return Err(ContentError::BadInput(format!(
             "非法 visibility: {visibility}"
         )));
     }
     let audience_group = p_str(p, "audience_group").unwrap_or("").to_string();
+    if visibility == "groups" && audience_group.trim().is_empty() {
+        return Err(ContentError::BadInput(
+            "visibility=groups 时 audience_group 必填".into(),
+        ));
+    }
     let m = d
         .store
         .publish_moment(viewer, &text, &visibility, &audience_group, &media_ids)
         .await
         .map_err(map_pg_err)?;
-    Ok(moment_json(&m))
+    let mut out = moment_json(&m);
+    // 兼容 SQLite 发布响应：额外回 moment_id（=id）。
+    out["moment_id"] = json!(m.id);
+    Ok(out)
 }
 
 async fn draft_save(
