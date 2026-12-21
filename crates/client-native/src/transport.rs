@@ -14,7 +14,7 @@
 use serde_json::{json, Value};
 use wxlike_client::Http;
 use wxlike_client_core::ports::{
-    EventSource, HttpMethod, Transport, TransportError, TransportRequest, TransportResponse,
+    EventSource, Transport, TransportError, TransportRequest, TransportResponse,
 };
 use wxlike_transport_client::{RealtimeConfig, RealtimeEventSource};
 use wxlike_types::{Deadline, SubscribeRequest};
@@ -197,6 +197,7 @@ fn classify_send_error(message: &str) -> TransportError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wxlike_client_core::ports::HttpMethod;
 
     /// PATCH 在方法字符串与请求构造上完整传递给 `Http::json`（#685）。
     #[test]

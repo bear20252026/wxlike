@@ -365,7 +365,7 @@ fn decode_json_body(status: u16, text: &str) -> Result<serde_json::Value, String
     }
 }
 
-/// 连接层故障的稳定前缀：与 [`transport_text`] 产出的 `Connection Failed:` 一致。
+/// 连接层故障的稳定前缀：与 `transport_text` 产出的 `Connection Failed:` 一致。
 ///
 /// `Http::json`/`expect_json` 的错误文案经 `request_error` 加了
 /// `{method} {path}: ` 前缀，所以分类时用 [`str::contains`] 而不是前缀匹配。
@@ -385,7 +385,7 @@ pub enum HttpErrorKind {
 
 /// 按错误文案把 `Http::json`/`expect_json` 的失败分成网络层与协议层。
 ///
-/// 纯字符串映射：[`transport_text`] 是连接层错误文案的唯一生产者，这里复用
+/// 纯字符串映射：`transport_text` 是连接层错误文案的唯一生产者，这里复用
 /// 它的稳定标记。`Http::json` 在 4xx/5xx 时仍返回 `Ok((status, value))`
 /// （`http_status_as_error(false)`），所以状态码错误不会走到这里；走到这里的
 /// 非网络错误基本是响应解析或请求构造问题。
