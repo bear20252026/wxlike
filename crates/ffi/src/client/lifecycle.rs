@@ -176,6 +176,50 @@ impl WxlikeClient {
         })
     }
 
+    /// 冷启动从壳侧加密存储（AndroidKeyStore）恢复**完整会话凭证**：
+    /// access + refresh + access 过期时间。
+    ///
+    /// 与 [`WxlikeClient::set_token`]（只写 access 槽）不同，本方法一次写齐
+    /// access/refresh/expires 三个进程内内存槽，使冷启动 access 已过期时
+    /// [`WxlikeClient::refresh_session`] 真正持有可用 refresh_token（旧路径只注入
+    /// access，FFI 内存没有 refresh，冷启动过期刷新必然缺票失败）。
+    ///
+    /// 语义：
+    /// - 仅写进程内存，**绝不写 SQLite**（凭证只由壳侧加密落盘）；
+    /// - **不置在线**、不动 my_id：在线状态由后续 connect/业务请求决定；
+    /// - 经统一会话状态机提交：epoch+1、中止在途 refresh，防止旧 leader 回写覆盖；
+    /// - `refresh_token` / `expires_at_ms` 可为 `None`（旧密文 v1 无 refresh、
+    ///   服务端未回传过期时间），此时只恢复 access，运行期 401 仍可由壳侧重试兜底。
+    ///
+    /// token 含 CR/LF 时拒绝，避免请求头注入。
+    pub fn set_session_credentials(
+        &self,
+        access_token: String,
+        refresh_token: Option<String>,
+        expires_at_ms: Option<i64>,
+    ) -> Result<(), WxlikeError> {
+        catch_result(|| {
+            if !usable_token(&access_token) {
+                return Err(WxlikeError::invalid(
+                    "access token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                ));
+            }
+            if let Some(refresh) = &refresh_token {
+                if !usable_token(refresh) {
+                    return Err(WxlikeError::invalid(
+                        "refresh token 为空或含 CR/LF，拒绝注入（仅内存、不落盘）",
+                    ));
+                }
+            }
+            self.commit_session_change(SessionMutation::InjectRestored {
+                access: access_token,
+                refresh: refresh_token,
+                expires_at_ms,
+            })?;
+            Ok(())
+        })
+    }
+
     /// 清除进程内 access token（退出登录 / 续期被拒降级时调用）；**不落盘**。
     /// 此后业务请求不再带 Authorization 头。
     pub fn clear_token(&self) -> Result<(), WxlikeError> {
@@ -191,7 +235,8 @@ impl WxlikeClient {
     ///
     /// 0.6.1 登录永久持久化：短信/密码登录成功后，壳侧经本访问器取 refresh_token，
     /// 与 access token 一并经 AndroidKeyStore AES-GCM 加密落盘；access 过期（401/EXPIRED）
-    /// 时由壳侧 SessionRefreshCoordinator 用它调权威端点 `/api/sessions/refresh` 静默续期。
+    /// 时由壳侧经 [`WxlikeClient::refresh_session`] 调权威端点 `/api/sessions/refresh`
+    /// 静默续期（单飞/轮换状态机在 `client-core::refresh_kernel`）。
     /// issue #514 P0-2：refresh_token 只存 Rust 进程内存字段，不再写 SQLite meta；
     /// 本方法不打印 token，也不改变核心凭据生命周期。
     pub fn session_refresh_token(&self) -> Option<String> {

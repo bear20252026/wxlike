@@ -140,6 +140,64 @@
       ]
     },
     {
+      "name": "FfiCallIceInfo",
+      "fields": [
+        {
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "name": "reason",
+          "type": "Option<String>"
+        },
+        {
+          "name": "uris",
+          "type": "Vec<String>"
+        },
+        {
+          "name": "credential_endpoint",
+          "type": "Option<String>"
+        }
+      ]
+    },
+    {
+      "name": "FfiCallSession",
+      "fields": [
+        {
+          "name": "id",
+          "type": "String"
+        },
+        {
+          "name": "conv_id",
+          "type": "String"
+        },
+        {
+          "name": "caller_id",
+          "type": "String"
+        },
+        {
+          "name": "callee_id",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "state",
+          "type": "String"
+        },
+        {
+          "name": "created_at",
+          "type": "i64"
+        },
+        {
+          "name": "ended_at",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "FfiConsentStatus",
       "fields": [
         {
@@ -149,6 +207,51 @@
         {
           "name": "expires_at_ms",
           "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "FfiFavoriteRecord",
+      "fields": [
+        {
+          "name": "id",
+          "type": "String"
+        },
+        {
+          "name": "title",
+          "type": "String"
+        },
+        {
+          "name": "source",
+          "type": "String"
+        },
+        {
+          "name": "sender",
+          "type": "String"
+        },
+        {
+          "name": "date_ms",
+          "type": "i64"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "media_id",
+          "type": "String"
+        },
+        {
+          "name": "source_conv",
+          "type": "String"
+        },
+        {
+          "name": "source_msg_id",
+          "type": "String"
+        },
+        {
+          "name": "thumbnail_label",
+          "type": "String"
         }
       ]
     },
@@ -1717,6 +1820,89 @@
       "error_type": "WxlikeError"
     },
     {
+      "id": "WxlikeClient.call_accept",
+      "owner": "WxlikeClient",
+      "name": "call_accept",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "call_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_decline",
+      "owner": "WxlikeClient",
+      "name": "call_decline",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "call_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_hangup",
+      "owner": "WxlikeClient",
+      "name": "call_hangup",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "call_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_ice",
+      "owner": "WxlikeClient",
+      "name": "call_ice",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "FfiCallIceInfo",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_invite",
+      "owner": "WxlikeClient",
+      "name": "call_invite",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "callee_id",
+          "type": "String"
+        },
+        {
+          "name": "kind",
+          "type": "String"
+        },
+        {
+          "name": "conv_id",
+          "type": "Option<String>"
+        }
+      ],
+      "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
       "id": "WxlikeClient.clear_token",
       "owner": "WxlikeClient",
       "name": "clear_token",
@@ -1793,6 +1979,22 @@
       "error_type": "WxlikeError"
     },
     {
+      "id": "WxlikeClient.favorite_list",
+      "owner": "WxlikeClient",
+      "name": "favorite_list",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "limit",
+          "type": "i64"
+        }
+      ],
+      "return_type": "Vec<FfiFavoriteRecord>",
+      "error_type": "WxlikeError"
+    },
+    {
       "id": "WxlikeClient.favorite_message",
       "owner": "WxlikeClient",
       "name": "favorite_message",
@@ -1806,6 +2008,26 @@
         }
       ],
       "return_type": "FfiFavoriteResult",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.favorite_search",
+      "owner": "WxlikeClient",
+      "name": "favorite_search",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "query",
+          "type": "String"
+        },
+        {
+          "name": "limit",
+          "type": "i64"
+        }
+      ],
+      "return_type": "Vec<FfiFavoriteRecord>",
       "error_type": "WxlikeError"
     },
     {
@@ -2868,6 +3090,30 @@
         }
       ],
       "return_type": "FfiProfile",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.set_session_credentials",
+      "owner": "WxlikeClient",
+      "name": "set_session_credentials",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "access_token",
+          "type": "String"
+        },
+        {
+          "name": "refresh_token",
+          "type": "Option<String>"
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "Option<i64>"
+        }
+      ],
+      "return_type": "()",
       "error_type": "WxlikeError"
     },
     {

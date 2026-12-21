@@ -11,9 +11,10 @@ import kotlinx.coroutines.sync.withLock
  * 冷启动「重试」的容器级单飞闸（纯 Kotlin，不依赖 Android，可 JVM 单测）。
  *
  * 背景（审计 P1-3）：冷启动 refresh 网络失败进入 SessionRestoreState.Unavailable 后，
- * 慢网下用户连点「重试」，旧实现每次都新建独立 [SessionRefreshCoordinator]，各协调器内部的
- * 单飞互不共享，会并发用同一枚一次性 refresh_token 打两次 /api/auth/refresh；败者 `degrade()`
- * 可能在胜者落盘/注入之后清掉新凭证，导致误登出，极端情况下触发 refresh 重放吊销。
+ * 慢网下用户连点「重试」，若每次都新建独立刷新编排，各编排内部的单飞互不共享，会并发用同一枚
+ * 一次性 refresh_token 打两次 `/api/sessions/refresh`；败者的降级清理可能在胜者落盘/注入之后
+ * 清掉新凭证，导致误登出，极端情况下触发 refresh 重放吊销。issue #685 后刷新统一走 FFI
+ * `refresh_session()`（Rust 状态机单飞），本闸仍负责冷启动重试入口的容器级并发去重。
  *
  * 语义：
  *  - 并发调用 [run] 时，第二次起复用同一个在途 [Deferred]，**绝不**并发执行 [action]；

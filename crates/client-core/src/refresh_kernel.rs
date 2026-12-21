@@ -572,6 +572,9 @@ pub fn rotate_tokens(
 /// 各变体严格保留既有字段语义（access/refresh/expires/my_id/online）：
 /// - [`SessionMutation::Login`]：登录/重登成功，写 access/refresh/expires/my_id 并置在线；
 /// - [`SessionMutation::InjectAccess`]：`set_token` 仅覆盖 access，不动 refresh/expires/my_id/online；
+/// - [`SessionMutation::InjectRestored`]：冷启动从壳侧加密存储恢复完整凭证，写
+///   access/refresh/expires 三槽但**不置在线**（在线由后续 connect/业务请求决定），
+///   同样 epoch+1 并中止在途 refresh；
 /// - [`SessionMutation::ClearAccess`]：`clear_token` 清 access/refresh/expires 并置离线，审慎保留 my_id；
 /// - [`SessionMutation::Logout`]：登出，清 access/refresh/expires/my_id 并置离线。
 ///
@@ -595,6 +598,16 @@ pub enum SessionMutation {
         /// 注入的 access token。
         access: String,
     },
+    /// 冷启动从壳侧加密存储恢复完整凭证（`set_session_credentials`）：
+    /// 写 access/refresh/expires 三槽，**不置在线**、不动 my_id。
+    InjectRestored {
+        /// 恢复的 access token。
+        access: String,
+        /// 恢复的 refresh token；旧密文（v1）可能没有，为 `None`。
+        refresh: Option<String>,
+        /// access 过期时间（毫秒）；未知为 `None`。
+        expires_at_ms: Option<i64>,
+    },
     /// 清除 access（`clear_token`）：同时中止在途 refresh、清 refresh/expires/online。
     ClearAccess,
     /// 登出（`logout`）：清 access/refresh/expires/my_id 并置离线。
@@ -608,6 +621,7 @@ impl SessionMutation {
         match self {
             SessionMutation::Login { .. } => "新会话登录成功，旧续期中止",
             SessionMutation::InjectAccess { .. } => "access token 被注入/替换，旧续期中止",
+            SessionMutation::InjectRestored { .. } => "冷启动恢复凭证注入，旧续期中止",
             SessionMutation::ClearAccess => "access token 被清除，旧续期中止",
             SessionMutation::Logout => "已登出，续期中止",
         }
@@ -1190,10 +1204,52 @@ mod tests {
             "access token 被注入/替换，旧续期中止"
         );
         assert_eq!(
+            SessionMutation::InjectRestored {
+                access: "a".to_owned(),
+                refresh: Some("r".to_owned()),
+                expires_at_ms: Some(1_700_000_000_000),
+            }
+            .abort_reason(),
+            "冷启动恢复凭证注入，旧续期中止"
+        );
+        assert_eq!(
             SessionMutation::ClearAccess.abort_reason(),
             "access token 被清除，旧续期中止"
         );
         assert_eq!(SessionMutation::Logout.abort_reason(), "已登出，续期中止");
+    }
+
+    #[test]
+    fn session_kernel_inject_restored_advances_epoch_and_aborts_active() {
+        // 冷启动恢复完整凭证与其它会话变更同口径：epoch+1、中止在途 refresh；
+        // "不置在线/不写 my_id" 是 FFI 提交侧的内存副作用，内核只负责状态转换。
+        let kernel = SessionKernel::new(RefreshPolicy::default());
+        let leader = kernel.begin_refresh(1_000);
+        assert!(matches!(leader, RefreshTicket::Leader(1)));
+        assert!(kernel.in_flight());
+
+        let receipt = kernel.begin_session_change(&SessionMutation::InjectRestored {
+            access: "restored-a".to_owned(),
+            refresh: Some("restored-r".to_owned()),
+            expires_at_ms: Some(1_700_000_000_000),
+        });
+        assert_eq!(receipt.new_epoch, 1);
+        assert!(matches!(
+            receipt.aborted_refresh,
+            Some(RefreshOutcome::Unavailable { .. })
+        ));
+        assert!(!kernel.in_flight(), "恢复注入必须中止在途续期并释放单飞槽");
+        assert_eq!(kernel.leader_id(), None);
+        assert!(!kernel.epoch_is_current(0), "旧 epoch 必须失效");
+
+        // 无在途轮次时幂等：仍推进 epoch，aborted 为 None。
+        let receipt2 = kernel.begin_session_change(&SessionMutation::InjectRestored {
+            access: "restored-a2".to_owned(),
+            refresh: None,
+            expires_at_ms: None,
+        });
+        assert_eq!(receipt2.new_epoch, 2);
+        assert!(receipt2.aborted_refresh.is_none());
     }
 
     #[test]

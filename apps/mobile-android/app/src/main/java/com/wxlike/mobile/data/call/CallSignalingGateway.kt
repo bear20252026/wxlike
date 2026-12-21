@@ -77,7 +77,8 @@ class CallSignalingException(
 /**
  * 通话信令网关（D10：通话走 platform/api，页面不直接散落 HttpURLConnection/权限代码）。
  *
- * 真实实现见 [AndroidHttpCallSignalingGateway]（data 层 JDK 薄传输，不碰 FFI）；
+ * 真实实现见 [FfiCallSignalingGateway]（data 层 FFI 薄适配，经 WxlikeCore 调 Rust 信令面，
+ * 401 走 SessionExecutor 统一刷新重试）；
  * 核心未就绪/未登录时由 UI 层 VM 注入空实现并落显式 Unavailable 状态，不做假成功。
  */
 interface CallSignalingGateway {

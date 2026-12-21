@@ -437,6 +437,18 @@ impl WxlikeClient {
                 // 既有 set_token 语义：仅覆盖 access；refresh/expires/my_id/online 不动。
                 self.set_token_memory(Some(access.clone()));
             }
+            SessionMutation::InjectRestored {
+                access,
+                refresh,
+                expires_at_ms,
+            } => {
+                // 冷启动从壳侧加密存储恢复完整凭证：写 access/refresh/expires 三槽，
+                // 不置在线、不动 my_id（在线由后续 connect/业务请求决定）；
+                // epoch+1 与在途 refresh 中止已由 begin_session_change_locked 完成。
+                self.set_token_memory(Some(access.clone()));
+                self.set_refresh_token_memory(refresh.clone());
+                self.set_expires_at_memory(*expires_at_ms);
+            }
             SessionMutation::ClearAccess => {
                 // 与登出同口径中止在途 refresh；清掉不应残留的 refresh/expires/online，
                 // 但审慎保留 my_id（clear_token 既有契约不清身份，session() 仍以 token 判定 signed_in）。

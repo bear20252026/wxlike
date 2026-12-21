@@ -2,6 +2,9 @@ package com.wxlike.mobile.core
 
 import uniffi.wxlike_ffi.ChatMessage
 import uniffi.wxlike_ffi.FavoriteMessageArgs
+import uniffi.wxlike_ffi.FfiCallIceInfo
+import uniffi.wxlike_ffi.FfiCallSession
+import uniffi.wxlike_ffi.FfiFavoriteRecord
 import uniffi.wxlike_ffi.FfiFavoriteResult
 import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
@@ -35,6 +38,7 @@ import uniffi.wxlike_ffi.MessagePage
 import uniffi.wxlike_ffi.OutboxSummary
 import uniffi.wxlike_ffi.SendOutcome
 import uniffi.wxlike_ffi.SessionInfo
+import uniffi.wxlike_ffi.SessionRefreshResult
 import uniffi.wxlike_ffi.ConversationList
 import uniffi.wxlike_ffi.UnreadState
 import uniffi.wxlike_ffi.WxlikeClient
@@ -94,6 +98,15 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun sessionExpiresAt(): Long? = run { client.sessionExpiresAt() }
 
     /**
+     * 权威静默续期（issue #685：替代旧 Android 侧重复 HTTP 刷新胶水）。
+     * FFI `refresh_session` 走 `POST /api/sessions/refresh`，单飞/轮换状态机在
+     * `client-core::refresh_kernel`；成功后新 access/refresh/expires 已写入 FFI 进程内存，
+     * 调用方再经 [sessionToken]/[sessionRefreshToken]/[sessionExpiresAt] 读取并加密落盘。
+     * 返回字段不含令牌；`refreshed/retryable/logout_required/error` 由容器据此收敛。
+     */
+    suspend fun refreshSession(): SessionRefreshResult = run { client.refreshSession() }
+
+    /**
      * 同步注入内存 access token（供 [com.wxlike.mobile.core.session.SessionTokenInjector]
      * 适配器在协程内调用）。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
      * 可在调用线程直接执行；失败抛 [CoreFailure]。issue #514 P0-1：这是 CoreRepository
@@ -103,6 +116,24 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     fun setTokenSync(token: String) {
         try {
             client.setToken(token)
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /**
+     * 冷启动从 AndroidKeyStore 解密恢复**完整凭证**（access + refresh + expires）。
+     * FFI `set_session_credentials` 经统一会话状态机一次写齐三内存槽（不置在线、不动 my_id），
+     * 使冷启动 access 过期时 [refreshSession] 真正持有 refresh_token。
+     * 仅写进程内存、不落 SQLite；[refreshToken]/[expiresAtMs] 可为 null（旧密文缺字段）。
+     */
+    fun setSessionCredentialsSync(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Long?,
+    ) {
+        try {
+            client.setSessionCredentials(accessToken, refreshToken, expiresAtMs)
         } catch (e: WxlikeException) {
             throw CoreFailure.from(e)
         }
@@ -275,6 +306,38 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun retryOutbox(taskId: String): OutboxSummary = run { client.retryOutbox(taskId) }
 
     suspend fun dropOutbox(taskId: String): Boolean = run { client.dropOutbox(taskId) }
+
+    // ------------------------------------------------------------ 通话信令 / 收藏读取
+    // issue #685：旧 AndroidHttpCallSignalingGateway / AndroidHttpFavoritesGateway 的
+    // JDK HTTP 胶水已下线，统一由 Rust FFI 承载（self.http 自动带 access token、classify 分类）。
+    // 401 由 Kotlin 适配器经 SessionExecutor 捕获 CoreFailure.Unauthorized → refreshSession → 重试一次。
+
+    /** 主叫发起通话：POST /api/call/invite；[convId] 为空时 FFI 省略 conv_id。 */
+    suspend fun callInvite(
+        calleeId: String,
+        kind: String,
+        convId: String?,
+    ): FfiCallSession = run { client.callInvite(calleeId, kind, convId) }
+
+    /** 被叫接听：POST /api/call/{id}/accept。 */
+    suspend fun callAccept(callId: String): FfiCallSession = run { client.callAccept(callId) }
+
+    /** 被叫拒绝：POST /api/call/{id}/decline。 */
+    suspend fun callDecline(callId: String): FfiCallSession = run { client.callDecline(callId) }
+
+    /** 任一方挂断：POST /api/call/{id}/hangup。 */
+    suspend fun callHangup(callId: String): FfiCallSession = run { client.callHangup(callId) }
+
+    /** ICE/TURN 探测：GET /api/call/ice（幂等读）。 */
+    suspend fun callIce(): FfiCallIceInfo = run { client.callIce() }
+
+    /** 收藏列表：POST /api/v1/favorites/actions/favorite.list。 */
+    suspend fun favoriteList(limit: Long): List<FfiFavoriteRecord> =
+        run { client.favoriteList(limit) }
+
+    /** 收藏搜索：POST /api/v1/favorites/actions/favorite.search。 */
+    suspend fun favoriteSearch(query: String, limit: Long): List<FfiFavoriteRecord> =
+        run { client.favoriteSearch(query, limit) }
 
     // ------------------------------------------------------------ 媒体
 

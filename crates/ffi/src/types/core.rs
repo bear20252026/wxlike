@@ -184,6 +184,77 @@ pub struct SessionRefreshResult {
     pub error: String,
 }
 
+/// 通话信令会话视图（对齐服务端 `CallSessionView` 与 Android `CallSessionDto`）。
+///
+/// 字段与服务端 snake_case JSON 一一对应；`kind` 为 `audio`/`video`，
+/// `state` 为 `ringing`/`accepted`/`ended`/`declined`/`canceled`/`missed`。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiCallSession {
+    /// 通话会话 id（路径段，调用方需原样回传 accept/decline/hangup）。
+    pub id: String,
+    /// 关联会话 id（单聊 conv）。
+    pub conv_id: String,
+    /// 主叫 user_id。
+    pub caller_id: String,
+    /// 被叫 user_id。
+    pub callee_id: String,
+    /// 通话类型：`audio` / `video`。
+    pub kind: String,
+    /// 信令状态机当前状态。
+    pub state: String,
+    /// 创建时间（毫秒时间戳）；缺失为 0。
+    pub created_at: i64,
+    /// 结束时间（毫秒时间戳）；未结束为 0。
+    pub ended_at: i64,
+}
+
+/// ICE/TURN 探测结果（对齐 Android `CallIceInfo`）。
+///
+/// 服务端未配置 TURN 时 `enabled=false` 且带 `reason`（如 `turn_not_configured`）；
+/// 移动端只做诚实展示，绝不伪造 turn 地址或媒体通道。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiCallIceInfo {
+    /// 是否启用 ICE/TURN。
+    pub enabled: bool,
+    /// 未启用/降级原因；无则 `None`。
+    pub reason: Option<String>,
+    /// ICE server URI 列表（`stun:`/`turn:`）。
+    pub uris: Vec<String>,
+    /// 临时凭证端点（如有）；无则 `None`。
+    pub credential_endpoint: Option<String>,
+}
+
+/// 收藏读取行（FFI 已按 Android `FavoriteItem` 口径完成字段回退映射）。
+///
+/// 映射规则（与旧 AndroidHttpFavoritesGateway 一致）：
+/// - `title`：`text` 非空否则 `snapshot_label` 否则 `kind` 否则 `"未命名收藏"`；
+/// - `source`：`source_conv` 非空否则 `source_kind`；
+/// - `date_ms`：`sent_at_ms` 否则 `created_at` 否则 0；
+/// - `thumbnail_label`：`kind` 否则 `"收藏"`。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiFavoriteRecord {
+    /// 收藏记录 id。
+    pub id: String,
+    /// 展示标题（已做回退）。
+    pub title: String,
+    /// 来源会话/类型（已做回退）。
+    pub source: String,
+    /// 发送者展示名。
+    pub sender: String,
+    /// 消息时间（毫秒时间戳）；缺失为 0。
+    pub date_ms: i64,
+    /// 收藏内容类型（text/image/...）。
+    pub kind: String,
+    /// 媒体 id（图片/语音等）；无则空串。
+    pub media_id: String,
+    /// 来源会话 id。
+    pub source_conv: String,
+    /// 来源消息 id。
+    pub source_msg_id: String,
+    /// 缩略图占位标签（已做回退）。
+    pub thumbnail_label: String,
+}
+
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct LiveInfo {
     pub state: LiveState,

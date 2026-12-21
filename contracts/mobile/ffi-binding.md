@@ -461,27 +461,56 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
 2. **token 注入已补齐（Round2）**：`CoreHandle.set_token/clear_token` 已导出（§2.1、
    `core-config.md` §4），内存共享槽、不持久化；进程重启需重新注入。token 不进
    `config_json`。
-   - **Android 壳侧 0.6.1 会话持久化与静默续期（`apps/mobile-android`）**：壳在
-     `core/session/` 用 AndroidKeyStore AES-GCM 加密落盘 `SessionCredential`（含
+   - **Android 壳侧会话持久化与静默续期（`apps/mobile-android`，issue #685 下线重复 HTTP 胶水）**：
+     壳在 `core/session/` 用 AndroidKeyStore AES-GCM 加密落盘 `SessionCredential`（含
      `access token`、`refresh_token` 与 `expiresAtMs`，codec v3 兼容 v1/v2），冷启动由
-     `SessionRestoreCoordinator` 解密 → `SessionTokenHolder` → `CoreGateway.setToken`
-     注入。access 过期（401/EXPIRED）时 `SessionRefreshCoordinator` 经
-     `HttpSessionRefreshGateway` 调 user 侧 `POST /api/auth/refresh`（该端点是壳侧
-     纯 HTTP 调用，**不经过 FFI**），单飞（并发 401 只刷一次）、轮换后新 refresh
-     覆盖密文、新 access 回灌内存与核心；服务端明确拒绝（401 `REFRESH_INVALID`/重放吊销，
-     `Failure.invalid=true`）才清密文降级，网络/5xx 瞬时失败（`invalid=false`）保留凭证、
-     返回 `Unavailable` 不踢登录，401 本身绝不直接登出。
+     `SessionRestoreCoordinator` 解密 → `SessionTokenHolder` → `SessionTokenInjector`
+     注入。**刷新统一走 FFI**：`WxlikeClient.refresh_session()` 调权威
+     `POST /api/sessions/refresh`（单飞/轮换状态机在 `client-core::refresh_kernel`，
+     并发只刷一次），成功后新 access/refresh/expires 写进 FFI 进程内存，经
+     `session_token()`/`session_refresh_token()`/`session_expires_at()` 读取；冷启动从
+     Keystore 恢复的完整旧凭证（含 refresh/expires）先经新增导出
+     `set_session_credentials(access, refresh: Option<String>, expires_at_ms: Option<i64>)`
+     注入 FFI 三内存槽（统一状态机 `InjectRestored`：写三槽、不置在线、epoch+1 并中止在途刷新），
+     过期时 `refresh_session()` 才真正可用。`AppContainer.refreshSessionAfterUnauthorized()`
+     在 `appScope.async` 内先 `ensureFfiRestoredCredentials`（FFI 缺 refresh 时从 holder/存储
+     补注入完整旧凭证）再调 FFI 刷新：`refreshed=true` 读新三槽构造
+     `SessionCredential.withRefreshedTokens(...)` 整体覆盖 `sessionStore.save`（失败重试一次；
+     仍失败按旧语义清旧密文、更新 holder、返回 `RefreshedUnpersisted`）；`logout_required=true`
+     清 `sessionStore`/holder（FFI 已清 token）并落 `Rejected`→`Failed`；`retryable=true`
+     返回 `Unavailable` 且保留密文/内存凭证；异常收敛为失败/降级，绝不伪成功。
+     服务端明确拒绝（401 `REFRESH_INVALID`/重放吊销）才清密文降级，网络/5xx 瞬时失败保留凭证、
+     不踢登录，401 本身绝不直接登出。旧 Kotlin 专用 `/api/auth/refresh` 协调器/HTTP 网关
+     （`SessionRefreshCoordinator`/`HttpSessionRefreshGateway`/`SessionRefreshGateway`）已删除，
+     `SessionRefreshOutcome` sealed interface 迁至独立文件保留语义。
      `CoreGateway.open` 失败为 null 时 `SessionTokenInjector.isReady()=false`，恢复
-     状态机拒绝报 `Restored`，落到 `Rejected("gateway 未就绪")`。JVM 单测见
-     `app/src/test/java/com/wxlike/mobile/core/session/`。
-     - **触发线（登录永久持久化 follow-up）**：① 冷启动 `SessionRestoreCoordinator.restore()`
-       在凭证 `isExpired` 且有 refresh 时先 await 一次单飞刷新，**只注入刷新后的新 access**
-       （旧 access 不注入），轮换 refresh 覆盖落盘；未过期则调用次数 0 直接注入；网络失败落
-       `TemporarilyUnavailable`（不清密文、UI 给重试屏），服务端拒绝才 `Rejected` 清密文。
-       ② 运行期 `CoreRepository` 经纯编排 `SessionRequestRetry` 捕获 `CoreFailure.Unauthorized`，
-       调 `SessionRefreshTrigger`（`AppContainer` 实现，复用同一单飞协调器），成功后**重试原请求
-       一次**；并发多个 401 只刷一次；网络失败抛 `SessionRefreshUnavailableException` 保留凭证，
-       服务端拒绝按规则清密文。写请求不走重试包装以避免重复副作用。
+     状态机拒绝报 `Restored`，落到 `Rejected("gateway 未就绪")`。仍有效的纯 Kotlin 单测见
+     `app/src/test/java/com/wxlike/mobile/core/session/`；被删 HTTP 胶水的关键回归（单飞、
+     401 清会话、瞬时保留、损坏轮换重试、冷启动恢复后刷新、通话/收藏 FFI 解析与 401 分类）
+     迁至 Rust：`crates/client-core/src/refresh_kernel.rs` 单元测试与
+     `crates/ffi/tests/session_restore.rs`、`crates/ffi/tests/call_favorites.rs` 回环集成测试。
+   - **通话信令/收藏读取也走 FFI 薄适配（issue #685）**：保留
+     `CallSignalingGateway`/`FavoritesGateway` 契约与纯模型，UI 经
+     `LocalCallSignalingGateway`/`LocalFavoritesGateway` 消费；`AppContainer` 注入
+     `FfiCallSignalingGateway`/`FfiFavoritesGateway`，分别包装 FFI
+     `call_invite/call_accept/call_decline/call_hangup/call_ice` 与
+     `favorite_list/favorite_search`，并用 `SessionExecutor.withSessionRetry` 包裹
+     （401 → 上面的统一 FFI 刷新 → 重试原请求恰好一次，不另造第二套刷新）；
+     `CoreFailure` 转 `CallSignalingException(message, code)`/`IllegalStateException` 并保留
+     HTTP 状态/服务端 error code。通话路径段在 FFI 内按 RFC3986 百分号编码
+     （unreserved `A-Za-z0-9-._~`，空格 `%20`，中文/分隔符转义）。
+     - **触发线（登录永久持久化 follow-up，issue #685 改走 FFI）**：① 冷启动
+       `SessionRestoreCoordinator.restore()` 经注入的 `suspend () -> SessionRefreshOutcome`
+       端口（`AppContainer` 提供，内部走 FFI `refresh_session()`）在凭证 `isExpired` 且有 refresh
+       时先 await 一次刷新；恢复已解密凭证时经增强后的 `SessionTokenInjector.injectCredential(...)`
+       （默认委托 `injectToken`，`WxlikeTokenInjector` 覆写为 FFI `set_session_credentials_sync`）
+       注入完整 access/refresh/expires，刷新成功后再注入新 access、轮换 refresh 覆盖落盘；
+       未过期则直接注入；网络失败落 `TemporarilyUnavailable`（不清密文、UI 给重试屏），
+       服务端拒绝才 `Rejected` 清密文。② 运行期 `SessionExecutor.withSessionRetry` 经纯编排
+       `SessionRequestRetry` 捕获 `CoreFailure.Unauthorized`，调 `AppContainer` 的统一 FFI 刷新，
+       成功后**重试原请求一次**；并发多个 401 由 FFI 单飞保证只刷一次；网络失败抛
+       `SessionRefreshUnavailableException` 保留凭证，服务端拒绝按规则清密文。写请求不走重试包装
+       以避免重复副作用。
      - **登录首跳 refresh/expires 采集（0.6.1 follow-up）**：短信 `identity_login_verify` 与
        密码 `login`/`register`（FFI `credentials()` 走 `/api/login`、`/api/register`，
        服务端 `auth_reply` 本就签发 `refresh_token`）把回包 `refresh_token` 写入 Rust

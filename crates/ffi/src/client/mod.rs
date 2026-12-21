@@ -31,7 +31,9 @@ use crate::types::{
 };
 use crate::Cache;
 
+mod call_signaling;
 mod commerce;
+mod favorites;
 mod internal;
 mod mappers;
 mod panic_guard;

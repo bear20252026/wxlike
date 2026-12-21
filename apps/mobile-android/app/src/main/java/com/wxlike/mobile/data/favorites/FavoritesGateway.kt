@@ -28,7 +28,7 @@ data class FavoriteItem(
     val thumbnailLabel: String = "",
 )
 
-/** 收藏读取网关（真实 HTTP 实现见 [AndroidHttpFavoritesGateway]）。 */
+/** 收藏读取网关（真实 FFI 实现见 [FfiFavoritesGateway]，401 走 SessionExecutor 统一刷新重试）。 */
 interface FavoritesGateway {
     /** 最近使用/全量列表：`favorite.list`。 */
     suspend fun list(limit: Int = 50): List<FavoriteItem>
