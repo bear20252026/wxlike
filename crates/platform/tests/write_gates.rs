@@ -60,58 +60,6 @@ async fn friend_request_bombing_hits_the_gate() {
 }
 
 #[tokio::test]
-async fn moment_spam_hits_the_gate() {
-    let state = platform();
-    let app = app(state.clone());
-    let (_, token) = signup(&app, "alice").await;
-
-    let mut saw_throttle = false;
-    for round in 0..40 {
-        let (status, _) = call(
-            &app,
-            req(
-                "POST",
-                "/api/moments",
-                Some(json!({"text": format!("post {round}")})),
-                Some(&token),
-            ),
-        )
-        .await;
-        if status == StatusCode::TOO_MANY_REQUESTS {
-            assert!(round >= 29, "throttled too early: round {round}");
-            saw_throttle = true;
-            break;
-        }
-        assert!(status.is_success() || status.is_client_error(), "{status}");
-    }
-    assert!(saw_throttle, "moment spam must hit the gate");
-}
-
-#[tokio::test]
-async fn normal_usage_below_threshold_is_unaffected() {
-    let state = platform();
-    let app = app(state.clone());
-    let (_, token) = signup(&app, "alice").await;
-
-    for i in 0..5 {
-        let (status, _) = call(
-            &app,
-            req(
-                "POST",
-                "/api/moments",
-                Some(json!({"text": format!("normal {i}")})),
-                Some(&token),
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED, "round {i}");
-    }
-    // 读接口不进闸门：不会被写配额连坐
-    let (status, _) = call(&app, req("GET", "/api/moments/feed", None, Some(&token))).await;
-    assert_eq!(status, StatusCode::OK);
-}
-
-#[tokio::test]
 async fn unauthenticated_writes_are_not_gated() {
     let state = platform();
     let app = app(state.clone());

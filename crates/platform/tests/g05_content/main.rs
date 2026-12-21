@@ -84,7 +84,9 @@ async fn ok(app: &axum::Router, r: axum::http::Request<axum::body::Body>) -> ser
     body
 }
 
-mod moments_articles;
-mod notes_stickers;
+// #682 PR2.4：moments_articles / notes_stickers / videos_search 三个子模块随旧
+// /api/moments、/api/articles、/api/notes、/api/stickers、/api/videos、/api/search/*
+// 路由一并删除；有效断言已等价迁入 crates/features/content/tests/legacy_platform_parity.rs
+// （SQLite action 真实接线）与既有 postgres_* 真 PG 测试。status_scopes 保留
+// （旧 /api/statuses 路由仍在 platform status 模块，仅解耦已删 repo）。
 mod status_scopes;
-mod videos_search;

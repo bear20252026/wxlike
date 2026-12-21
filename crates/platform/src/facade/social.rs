@@ -1,4 +1,4 @@
-//! 社区/频道、收藏、好友申请、关系判定、群成员与群禁言。
+//! 社区/频道、好友申请、关系判定、群成员与群禁言。
 
 use crate::error::Result;
 use crate::Platform;
@@ -123,41 +123,9 @@ impl CommunityOps for Platform {
     }
 }
 
-/// Social 门面的收藏切片。
-pub trait Favorites {
-    fn add_favorite(&self, user_id: &str, input: &crate::FavoriteInput) -> Result<crate::Favorite>;
-    fn list_favorites(
-        &self,
-        user_id: &str,
-        before_created: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<crate::Favorite>>;
-    fn favorite(&self, user_id: &str, id: &str) -> Result<crate::Favorite>;
-    fn remove_favorite(&self, user_id: &str, id: &str) -> Result<()>;
-}
-
-impl Favorites for Platform {
-    fn add_favorite(&self, user_id: &str, input: &crate::FavoriteInput) -> Result<crate::Favorite> {
-        Platform::add_favorite(self, user_id, input)
-    }
-
-    fn list_favorites(
-        &self,
-        user_id: &str,
-        before_created: Option<i64>,
-        limit: usize,
-    ) -> Result<Vec<crate::Favorite>> {
-        Platform::list_favorites(self, user_id, before_created, limit)
-    }
-
-    fn favorite(&self, user_id: &str, id: &str) -> Result<crate::Favorite> {
-        Platform::favorite(self, user_id, id)
-    }
-
-    fn remove_favorite(&self, user_id: &str, id: &str) -> Result<()> {
-        Platform::remove_favorite(self, user_id, id)
-    }
-}
+// #682 PR2.4：旧平台收藏门面 `Favorites`（依赖已删除的 domain::favorites 旧表/旧路由）
+// 已移除。收藏域的新实现位于 `wxlike_content::favorites`（action 面 `/api/v1/favorites/*`，
+// PG 仓储 `PgFavoritesStore`），不再经 `wxlike_platform` 门面。
 
 /// Social 门面的好友申请切片：收发申请、接受/拒绝、两端列表。
 pub trait FriendRequests {

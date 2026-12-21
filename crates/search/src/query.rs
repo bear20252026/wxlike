@@ -3,7 +3,8 @@
 //! 为什么要抽出来：两个域原本各写一份"清洗用户输入 → 切词 → 摘要"的逻辑，
 //! 于是一边改了转义另一边忘了。这里把它收成一份，并且刻意保持
 //! **无第三方依赖、无 IO**——`SearchIndex`（tantivy）和
-//! `wxlike_platform::content_index`（SQLite）都在它两侧插自己的适配器，
+//! 内容域检索适配器（`wxlike_content` / server `search_mount`；#682 PR2.4 起旧
+//! `wxlike_platform::content_index` 已删除）都在它两侧插自己的适配器，
 //! 谁也不能绕过这层的校验与转义。
 //!
 //! 三条硬规则：

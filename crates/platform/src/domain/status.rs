@@ -116,9 +116,9 @@ impl Platform {
         self.db().with_tx(|conn| -> Result<()> {
             let changed = mark_cleared(conn, id, owner, now)?;
             crate::db::ensure_updated(changed)?;
-            crate::domain::repo::content_index::remove(conn, id)?;
-            crate::domain::repo::content_index::remove_media_refs(conn, "status", id)?;
-            crate::domain::repo::favorites::revoke_source(conn, "status", id)?;
+            // #682 PR2.4：旧 content_index/favorites 仓储已随 7 个旧域删除；
+            // 旧 platform `/api/statuses` 清除只更新 statuses 行。状态收藏撤权与
+            // 检索索引由新 wxlike_content status 动作/PG 仓储负责（见 parity-matrix §9）。
             Ok(())
         })
     }
@@ -233,17 +233,18 @@ impl Platform {
         delete_background(&c, owner)
     }
 
-    /// 服务端到期清理：清可见性、删索引、撤收藏、留审计。返回清理条数。
+    /// 服务端到期清理：清可见性并留审计。返回清理条数。
     /// 由 `spawn_status_sweeper` 定时调用；测试直接调用以获得确定性。
+    ///
+    /// #682 PR2.4：旧 content_index 索引删除与 favorites 撤权已随旧域移除；新的
+    /// 同事务 sweep（批量 expire + status_audit + 撤 `kind='status'` 收藏）在
+    /// `wxlike_content` 层（SQLite `Content::status_sweep_expired` / PG 仓储）实现。
     pub(crate) fn sweep_expired_statuses(&self) -> Result<usize> {
         let now = wxlike_core::types::now_ms() as i64;
         let expired = self.db().with_tx(|conn| -> Result<Vec<(String, String)>> {
             let rows = expired_statuses(conn, now)?;
             for (id, _) in &rows {
                 mark_expired(conn, id, now)?;
-                crate::domain::repo::content_index::remove(conn, id)?;
-                crate::domain::repo::content_index::remove_media_refs(conn, "status", id)?;
-                crate::domain::repo::favorites::revoke_source(conn, "status", id)?;
             }
             Ok(rows)
         })?;

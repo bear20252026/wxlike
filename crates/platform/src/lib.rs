@@ -39,13 +39,11 @@ macro_rules! delete_endpoint {
 }
 
 mod account;
-mod articles;
 mod audit_mw;
 mod auth;
 mod call;
 mod call_signaling;
 mod communities;
-mod content_index;
 mod conversations;
 mod db;
 mod devices;
@@ -53,7 +51,6 @@ mod domain;
 mod error;
 pub mod extract;
 mod facade;
-mod favorites;
 mod friends;
 mod groups;
 mod groups_admin;
@@ -62,8 +59,6 @@ mod inbox;
 mod keys;
 mod live;
 mod media;
-mod moments;
-mod notes;
 mod notification;
 mod page;
 pub mod perms;
@@ -77,14 +72,12 @@ mod risk_mw;
 mod secret;
 mod sessions;
 mod status;
-mod stickers;
 // G00-04 S2 存储端口：profile/方言/连接生命周期。pub 是为了让组合根与后续
 // repo 改造能用它；本步 Db 已真正经过 SqliteStorage。
 pub mod storage;
 mod trust;
 mod users;
 mod validate;
-mod video_feed;
 mod video_refs;
 mod wallet;
 
@@ -103,7 +96,6 @@ pub use crate::domain::account::{spawn_account_job_worker, JobReply};
 pub use crate::domain::call::{CallRegistry, CallView};
 pub use crate::domain::communities::{ChannelRole, ChannelRoleRow};
 pub use crate::domain::devices::{DeviceReg, DeviceRow};
-pub use crate::domain::favorites::{Favorite, FavoriteInput, MAX_FAVORITE_PAGE};
 pub use crate::domain::friends::RequestRow;
 pub use crate::domain::friends::{ChangeRow, FriendRow};
 pub use crate::domain::groups::GroupQrJoinability;
@@ -131,7 +123,7 @@ pub use crate::domain::wallet::{kind as wallet_kind, WalletIdemOutcome, REDPACKE
 pub use crate::error::{ApiError, PlatformError, Result};
 pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AuditTrail,
-    CallInspector, CommunityOps, ConversationAccess, Favorites, FriendRequests, GovernanceGate,
+    CallInspector, CommunityOps, ConversationAccess, FriendRequests, GovernanceGate,
     GroupMembership, GroupModeration, LiveOps, MailboxRead, MediaOps, MessagingPrefs,
     ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice, SessionPair, SocialGraph,
     SocialRelations, StatusOps, WalletLedger,
@@ -658,11 +650,9 @@ impl Platform {
             .merge(friends::routes())
             .merge(groups::routes())
             .merge(media::routes())
-            .merge(moments::routes())
             .merge(wallet::routes())
             .merge(keys::routes())
             .merge(devices::routes())
-            .merge(favorites::routes())
             .merge(relations::routes())
             .merge(groups_admin::routes())
             .merge(identity_admin::routes())
@@ -681,11 +671,6 @@ impl Platform {
             .merge(call_signaling::routes())
             .merge(perms::routes())
             .merge(video_refs::routes())
-            .merge(articles::routes())
-            .merge(notes::routes())
-            .merge(stickers::routes())
-            .merge(video_feed::routes())
-            .merge(content_index::routes())
             .merge(inbox::routes())
             .merge(status::routes())
             .merge(qr_login::routes())
