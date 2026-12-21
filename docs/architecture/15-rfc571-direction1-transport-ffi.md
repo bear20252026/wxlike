@@ -139,8 +139,8 @@ Ran 13 tests in 0.393s — OK
 | 方法 | 签名要点 | 行为 |
 | --- | --- | --- |
 | `subscribe_events` | `fn(&self, sink: Box<dyn crate::EventSink>) -> Result<(), WxlikeError>` | 把壳侧 `EventSink` 注册进 `WxlikeClient.sinks`（`Arc<crate::core_handle::Sinks>`，与 `CoreHandle` 同一套扇出/分发线程机制）；可重复注册多个 sink |
-| `start_realtime` | `fn(&self) -> Result<(), WxlikeError>` | 要求已有可用 access token（未登录返回 `unauthorized`，token 不可用返回 `invalid`）；**幂等**：已有会话直接 `Ok(())`；创建专用单 worker tokio 运行时（线程名 `wxlike-realtime`）并 `spawn_realtime` |
-| `stop_realtime` | `fn(&self)` | 幂等：take 会话并 `handle.stop()`（abort 后台任务），运行时 `shutdown_background()` 不在 FFI 调用线程阻塞；凭据与本地缓存不受影响 |
+| `start_realtime` | `fn(&self) -> Result<(), WxlikeError>` | 要求已有可用 access token（未登录返回 `unauthorized`，token 不可用返回 `invalid`）；**幂等**：已有会话直接 `Ok(())`；在进程级共享 tokio 运行时（`crates/ffi/src/runtime.rs`，worker 线程名 `wxlike-ffi-tokio`）上 `spawn_realtime` |
+| `stop_realtime` | `fn(&self)` | 幂等：take 会话并 `handle.stop()`（abort 后台任务）；共享运行时随进程存活、绝不由会话关闭，不在 FFI 调用线程阻塞；凭据与本地缓存不受影响 |
 | `realtime_status` | `fn(&self) -> RealtimeInfo` | 不联网的状态快照：`running` / `connected` / `attempts`（i64，握手成功后清零）/ `last_error`（正常在线为空串） |
 
 新增 UniFFI Record `RealtimeInfo { running: bool, connected: bool, attempts: i64, last_error: String }`（`crates/ffi/src/types/core.rs`）。`WxlikeClient` 结构体新增 `sinks: Arc<crate::core_handle::Sinks>` 与 `realtime: Mutex<Option<realtime::RealtimeSession>>`（`crates/ffi/src/client/mod.rs`）；`Drop` 时先停实时会话、再 `sinks.wake_all()` 叫醒分发线程。
