@@ -9,7 +9,7 @@ impl AppState {
         let store = LocalStore::open(path).map_err(|e| format!("local db: {e:#}"))?;
         // 发送队列与本地消息库**同一个文件**、各自一条连接（WAL + busy_timeout）。
         // 放同一文件是为了"一条消息要么在库里、要么在队列里"，备份/迁移不用管两处。
-        let outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy()))
+        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
             .map_err(|e| format!("outbox: {e:#}"))?;
         // 自适应心跳：按网络指纹存收敛结果，放在库文件同目录。
         // 桌面端拿不到"WiFi 还是 4G"，所以用 `WXLIKE_NET_KIND` 显式指定，
@@ -160,7 +160,7 @@ impl AppState {
     /// 备份导入后重开本地库与发送队列（同一文件，两条连接一起换）。
     pub fn reopen_local(&self, path: &std::path::Path) -> Result<(), String> {
         let store = LocalStore::open(path).map_err(|e| format!("local db: {e:#}"))?;
-        let outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy()))
+        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
             .map_err(|e| format!("outbox: {e:#}"))?;
         *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(outbox));
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);

@@ -127,7 +127,7 @@ fn replay_decision_table_matches_confirm_then_fallback() {
 #[test]
 fn outbox_ambiguous_response_lost_retry_keeps_single_task_and_same_key() {
     let path = temp_db("lost-response");
-    let outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy())).expect("open");
+    let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("open");
     let msg_id = hex16(&messaging_quic_fallback_msg_id(KEY, USER, CONV));
     let payload = serde_json::json!({
         "idempotency_key": KEY,
@@ -174,7 +174,7 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     let now = 1_900_000_000_000_i64;
 
     {
-        let outbox = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy())).expect("open");
+        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("open");
         outbox
             .enqueue_with_id(&msg_id, CONV, "text", &payload, now)
             .expect("enqueue");
@@ -182,7 +182,7 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     } // drop：模拟进程退出，连接关闭、数据落盘。
 
     // 「新进程」重新打开同一 outbox 文件。
-    let reopened = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy())).expect("reopen");
+    let reopened = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("reopen");
     let due = reopened.due(now + 1, 10).expect("due after restart");
     assert_eq!(due.len(), 1, "重启恢复后不得重复入队");
     assert_eq!(due[0].task_id, msg_id, "重启后 task_id 必须与重启前一致");
@@ -195,7 +195,7 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     // 恢复后发送成功并标记，再重启也不会重发。
     reopened.mark_sent(&msg_id).expect("mark sent");
     drop(reopened);
-    let again = wxlike_core::outbox::Outbox::open(Some(&path.to_string_lossy())).expect("reopen 2");
+    let again = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("reopen 2");
     assert_eq!(again.pending_count().expect("count after sent"), 0);
     assert!(again.due(now + 1, 10).expect("due empty").is_empty());
 }

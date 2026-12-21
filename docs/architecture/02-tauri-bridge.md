@@ -436,7 +436,7 @@ stateDiagram-v2
 | core_kv | store.rs:105-110 | PK `key` | — | 账号/口令摘要/草稿/联系人 meta 等 |
 | core_event_journal | store.rs:113-124 | PK `(scope,stream_id,seq)`（INSERT OR IGNORE 幂等） | `idx_core_event_journal_time`（:122） | 事件跨重启补发 |
 | core_cursor_watermark | store.rs:126-133 | PK `(scope,stream_id)` | — | 每流持久水位（MAX 单调 upsert） |
-| outbox（同库第二连接） | 由 `wxlike_core::outbox::Outbox::open` 建表（app_state/local_store.rs:10-13） | 见 core crate（本次未展开，**未验证**其唯一约束） | — | 未发送队列 |
+| outbox（同库第二连接） | 由 `wxlike_client_core::outbox_kernel::Outbox::open` 建表（app_state/local_store.rs:10-13） | 见 client-core crate（本次未展开，**未验证**其唯一约束） | — | 未发送队列 |
 
 - 连接配置：WAL + `busy_timeout=5000`（store.rs:73-76，注释与代码一致）；`LocalStore` 内部 `Mutex<Connection>` 串行化（store.rs 结构体）；`AppState.local: Arc<Mutex<Option<LocalStore>>>`（app_state/mod.rs:33），中毒用 `into_inner` 恢复。
 - 数据目录：`WXLIKE_DATA_DIR` 覆盖 > `app_data_dir`（support_session.inc:24-30；support_persist.inc:35-44）；messages.db 与 outbox 同文件（app_state/local_store.rs:10-13）。
@@ -647,7 +647,7 @@ pub trait WindowManager {
 - **方法**：只读 `Read/Grep/Bash(wc/find/sed)`；未修改任何文件、未 commit/push、未运行 `cargo`/构建/测试。行号基于 `origin/main=9fe3a6d` 工作树 `wt/audit-044`。
 - **未验证（需运行时/进一步审计）**：
   1. R-19 登出时 recv/outbox 泵停止与在途 append 时序（需读 `app_state/hub.rs` 泵循环与 `connect_hub` 代次守卫并跑竞态测试）。
-  2. `app_state/hub.rs` 中 outbox 表的唯一约束/重试退避细节（属 `wxlike_core::outbox`，本次未展开）。
+  2. `app_state/hub.rs` 中 outbox 表的唯一约束/重试退避细节（属 `wxlike_client_core::outbox_kernel`，本次未展开）。
   3. 前端 `win/platform.ts:93` 通用 listen 包装器所有调用方的 unlisten 清理（仅确认适配器主路径 tauri-core.ts:87-90）。
   4. `callrtc/` FFI/unsafe 与 WebRTC 资源释放（本审计聚焦桥与宿主，未逐行审）。
   5. `catalog_drift`/全部测试在当前基线是否全绿（只读纪律未执行；按任务基线假定 0.4.3 可构建）。

@@ -237,7 +237,7 @@ cd ../worktrees/<card-id>
 | 主题 | 路径 | 借什么 |
 |---|---|---|
 | 读扩散 / 信箱 / 序列号 | `refs/WuKongIM` `refs/open-im-server` `refs/goim` | 频道订阅、五层差分同步（**已借** → `crates/message`） |
-| 移动端 IM 网络调度 | `refs/mars`（MIT） | 智能心跳 3.5–10 分钟、长短连降级、防雪崩、动态超时、僵尸任务（**已借** → `crates/net/heartbeat.rs`、`crates/core/outbox.rs`、`crates/net/diag.rs`） |
+| 移动端 IM 网络调度 | `refs/mars`（MIT） | 智能心跳 3.5–10 分钟、长短连降级、防雪崩、动态超时、僵尸任务（**已借** → `crates/net/heartbeat.rs`、`crates/client-core/src/outbox_kernel.rs`、`crates/net/diag.rs`） |
 | 小程序容器 | `refs/Rong` `refs/dimina` | 双线程模型、Bridge 协议 |
 | 直播 | `refs/xiu` `refs/blivedm_rs` | RTMP ingest、弹幕协议 |
 | 推送 | `refs/gorush` `refs/push_server` | APNs/FCM 扇出 |

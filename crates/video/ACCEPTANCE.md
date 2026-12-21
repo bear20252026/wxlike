@@ -219,7 +219,7 @@ $ ffprobe <video_root>/live/<channel>/index.m3u8         → format: hls  durati
    ```markdown
    | rusqlite / rand / hmac / ureq | 0.32 / 0.8 / 0.12 / 2.12 | MIT/Apache-2.0 | **已在 Cargo.lock 里**：`crates/video` 新增对这四个既有 crate 的依赖边（播放统计与作业队列的库、缺省 session_id、推流凭据 HMAC、出站回调与接入节点推片）。Cargo.lock 只 +4 行，无新包 |
 
-   - **本仓库 `crates/core/src/outbox.rs`**：转码作业队列的状态机/退避/幂等入队/
+   - **本仓库 `crates/client-core/src/outbox_kernel.rs`**：转码作业队列的状态机/退避/幂等入队/
      `throttled 不烧次数` → `crates/video/src/jobs.rs`（同仓库参照重写，两处偏离写在模块头）。
    - **本仓库 `crates/platform/src/media.rs`**：`Range` 解析与 206/416/Accept-Ranges 语义
      → `crates/video/src/range.rs`。日后应统一到 `crates/core`，删掉其中一份。

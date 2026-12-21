@@ -49,12 +49,26 @@ impl Backoff {
     }
 
     /// 未加抖动的退避值（诊断与测试用）。
+    ///
+    /// `attempt` 从 0 开始（首次失败 = 0）：`raw_delay_ms(0)` 即 `base_ms`。
     #[must_use]
     pub fn raw_delay_ms(&self, attempt: u32) -> u64 {
         // 移位上限：再大的 attempt 也已经封顶，避免溢出
         let shift = attempt.min(SHIFT_CAP);
         let scaled = self.base_ms.saturating_mul(1u64 << shift);
         scaled.min(self.max_ms)
+    }
+
+    /// 旧版"按已失败次数"的非抖动退避：`attempts` 是**已经失败的次数**
+    /// （首次失败传 `1`），返回 1s/2s/4s/8s/16s/30s 封顶。
+    ///
+    /// 新调用方优先用 [`Self::delay_ms`]（带抖动样本，`attempt` 从 0 开始）；
+    /// 本方法只给从旧版 core 退避实现（1-based `delay_ms(attempts)`）迁移的
+    /// 调用方保留逐字一致的默认语义：`attempts = 0` 也返回 `base_ms`
+    /// （旧实现 `0.saturating_sub(1) = 0`，不会拿到 0 延迟）。
+    #[must_use]
+    pub fn delay_ms_1based(&self, attempts: u32) -> u64 {
+        self.raw_delay_ms(attempts.saturating_sub(1))
     }
 
     /// 还有没有尝试机会（`attempts` 是已经失败的次数）。
@@ -139,6 +153,21 @@ mod tests {
         assert_eq!(backoff.raw_delay_ms(4), 16_000);
         assert_eq!(backoff.raw_delay_ms(5), 30_000, "封顶");
         assert_eq!(backoff.raw_delay_ms(99), 30_000, "不许溢出");
+    }
+
+    #[test]
+    fn delay_ms_1based_matches_legacy_failure_count_semantics() {
+        let backoff = Backoff::DEFAULT;
+        // 旧版 1-based delay_ms(attempts)：首次失败传 1。
+        assert_eq!(backoff.delay_ms_1based(0), 1_000, "传 0 也不能是 0 延迟");
+        assert_eq!(backoff.delay_ms_1based(1), 1_000);
+        assert_eq!(backoff.delay_ms_1based(2), 2_000);
+        assert_eq!(backoff.delay_ms_1based(3), 4_000);
+        assert_eq!(backoff.delay_ms_1based(4), 8_000);
+        assert_eq!(backoff.delay_ms_1based(5), 16_000);
+        assert_eq!(backoff.delay_ms_1based(6), 30_000, "16s 之后到上限");
+        assert_eq!(backoff.delay_ms_1based(99), 30_000);
+        assert_eq!(backoff.delay_ms_1based(u32::MAX), 30_000, "极值不回绕");
     }
 
     #[test]

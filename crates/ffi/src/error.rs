@@ -206,8 +206,8 @@ impl From<rusqlite::Error> for WxlikeError {
     }
 }
 
-/// `crates/core` 用的是 anyhow（`Outbox::open` 之类），绑定层要能把它
-/// 归到"我们这边的问题"，而不是装作是网络故障。
+/// 原生侧（如 `wxlike_client_core` 的 SQLite `Outbox::open`）用 anyhow，
+/// 绑定层要能把它归到"我们这边的问题"，而不是装作是网络故障。
 impl From<anyhow::Error> for WxlikeError {
     fn from(err: anyhow::Error) -> Self {
         Self::unexpected(format!("{err:#}"))

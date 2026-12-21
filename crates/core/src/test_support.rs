@@ -16,8 +16,9 @@
 //! 代码计数（CI 里 `--fail-on-increase` 是硬闸门）。所以这里只提供**不 panic**
 //! 的原语，`expect()` 留给 `tests/` 下的调用方。
 //!
-//! 注意 `retry` 与 [`crate::retry`] 无关：那个是退避策略（第 N 次失败等多久），
-//! 这个是锁竞争重试（BUSY/LOCKED 就原样再试一次）。
+//! 注意这里的"重试"与退避策略无关：退避（第 N 次失败等多久）已下沉到
+//! `wxlike_client_core::runtime::Backoff`，本模块只做锁竞争重试
+//! （BUSY/LOCKED 就原样再试一次）。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};

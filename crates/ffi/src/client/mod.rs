@@ -12,13 +12,14 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use wxlike_client_core::outbox_kernel::{prepare_send_payload, PumpPolicy, FLUSH_BATCH};
+use wxlike_client_core::outbox_kernel::{
+    prepare_send_payload, Outbox, OutboxTask, PumpPolicy, SendFailure, FLUSH_BATCH,
+};
 
 use serde_json::{json, Value};
 use wxlike_client::execute::Executor;
 use wxlike_client::Http;
 use wxlike_cmd::policy::Policy;
-use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 
 use crate::error::{classify, WxlikeError};
 use crate::types::{

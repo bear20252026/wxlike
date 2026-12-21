@@ -6,7 +6,7 @@
 //! **提交（幂等）→ 转码（可重试）→ 回调（可重试）** 三段，各自有状态，
 //! 进程重启后接着跑。
 //!
-//! 状态机形状照搬 `crates/core/src/outbox.rs`（同仓库参照重写，不是照搬代码）：
+//! 状态机形状照搬 `crates/client-core/src/outbox_kernel.rs`（同仓库参照重写，不是照搬代码）：
 //! * `state` 是 TEXT 列；未知值直接报错，不当成 `pending` 重跑一遍；
 //! * 退避 `1s→2s→4s→8s→16s→30s`、上限 5 次，与 outbox 一致（两套退避 = 用户
 //!   在一处等 30 秒、另一处等 5 分钟）；
@@ -53,14 +53,14 @@ pub use worker::spawn_worker;
 
 /// 作业最多尝试几次（含首次）。超过进 `failed`，等运营点重试。
 ///
-/// 与客户端发送队列共用同一套退避策略（`wxlike_core::retry::Backoff::DEFAULT`）。
+/// 与客户端发送队列共用同一套退避策略（`wxlike_client_core::runtime::Backoff::DEFAULT`）。
 /// 以前这里写着"与 outbox 的 `BASE_DELAY_MS` 一致"——**注释就是重复的证据**，
 /// 现在改成同一个常量源，漂移不再可能。
-pub const MAX_JOB_ATTEMPTS: u32 = wxlike_core::retry::Backoff::DEFAULT.max_attempts;
-/// 首次重试延迟（见 `wxlike_core::retry::Backoff`）。
-pub const BASE_DELAY_MS: u64 = wxlike_core::retry::Backoff::DEFAULT.base_ms;
-/// 退避上限（见 `wxlike_core::retry::Backoff`）。
-pub const MAX_DELAY_MS: u64 = wxlike_core::retry::Backoff::DEFAULT.max_ms;
+pub const MAX_JOB_ATTEMPTS: u32 = wxlike_client_core::runtime::Backoff::DEFAULT.max_attempts;
+/// 首次重试延迟（见 `wxlike_client_core::runtime::Backoff`）。
+pub const BASE_DELAY_MS: u64 = wxlike_client_core::runtime::Backoff::DEFAULT.base_ms;
+/// 退避上限（见 `wxlike_client_core::runtime::Backoff`）。
+pub const MAX_DELAY_MS: u64 = wxlike_client_core::runtime::Backoff::DEFAULT.max_ms;
 /// 一轮 worker 只取这么几个作业：**串行转码**。阶梯转码是 CPU 密集型
 /// （libx264 每档一遍），并行 4 个只会让 4 个都变慢并拖住整台机器。
 /// 要真并发是给 video-service 单独开进程（Q7），不是在这里堆线程。
@@ -206,13 +206,14 @@ pub struct JobSubmit {
 
 /// 转码失败的原因：与发送队列共用同一个形状（`SendFailure`），
 /// `from_err` 的默认归类也一致——两类后台任务都"不猜永久失败"。
-pub use wxlike_core::outbox::SendFailure as JobFailure;
+pub use wxlike_client_core::outbox_kernel::SendFailure as JobFailure;
 
 /// 第 `attempts` 次失败之后等多久（1/2/4/8/16/30s 封顶）。
 ///
-/// 与发送队列共用 `wxlike_core::retry::Backoff`，不在这里维护第二份公式。
+/// 与发送队列共用 `wxlike_client_core::runtime::Backoff`，不在这里维护第二份公式；
+/// `attempts` 为已失败次数（首次失败传 1），走 1-based 兼容方法保持旧语义。
 pub fn backoff_ms(attempts: u32) -> u64 {
-    wxlike_core::retry::Backoff::DEFAULT.delay_ms(attempts)
+    wxlike_client_core::runtime::Backoff::DEFAULT.delay_ms_1based(attempts)
 }
 
 /// 一轮 worker 的结论（进日志，也是验收断言点）。

@@ -22,8 +22,8 @@ wxlike-core = { path = "../../crates/core" }
 wxlike-transport-client = { path = "../../crates/transport-client" }
 # S4：宿主装配层把 QUIC 客户端包装成规范 EventSource（QuicEventSource）。
 # 客户端闭包（client-native）不许链接 net（含 axum），故事件源放宿主层。
-# #685：启用 e2ee feature，秘密聊天 secret_state/TTL 与身份钉扎策略复用共享内核。
-wxlike-client-core = { path = "../../crates/client-core", features = ["e2ee"] }
+# #685：启用 e2ee / sqlite feature，秘密聊天策略复用共享内核，桌面壳启用 outbox SQLite 持久化。
+wxlike-client-core = { path = "../../crates/client-core", features = ["e2ee", "sqlite"] }
 wxlike-client-native = { path = "../../crates/client-native" }
 # 客户端直连混元翻译（local_direct）：Tauri command 复用 wxlike-translation 唯一实现
 wxlike-translation = { path = "../../crates/translation" }

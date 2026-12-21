@@ -15,8 +15,9 @@ wxlike-client = { path = "../client" }
 wxlike-cmd = { path = "../cmd" }
 wxlike-core = { path = "../core" }
 # 新核心：共享类型 + 端口 + 原生实现（CoreHandle 只是它的 FFI 外壳）
+# sqlite feature：FFI 补发队列用 client-core 的 SQLite Outbox 实现
 wxlike-types = { path = "../types" }
-wxlike-client-core = { path = "../client-core" }
+wxlike-client-core = { path = "../client-core", features = ["sqlite"] }
 wxlike-client-native = { path = "../client-native" }
 # 方向1：纯客户端实时传输层（WS 长连接/心跳/断线重连；零 axum/tower 服务端栈）
 wxlike-transport-client = { path = "../transport-client" }
