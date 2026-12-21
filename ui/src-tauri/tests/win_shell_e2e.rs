@@ -782,26 +782,28 @@ async fn favorite_add_list_remove_chain() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let a = setup_alice("t6").await;
 
-    let conv = wxlike_ui_lib::direct_conv_id(&a.alice_id, "fav-peer");
-    let source_msg_id = format!(
-        "win-fav-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+    // #654 HIGH 8：消息收藏走服务端权威回查，测试不得伪造 source_conv/source_msg_id
+    // （假消息会 404 not_found）。先发布一条本人朋友圈，再以对象形态收藏
+    // （{kind:"moment",id} → favorite.object.add，权威可见性由服务端裁决）。
+    let published = call(
+        &a.handle,
+        "moment.publish",
+        json!({"text": "收藏对象动态 win-t6", "media_ids": [], "visibility": "public"}),
     );
+    let published_v = serde_json::to_value(published).unwrap();
+    let moment_id = assert_ok(&published_v, "moment.publish")["moment_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("moment.publish 必须回 moment_id：{published_v}"))
+        .to_string();
+    assert!(!moment_id.is_empty());
 
     let add = call(
         &a.handle,
         "favorite.add",
         json!({
             "body": {
-                "source_conv": conv,
-                "source_msg_id": source_msg_id,
-                "kind": "text",
-                "text": "收藏快照正文 win-t6",
-                "sender": a.alice_id,
+                "kind": "moment",
+                "id": moment_id,
             }
         }),
     );

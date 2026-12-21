@@ -247,11 +247,26 @@ async fn favorite_lifecycle_round_trip() {
     let (http, _quic, _platform) = stack().await;
     let (app, handle, _id) = signed_in(&http, "c_fav");
 
-    // 增 → Favorite。
+    // #654 HIGH 8：消息收藏走 favorite.message.add 的服务端权威回查，测试不得伪造
+    // source_conv/source_msg_id（假消息会 404 not_found）。这里先经桥发布一条本人
+    // 朋友圈，再以对象形态 {kind:"moment",id} 走 favorite.object.add（权威可见性
+    // 由 ContentObjectAuthority 裁决，本人公开动态可见）。
+    let published = call_with(
+        &handle,
+        "moment.publish",
+        json!({"text": "收藏目标动态", "media_ids": [], "visibility": "public"}),
+        Some("fav-pub-1"),
+    );
+    let moment_id = ok_data(&published, "发布收藏目标动态")["moment_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 增 → Favorite（对象引用形态）。
     let added = call_with(
         &handle,
         "favorite.add",
-        json!({"body": {"source_conv": "c1", "source_msg_id": "msg1", "kind": "text", "text": "纪要", "media_id": "", "sender": "小明", "sent_at_ms": 1}}),
+        json!({"body": {"kind": "moment", "id": moment_id}}),
         Some("fav-1"),
     );
     let fav_id = ok_data(&added, "收藏")["id"].as_str().unwrap().to_string();
@@ -281,6 +296,18 @@ async fn favorite_lifecycle_round_trip() {
     ok_data(
         &call(&handle, "favorite.remove", json!({"id": fav_id})),
         "删收藏",
+    );
+
+    // 删后列表不再含该收藏（增 → 列表含 id → 读 → 改备注 → 删 → 列表空 完整闭环）。
+    let after = ok_data(
+        &call(&handle, "favorite.list", json!({})),
+        "删后收藏列表",
+    )
+    .clone();
+    let after_favs = after["favorites"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !after_favs.iter().any(|f| f["id"] == json!(fav_id)),
+        "删除后列表不得再命中该收藏：{after}"
     );
 
     let _ = app;
