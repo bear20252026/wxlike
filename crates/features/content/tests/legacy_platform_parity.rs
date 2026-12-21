@@ -491,7 +491,7 @@ fn legacy_g05_moments_and_article_lifecycle() {
             "alice",
             None,
             "标题",
-            &json!({"blocks": [{"type": "paragraph", "spans": [{"text": "正文内容"}]}]}),
+            &json!({"blocks": [{"type": "p", "text": "正文内容"}]}),
             true,
         )
         .expect("create article");
@@ -506,7 +506,7 @@ fn legacy_g05_moments_and_article_lifecycle() {
             "alice",
             None,
             "草稿",
-            &json!({"blocks": [{"type": "paragraph", "spans": [{"text": "x"}]}]}),
+            &json!({"blocks": [{"type": "p", "text": "x"}]}),
             false,
         )
         .expect("draft");

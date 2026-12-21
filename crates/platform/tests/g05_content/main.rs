@@ -15,23 +15,11 @@ use rusqlite::params;
 
 use serde_json::json;
 
-use wxlike_platform::{AccountSessions, Platform, PlatformOptions, PlatformState, StatusOps};
+use wxlike_platform::{PlatformState, StatusOps};
 
 async fn scene() -> (PlatformState, axum::Router) {
     let state = common::platform();
     let router = app(state.clone());
-    (state, router)
-}
-
-async fn scene_with_video_token() -> (PlatformState, axum::Router) {
-    let opts = PlatformOptions {
-        session_ttl_ms: 60_000,
-        pbkdf2_rounds: 1_000,
-        video_callback_token: Some("video-token".into()),
-        ..Default::default()
-    };
-    let state = Platform::in_memory_with(opts).unwrap().shared();
-    let router = Platform::router(state.clone());
     (state, router)
 }
 
