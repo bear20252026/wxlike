@@ -93,9 +93,16 @@ class Route:
 
 
 def scan_routes(root: Path) -> list[Route]:
-    """扫 `crates/platform/src/**/*.rs` 里所有 `.route(...)`。"""
+    """扫 `crates/platform/src/**/*.rs` 里的生产 `.route(...)`。
+
+    `#[cfg(test)]` 标注的测试项/模块先按 Rust 词法剥掉：测试里用
+    `Router::new().route(...)` 造夹具不是生产路由，不能计入矩阵核对。
+    """
     routes: list[Route] = []
-    sources = [(path, read_text(path)) for path in sorted((root / "crates/platform/src").rglob("*.rs"))]
+    sources = [
+        (path, _strip_cfg_test_items(read_text(path)))
+        for path in sorted((root / "crates/platform/src").rglob("*.rs"))
+    ]
     macro_defs: dict[str, str] = {}
     for _, text in sources:
         macro_defs.update(_macro_definitions(text))
@@ -115,6 +122,174 @@ def scan_routes(root: Path) -> list[Route]:
     if not routes:
         raise DataError("没有扫到任何 .route(...)：平台路由结构变了，拒绝对空集合出授权结论")
     return routes
+
+
+_CFG_TEST_ATTR_RE = re.compile(r"cfg\s*\(\s*test\s*\)\Z")
+_RAW_STRING_RE = re.compile(r"(?:br|rb|r)(?P<hashes>#*)\"")
+_IDENT_RE = re.compile(r"[A-Za-z0-9_]")
+
+
+def _strip_cfg_test_items(text: str) -> str:
+    """把 `#[cfg(test)]` 标注的项/模块整段替换为空白（保留换行与偏移）。
+
+    仅按 Rust 词法识别真实属性，注释/字符串里的 `#[cfg(test)]` 不算；属性后
+    跳过其余属性，定位到该项的 `;` 或配平 `{...}` 结束。无法安全配平时不剥
+    （宁可不删生产文本，也不冒险吞代码）。
+    """
+    n = len(text)
+    chars = list(text)
+    i = 0
+    while i < n:
+        skipped = _skip_rust_lexeme(text, i)
+        if skipped is not None:
+            i = skipped
+            continue
+        if text[i] == "#" and i + 1 < n and text[i + 1] != "!":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] == "[":
+                attr_end = _matching_delim(text, j, "[", "]")
+                if attr_end is not None and _CFG_TEST_ATTR_RE.fullmatch(
+                    text[j + 1 : attr_end - 1].strip()
+                ):
+                    item_end = _cfg_test_item_end(text, attr_end)
+                    if item_end is not None:
+                        for k in range(i, item_end):
+                            if chars[k] != "\n":
+                                chars[k] = " "
+                        i = item_end
+                        continue
+        i += 1
+    return "".join(chars)
+
+
+def _cfg_test_item_end(text: str, start: int) -> int | None:
+    """从 `#[cfg(test)]` 之后找到该测试项的结尾（含 `;` 或配平的 `{...}`）。"""
+    n = len(text)
+    i = start
+    # 跳过同一项上的其余属性（例如 #[allow(...)]）与空白/注释
+    while True:
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        skipped = _skip_rust_lexeme(text, i)
+        if skipped is not None:
+            i = skipped
+            continue
+        if i < n and text[i] == "#":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] == "[":
+                end = _matching_delim(text, j, "[", "]")
+                if end is not None:
+                    i = end
+                    continue
+        break
+    paren = bracket = 0
+    while i < n:
+        skipped = _skip_rust_lexeme(text, i)
+        if skipped is not None:
+            i = skipped
+            continue
+        ch = text[i]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            paren = max(0, paren - 1)
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            bracket = max(0, bracket - 1)
+        elif ch == "{" and paren == 0 and bracket == 0:
+            return _matching_delim(text, i, "{", "}")
+        elif ch == ";" and paren == 0 and bracket == 0:
+            return i + 1
+        i += 1
+    return None
+
+
+def _matching_delim(text: str, open_at: int, open_ch: str, close_ch: str) -> int | None:
+    """返回从 `open_at` 处开括号开始、配平闭括号之后的下标。"""
+    n = len(text)
+    depth = 1
+    i = open_at + 1
+    while i < n:
+        skipped = _skip_rust_lexeme(text, i)
+        if skipped is not None:
+            i = skipped
+            continue
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return None
+
+
+def _skip_rust_lexeme(text: str, i: int) -> int | None:
+    """若 `i` 处是注释/字符串/字符字面量起点，返回其之后下标；否则 None。"""
+    n = len(text)
+    if text.startswith("//", i):
+        j = text.find("\n", i + 2)
+        return n if j < 0 else j + 1
+    if text.startswith("/*", i):
+        depth = 1
+        j = i + 2
+        while j < n and depth:
+            if text.startswith("//", j):
+                k = text.find("\n", j + 2)
+                j = n if k < 0 else k + 1
+            elif text.startswith("/*", j):
+                depth += 1
+                j += 2
+            elif text.startswith("*/", j):
+                depth -= 1
+                j += 2
+            else:
+                j += 1
+        return j
+    prev_ident = i > 0 and _IDENT_RE.match(text[i - 1]) is not None
+    if not prev_ident:
+        raw = _RAW_STRING_RE.match(text, i)
+        if raw:
+            closing = '"' + raw.group("hashes")
+            end = text.find(closing, raw.end())
+            return n if end < 0 else end + len(closing)
+    if text[i] == "b" and i + 1 < n and text[i + 1] == '"':
+        return _skip_quoted_string(text, i + 1)
+    if text[i] == '"':
+        return _skip_quoted_string(text, i)
+    if text[i] == "'":
+        if i + 1 < n and text[i + 1] == "\\":
+            j = i + 1
+            while j < n and text[j] != "\n":
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == "'":
+                    return j + 1
+                j += 1
+            return None
+        if i + 2 < n and text[i + 2] == "'":
+            return i + 3
+    return None
+
+
+def _skip_quoted_string(text: str, quote_at: int) -> int:
+    n = len(text)
+    j = quote_at + 1
+    while j < n:
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == '"':
+            return j + 1
+        j += 1
+    return n
 
 
 def _route_calls(text: str) -> list[str]:

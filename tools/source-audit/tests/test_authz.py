@@ -366,3 +366,80 @@ class ConcretizeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CfgTestScanTest(unittest.TestCase):
+    """`#[cfg(test)]` 里的 Router 夹具不是生产路由（#680 security/authz 回归）。"""
+
+    def setUp(self) -> None:
+        self.repo = FakeRepo()
+        platform_src = self.repo.root / "crates/platform/src"
+        platform_src.mkdir(parents=True)
+        (platform_src / "routes.rs").write_text(ROUTES_RS, encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.repo.cleanup()
+
+    def test_cfg_test_module_routes_are_not_production_routes(self) -> None:
+        (self.repo.root / "crates/platform/src/risk_mw.rs").write_text(
+            ROUTES_RS
+            + '''
+#[cfg(test)]
+#[allow(dead_code)]
+mod tests {
+    use super::*;
+    use axum::routing::post;
+    use axum::Router;
+    use std::sync::Arc;
+
+    fn fake_router(calls: Arc<AtomicU64>) -> Router {
+        Router::new().route(
+            "/api/wallet/transfer",
+            post(move || async move { format!("}}") }),
+        )
+    }
+
+    #[tokio::test]
+    async fn transfer_is_gated() {
+        let _ = fake_router(Arc::new(AtomicU64::new(0)));
+    }
+}
+
+#[cfg(test)]
+fn cfg_test_fn_route() -> Router {
+    Router::new().route("/api/wallet/transfer", post(|| async { "fn route" }))
+}
+
+pub fn after_test_module() -> Router {
+    Router::new().route("/api/after-cfg-test", get(me))
+}
+''',
+            encoding="utf-8",
+        )
+        routes = [(r.method, r.path) for r in authz.scan_routes(self.repo.root)]
+        self.assertNotIn(("POST", "/api/wallet/transfer"), routes)
+        self.assertIn(("GET", "/api/after-cfg-test"), routes)
+        self.assertIn(("GET", "/api/me"), routes)
+
+    def test_cfg_test_mentions_in_comments_and_strings_do_not_hide_production(self) -> None:
+        (self.repo.root / "crates/platform/src/cfg_mentions.rs").write_text(
+            '''
+// #[cfg(test)] mod fake { .route("/api/wallet/transfer", post(x)) }
+/* #[cfg(test)] fn fake() { */
+const MARKER: &str = "#[cfg(test)] mod hidden {";
+const RAW: &str = r#"#[cfg(test)] mod raw {"#;
+
+#[cfg(not(test))]
+pub fn prod_only() -> Router {
+    Router::new().route("/api/not-test-cfg", get(me))
+}
+
+pub fn routes() -> Router {
+    Router::new().route("/api/after-marker", get(me))
+}
+''',
+            encoding="utf-8",
+        )
+        routes = {(r.method, r.path) for r in authz.scan_routes(self.repo.root)}
+        self.assertIn(("GET", "/api/not-test-cfg"), routes)
+        self.assertIn(("GET", "/api/after-marker"), routes)
