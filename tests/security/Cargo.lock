@@ -3650,6 +3650,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wxlike-content"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "wxlike-core"
 version = "0.1.0"
 dependencies = [
@@ -3849,6 +3863,7 @@ dependencies = [
  "tokio",
  "tower",
  "wxlike-container",
+ "wxlike-content",
  "wxlike-core",
  "wxlike-dpage",
  "wxlike-platform",
