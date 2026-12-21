@@ -16,6 +16,9 @@ pub enum FavError {
     /// 笔记版本冲突；`current` 是服务端当前版本，必须随错误体返回。
     #[error("conflict: expected {expected}, current {current}")]
     VersionConflict { expected: i64, current: i64 },
+    /// 一般冲突（由 content 权威对象错误映射而来，无版本号语义）。
+    #[error("conflict: {0}")]
+    Conflict(String),
     #[error("not_implemented: {0}")]
     NotImplemented(String),
     #[error("storage: {0}")]
@@ -31,7 +34,7 @@ impl FavError {
             FavError::BadInput(_) => "bad_input",
             FavError::Forbidden(_) => "forbidden",
             FavError::NotFound(_) => "not_found",
-            FavError::VersionConflict { .. } => "conflict",
+            FavError::VersionConflict { .. } | FavError::Conflict(_) => "conflict",
             FavError::NotImplemented(_) => "not_implemented",
             FavError::Storage(_) => "internal",
             FavError::Internal(_) => "internal",
@@ -44,7 +47,7 @@ impl FavError {
             FavError::BadInput(_) => 400,
             FavError::Forbidden(_) => 403,
             FavError::NotFound(_) => 404,
-            FavError::VersionConflict { .. } => 409,
+            FavError::VersionConflict { .. } | FavError::Conflict(_) => 409,
             FavError::NotImplemented(_) => 501,
             FavError::Storage(_) => 500,
             FavError::Internal(_) => 500,
