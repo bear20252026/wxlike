@@ -54,7 +54,7 @@ fn map_favorite_record(record: &Value) -> FfiFavoriteRecord {
         .or_else(|| record.get("created_at").and_then(Value::as_i64))
         .unwrap_or(0);
     let thumbnail_label = if !kind.is_empty() {
-        kind
+        kind.clone()
     } else {
         "收藏".to_string()
     };
