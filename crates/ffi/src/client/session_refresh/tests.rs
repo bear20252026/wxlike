@@ -156,13 +156,49 @@ impl LoopbackServer {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut buf = [0u8; 4096];
                             let mut request = Vec::new();
+                            // 读到完整请求（头 + Content-Length 指定的 body）再回应。
+                            // 若只看 \r\n\r\n 就提前写响应并关闭，body 尚未读走时
+                            // Windows 会发 RST，客户端报 connection aborted (10053)。
+                            let mut header_end: Option<usize> = None;
+                            let mut content_length = 0usize;
                             loop {
                                 match stream.read(&mut buf) {
                                     Ok(0) => break,
                                     Ok(n) => {
                                         request.extend_from_slice(&buf[..n]);
-                                        if request.windows(4).any(|w| w == b"\r\n\r\n") {
-                                            break;
+                                        if header_end.is_none() {
+                                            if let Some(pos) =
+                                                request.windows(4).position(|w| w == b"\r\n\r\n")
+                                            {
+                                                let end = pos + 4;
+                                                header_end = Some(end);
+                                                content_length = request[..end]
+                                                    .split(|&b| b == b'\n')
+                                                    .find_map(|line| {
+                                                        let line = line
+                                                            .strip_suffix(b"\r")
+                                                            .unwrap_or(line);
+                                                        let colon =
+                                                            line.iter().position(|&b| b == b':')?;
+                                                        if line[..colon]
+                                                            .eq_ignore_ascii_case(b"content-length")
+                                                        {
+                                                            std::str::from_utf8(&line[colon + 1..])
+                                                                .ok()?
+                                                                .trim()
+                                                                .parse::<usize>()
+                                                                .ok()
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
+                                                    .unwrap_or(0);
+                                            }
+                                        }
+                                        if let Some(end) = header_end {
+                                            if request.len() >= end + content_length {
+                                                break;
+                                            }
                                         }
                                     }
                                     Err(_) => break,
