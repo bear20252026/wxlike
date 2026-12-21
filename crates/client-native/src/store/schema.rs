@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS core_cursor_watermark (
 "#;
 
 /// 桌面 UI 0.5.0 引导批创建的旧非唯一索引（去重后必须删除，避免与部分唯一索引并存）。
+#[cfg(test)]
 pub(crate) const LEGACY_LOCAL_MESSAGES_INDEX: &str = "idx_local_messages_conv_msg";
 
 /// v1→v2 确定性去重：同 `(conv_id, msg_id)` 组内保留
