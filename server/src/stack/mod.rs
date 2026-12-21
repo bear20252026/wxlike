@@ -133,10 +133,11 @@ impl StackOptions {
     /// 自动放行；测试 harness 必须显式调用本构造器（或把
     /// `allow_nonpersistent_content` 置 `true`），而不是放宽组合根门控。
     pub fn test_in_memory() -> Self {
-        let mut opts = Self::default();
-        opts.allow_nonpersistent_content = true;
-        opts.db_path = None;
-        opts
+        Self {
+            allow_nonpersistent_content: true,
+            db_path: None,
+            ..Self::default()
+        }
     }
 }
 

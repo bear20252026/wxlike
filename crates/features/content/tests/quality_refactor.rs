@@ -32,8 +32,8 @@ fn publish_article(c: &Content, viewer: &str, title: &str, publish: bool) -> Str
 #[test]
 fn moment_publish_rejects_oversized_text_and_bad_visibility() {
     let c = svc();
-    // validate_moment_text 只在超长（>5000 字）时拒绝；纯空白文本当前会被接受，
-    // 因此这里断言真实存在的长度校验，而不是臆造空白拦截。
+    // 长度校验（>5000 字拒绝）；空文本/纯空白的拒绝由 legacy_platform_parity 的
+    // legacy_moments_publish_validation_and_media_gate 覆盖。
     let oversized = "x".repeat(5001);
     let too_long = c.moment_publish("alice", &json!({"text": oversized, "visibility": "public"}));
     assert!(

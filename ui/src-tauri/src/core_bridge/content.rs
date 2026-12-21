@@ -665,6 +665,10 @@ pub const G05_CONTENT_ACTIONS: &[&str] = &[
     "channel.follow",
     "channel.unfollow",
     "channel.delete",
+    "channel.comments",
+    "channel.comment.delete",
+    "channel.report",
+    "channel.review",
     // G05-06 我的状态 / 好友状态 / 背景
     "status.set",
     "status.list",

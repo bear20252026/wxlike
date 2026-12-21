@@ -262,8 +262,13 @@ fn legacy_moments_feed_order_paging_and_unknown_404() {
     assert_eq!(items[1]["moment_id"].as_str(), Some(m2.as_str()));
     assert!(feed["next_cursor"].is_i64());
 
-    // since 游标翻页：取比 m2 更早的一条。
-    let cursor = items[1]["created_at"].as_i64().unwrap();
+    // since 游标翻页：next_cursor 是上一页末行的单调 seq（不是时间戳），取比 m2 更早的一条。
+    let cursor = feed["next_cursor"].as_i64().unwrap();
+    assert_eq!(
+        cursor,
+        items[1]["seq"].as_i64(),
+        "next_cursor 应等于末行 seq"
+    );
     let older = c.moment_feed("alice", Some(cursor), 10).expect("older");
     let older_ids: Vec<&str> = older["items"]
         .as_array()
@@ -351,7 +356,15 @@ fn legacy_moments_friend_public_private_and_block() {
 
     let pub_m = publish_moment(&c, "alice", "public note", "public");
     let friend_m = publish_moment(&c, "alice", "friends note", "friends");
-    let group_m = publish_moment(&c, "alice", "group note", "groups");
+    let group_m = c
+        .moment_publish(
+            "alice",
+            &json!({"text": "group note", "visibility": "groups", "audience_group": "close"}),
+        )
+        .expect("publish groups moment")["moment_id"]
+        .as_str()
+        .expect("moment_id")
+        .to_string();
     let priv_m = publish_moment(&c, "alice", "private note", "private");
 
     // bob（好友、close 分组）：公开 + 好友 + 分组可见，私密不可见。
@@ -474,7 +487,13 @@ fn legacy_g05_moments_and_article_lifecycle() {
 
     // 文章：publisher_id=None 时自动解析/创建发布者；发布后可读取。
     let art = c
-        .article_create("alice", None, "标题", &json!({"body": "正文内容"}), true)
+        .article_create(
+            "alice",
+            None,
+            "标题",
+            &json!({"blocks": [{"type": "paragraph", "spans": [{"text": "正文内容"}]}]}),
+            true,
+        )
         .expect("create article");
     let aid = art["article_id"].as_str().unwrap();
     assert_eq!(art["state"], "published");
@@ -483,7 +502,13 @@ fn legacy_g05_moments_and_article_lifecycle() {
 
     // 草稿态不进公开检索（state=draft）。
     let draft = c
-        .article_create("alice", None, "草稿", &json!({"body": "x"}), false)
+        .article_create(
+            "alice",
+            None,
+            "草稿",
+            &json!({"blocks": [{"type": "paragraph", "spans": [{"text": "x"}]}]}),
+            false,
+        )
         .expect("draft");
     assert_eq!(draft["state"], "draft");
 }
