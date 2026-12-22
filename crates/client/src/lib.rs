@@ -680,19 +680,29 @@ impl Http {
             .as_u64()
             .unwrap_or(8 * 1024 * 1024)
             .max(1);
+        // 秒传：同属主对已就绪对象再次上传时，`upload_start` 直接把人话会话置为
+        // `completed` 并带 `object_id`（`attach_if_instant`）；此时不能再送分片，
+        // 否则 `upload_chunk` 对非 open 会话回 410 Gone。跳过分片直接走 complete
+        // 拿 CompletedUpload（该接口对 Completed 会话幂等返回 object_id）。
+        let instant = session["status"].as_str() == Some("completed")
+            || session["object_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty());
 
         // 2) 按服务端 chunk_size 顺序分片上传（重复 offset 幂等）。
-        let mut offset = 0usize;
-        while offset < bytes.len() {
-            let end = (offset + chunk_size as usize).min(bytes.len());
-            let chunk = &bytes[offset..end];
-            let progress = self
-                .upload_chunk(&upload_id, offset as u64, chunk, None)
-                .map_err(|e| format!("upload chunk @{offset}: {e}"))?;
-            if progress["complete"].as_bool().unwrap_or(false) {
-                break;
+        if !instant {
+            let mut offset = 0usize;
+            while offset < bytes.len() {
+                let end = (offset + chunk_size as usize).min(bytes.len());
+                let chunk = &bytes[offset..end];
+                let progress = self
+                    .upload_chunk(&upload_id, offset as u64, chunk, None)
+                    .map_err(|e| format!("upload chunk @{offset}: {e}"))?;
+                if progress["complete"].as_bool().unwrap_or(false) {
+                    break;
+                }
+                offset = end;
             }
-            offset = end;
         }
 
         // 3) 完成会话，拿到 object_id。
