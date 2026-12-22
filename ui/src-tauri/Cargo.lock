@@ -8630,6 +8630,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "wxlike-desktop-core"
+version = "0.6.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "async-trait",
+ "base64 0.23.1",
+ "chacha20poly1305 0.10.1",
+ "hex",
+ "http",
+ "rand 0.8.8",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tauri",
+ "tauri-plugin-autostart",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-dialog",
+ "tauri-plugin-global-shortcut",
+ "tauri-plugin-notification",
+ "tokio",
+ "ureq",
+ "wxlike-client",
+ "wxlike-client-core",
+ "wxlike-client-native",
+ "wxlike-core",
+ "wxlike-rtc",
+ "wxlike-translation",
+ "wxlike-transport-client",
+ "wxlike-types",
+]
+
+[[package]]
 name = "wxlike-discovery"
 version = "0.1.0"
 dependencies = [
@@ -9092,6 +9126,7 @@ dependencies = [
  "wxlike-client-native",
  "wxlike-commerce",
  "wxlike-core",
+ "wxlike-desktop-core",
  "wxlike-mq",
  "wxlike-net",
  "wxlike-platform",

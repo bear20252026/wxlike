@@ -621,7 +621,7 @@ fn all_app_state_access_sites_go_through_bridge_state() {
     let read_group =
         |rels: &[&str]| -> String { rels.iter().map(|r| read(*r)).collect::<Vec<_>>().concat() };
     let files = [
-        read("src/commands.rs"),
+        read("../src-tauri/src/commands.rs"),
         read_group(&[
             "src/core_bridge/platform/mod.rs",
             "src/core_bridge/platform/part0.rs",

@@ -21,49 +21,23 @@
 // rustc surfaces that as a lint which is pure noise here
 #![allow(linker_messages)]
 
-use std::io::{Read as _, Write as _};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-
-use serde::Serialize;
 use tauri::Manager as _;
-use wxlike_core::custom_kind;
-use wxlike_core::e2ee::{Crypto, DEVICE_KEY_BYTES};
-use wxlike_core::{Envelope, MsgBody, MsgId};
-use wxlike_transport_client::Client;
 
 pub mod callrtc;
 
-pub use wxlike_client::{direct_conv_id, Http};
-
-/// 把 `host:port` / `host` 拆开。IPv6 的 `[::1]:80` 也认。
-// ── G00-02 纯移动拆分（feat/FP-G00-02）：内容原样搬出，签名零改动 ──
-// 本文件保留组合根（run）与测试；其余内容经 pub(crate) 再导出，
-// 子模块与测试的 `use super::*` 一次引入，外部路径（crate::AppState 等）不变。
-mod app_state;
+// Stage 4B (#686)：业务状态/core bridge/本地存储已迁出到 `wxlike-desktop-core`，
+// 本 crate 只保留窗口/托盘/菜单、callrtc 设备桥与薄 Tauri IPC 转发。
 pub mod commands;
-pub mod core_bridge;
-mod render;
-mod store;
-pub mod translate_local;
-mod util;
 pub mod win;
 mod win_size;
 // macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
 #[cfg(target_os = "macos")]
 pub mod mac;
 
-pub use app_state::AppState;
-pub use core_bridge::CoreState;
-
-/// 读本地库 kv（e2e/运维用：直接证明某键已持久化，不经 AppState）。
-pub fn local_kv(path: &std::path::Path, key: &str) -> Option<String> {
-    let store = store::LocalStore::open(path).ok()?;
-    store.kv_get(key)
-}
-pub(crate) use render::*;
-pub(crate) use store::*;
-pub(crate) use util::*;
+pub use wxlike_client::direct_conv_id;
+pub use wxlike_desktop_core::{
+    core_bridge, local_kv, translate_local, AppState, CoreState, Http, LocalStore,
+};
 
 /// Q-26：Tauri 托管状态的**唯一注册点**（组合根）。
 ///
@@ -200,7 +174,7 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         #[cfg(target_os = "macos")]
         mac::mac_focus_window,
         // 本地直连翻译的 7 个能力已收进 core_dispatch 的 translate.local.* action
-        // （见 core_bridge/translate_local.inc），不再注册 raw IPC command。
+        // （见 desktop-core translate_local.rs），不再注册 raw IPC command。
     ]
 }
 

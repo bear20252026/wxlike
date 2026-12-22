@@ -288,7 +288,7 @@ pub(crate) fn mime_to_ext(mime: &str) -> Option<&'static str> {
 ///   run 前 `try_state` 必为 None，会把好插件误报成 false；
 /// - 托盘 `TrayIconBuilder::build` 底层在 Linux 依赖主线程/事件循环，run 前 build+drop
 ///   时机不保证合法。懒探测 + 主线程派发规避这两点。
-pub(crate) fn ensure_platform_caps<R: tauri::Runtime>(app: &tauri::AppHandle<R>, core: &CoreState) {
+pub fn ensure_platform_caps<R: tauri::Runtime>(app: &tauri::AppHandle<R>, core: &CoreState) {
     if core.caps_probed.swap(true, Ordering::SeqCst) {
         return;
     }
