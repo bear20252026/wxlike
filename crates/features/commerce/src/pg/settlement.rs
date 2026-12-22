@@ -562,6 +562,27 @@ impl PgBackend {
     }
 
     /// 查询提现单。
+    pub(crate) fn withdrawal_list(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
+        self.block_on(async {
+            let mut conn = self.pool.acquire().await?;
+            let rows = sqlx::query(
+                "SELECT id, actor_id, amount_minor, currency, status, account_ref, provider_ref,
+                        created_at, updated_at
+                 FROM commerce_withdrawals WHERE actor_id = $1
+                 ORDER BY created_at DESC, id DESC LIMIT $2",
+            )
+            .bind(actor)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *conn)
+            .await?;
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                out.push(build_withdrawal_pg(&row)?);
+            }
+            Ok(out)
+        })
+    }
+
     pub(crate) fn withdrawal_get(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
         self.block_on(async {
             let mut conn = self.pool.acquire().await?;

@@ -89,10 +89,6 @@ impl Commerce {
     ///
     /// # Errors
     /// 配置非法、供应商模式与凭据不匹配、连接或健康检查失败。
-    ///
-    /// 可见性暂为 `pub(crate)`：3B-1d 逐域迁移期间外部若拿到半 PG 实例会
-    /// 在尚未迁移的方法上触发 fail-closed panic；全部域切换并完成 server
-    /// 装配后才改为 `pub`。
     pub fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
         config.validate()?;
         if ports.provider.mode() != config.credentials.mode {

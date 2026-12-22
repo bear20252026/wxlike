@@ -67,7 +67,30 @@ pub fn assemble_with_secrets(
     db_path: Option<&str>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    assemble_with_provider(platform, db_path, Arc::new(SandboxProvider::new()), secrets)
+    assemble_with_provider_and_pg(
+        platform,
+        db_path,
+        None,
+        Arc::new(SandboxProvider::new()),
+        secrets,
+    )
+}
+
+/// 生产/组合根装配：PG 后端配置时走 `Commerce::open_pg`（commerce_* + ledger_*
+/// 全部落 PostgreSQL）；否则保持 SQLite 侧车 `commerce.db` 零回归。
+pub fn assemble_with_secrets_and_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg_url: Option<&str>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    assemble_with_provider_and_pg(
+        platform,
+        db_path,
+        pg_url,
+        Arc::new(SandboxProvider::new()),
+        secrets,
+    )
 }
 
 /// 与 [`assemble`] 相同的装配，但允许注入供应商端口与已加载的 [`AppSecrets`]。
@@ -76,6 +99,18 @@ pub fn assemble_with_secrets(
 pub fn assemble_with_provider(
     platform: &PlatformState,
     db_path: Option<&str>,
+    provider: Arc<dyn wxlike_commerce::PaymentProvider>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    assemble_with_provider_and_pg(platform, db_path, None, provider, secrets)
+}
+
+/// 与 [`assemble_with_provider`] 相同，但允许选择 PostgreSQL 后端（集成测试注入
+/// 故障沙箱时也可覆盖 PG 路径）。
+pub fn assemble_with_provider_and_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg_url: Option<&str>,
     provider: Arc<dyn wxlike_commerce::PaymentProvider>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
@@ -91,12 +126,17 @@ pub fn assemble_with_provider(
         secrets.payment_webhook_secret.clone().into_bytes()
     };
 
-    let path = crate::sidecar_dir(db_path, "commerce").join("commerce.db");
     let ports = Ports::new(provider, Arc::new(PlatformMembership(platform.clone())));
-    let commerce = Arc::new(
-        Commerce::open(path.to_str(), CommerceConfig::sandbox(secret), ports)
-            .map_err(|err| anyhow::anyhow!("commerce open failed: {err}"))?,
-    );
+    let config = CommerceConfig::sandbox(secret);
+    let commerce = match pg_url {
+        Some(url) => Commerce::open_pg(url, config, ports),
+        None => {
+            let path = crate::sidecar_dir(db_path, "commerce").join("commerce.db");
+            Commerce::open(path.to_str(), config, ports)
+        }
+    }
+    .map_err(|err| anyhow::anyhow!("commerce open failed: {err}"))?;
+    let commerce = Arc::new(commerce);
 
     // 回调面：无会话，只信原始 body 签名。两条入口共用同一套事件表与入账
     // 内核（G06-02）：`/api/payment/callback` 带 operation_id 台账，
