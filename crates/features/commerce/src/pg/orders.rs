@@ -153,7 +153,7 @@ impl PgBackend {
         let now = commerce.now();
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
-            let loaded = pg_load_by_key(&mut *tx, &scoped_key).await?;
+            let loaded = pg_load_by_key(&mut tx, &scoped_key).await?;
             if let Some(existing) = store::replay(loaded, &digest)? {
                 return Ok(existing);
             }
@@ -175,7 +175,7 @@ impl PgBackend {
             .execute(&mut *tx)
             .await?;
             pg_emit(
-                &mut *tx,
+                &mut tx,
                 commerce.entropy(),
                 "order.created",
                 &id,
@@ -183,7 +183,7 @@ impl PgBackend {
                 now,
             )
             .await?;
-            let order = pg_load(&mut *tx, &id)
+            let order = pg_load(&mut tx, &id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
@@ -273,7 +273,7 @@ impl PgBackend {
     ) -> Result<Option<Order>> {
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
-            let order = pg_load(&mut *tx, order_id)
+            let order = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             match order.status {
@@ -312,7 +312,7 @@ impl PgBackend {
             .await?
             .rows_affected();
             if changed != 1 {
-                let updated = pg_load(&mut *tx, order_id)
+                let updated = pg_load(&mut tx, order_id)
                     .await?
                     .ok_or(CommerceError::NotFound)?;
                 if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
@@ -379,7 +379,7 @@ impl PgBackend {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-            let updated = pg_load(&mut *tx, order_id)
+            let updated = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             if changed != 1 {
@@ -407,7 +407,7 @@ impl PgBackend {
         let now = commerce.now();
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
-            let order = pg_load(&mut *tx, order_id)
+            let order = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             if order.payee_id != operator {
@@ -437,7 +437,7 @@ impl PgBackend {
             .execute(&mut *tx)
             .await?;
             pg_emit(
-                &mut *tx,
+                &mut tx,
                 commerce.entropy(),
                 "order.fulfilled",
                 order_id,
@@ -445,7 +445,7 @@ impl PgBackend {
                 now,
             )
             .await?;
-            let updated = pg_load(&mut *tx, order_id)
+            let updated = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
@@ -463,7 +463,7 @@ impl PgBackend {
         let now = commerce.now();
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
-            let order = pg_load(&mut *tx, order_id)
+            let order = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             if order.actor_id != actor {
@@ -479,7 +479,7 @@ impl PgBackend {
             .execute(&mut *tx)
             .await?
             .rows_affected();
-            let updated = pg_load(&mut *tx, order_id)
+            let updated = pg_load(&mut tx, order_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             if changed == 1 {

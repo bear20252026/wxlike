@@ -306,7 +306,7 @@ impl PgBackend {
     ) -> Result<Entitlement> {
         self.block_on(async {
             let mut conn = self.pool.acquire().await?;
-            let entitlement = pg_load_entitlement(&mut *conn, entitlement_id)
+            let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             let owner = entitlement.owner_id.as_deref();
@@ -428,7 +428,7 @@ impl PgBackend {
     ) -> Result<Barcode> {
         self.block_on(async {
             let mut conn = self.pool.acquire().await?;
-            let entitlement = pg_load_entitlement(&mut *conn, entitlement_id)
+            let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             let owner = entitlement.owner_id.as_deref();
