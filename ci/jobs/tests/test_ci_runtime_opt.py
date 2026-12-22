@@ -366,6 +366,7 @@ class PgMigrationDedupTest(unittest.TestCase):
             "schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql",
             "schema/proposals/G02/0012_group_members_version_pg.sql",
             "schema/proposals/G03/0003_message_device_local.sql",
+            "schema/proposals/G06/0003_commerce_pg_alignment.sql",
             "schema/proposals/G00/0001_import_control.sql",
             "schema/proposals/G00/0002_import_compat_backfill.sql",
             "schema/proposals/G00/0003_import_run_lease.sql",

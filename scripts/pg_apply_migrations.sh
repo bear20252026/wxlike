@@ -113,6 +113,13 @@ for _ in 1 2; do
   psql_run "M030 message_device_local ($_/2)" -f schema/proposals/G03/0003_message_device_local.sql
 done
 
+# M031 commerce PG 对齐：补 commerce_redpackets.cover_id（#684 3B-1d）。
+# M010 已发布不可改，前向 ADD COLUMN IF NOT EXISTS 对齐 SQLite schema；
+# 首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M031 commerce_pg_alignment ($_/2)" -f schema/proposals/G06/0003_commerce_pg_alignment.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql

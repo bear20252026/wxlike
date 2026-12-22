@@ -5,9 +5,9 @@
 
 1. ``scripts/pg_apply_migrations.sh`` 的 M017 测试 fixture 必须是 CI 专用
    显式 opt-in（``APPLY_FIXTURES=1``），默认/生产路径绝不向任意 DATABASE_URL
-   灌测试假数据；同时 M025 与 M027-M030 必须在脚本中被应用且幂等。
-2. ``schema/registry/migrations.json`` 必须登记 M027-M030（M025 已在），
-   ``next_id`` 前进到 M031，且每个 module 文件真实存在。
+   灌测试假数据；同时 M025 与 M027-M031 必须在脚本中被应用且幂等。
+2. ``schema/registry/migrations.json`` 必须登记 M027-M031（M025 已在），
+   ``next_id`` 前进到 M032，且每个 module 文件真实存在。
 3. 根 ``Dockerfile`` 运行时阶段与 ``containers/server/Dockerfile`` 对齐
    （trixie 同 digest、sqlite3+tini、--only-upgrade 定向补丁、STOPSIGNAL/
    tini ENTRYPOINT、10001 非 root、/health 探针），同时保留根镜像自己的
@@ -45,6 +45,7 @@ REQUIRED_MIGRATIONS = {
     "M028": "schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql",
     "M029": "schema/proposals/G02/0012_group_members_version_pg.sql",
     "M030": "schema/proposals/G03/0003_message_device_local.sql",
+    "M031": "schema/proposals/G06/0003_commerce_pg_alignment.sql",
 }
 
 
@@ -108,10 +109,10 @@ class MigrationsRegistryTest(unittest.TestCase):
         self.assertIsInstance(migrations, list)
         ids = [m["id"] for m in migrations]
         self.assertEqual(len(ids), len(set(ids)), "迁移 id 不得重复")
-        for mid in ("M025", "M027", "M028", "M029", "M030"):
+        for mid in ("M025", "M027", "M028", "M029", "M030", "M031"):
             self.assertIn(mid, ids)
-        # M027-M030 已补登记，next_id 前进到 M031。
-        self.assertEqual(self.data["next_id"], "M031")
+        # M027-M031 已补登记，next_id 前进到 M032。
+        self.assertEqual(self.data["next_id"], "M032")
 
     def test_registered_modules_exist_and_fields_complete(self) -> None:
         for entry in self.data["migrations"]:

@@ -417,6 +417,8 @@ impl LedgerRepo for PgLedgerRepo {
             .await?;
             let mut reports = Vec::new();
             for currency in currencies {
+                // 与 SQLite `Currency::parse` 对齐：拒绝库里/入参的非法币种字符串。
+                let _ = crate::Currency::parse(&currency)?;
                 let report =
                     build_closing(&mut tx, day, &currency, start_ms, end_ms, now_ms).await?;
                 // 幂等重放时 save_closing 返回首次落库报告（保留原始 closed_at）。
@@ -439,6 +441,7 @@ impl LedgerRepo for PgLedgerRepo {
             .await?;
             let mut out = Vec::new();
             for currency in currencies {
+                let _ = crate::Currency::parse(&currency)?;
                 if let Some(r) = closing_report(&mut conn, day, &currency).await? {
                     out.push(r);
                 }
@@ -457,6 +460,7 @@ impl LedgerRepo for PgLedgerRepo {
             .fetch_all(&mut *conn)
             .await?;
             for currency in currencies {
+                let _ = crate::Currency::parse(&currency)?;
                 let Some(report) = closing_report(&mut conn, day, &currency).await? else {
                     continue;
                 };
@@ -480,6 +484,7 @@ impl LedgerRepo for PgLedgerRepo {
     }
 
     fn closing_balances(&self, day: &str, currency: &str) -> Result<Vec<LedgerClosingBalance>> {
+        let _ = crate::Currency::parse(currency)?;
         self.run(async {
             let rows = sqlx::query(
                 "SELECT account, balance_minor FROM ledger_closing_balances
@@ -509,6 +514,29 @@ mod tests {
                 Err(other) => panic!("unexpected open error: {other:?}"),
             }
         });
+    }
+
+    #[test]
+    fn closing_balances_rejects_bad_currency_before_touching_db() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let pool = {
+            let _guard = runtime.enter();
+            PgPoolOptions::new()
+                .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
+                .expect("lazy pool")
+        };
+        let repo = PgLedgerRepo {
+            pool,
+            runtime: Arc::new(runtime),
+        };
+        match repo.closing_balances("2026-01-01", "NOT_A_CURRENCY") {
+            Err(LedgerError::BadCurrency(raw)) => assert_eq!(raw, "NOT_A_CURRENCY"),
+            Ok(_) => panic!("invalid currency must be rejected"),
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[test]
