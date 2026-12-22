@@ -17,6 +17,9 @@ impl Commerce {
     /// # Errors
     /// 供应商不可用或存储失败。
     pub fn run_reconciliation(&self) -> Result<ReconciliationReport> {
+        if let Some(pg) = &self.pg {
+            return pg.recon_run(self);
+        }
         let provider_rows = self.ports.provider.statement().map_err(map_provider)?;
         let mut local = local_statement_rows(self)?;
         let mut checked = 0usize;
@@ -75,6 +78,9 @@ impl Commerce {
     /// 存储失败。
     pub fn reconciliation_exceptions(&self, run_id: &str) -> Result<Vec<ReconciliationException>> {
         store::validate_id("run", run_id)?;
+        if let Some(pg) = &self.pg {
+            return pg.recon_exceptions(run_id);
+        }
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
@@ -104,6 +110,9 @@ impl Commerce {
         store::validate_id("approver", approver)?;
         store::validate_key(approval_ref)?;
         store::validate_key(business_key)?;
+        if let Some(pg) = &self.pg {
+            return pg.recon_resolve(self, approver, exception_id, approval_ref, business_key);
+        }
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
