@@ -140,9 +140,11 @@ impl WxlikeClient {
     /// * `refreshed=true`：新 access/refresh 已写入 `WxlikeClient` 内存槽，
     ///   壳侧经既有 `session_token()` / `session_refresh_token()` / `session_expires_at()` 读取并加密落盘；
     /// * `retryable=true`：瞬态失败（网络/5xx/轮换响应损坏重试耗尽），凭证保留，稍后重试；
-    /// * `logout_required=true`：服务端明确拒绝（401/`REFRESH_INVALID`），本地内存凭证已清空，壳侧应降级登录。
+    /// * `logout_required=true`：服务端明确拒绝（401/`REFRESH_INVALID`），或本地无可用
+    ///   refresh_token（冷启动仅恢复 access / 旧密文 v1 无 refresh），本地内存凭证已清空，壳侧应降级登录。
     ///
-    /// 前置条件缺失（未登录/无 refresh_token）直接返回 `WxlikeError::unauthorized`。
+    /// 本地无可用 refresh_token 时不发 HTTP（无票可换），以 `Ok(SessionRefreshResult{logout_required=true})`
+    /// 返回并清空三槽；其余结构化失败同样以 `Ok(SessionRefreshResult)` 返回，不跨 FFI 抛 Err。
     pub fn refresh_session(&self) -> Result<SessionRefreshResult, WxlikeError> {
         catch_result(|| {
             let ticket = self.refresh.begin(Self::now_ms());
@@ -156,19 +158,23 @@ impl WxlikeClient {
                         id,
                         completed: false,
                     };
+                    // 入场时捕获会话代数；写回内存前在 gate 内复核，登出并发时丢弃结果。
+                    let epoch = self.session_epoch();
                     // 必须在取得 leader 资格**之后**才读最新 refresh_token：
                     // 若在 begin 前读取，并发线程可能已轮换并覆盖内存槽，本线程拿旧票
                     // 重放会被服务端判定重放并撤销整条刷新链。
                     let Some(current_refresh) = self.read_usable_refresh() else {
+                        // 本地无可用 refresh（冷启动仅恢复 access / 旧密文 v1 无 refresh）：
+                        // 无票可换，不发 HTTP；按明确拒绝同口径经 apply 清三槽并返回
+                        // logout_required，壳侧据此降级登录，避免过期 access 反复 401 重试。
                         let outcome = RefreshOutcome::Failed {
                             reason: "本地缺少 refresh_token，无法静默续期".to_string(),
                         };
-                        self.publish_leader_outcome(id, outcome.clone());
+                        let result = self.apply_refresh_outcome(id, outcome.clone(), epoch);
                         guard.completed = true;
-                        return Ok(self.map_outcome(outcome));
+                        self.publish_leader_outcome(id, outcome);
+                        return Ok(result);
                     };
-                    // 入场时捕获会话代数；写回内存前在 gate 内复核，登出并发时丢弃结果。
-                    let epoch = self.session_epoch();
                     // catch_unwind：perform_refresh 内任何 panic 都转成 Unavailable，
                     // 不允许穿过 FFI 或让单飞槽卡死。
                     let outcome = match std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -436,6 +442,18 @@ impl WxlikeClient {
             SessionMutation::InjectAccess { access } => {
                 // 既有 set_token 语义：仅覆盖 access；refresh/expires/my_id/online 不动。
                 self.set_token_memory(Some(access.clone()));
+            }
+            SessionMutation::InjectRestored {
+                access,
+                refresh,
+                expires_at_ms,
+            } => {
+                // 冷启动从壳侧加密存储恢复完整凭证：写 access/refresh/expires 三槽，
+                // 不置在线、不动 my_id（在线由后续 connect/业务请求决定）；
+                // epoch+1 与在途 refresh 中止已由 begin_session_change_locked 完成。
+                self.set_token_memory(Some(access.clone()));
+                self.set_refresh_token_memory(refresh.clone());
+                self.set_expires_at_memory(*expires_at_ms);
             }
             SessionMutation::ClearAccess => {
                 // 与登出同口径中止在途 refresh；清掉不应残留的 refresh/expires/online，

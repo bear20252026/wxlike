@@ -6,8 +6,9 @@ package com.wxlike.mobile.core.session
  * 只承载**恢复登录态所必需**的字段：
  *  - [token]：服务端 bearer access token，经 AndroidKeyStore AES-GCM 加密后落盘，绝不写明文；
  *  - [refreshToken]：服务端不透明 refresh token（一次性轮换、重放吊销整链），同样加密落盘；
- *    access 过期（401/EXPIRED）时由 [SessionRefreshCoordinator] 用它调 `/api/auth/refresh`
- *    静默续期，轮换后的新 refresh 必须覆盖旧值；旧版本（codec v1）落盘的凭证没有该字段，
+ *    access 过期（401/EXPIRED）时由 AppContainer 经 FFI `refresh_session()` 调权威端点
+ *    `/api/sessions/refresh` 静默续期，轮换后的新 refresh 必须覆盖旧值；旧版本（codec v1）
+ *    落盘的凭证没有该字段，
  *    反序列化时按空串兼容，首次 401 无法静默续期时如实降级重新登录；
  *  - [userId]：服务端 16 位 user_id（登录回执 user_id），用于首屏身份展示与直聊 id；
  *  - [serverUrl]：登录时的服务端根地址，恢复时校验与当前配置一致，避免把 A 服务器的

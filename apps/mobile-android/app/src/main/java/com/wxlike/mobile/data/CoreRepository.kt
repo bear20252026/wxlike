@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import com.wxlike.mobile.core.ConnectionState
 import com.wxlike.mobile.core.WxlikeCore
-import com.wxlike.mobile.core.session.SessionRefreshOutcome
 import com.wxlike.mobile.core.session.SessionRefreshTrigger
 import com.wxlike.mobile.core.session.SessionRequestRetry
 import com.wxlike.mobile.data.account.AccountRepository

@@ -35,6 +35,18 @@ interface SessionTokenInjector {
     /** 登录态恢复后把 token 注入 WxlikeClient 进程内内存槽（set_token）。 */
     fun injectToken(token: String)
 
+    /**
+     * 恢复/刷新后的**完整凭证**注入核心（issue #685）。
+     *
+     * 默认实现只委托 [injectToken]（旧测试替身与仅支持 access 的实现无需改动）；
+     * 生产实现 `WxlikeTokenInjector` 覆写为 FFI `set_session_credentials`，
+     * 一次写齐 access/refresh/expires 三内存槽，使冷启动 access 过期时
+     * `refresh_session()` 真正持有 refresh_token。
+     */
+    fun injectCredential(credential: SessionCredential) {
+        injectToken(credential.token)
+    }
+
     /** 退出登录 / 拒绝恢复时清除 WxlikeClient 内存 token（clear_token）。 */
     fun clearToken()
 

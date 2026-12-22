@@ -53,8 +53,9 @@ pub use client::{direct_conv_id, WxlikeClient};
 pub use core_handle::{CoreHandle, EventSink, SecretsCallback};
 pub use error::{classify, WxlikeError};
 pub use types::{
-    ChatMessage, ConversationList, ConversationRow, FfiFavoriteResult, FfiForwardResult, FfiFriend,
-    FfiFriendRequest, FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession,
+    ChatMessage, ConversationList, ConversationRow, FfiCallIceInfo, FfiCallSession,
+    FfiFavoriteRecord, FfiFavoriteResult, FfiForwardResult, FfiFriend, FfiFriendRequest,
+    FfiFriendTarget, FfiMediaBlob, FfiMediaUploadResult, FfiMediaUploadSession,
     FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult, FfiQrPoll,
     FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiRedPacket, FfiRedPacketClaim,
     FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge, FfiStatementEntry,

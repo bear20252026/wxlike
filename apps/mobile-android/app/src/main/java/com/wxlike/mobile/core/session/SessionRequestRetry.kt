@@ -7,8 +7,8 @@ import com.wxlike.mobile.core.CoreFailure
  *
  * 触发线（修复「第 30 天 access 过期后所有请求 401、既不刷新也不降级、UI 卡死」）：
  *  1. 数据层请求抛出 [CoreFailure.Unauthorized]（WxlikeCore 已把 FFI 401 映射为此类型）；
- *  2. 调 [refresh]（生产接 [SessionRefreshTrigger] → AppContainer → [SessionRefreshCoordinator]
- *     的单飞），并发多个 401 复用同一次刷新，绝不并发打出多个一次性 refresh；
+ *  2. 调 [refresh]（生产接 [SessionRefreshTrigger] → AppContainer → FFI `refresh_session()`
+ *     的单飞/轮换状态机），并发多个 401 复用同一次刷新，绝不并发打出多个一次性 refresh；
  *  3. [SessionRefreshOutcome.Refreshed] / [SessionRefreshOutcome.RefreshedUnpersisted]：
  *     用新 access **重试原请求恰好一次**；第二次仍失败则直接上抛，不做无限重试；
  *  3b. [SessionRefreshOutcome.RefreshedInjectionFailed]（轮换成功但核心注入失败）：核心未拿到
@@ -19,8 +19,8 @@ import com.wxlike.mobile.core.CoreFailure
  *  5. [SessionRefreshOutcome.Failed]（服务端明确拒绝/缺 refresh）：协调器已清密文降级，
  *     这里把原始 401 异常原样上抛，由容器状态机切到登录页。
  *
- * 注意：本类只负责「捕获 + 续期 + 一次重试」，单飞与清密文规则都在 [SessionRefreshCoordinator]，
- * 避免两套并发/降级逻辑漂移。
+ * 注意：本类只负责「捕获 + 续期 + 一次重试」，单飞/轮换与清密文规则分别在 Rust
+ * `client-core::refresh_kernel` 与 AppContainer 的 FFI 适配中，避免两套并发/降级逻辑漂移。
  */
 class SessionRequestRetry(
     private val refresh: suspend () -> SessionRefreshOutcome,
@@ -66,6 +66,6 @@ class SessionRefreshUnavailableException(
  * （issue #528 C2：删除构造后回填的 `@Volatile var sessionRefreshTrigger`）。
  */
 interface SessionRefreshTrigger {
-    /** 运行期 401 后调用；实现内部必须复用 [SessionRefreshCoordinator] 单飞。 */
+    /** 运行期 401 后调用；实现内部必须复用 FFI `refresh_session()` 的单飞/轮换状态机。 */
     suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome
 }

@@ -6,12 +6,11 @@ import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
 import com.wxlike.mobile.core.session.ColdStartRetrySingleFlight
 import com.wxlike.mobile.core.session.EncryptedSessionStore
-import com.wxlike.mobile.core.session.HttpSessionRefreshGateway
 import com.wxlike.mobile.core.session.SessionCredential
-import com.wxlike.mobile.core.session.SessionRefreshCoordinator
 import com.wxlike.mobile.core.session.SessionRefreshOutcome
 import com.wxlike.mobile.core.session.SessionRestoreCoordinator
 import com.wxlike.mobile.core.session.SessionRestoreOutcome
+import com.wxlike.mobile.core.session.SessionRestoreResult
 import com.wxlike.mobile.core.session.SessionSaveResult
 import com.wxlike.mobile.core.session.SessionStore
 import com.wxlike.mobile.core.session.SessionRefreshTrigger
@@ -21,12 +20,13 @@ import com.wxlike.mobile.core.session.SharedPreferencesSessionBlobStore
 import com.wxlike.mobile.core.session.UnavailableSessionStore
 import com.wxlike.mobile.data.CoreRepository
 import com.wxlike.mobile.data.ServerConfig
-import com.wxlike.mobile.data.call.AndroidHttpCallSignalingGateway
 import com.wxlike.mobile.data.call.CallSignalingGateway
-import com.wxlike.mobile.data.favorites.AndroidHttpFavoritesGateway
+import com.wxlike.mobile.data.call.FfiCallSignalingGateway
 import com.wxlike.mobile.data.favorites.FavoritesGateway
+import com.wxlike.mobile.data.favorites.FfiFavoritesGateway
 import com.wxlike.mobile.data.session.SessionExecutor
 import com.wxlike.mobile.ui.v2.runCatchingCancellable
+import uniffi.wxlike_ffi.SessionRefreshResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,26 +98,27 @@ class AppContainer(
     val sessionStore: SessionStore = buildSessionStore()
 
     /**
-     * 通话信令网关（issue #637 Android 残留收口）：data 层 JDK 薄传输，baseUrl / IO 调度器 /
-     * 令牌 / 401 续期全部由容器统一装配；UI 经 CompositionLocal 获取，不再在 Composable 内 new。
-     * tokenProvider 读进程内会话副本 [sessionHolder]；refreshHandler 复用本容器实现的
-     * [SessionRefreshTrigger] 统一 401 管道（[SessionRefreshCoordinator] 单飞续期），不绕过会话鉴权/续期。
+     * 运行期 401 重试执行器（issue #528 Batch C2；issue #685 复用同一管道给旁路网关）。
+     * 构造注入本容器实现的 [SessionRefreshTrigger]：首次 Unauthorized → FFI `refresh_session()`
+     * 单飞续期 → 成功后重试原请求恰好一次。CoreRepository 与通话/收藏 FFI 适配器共用，
+     * 不另造第二套刷新。
      */
-    val callSignalingGateway: CallSignalingGateway = AndroidHttpCallSignalingGateway(
-        // 每次请求实时读取 config.baseUrl（ServerConfig 为可变 SharedPreferences 支撑的 live getter），
-        // 避免构造时快照在用户改服务器地址后失效（issue #653 问题 8）。
-        baseUrlProvider = { config.baseUrl },
-        ioDispatcher = ioDispatcher,
-        tokenProvider = { sessionHolder.token() },
-        refreshHandler = { refreshGatewayAccessToken() },
+    private val sessionExecutor: SessionExecutor = SessionExecutor(this@AppContainer)
+
+    /**
+     * 通话信令网关（issue #637 收口；issue #685 下线 Kotlin HTTP 胶水）：
+     * FFI 薄适配 [FfiCallSignalingGateway]，传输/鉴权/错误分类走 Rust WxlikeClient，
+     * 401 经 [sessionExecutor] → 本容器统一 FFI 刷新 → 重试一次；UI 经 CompositionLocal 获取。
+     */
+    val callSignalingGateway: CallSignalingGateway = FfiCallSignalingGateway(
+        wxlikeProvider = { wxlike },
+        sessionExecutor = sessionExecutor,
     )
 
-    /** 收藏读取网关：与通话网关共享同一 baseUrl / IO 调度器 / 会话令牌与统一 401 续期钩子。 */
-    val favoritesGateway: FavoritesGateway = AndroidHttpFavoritesGateway(
-        baseUrlProvider = { config.baseUrl },
-        ioDispatcher = ioDispatcher,
-        tokenProvider = { sessionHolder.token() },
-        refreshHandler = { refreshGatewayAccessToken() },
+    /** 收藏读取网关：FFI 薄适配 [FfiFavoritesGateway]，与通话网关共用同一 401 重试管道。 */
+    val favoritesGateway: FavoritesGateway = FfiFavoritesGateway(
+        wxlikeProvider = { wxlike },
+        sessionExecutor = sessionExecutor,
     )
 
     @Volatile
@@ -130,9 +131,6 @@ class AppContainer(
 
     @Volatile
     private var sessionCoordinator: SessionRestoreCoordinator? = null
-
-    @Volatile
-    private var sessionRefreshCoordinator: SessionRefreshCoordinator? = null
 
     /**
      * 冷启动重试容器级单飞闸（审计 P1-3）：慢网连点「重试」时复用同一个在途恢复 Job，
@@ -165,11 +163,12 @@ class AppContainer(
                 // isReady=false 落到 Rejected("WxlikeCore 未就绪")，绝不假报 Restored。
                 // SessionExecutor 构造时直接注入本容器（SessionRefreshTrigger 端口），
                 // 数据层不再持有构造后回填的 @Volatile var，消除仓库↔容器回填环（issue #528 C2）。
+                // 仓库与通话/收藏 FFI 适配器共用同一个 sessionExecutor（同一 401 刷新管道）。
                 repository = CoreRepository(
                     client,
                     config,
                     appContext,
-                    SessionExecutor(this@AppContainer),
+                    sessionExecutor,
                 )
                 restoreSession()
                 _coreState.value = CoreState.Ready
@@ -196,19 +195,14 @@ class AppContainer(
         // 恢复（含冷启动重试）一开始就置 Restoring：UI 立即切到启动加载态，避免在 Unavailable
         // 重试屏上短暂可点/闪态；WxNav 对 Restoring 渲染 SessionBootSplash，与状态机测试对齐。
         _sessionRestoreState.value = SessionRestoreState.Restoring
-        // 先建刷新协调器，再把它注入恢复协调器：冷启动 access 过期时先单飞刷新再注入新 access。
-        val refreshCoordinator = SessionRefreshCoordinator(
-            store = sessionStore,
-            holder = sessionHolder,
-            injector = sessionTokenInjector,
-            gateway = HttpSessionRefreshGateway(config.baseUrl),
-        )
-        sessionRefreshCoordinator = refreshCoordinator
+        // 恢复协调器只依赖刷新端口：冷启动 access 过期时回调本容器的统一 FFI 刷新
+        // （refreshSessionAfterUnauthorized → WxlikeCore.refreshSession → /api/sessions/refresh），
+        // 不再依赖已删除的 Kotlin SessionRefreshCoordinator/HTTP 网关（issue #685）。
         val coordinator = SessionRestoreCoordinator(
             store = sessionStore,
             holder = sessionHolder,
             injector = sessionTokenInjector,
-            refresh = refreshCoordinator,
+            refresh = { refreshSessionAfterUnauthorized() },
         )
         sessionCoordinator = coordinator
         // 取消异常必须透传：runCatching 会把 CancellationException 吞成 Rejected，
@@ -243,74 +237,128 @@ class AppContainer(
     }
 
     /**
-     * 401/EXPIRED 后由数据层/UI 调用：用本地 refresh_token 静默续期（单飞，并发只刷一次）。
-     * 成功：更新恢复状态为 Restored（新 access 已回灌内存/核心/加密存储）；
-     * 失败：协调器已清密文/内存/核心 token，这里把状态落到 Rejected 让 UI 如实展示原因。
+     * 401/EXPIRED 后由数据层/UI 调用：经 FFI `refresh_session()` 静默续期（单飞/轮换状态机在
+     * Rust `client-core::refresh_kernel`，并发只刷一次）。
+     * 成功：新 access/refresh/expires 已在 FFI 内存，这里读回并整体覆盖加密存储；
+     * 服务端明确拒绝：清密文/内存并把状态落到 Rejected；瞬时失败：保留凭证返回 Unavailable。
+     *
+     * 容器级 appScope.async 保留（issue #514 P1-1）：页面退出/作用域取消只中断对 await 的等待，
+     * 不取消已在服务端消费一次性 refresh_token 的刷新 Job，避免轮换票丢失、整条刷新链断掉。
      */
     override suspend fun refreshSessionAfterUnauthorized(): SessionRefreshOutcome {
-        val coordinator = sessionRefreshCoordinator
-            ?: return SessionRefreshOutcome.Failed("会话恢复器未就绪，无法静默续期")
-        // issue #514 P1-1（核对结论：原实现未挂容器级 scope）：401 重试由
-        // SessionExecutor.withSessionRetry 在调用方协程（页面 LaunchedEffect / rememberCoroutineScope）
-        // 里触发，coordinator 本身不启动独立 scope。页面退出会取消该作用域，若 /api/auth/refresh
-        // 已在服务端消费一次性 refresh_token 却被中断，轮换出的新票丢失、整条刷新链断掉。
-        // 这里把单次刷新放进容器级 appScope（SupervisorJob + IO，随进程存活）：调用方取消只中断
-        // 对 deferred.await() 的等待，不取消 appScope 里的刷新 Job；single-flight 仍由
-        // SessionRefreshCoordinator 的 Mutex + inFlight Deferred 保证。
-        val deferred = appScope.async { coordinator.refreshAfterUnauthorized() }
-        val outcome = deferred.await()
-        return when (outcome) {
-            is SessionRefreshOutcome.Refreshed,
-            is SessionRefreshOutcome.RefreshedUnpersisted,
-            -> {
-                // Refreshed / RefreshedUnpersisted 都算续期成功：后者只是没写进加密存储，
-                // 本次进程内会话可用，绝不能因此把用户踢回登录页。
-                _sessionRestoreState.value = SessionRestoreState.Restored(outcome.credential)
-                outcome
-            }
+        val deferred = appScope.async { doRefreshSession() }
+        return deferred.await()
+    }
 
-            is SessionRefreshOutcome.RefreshedInjectionFailed -> {
-                // 服务端轮换已成功但新 access 注入核心失败：绝不映射为 Restored（否则 UI 假恢复、
-                // 后续请求仍 401），也不按 Failed 落 Rejected 踢登录。与 Unavailable 一致保持当前
-                // 恢复态，把结果返回给数据层（SessionRequestRetry 抛临时不可用），由 UI 提示重试。
-                outcome
-            }
-
-            is SessionRefreshOutcome.Unavailable -> {
-                // 网络/5xx 瞬时失败：协调器保留了密文与内存凭证，绝不能落到 Rejected 踢登录。
-                // 保持当前恢复态（运行期通常已是 Restored），把原因返回给数据层/UI 提示临时不可用。
-                outcome
-            }
-
-            is SessionRefreshOutcome.Failed -> {
-                // 服务端明确拒绝/缺 refresh：协调器已清密文，落到 Rejected 让 UI 回登录页。
-                _sessionRestoreState.value = SessionRestoreState.Rejected(outcome.reason)
-                outcome
-            }
+    private suspend fun doRefreshSession(): SessionRefreshOutcome {
+        val client = wxlike
+            ?: return SessionRefreshOutcome.Failed("会话核心未就绪，无法静默续期")
+        // 冷启动过期路径：FFI 内存可能只有 access（setTokenSync 注入），先把 holder/加密存储里的
+        // 完整旧凭证注入 FFI，保证 refresh_session() 持有 refresh_token（issue #685）。
+        ensureFfiRestoredCredentials(client)
+        val result = try {
+            client.refreshSession()
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            // 异常也要收敛为失败/降级，绝不能伪成功；瞬时异常按可重试处理，保留密文/内存凭证。
+            return SessionRefreshOutcome.Unavailable(
+                "静默续期异常：${t.message ?: t.javaClass.simpleName}",
+            )
+        }
+        return when {
+            result.refreshed -> handleRefreshed(client, result)
+            result.logoutRequired -> handleLogoutRequired(result)
+            result.retryable ->
+                SessionRefreshOutcome.Unavailable(result.error.ifBlank { "刷新暂时不可用，凭证已保留" })
+            else -> SessionRefreshOutcome.Failed(result.error.ifBlank { "刷新失败" })
         }
     }
 
     /**
-     * 旁路 HTTP 网关（通话/收藏）专用 401 续期钩子：复用容器统一的
-     * [refreshSessionAfterUnauthorized]（底层 [SessionRefreshCoordinator] 单飞续期），
-     * 续期成功（含落盘失败但内存已更新、或核心注入失败但 holder 已更新）后返回新 access token
-     * 供网关重试原请求；瞬时失败/明确拒绝返回 null，由网关按 401 明确失败，绝不伪造成功。
+     * 冷启动恢复完整凭证到 FFI：若 FFI 内存尚无 refresh_token，则从 holder（优先）或加密存储
+     * 取旧凭证，经 set_session_credentials 一次写齐 access/refresh/expires。
+     * 已持有 refresh（登录后/上次刷新后）时不重复注入，避免无谓 epoch+1 中止在途刷新。
      */
-    private suspend fun refreshGatewayAccessToken(): String? =
-        when (val outcome = refreshSessionAfterUnauthorized()) {
-            is SessionRefreshOutcome.Refreshed,
-            is SessionRefreshOutcome.RefreshedUnpersisted,
-            is SessionRefreshOutcome.RefreshedInjectionFailed,
-            -> sessionHolder.token()?.takeIf { it.isNotBlank() }
-            else -> null
+    private suspend fun ensureFfiRestoredCredentials(client: WxlikeCore) {
+        val ffiRefresh = runCatching { client.sessionRefreshToken() }.getOrNull()
+        if (!ffiRefresh.isNullOrBlank()) return
+        val stored = sessionHolder.get()
+            ?: (sessionStore.load() as? SessionRestoreResult.Restored)?.credential
+        val refresh = stored?.refreshToken?.takeIf { it.isNotBlank() } ?: return
+        val expires = stored.expiresAtMs.takeIf { it > 0L }
+        client.setSessionCredentialsSync(stored.token, refresh, expires)
+    }
+
+    /**
+     * FFI 刷新成功：读回新三槽 → 构造新凭证 → 整体覆盖加密存储（失败重试一次）；
+     * 两次落盘均失败则清旧密文（旧 refresh 已被消费，留着会撞重放吊销）、更新 holder，
+     * 返回 RefreshedUnpersisted（本次进程内会话可用，绝不踢回登录页）。
+     */
+    private suspend fun handleRefreshed(
+        client: WxlikeCore,
+        result: SessionRefreshResult,
+    ): SessionRefreshOutcome {
+        val access = runCatching { client.sessionToken() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val refresh = runCatching { client.sessionRefreshToken() }.getOrNull()?.takeIf { it.isNotBlank() }
+        val expires = runCatching { client.sessionExpiresAt() }.getOrNull() ?: 0L
+        if (access == null || refresh == null) {
+            // FFI 报告 refreshed 但读不到新令牌：不伪成功，按瞬时不可用处理（服务端可能已轮换）。
+            return SessionRefreshOutcome.Unavailable(
+                result.error.ifBlank { "刷新成功但读取新凭证失败" },
+            )
         }
+        val base = sessionHolder.get()
+            ?: (sessionStore.load() as? SessionRestoreResult.Restored)?.credential
+        val updated = (base ?: SessionCredential(
+            token = access,
+            userId = "",
+            serverUrl = config.baseUrl,
+        )).withRefreshedTokens(
+            newAccessToken = access,
+            newRefreshToken = refresh,
+            nowMs = System.currentTimeMillis(),
+            newExpiresAtMs = expires,
+        )
+        if (sessionStore.save(updated) is SessionSaveResult.Saved) {
+            sessionHolder.set(updated)
+            _sessionRestoreState.value = SessionRestoreState.Restored(updated)
+            return SessionRefreshOutcome.Refreshed(updated)
+        }
+        // 首次落盘失败：按旧语义重试一次（Keystore/Blob 偶发 IO）。
+        if (sessionStore.save(updated) is SessionSaveResult.Saved) {
+            sessionHolder.set(updated)
+            _sessionRestoreState.value = SessionRestoreState.Restored(updated)
+            return SessionRefreshOutcome.Refreshed(updated)
+        }
+        // 两次落盘失败：清旧密文（best-effort），holder 更新为新凭证，本次进程可用。
+        runCatching { sessionStore.clear() }
+        sessionHolder.set(updated)
+        _sessionRestoreState.value = SessionRestoreState.Restored(updated)
+        return SessionRefreshOutcome.RefreshedUnpersisted(
+            updated,
+            "新登录态加密落盘失败，已清除旧密文：本次使用不受影响，重启后需要重新登录",
+        )
+    }
+
+    /**
+     * 服务端明确拒绝（refresh 重放吊销/过期/缺 refresh）：FFI 已在 logout_required 时清空
+     * 内存三槽；这里清加密密文与 holder，状态落 Rejected，返回 Failed 让数据层停止重试。
+     */
+    private suspend fun handleLogoutRequired(result: SessionRefreshResult): SessionRefreshOutcome {
+        val reason = result.error.ifBlank { "登录态已失效，请重新登录" }
+        runCatching { sessionStore.clear() }
+        sessionHolder.clear()
+        _sessionRestoreState.value = SessionRestoreState.Rejected(reason)
+        return SessionRefreshOutcome.Failed(reason)
+    }
 
     /**
      * 登录成功后调用：从核心取 access token + 身份字段，加密落盘并注入。
      *
      * @param refreshToken 登录回执里的 refresh_token（若 FFI/登录链路已暴露）；为空时
      *   凭证仍可恢复 access，但 access 过期后无法静默续期，会在首次 401 时如实降级重登。
-     *   刷新轮换后的新 refresh 由 [SessionRefreshCoordinator] 整体覆盖落盘，不走本方法。
+     *   刷新轮换后的新 refresh 由 [refreshSessionAfterUnauthorized]（FFI refresh_session）
+     *   整体覆盖落盘，不走本方法。
      * 加密失败返回 [SessionSaveResult.Failed]，调用方必须如实提示（不得假称已持久化）。
      */
     suspend fun persistSessionAfterLogin(
@@ -352,7 +400,6 @@ class AppContainer(
         wxlike = null
         repository = null
         sessionCoordinator = null
-        sessionRefreshCoordinator = null
         appScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
     }
 
@@ -387,6 +434,21 @@ private class WxlikeTokenInjector(
             ?: throw CoreFailure.Unexpected("WxlikeCore 未就绪，无法注入登录 token")
         // 主通道：Rust WxlikeClient 内存槽，CoreRepository 业务请求实际带 Authorization。
         core.setTokenSync(token)
+    }
+
+    /**
+     * 完整凭证注入（issue #685）：冷启动从 Keystore 解密恢复后，一次写齐
+     * access/refresh/expires 三 FFI 内存槽（set_session_credentials），
+     * 使冷启动 access 过期时 refresh_session() 真正持有 refresh_token。
+     */
+    override fun injectCredential(credential: SessionCredential) {
+        val core = wxlikeProvider()
+            ?: throw CoreFailure.Unexpected("WxlikeCore 未就绪，无法注入登录凭证")
+        core.setSessionCredentialsSync(
+            accessToken = credential.token,
+            refreshToken = credential.refreshToken.takeIf { it.isNotBlank() },
+            expiresAtMs = credential.expiresAtMs.takeIf { it > 0L },
+        )
     }
 
     override fun clearToken() {
