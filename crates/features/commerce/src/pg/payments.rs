@@ -155,15 +155,15 @@ impl PgBackend {
             match status {
                 ProviderPaymentStatus::Succeeded => {
                     let now = commerce.now();
-                    pg_apply_success(&mut *tx, commerce, intent_id, provider_ref, now).await?;
+                    pg_apply_success(&mut tx, commerce, intent_id, provider_ref, now).await?;
                 }
                 ProviderPaymentStatus::Failed => {
                     let now = commerce.now();
-                    pg_mark_intent_failed_conn(&mut *tx, intent_id, now).await?;
+                    pg_mark_intent_failed_conn(&mut tx, intent_id, now).await?;
                 }
                 ProviderPaymentStatus::Pending => {}
             }
-            let row = pg_load_intent(&mut *tx, intent_id)
+            let row = pg_load_intent(&mut tx, intent_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
@@ -283,8 +283,8 @@ impl PgBackend {
                 let now = commerce.now();
                 let updated = self.block_on(async {
                     let mut tx = self.pool.begin().await?;
-                    pg_apply_success(&mut *tx, commerce, intent_id, &provider_ref, now).await?;
-                    let updated = pg_load_intent(&mut *tx, intent_id)
+                    pg_apply_success(&mut tx, commerce, intent_id, &provider_ref, now).await?;
+                    let updated = pg_load_intent(&mut tx, intent_id)
                         .await?
                         .ok_or(CommerceError::NotFound)?;
                     tx.commit().await?;
@@ -310,7 +310,7 @@ impl PgBackend {
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
             let (applied, _reason, status) =
-                pg_apply_webhook_effect(&mut *tx, commerce, payload, digest, now).await?;
+                pg_apply_webhook_effect(&mut tx, commerce, payload, digest, now).await?;
             tx.commit().await?;
             Ok(WebhookOutcome {
                 event_id: payload.event_id.clone(),
@@ -333,8 +333,8 @@ impl PgBackend {
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
             let scoped_key = envelope.business_key();
-            let stored_callback = pg_load_callback(&mut *tx, &scoped_key).await?;
-            let stored_event = pg_stored_event_digest(&mut *tx, &payload.event_id).await?;
+            let stored_callback = pg_load_callback(&mut tx, &scoped_key).await?;
+            let stored_event = pg_stored_event_digest(&mut tx, &payload.event_id).await?;
             let replayed = store::replay_legs(&[
                 store::Leg {
                     name: "provider callback",
@@ -362,7 +362,7 @@ impl PgBackend {
                 return Err(CommerceError::InvalidSignature);
             }
             let (applied, reason, status) =
-                pg_apply_webhook_effect(&mut *tx, commerce, payload, event_digest, now).await?;
+                pg_apply_webhook_effect(&mut tx, commerce, payload, event_digest, now).await?;
             let outcome = CallbackOutcome {
                 operation_id: envelope.operation_id.clone(),
                 event_id: envelope.event_id.clone(),
@@ -373,7 +373,7 @@ impl PgBackend {
                 status: status.as_str().to_string(),
                 reason,
             };
-            pg_insert_callback(&mut *tx, commerce, envelope, digest, &outcome, now).await?;
+            pg_insert_callback(&mut tx, commerce, envelope, digest, &outcome, now).await?;
             tx.commit().await?;
             Ok(outcome)
         })
@@ -412,7 +412,7 @@ impl PgBackend {
                     self.block_on(async {
                         let mut tx = self.pool.begin().await?;
                         pg_apply_success(
-                            &mut *tx,
+                            &mut tx,
                             commerce,
                             &row.intent.id,
                             &created.provider_ref,
@@ -510,7 +510,7 @@ impl PgBackend {
             amount.currency().as_str(),
         ]);
         let mut tx = self.pool.begin().await?;
-        if let Some(existing) = pg_load_by_business_key(&mut *tx, &scoped_key).await? {
+        if let Some(existing) = pg_load_by_business_key(&mut tx, &scoped_key).await? {
             if existing.0 != digest {
                 return Err(CommerceError::IdempotencyConflict);
             }
@@ -523,7 +523,7 @@ impl PgBackend {
         let nonce_hash = store::digest_hex(&["nonce", &hex::encode(nonce)]);
         let expires_at = now + commerce.config.payment_ttl_ms;
         ensure_wallet(
-            &mut *tx,
+            &mut tx,
             actor,
             amount.currency(),
             commerce.config.fund_class,
@@ -531,7 +531,7 @@ impl PgBackend {
         )
         .await?;
         ensure_wallet(
-            &mut *tx,
+            &mut tx,
             payee,
             amount.currency(),
             commerce.config.fund_class,
@@ -562,7 +562,7 @@ impl PgBackend {
         .bind(now)
         .execute(&mut *tx)
         .await?;
-        let row = pg_load_intent(&mut *tx, &id)
+        let row = pg_load_intent(&mut tx, &id)
             .await?
             .ok_or(CommerceError::NotFound)?;
         tx.commit().await?;

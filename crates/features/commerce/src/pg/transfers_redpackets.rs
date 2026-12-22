@@ -15,6 +15,29 @@ use crate::Commerce;
 
 use super::*;
 
+/// `redpacket_create` 的输入包，避免 PG 入口参数超出 clippy 上限。
+pub(crate) struct RedPacketCreate<'a> {
+    pub sender: &'a str,
+    pub conversation: &'a str,
+    pub total: Money,
+    pub count: u32,
+    pub memo: &'a str,
+    pub cover_id: &'a str,
+    pub business_key: &'a str,
+    pub digest: &'a str,
+}
+
+struct RedPacketDraft<'a> {
+    id: &'a str,
+    scoped_key: &'a str,
+    sender: &'a str,
+    conversation: &'a str,
+    total: Money,
+    count: u32,
+    memo: &'a str,
+    cover_id: &'a str,
+}
+
 impl PgBackend {
     /// 准备转账（纯计算，不触库；PG 下与 SQLite 同口径）。
     pub(crate) fn prepare_transfer(
@@ -278,38 +301,29 @@ impl PgBackend {
     pub(crate) fn redpacket_create(
         &self,
         commerce: &Commerce,
-        sender: &str,
-        conversation: &str,
-        total: Money,
-        count: u32,
-        memo: &str,
-        cover_id: &str,
-        business_key: &str,
+        create: RedPacketCreate<'_>,
         now: i64,
-        digest: &str,
     ) -> Result<RedPacket> {
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
-            let scoped_key = format!("redpacket:{business_key}");
+            let scoped_key = format!("redpacket:{}", create.business_key);
             let id = match store::replay(
                 load_redpacket_by_key_pg(&mut tx, &scoped_key).await?,
-                digest,
+                create.digest,
             )? {
                 Some(existing) => existing.id,
                 None => {
-                    fund_redpacket_escrow_pg(
-                        &mut tx,
-                        commerce,
-                        sender,
-                        conversation,
-                        total,
-                        count,
-                        memo,
-                        cover_id,
-                        &scoped_key,
-                        now,
-                    )
-                    .await?
+                    let draft = RedPacketDraft {
+                        id: &store::new_id(commerce.entropy()),
+                        scoped_key: &scoped_key,
+                        sender: create.sender,
+                        conversation: create.conversation,
+                        total: create.total,
+                        count: create.count,
+                        memo: create.memo,
+                        cover_id: create.cover_id,
+                    };
+                    fund_redpacket_escrow_pg(&mut tx, commerce, &draft, now).await?
                 }
             };
             let packet = load_redpacket_pg(&mut tx, &id)
@@ -717,29 +731,23 @@ async fn due_transfer_ids_pg(conn: &PgPool, now: i64) -> Result<Vec<String>> {
 // ---------------------------------------------------------------------------
 
 /// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
-#[allow(clippy::too_many_arguments)]
 async fn fund_redpacket_escrow_pg(
     conn: &mut PgConnection,
     commerce: &Commerce,
-    sender: &str,
-    conversation: &str,
-    total: Money,
-    count: u32,
-    memo: &str,
-    cover_id: &str,
-    scoped_key: &str,
+    draft: &RedPacketDraft<'_>,
     now: i64,
 ) -> Result<String> {
-    let id = store::new_id(commerce.entropy());
+    let id = draft.id;
+    let total = draft.total;
     let wallet = ensure_wallet(
         conn,
-        sender,
+        draft.sender,
         total.currency(),
         commerce.config.fund_class,
         now,
     )
     .await?;
-    let escrow = store::escrow_account("redpacket", &id, total.currency());
+    let escrow = store::escrow_account("redpacket", id, total.currency());
     wxlike_ledger::pg_tx::create_account(
         conn,
         &escrow,
@@ -765,54 +773,34 @@ async fn fund_redpacket_escrow_pg(
     wxlike_ledger::pg_tx::post_checked(conn, &input, now, &digest)
         .await
         .map_err(store::map_ledger)?;
-    let shares = crate::redpackets::split_shares(total.minor(), count, commerce.entropy());
+    let shares = crate::redpackets::split_shares(total.minor(), draft.count, commerce.entropy());
     let expires_at = now + commerce.config.redpacket_ttl_ms;
-    insert_packet_and_shares_pg(
-        conn,
-        &id,
-        scoped_key,
-        sender,
-        conversation,
-        total,
-        count,
-        memo,
-        cover_id,
-        &shares,
-        expires_at,
-        now,
-    )
-    .await?;
+    insert_packet_and_shares_pg(conn, draft, &shares, expires_at, now).await?;
     emit_pg(
         conn,
         commerce,
         "redpacket.created",
-        &id,
+        id,
         &serde_json::json!({
             "packet_id": id,
-            "conversation_id": conversation,
-            "count": count,
+            "conversation_id": draft.conversation,
+            "count": draft.count,
         }),
         now,
     )
     .await?;
-    Ok(id)
+    Ok(id.to_string())
 }
 
 /// 落红包单并预写全部份额（份额金额已由服务端拆好）；INSERT 含 cover_id。
 async fn insert_packet_and_shares_pg(
     conn: &mut PgConnection,
-    id: &str,
-    scoped_key: &str,
-    sender: &str,
-    conversation: &str,
-    total: Money,
-    count: u32,
-    memo: &str,
-    cover_id: &str,
+    draft: &RedPacketDraft<'_>,
     shares: &[i64],
     expires_at: i64,
     now: i64,
 ) -> Result<()> {
+    let id = draft.id;
     sqlx::query(
         "INSERT INTO commerce_redpackets
             (id, business_key, sender_id, conv_id, total_minor, count, currency, status,
@@ -820,14 +808,14 @@ async fn insert_packet_and_shares_pg(
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', $8, $9, $10, $11)",
     )
     .bind(id)
-    .bind(scoped_key)
-    .bind(sender)
-    .bind(conversation)
-    .bind(total.minor())
-    .bind(count as i32)
-    .bind(total.currency().as_str())
-    .bind(memo)
-    .bind(cover_id)
+    .bind(draft.scoped_key)
+    .bind(draft.sender)
+    .bind(draft.conversation)
+    .bind(draft.total.minor())
+    .bind(draft.count as i32)
+    .bind(draft.total.currency().as_str())
+    .bind(draft.memo)
+    .bind(draft.cover_id)
     .bind(now)
     .bind(expires_at)
     .execute(&mut *conn)
@@ -1049,7 +1037,7 @@ async fn load_redpacket_by_key_pg(
         &packet.sender_id,
         &packet.conversation_id,
         &packet.total.minor().to_string(),
-        &packet.total.currency().as_str(),
+        packet.total.currency().as_str(),
         &packet.count.to_string(),
         &packet.memo,
         &packet.cover_id,

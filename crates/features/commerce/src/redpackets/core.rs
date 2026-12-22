@@ -153,15 +153,17 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.redpacket_create(
                 self,
-                sender,
-                conversation,
-                total,
-                count,
-                memo,
-                cover_id,
-                business_key,
+                crate::pg::RedPacketCreate {
+                    sender,
+                    conversation,
+                    total,
+                    count,
+                    memo,
+                    cover_id,
+                    business_key,
+                    digest: &digest,
+                },
                 now,
-                &digest,
             );
         }
         let mut guard = self.lock();
