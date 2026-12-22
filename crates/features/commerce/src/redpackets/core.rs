@@ -25,7 +25,7 @@ impl RedPacketStatus {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "active" => Ok(Self::Active),
             "depleted" => Ok(Self::Depleted),
@@ -150,6 +150,20 @@ impl Commerce {
         let digest = red_packet_digest(sender, conversation, total, count, memo, cover_id);
         let scoped_key = format!("redpacket:{business_key}");
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.redpacket_create(
+                self,
+                sender,
+                conversation,
+                total,
+                count,
+                memo,
+                cover_id,
+                business_key,
+                now,
+                &digest,
+            );
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = match store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
@@ -284,6 +298,9 @@ impl Commerce {
     pub fn expire_red_packet(&self, actor: &str, packet_id: &str) -> Result<RedPacket> {
         store::validate_id("actor", actor)?;
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.redpacket_expire(actor, packet_id, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
@@ -314,6 +331,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn red_packet(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
         store::validate_id("viewer", viewer)?;
+        if let Some(pg) = &self.pg {
+            return pg.redpacket_get(viewer, packet_id);
+        }
         let conn = self.lock();
         let packet = load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?;
         let mut claims = Vec::new();
@@ -353,6 +373,9 @@ impl Commerce {
     /// 选取到期清单时存储失败。
     pub fn expire_due_red_packets(&self) -> Result<usize> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.expire_due_red_packets(now);
+        }
         let due = crate::sweep::due_ids(&self.lock(), "commerce_redpackets", "active", now)?;
         let mut guard = self.lock();
         Ok(crate::sweep::expire_due(
@@ -377,7 +400,7 @@ impl Commerce {
     ///
     /// 直聊形态但 user 不是双方之一时直接返回 `false`（不回退群端口），避免
     /// 把 `d-` 前缀的会话 id 误当群 id 去查群表而给出错误的"成员"结论。
-    pub(super) fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    pub(crate) fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
         if let Some(direct) = direct_participant(conversation, user) {
             return Ok(direct);
         }
@@ -572,7 +595,7 @@ pub(super) fn grab_share(
     Ok(Some((slot, amount)))
 }
 
-fn split_shares(total: i64, count: u32, entropy: &dyn crate::Entropy) -> Vec<i64> {
+pub(crate) fn split_shares(total: i64, count: u32, entropy: &dyn crate::Entropy) -> Vec<i64> {
     let mut shares = Vec::with_capacity(count as usize);
     let mut remaining = total;
     let mut slots_left = i64::from(count);
