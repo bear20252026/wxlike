@@ -93,12 +93,7 @@ impl PgBackend {
         intent_id: &str,
     ) -> Result<PaymentIntent> {
         let now = commerce.now();
-        let row = self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_load_intent(&mut conn, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)
-        })?;
+        let row = self.pay_load_intent_pg(intent_id)?;
         // 只有意图创建方（Order 的买家 / Topup 的本人）能发起付款；收款方与
         // 陌生人都不得代付。与 SQLite 路径同一道鉴权。
         if row.intent.payee_id == payer && row.intent.direction == IntentDirection::Order {
@@ -114,16 +109,7 @@ impl PgBackend {
             self.pay_expire_intent(commerce, intent_id)?;
             return Err(CommerceError::Expired);
         }
-        let provider_ref = match row.intent.provider_ref.clone() {
-            Some(reference) => reference,
-            None => {
-                let updated = self.pay_advance_provider(commerce, &row)?;
-                match updated.provider_ref.clone() {
-                    Some(reference) => reference,
-                    None => return Err(CommerceError::ProviderUnavailable),
-                }
-            }
-        };
+        let provider_ref = self.pay_ensure_provider_ref(commerce, &row)?;
         let payment = commerce
             .ports
             .provider
@@ -134,13 +120,42 @@ impl PgBackend {
                 "provider amount does not match the intent".into(),
             ));
         }
-        let status = payment.status;
+        self.pay_settle_status(commerce, intent_id, &provider_ref, payment.status)
+    }
+
+    fn pay_load_intent_pg(&self, intent_id: &str) -> Result<PgIntentRow> {
+        self.block_on(async {
+            let mut conn = self.pool.acquire().await?;
+            pg_load_intent(&mut conn, intent_id)
+                .await?
+                .ok_or(CommerceError::NotFound)
+        })
+    }
+
+    fn pay_ensure_provider_ref(&self, commerce: &Commerce, row: &PgIntentRow) -> Result<String> {
+        if let Some(reference) = row.intent.provider_ref.clone() {
+            return Ok(reference);
+        }
+        let updated = self.pay_advance_provider(commerce, row)?;
+        updated
+            .provider_ref
+            .clone()
+            .ok_or(CommerceError::ProviderUnavailable)
+    }
+
+    fn pay_settle_status(
+        &self,
+        commerce: &Commerce,
+        intent_id: &str,
+        provider_ref: &str,
+        status: ProviderPaymentStatus,
+    ) -> Result<PaymentIntent> {
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
             match status {
                 ProviderPaymentStatus::Succeeded => {
                     let now = commerce.now();
-                    pg_apply_success(&mut *tx, commerce, intent_id, &provider_ref, now).await?;
+                    pg_apply_success(&mut *tx, commerce, intent_id, provider_ref, now).await?;
                 }
                 ProviderPaymentStatus::Failed => {
                     let now = commerce.now();

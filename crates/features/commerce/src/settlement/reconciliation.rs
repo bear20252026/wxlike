@@ -113,6 +113,16 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.recon_resolve(self, approver, exception_id, approval_ref, business_key);
         }
+        self.resolve_exception_sqlite(approver, exception_id, approval_ref, business_key)
+    }
+
+    fn resolve_exception_sqlite(
+        &self,
+        approver: &str,
+        exception_id: &str,
+        approval_ref: &str,
+        business_key: &str,
+    ) -> Result<ReconciliationException> {
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -252,25 +252,25 @@ impl PgBackend {
             let due = due_transfer_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
-                let outcome: Result<bool> = async {
-                    let mut tx = self.pool.begin().await?;
-                    let Some(transfer) = load_transfer_pg(&mut tx, &id).await? else {
-                        return Ok(false);
-                    };
-                    if !(transfer.status == TransferStatus::Pending && now >= transfer.expires_at) {
-                        return Ok(false);
-                    }
-                    expire_transfer_locked_pg(&mut tx, &transfer, now).await?;
-                    tx.commit().await?;
-                    Ok(true)
-                }
-                .await;
-                if matches!(outcome, Ok(true)) {
+                if self.expire_transfer_in_tx(&id, now).await? {
                     expired += 1;
                 }
             }
             Ok(expired)
         })
+    }
+
+    async fn expire_transfer_in_tx(&self, id: &str, now: i64) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let Some(transfer) = load_transfer_pg(&mut tx, id).await? else {
+            return Ok(false);
+        };
+        if !(transfer.status == TransferStatus::Pending && now >= transfer.expires_at) {
+            return Ok(false);
+        }
+        expire_transfer_locked_pg(&mut tx, &transfer, now).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 
     /// 发红包：先扣款进托管账户，再预分配份额（幂等重放直接回既有红包）。
@@ -343,62 +343,73 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             let now = commerce.now();
-            let mut tx = self.pool.begin().await?;
-            // 幂等命中直接返回（无写入，事务随 drop 回滚）。
-            if let Some(existing) = load_claim_pg(&mut tx, packet_id, user).await? {
-                return Ok(existing);
-            }
-            // 与过期退款路径串行化：claim 必须先锁 packet 行，避免过期退款与
-            // 份额领取在 READ COMMITTED 下各提交一半形成双付。
-            lock_redpacket_row_pg(&mut tx, packet_id).await?;
-            let packet = load_redpacket_pg(&mut tx, packet_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            match packet.status {
-                RedPacketStatus::Expired => return Err(CommerceError::Expired),
-                RedPacketStatus::Depleted => {
-                    return Err(CommerceError::Conflict("red packet is empty".into()));
-                }
-                RedPacketStatus::Active => {}
-            }
-            if now >= packet.expires_at {
-                expire_redpacket_locked_pg(&mut tx, &packet, now).await?;
-                // 与 SQLite 一致：过期退回状态先提交，再以领域错误返回。
-                tx.commit().await?;
-                return Err(CommerceError::Expired);
-            }
-            let Some((_slot, amount)) = grab_share_pg(&mut tx, packet_id, user, now).await? else {
-                // 抢空的 depleted 标记也要落库，再以业务冲突告终。
-                tx.commit().await?;
+            self.redpacket_claim_in_tx(commerce, user, packet_id, now)
+                .await
+        })
+    }
+
+    async fn redpacket_claim_in_tx(
+        &self,
+        commerce: &Commerce,
+        user: &str,
+        packet_id: &str,
+        now: i64,
+    ) -> Result<RedPacketClaim> {
+        let mut tx = self.pool.begin().await?;
+        // 幂等命中直接返回（无写入，事务随 drop 回滚）。
+        if let Some(existing) = load_claim_pg(&mut tx, packet_id, user).await? {
+            return Ok(existing);
+        }
+        // 与过期退款路径串行化：claim 必须先锁 packet 行，避免过期退款与
+        // 份额领取在 READ COMMITTED 下各提交一半形成双付。
+        lock_redpacket_row_pg(&mut tx, packet_id).await?;
+        let packet = load_redpacket_pg(&mut tx, packet_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        match packet.status {
+            RedPacketStatus::Expired => return Err(CommerceError::Expired),
+            RedPacketStatus::Depleted => {
                 return Err(CommerceError::Conflict("red packet is empty".into()));
-            };
-            sqlx::query(
-                "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at)
-                 VALUES ($1, $2, $3, $4)",
-            )
-            .bind(packet_id)
-            .bind(user)
-            .bind(amount)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            post_redpacket_claim_pg(
-                &mut tx,
-                commerce,
-                packet_id,
-                user,
-                amount,
-                packet.total.currency(),
-                now,
-            )
-            .await?;
+            }
+            RedPacketStatus::Active => {}
+        }
+        if now >= packet.expires_at {
+            expire_redpacket_locked_pg(&mut tx, &packet, now).await?;
+            // 与 SQLite 一致：过期退回状态先提交，再以领域错误返回。
             tx.commit().await?;
-            Ok(RedPacketClaim {
-                packet_id: packet_id.to_string(),
-                user_id: user.to_string(),
-                amount: Money::from_minor(amount, packet.total.currency()),
-                claimed_at: now,
-            })
+            return Err(CommerceError::Expired);
+        }
+        let Some((_slot, amount)) = grab_share_pg(&mut tx, packet_id, user, now).await? else {
+            // 抢空的 depleted 标记也要落库，再以业务冲突告终。
+            tx.commit().await?;
+            return Err(CommerceError::Conflict("red packet is empty".into()));
+        };
+        sqlx::query(
+            "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(packet_id)
+        .bind(user)
+        .bind(amount)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        post_redpacket_claim_pg(
+            &mut tx,
+            commerce,
+            packet_id,
+            user,
+            amount,
+            packet.total.currency(),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(RedPacketClaim {
+            packet_id: packet_id.to_string(),
+            user_id: user.to_string(),
+            amount: Money::from_minor(amount, packet.total.currency()),
+            claimed_at: now,
         })
     }
 
@@ -474,25 +485,25 @@ impl PgBackend {
             let due = due_redpacket_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
-                let outcome: Result<bool> = async {
-                    let mut tx = self.pool.begin().await?;
-                    let Some(packet) = load_redpacket_pg(&mut tx, &id).await? else {
-                        return Ok(false);
-                    };
-                    if !(packet.status == RedPacketStatus::Active && now >= packet.expires_at) {
-                        return Ok(false);
-                    }
-                    expire_redpacket_locked_pg(&mut tx, &packet, now).await?;
-                    tx.commit().await?;
-                    Ok(true)
-                }
-                .await;
-                if matches!(outcome, Ok(true)) {
+                if self.expire_redpacket_in_tx(&id, now).await? {
                     expired += 1;
                 }
             }
             Ok(expired)
         })
+    }
+
+    async fn expire_redpacket_in_tx(&self, id: &str, now: i64) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let Some(packet) = load_redpacket_pg(&mut tx, id).await? else {
+            return Ok(false);
+        };
+        if !(packet.status == RedPacketStatus::Active && now >= packet.expires_at) {
+            return Ok(false);
+        }
+        expire_redpacket_locked_pg(&mut tx, &packet, now).await?;
+        tx.commit().await?;
+        Ok(true)
     }
 }
 
