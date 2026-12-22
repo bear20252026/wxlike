@@ -120,7 +120,9 @@ impl Db {
     ///
     /// SQLite 走 `ConnectionTx::with_tx`；PG 由 `PgStorage::with_tx` 在一条池
     /// 连接上显式 `BEGIN/COMMIT`，闭包里的端口语句都在同一事务内。
-    pub(crate) fn postgres_pool(&self) -> Option<Arc<crate::storage::PostgresPool>> {
+    /// 当前后端的 PG 连接池句柄（SQLite 返回 `None`）。异步 handler 用它判断
+    /// 后端并直接 `await` 原生 PG 实现，避免在 async 上下文调用 `acquire()` 持同步锁。
+    pub fn postgres_pool(&self) -> Option<Arc<crate::storage::PostgresPool>> {
         match &self.storage {
             DbStorage::Sqlite(_) => None,
             DbStorage::Postgres(s) => Some(s.pool_arc()),

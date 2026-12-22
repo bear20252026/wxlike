@@ -114,6 +114,10 @@ http-body-util = "0.1"
 # G06/N7：回调单一效果取证要用独立连接裸 SQL 数分录/outbox 行数
 wxlike-ledger = { path = "../crates/ledger" }
 rusqlite = { workspace = true }
+# #684 3B-2a：PG 集成测试用 sqlx::PgPool 直连测试库做种子/断言/并发域调用
+# （与平台 PgStorage 内部 runtime 解耦，测试不自建 Runtime）；特性与
+# wxlike-platform/wxlike-commerce 对齐。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 # P3 ADR-8: the WS-gateway test is a real browser-shaped client
 tokio-tungstenite = "0.24"
 futures-util = "0.3"

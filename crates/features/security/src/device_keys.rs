@@ -21,11 +21,11 @@ use crate::{now_ms, Result, SecError, MAX_KEY_CHARS, MAX_OTKS, MAX_SAFETY_CHARS}
 /// INTEGER 本就是有符号 64 位。**刻意不用 `as`**：库里出现负数或超过 `i64::MAX` 的
 /// epoch 行一定是被写坏的，`as u64` 会把它折成一个巨大的合法代次，
 /// 于是"`epoch` 更大即更新"的判定从此永远接受这台设备。两处都按 Corrupted 报。
-fn epoch_from_db(v: i64) -> Result<u64> {
+pub(crate) fn epoch_from_db(v: i64) -> Result<u64> {
     u64::try_from(v).map_err(|_| SecError::Corrupted("epoch"))
 }
 
-fn epoch_to_db(v: u64) -> Result<i64> {
+pub(crate) fn epoch_to_db(v: u64) -> Result<i64> {
     i64::try_from(v).map_err(|_| SecError::Corrupted("epoch"))
 }
 
@@ -68,7 +68,7 @@ pub struct DeviceKey {
     pub revoked: bool,
 }
 
-fn parse_otks(raw: &str) -> Result<Vec<(String, String)>> {
+pub(crate) fn parse_otks(raw: &str) -> Result<Vec<(String, String)>> {
     let list: Vec<serde_json::Value> = serde_json::from_str(raw)?;
     let mut out = Vec::new();
     for item in list {
@@ -85,7 +85,7 @@ fn parse_otks(raw: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
-fn encode_otks(pairs: &[(String, String)]) -> Result<String> {
+pub(crate) fn encode_otks(pairs: &[(String, String)]) -> Result<String> {
     let list: Vec<[&str; 2]> = pairs
         .iter()
         .map(|(k, s)| [k.as_str(), s.as_str()])
@@ -94,7 +94,10 @@ fn encode_otks(pairs: &[(String, String)]) -> Result<String> {
 }
 
 /// 结构 + 验签 + 归属校验。任何一项不过都拒绝入库。
-fn validate(user: &str, bundle: &PreKeyBundle) -> Result<()> {
+///
+/// SQLite（[`publish`]/[`rotate`]）与原生 async PG（[`super::device_keys_pg`]）
+/// 共用同一份校验，保证两条后端的坏输入/验签/归属语义逐字一致。
+pub(crate) fn validate(user: &str, bundle: &PreKeyBundle) -> Result<()> {
     if bundle.user_id != user {
         return Err(SecError::BadInput("bundle owner"));
     }
@@ -163,7 +166,7 @@ pub fn publish(
     }
 }
 
-fn pairs_of(bundle: &PreKeyBundle) -> Vec<(String, String)> {
+pub(crate) fn pairs_of(bundle: &PreKeyBundle) -> Vec<(String, String)> {
     bundle
         .one_time_keys
         .iter()
@@ -173,7 +176,7 @@ fn pairs_of(bundle: &PreKeyBundle) -> Vec<(String, String)> {
 }
 
 /// 合并未认领的旧 key 与新发布的 key（按 key 去重，上限截断）。
-fn merge(old: &[(String, String)], new: &[(String, String)]) -> Vec<(String, String)> {
+pub(crate) fn merge(old: &[(String, String)], new: &[(String, String)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = old.to_vec();
     for (key, sig) in new {
         if !out.iter().any(|(k, _)| k == key) {

@@ -243,7 +243,7 @@ flowchart LR
 | POST | `/api/login/verify` `/api/v1/identity/login/verify` | 匿名 | `{challenge_id,code}` | token | 无 | `identity_mount.rs:90-91` |
 | POST | `/api/login/resend` | 匿名（限流） | — | 结果 | 无 | `identity_mount.rs:92-93` |
 | GET | `/api/login/methods` | 匿名 | — | 可用登录方式 | 无 | `identity_mount.rs:84` |
-| POST | `/api/keys/rotate` | 登录 | — | **501 `KEY_ROTATION_NOT_CONFIGURED`** | 501 | `identity_mount.rs:95,488-490` |
+| POST | `/api/keys/rotate` | 登录 | `{device_id,reason,bundle}` | `{device_id,epoch,rotated}` | 200/400/404/409/500 | `identity_mount/sms.rs::keys_rotate`（#684 3B-2a） |
 | POST | `/api/qr/login` `/scan` `/bind` `/refresh` | 混合（见各 handler） | QR 登录 | 结果 | 无 | `identity_mount.rs:97-100` |
 | POST | `/api/qr/login/{id}/approve` `/reject` `/bind` `/refresh` `/exchange` | 混合 | — | 结果 | 无 | `identity_mount.rs:101-105` |
 | GET | `/api/qr/login/{challenge_id}` | 匿名 | — | 状态 | 无 | `identity_mount.rs:106` |
@@ -675,7 +675,7 @@ flowchart LR
 | 诚实 501 | `server/src/mini_mount.rs:324-330` | `POST /api/mini-installs` 返 501（缺二进制流式核心） | 诚实占位（提示已知缺失） |
 | 诚实 501 | `server/src/mini_mount.rs:334-340` | 包体下载 501 | 诚实占位 |
 | 诚实 501 | `server/src/identity_mount.rs:461` | 短信供应商缺失→`501 SMS_CHANNEL_NOT_CONFIGURED`，不回显验证码 | fail-closed，正确 |
-| 诚实 501 | `server/src/identity_mount.rs:488-490` | 密钥轮换未配置→`501 KEY_ROTATION_NOT_CONFIGURED` | fail-closed |
+| 已装配（原诚实 501） | `server/src/identity_mount/sms.rs::keys_rotate` | #684 3B-2a 起 PG 原生 async（事务内 `FOR UPDATE`+epoch CAS，写 `security_rotation` 审计）/SQLite 同步域函数；400/404/409/500 分类，不回显内部细节 | 不再 501 |
 | 诚实 501 | `server/src/routes/dev.rs:54-62` | TURN 未配 secret→鉴权后 501 | 正确 |
 | 诚实 503 | `server/src/ai_mount.rs:185` | 无供应商→`503 DEPENDENCY_UNAVAILABLE`，不返回样例 | 正确 |
 | 诚实 503 | `server/src/identity_mount.rs:519-569` | 限流存储不可用→`503 RATE_LIMIT_UNAVAILABLE`，不退化内存表 | fail-closed，正确 |

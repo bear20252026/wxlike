@@ -346,7 +346,7 @@ class PgMigrationDedupTest(unittest.TestCase):
         self.assertIn("ON_ERROR_STOP=1", script)
         # M010-M030 迁移文件仍在路径中（不跳任何迁移，含补登的 M025/M029/M030）。
         # M012（G04/0002 media PG 兼容草案）已在 #683 退役，从脚本与本白名单同步移除；
-        # 编号保留在 migrations.json 作墓碑（连续、next_id=M032）。
+        # 编号保留在 migrations.json 作墓碑（连续、next_id=M033）。
         migration_files = [
             "schema/proposals/G06/0001_ledger_commerce.sql",
             "schema/proposals/G02/0002_identity_pg_compat.sql",
@@ -367,6 +367,7 @@ class PgMigrationDedupTest(unittest.TestCase):
             "schema/proposals/G02/0012_group_members_version_pg.sql",
             "schema/proposals/G03/0003_message_device_local.sql",
             "schema/proposals/G06/0003_commerce_pg_alignment.sql",
+            "schema/proposals/G02/0013_security_device_keys_pg.sql",
             "schema/proposals/G00/0001_import_control.sql",
             "schema/proposals/G00/0002_import_compat_backfill.sql",
             "schema/proposals/G00/0003_import_run_lease.sql",
