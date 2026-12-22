@@ -85,6 +85,20 @@ impl Commerce {
         let scoped_key = format!("card:{business_key}");
         let token = format!("tok_{}", store::random_hex(self.entropy(), TOKEN_HEX_LEN));
         let last4 = input.pan[input.pan.len() - 4..].to_string();
+        if let Some(pg) = &self.pg {
+            return pg.card_issue(
+                owner,
+                input,
+                now,
+                &digest,
+                &legacy_digest,
+                &scoped_key,
+                &token,
+                &last4,
+                self.provider_name(),
+                self.entropy(),
+            );
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let card = match load_by_key(&tx, &scoped_key)? {
@@ -132,6 +146,9 @@ impl Commerce {
     /// 参数非法或存储失败。
     pub fn list_cards(&self, owner: &str) -> Result<Vec<BoundCard>> {
         store::validate_id("owner", owner)?;
+        if let Some(pg) = &self.pg {
+            return pg.card_list(owner);
+        }
         let conn = self.lock();
         let mut stmt = conn.prepare(
             "SELECT id, owner_id, brand, last4, exp_month, exp_year, status, created_at
@@ -174,6 +191,9 @@ impl Commerce {
     pub fn unbind_card(&self, owner: &str, card_id: &str) -> Result<()> {
         store::validate_id("owner", owner)?;
         store::validate_id("card", card_id)?;
+        if let Some(pg) = &self.pg {
+            return pg.card_unbind(owner, card_id, self.now());
+        }
         let conn = self.lock();
         let owner_of: Option<String> = conn
             .query_row(
@@ -310,7 +330,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m as u32, d as u32)
 }
 
-fn parse_status(raw: &str) -> Result<CardStatus> {
+pub(crate) fn parse_status(raw: &str) -> Result<CardStatus> {
     match raw {
         "active" => Ok(CardStatus::Active),
         "unbound" => Ok(CardStatus::Unbound),
