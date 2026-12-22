@@ -265,7 +265,8 @@ pub(crate) fn act_storage_cache_clear<R: tauri::Runtime>(
 }
 
 // 加密信封格式（外层 JSON + ChaCha20-Poly1305 AAD）版本，与 DB 结构版本
-// （信封 schema_version = 导出时 PRAGMA user_version，见 store_migrate::SCHEMA_VERSION）相互独立。
+// （信封 schema_version = 导出时 PRAGMA user_version，见
+// wxlike_client_core::ports::store_schema::UNIFIED_SCHEMA_VERSION）相互独立。
 pub(crate) const BACKUP_FORMAT: &str = "wxlike-backup-v2";
 pub(crate) const BACKUP_VERSION: i64 = 2;
 pub(crate) const BACKUP_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -550,8 +551,8 @@ pub(crate) fn validate_backup_db(
         )));
     }
     let version = read_db_user_version(path)?;
-    // 解密后的备份库 user_version 必须落在可导入区间：v1 旧库接受（导入后由
-    // LocalStore::open 迁移到 v2），高于当前 SCHEMA_VERSION 的未来库明确拒绝。
+    // 解密后的备份库 user_version 必须落在可导入区间：v1/v2 旧库接受（导入后由
+    // LocalStore::open 迁移到当前统一版本），高于当前版本的未来库明确拒绝。
     if let Err(reason) = crate::store::check_backup_schema_version(version) {
         return Err(BridgeError::Validation(reason));
     }
@@ -629,7 +630,7 @@ pub(crate) fn act_backup_create<R: tauri::Runtime>(
                 "备份超过内联上限（64MB），大库备份走文件导出（G02）".into(),
             ));
         }
-        // 信封 schema_version 记录导出快照的真实 DB user_version（当前为 2），
+        // 信封 schema_version 记录导出快照的真实 DB user_version（当前统一为 3），
         // 而不是独立的备份格式号；旧客户端导出的 v1 备份在导入侧按区间兼容。
         let exported_version = read_db_user_version(&snapshot)?;
         let envelope = pack_backup(&path, &account_id, exported_version, &bytes)?;

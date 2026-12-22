@@ -36,7 +36,7 @@
 // lint 的旧 rustc 上不反过来产生"未知 lint"警告。
 #![allow(unknown_lints, linker_messages)]
 
-mod cache;
+mod cache_adapter;
 mod client;
 mod core_handle;
 mod error;
@@ -44,7 +44,7 @@ mod error;
 mod runtime;
 mod types;
 
-pub use cache::Cache;
+pub use cache_adapter::Cache;
 pub use client::translation::{
     translation_default_mode, FfiConsentStatus, FfiTranslationClient, FfiTranslationError,
     FfiTranslationResult,

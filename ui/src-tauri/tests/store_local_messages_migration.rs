@@ -97,7 +97,7 @@ fn text_of(conn: &Connection, conv: &str, msg_id: &str) -> String {
     .unwrap_or_default()
 }
 
-/// ① 新建库：迁移后存在部分唯一索引、user_version=2，重复插入被约束拒绝。
+/// ① 新建库：迁移后存在部分唯一索引、user_version=3（统一 schema），重复插入被约束拒绝。
 #[test]
 fn fresh_db_has_partial_unique_index_and_rejects_duplicate() {
     let dir = unique_dir("fresh");
@@ -112,7 +112,7 @@ fn fresh_db_has_partial_unique_index_and_rejects_duplicate() {
         sql.contains("WHERE msg_id <> ''"),
         "必须是部分索引（空 msg_id 豁免）: {sql}"
     );
-    assert_eq!(user_version(&conn), 2, "新库迁移后 user_version=2");
+    assert_eq!(user_version(&conn), 3, "新库迁移后 user_version=3（统一 schema）");
 
     insert_raw(&conn, "c1", 1, "m1", 100, "first");
     let dup = conn.execute(
@@ -187,7 +187,7 @@ fn legacy_db_dedups_history_and_builds_unique_index() {
     let _state = open_state(&db);
 
     let conn = raw_conn(&db);
-    assert_eq!(user_version(&conn), 2, "老库升级到 user_version=2");
+    assert_eq!(user_version(&conn), 3, "老库升级到统一 user_version=3");
 
     // 旧非唯一索引必须下线，新部分唯一索引存在。
     assert!(
@@ -280,7 +280,7 @@ fn migration_is_idempotent_on_second_open() {
         .query_row("SELECT COUNT(*) FROM local_messages", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows_after_second, 1, "二次迁移不得再删/增行");
-    assert_eq!(user_version(&conn), 2);
+    assert_eq!(user_version(&conn), 3);
     drop(conn);
 
     let backup_after = std::fs::metadata(&backup).expect("backup still exists").len();

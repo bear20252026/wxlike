@@ -63,12 +63,18 @@ impl LocalStore {
 
     /// 记住会话的消失消息设置；服务端仍是唯一真相，这里只负责重启后还能清理。
     pub fn set_secret_ttl(&self, conv_id: &str, enabled: bool, ttl_ms: u64) -> anyhow::Result<()> {
+        // u64→i64 显式饱和到 `i64::MAX`（与 e2ee 内核
+        // `crates/platform/src/domain/groups_admin/core.rs` 的 `invite_expires_at`
+        // 哨兵饱和一致：超 i64 的 TTL 表示"远未来过期"），避免 `ttl_ms as i64`
+        // 在 `ttl_ms > i64::MAX` 时回绕成负值落库（负 TTL 会让清理/比较反转，
+        // 见 #685 相邻 MEDIUM）。
+        let ttl_i64 = i64::try_from(ttl_ms).unwrap_or(i64::MAX);
         self.lock().execute(
             "INSERT INTO secret_ttls(conv_id, enabled, ttl_ms) VALUES(?1, ?2, ?3)
              ON CONFLICT(conv_id) DO UPDATE SET
                enabled = excluded.enabled,
                ttl_ms  = excluded.ttl_ms",
-            rusqlite::params![conv_id, enabled as i64, ttl_ms as i64],
+            rusqlite::params![conv_id, enabled as i64, ttl_i64],
         )?;
         Ok(())
     }
@@ -113,15 +119,28 @@ impl LocalStore {
     }
 
     /// 删除所有 `sent_at + ttl <= now` 的本地行。返回删除条数。
+    ///
+    /// 安全约束：`ttl_ms > i64::MAX` 时视为"远未来/无限"，**跳过该会话的清理**
+    /// （fail-closed），绝不把 u64 强转成负 i64 后让 `sent_at_ms + 负 ttl <= now`
+    /// 误删该会话全部消息；这与 e2ee 内核把超大 TTL 饱和为"远未来过期"的意图一致。
+    /// 截止时间在 Rust 侧用饱和减法算出，避免 SQL 内 `sent_at_ms + ttl` 溢出。
     pub fn purge_expired(&self, ttls: &[(String, u64)], now_ms: u64) -> anyhow::Result<usize> {
         let mut c = self.lock();
         let tx = c.transaction()?;
         let mut removed = 0usize;
         for (conv, ttl) in ttls.iter().filter(|(_, ttl)| *ttl > 0) {
+            if *ttl > i64::MAX as u64 {
+                // 超大 TTL：没有任何现实时间戳会到期，跳过、不删除。
+                continue;
+            }
+            let cutoff_ms = match i64::try_from(now_ms.saturating_sub(*ttl)) {
+                Ok(v) => v,
+                Err(_) => continue, // 理论不可达（epoch 毫秒远小于 i64::MAX）；防御性跳过
+            };
             removed += tx.execute(
                 "DELETE FROM local_messages
-                 WHERE conv_id = ?1 AND sent_at_ms > 0 AND sent_at_ms + ?2 <= ?3",
-                rusqlite::params![conv, *ttl as i64, now_ms as i64],
+                 WHERE conv_id = ?1 AND sent_at_ms > 0 AND sent_at_ms <= ?2",
+                rusqlite::params![conv, cutoff_ms],
             )?;
         }
         tx.commit()?;
@@ -185,4 +204,89 @@ impl LocalStore {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+}
+
+#[cfg(test)]
+mod ttl_overflow_tests {
+    //! 回归 #685 相邻 MEDIUM：服务端下发 `ttl_ms > i64::MAX` 时，旧代码 `ttl as i64`
+    //! 回绕成负值，purge SQL 会把该会话所有 `sent_at_ms > 0` 的本地消息误删。
+    //! 修复后超大 TTL 必须 fail-closed（跳过清理 / 写入饱和为正哨兵），不得误删。
+
+    use super::*;
+
+    fn unique_db(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "wxlike-ttl-overflow-{tag}-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        p
+    }
+
+    fn seed(store: &LocalStore, conv: &str, msg_id: &str, sent_at_ms: u64) {
+        store
+            .append(&serde_json::json!({
+                "conv_id": conv,
+                "seq": sent_at_ms as i64,
+                "msg_id": msg_id,
+                "sender": "u1",
+                "kind": "text",
+                "text": "hi",
+                "sent_at_ms": sent_at_ms,
+            }))
+            .expect("append seed");
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn oversized_ttl_never_deletes_messages() {
+        let db = unique_db("purge");
+        let store = LocalStore::open(&db).expect("open");
+        seed(&store, "c1", "m1", 1_000);
+        seed(&store, "c1", "m2", 2_000);
+
+        // u64::MAX 与 i64::MAX+1 都曾在 `as i64` 后回绕为负，旧实现会误删两行。
+        for huge in [u64::MAX, i64::MAX as u64 + 1] {
+            let removed = store
+                .purge_expired(&[("c1".to_string(), huge)], 10_000)
+                .expect("purge 超大 TTL 不应报错");
+            assert_eq!(removed, 0, "TTL={huge} 不得删除任何消息");
+        }
+        assert_eq!(store.page("c1", 0, 10).expect("page").len(), 2);
+
+        // 正常小 TTL 的到期清理仍生效（回归保护，证明不是整体跳过 purge）。
+        let removed = store
+            .purge_expired(&[("c1".to_string(), 1)], 10_000)
+            .expect("normal purge");
+        assert_eq!(removed, 2, "sent_at=1000/2000 相对 now=10000、ttl=1 均到期");
+        assert_eq!(store.page("c1", 0, 10).expect("page").len(), 0);
+
+        drop(store);
+        cleanup(&db);
+    }
+
+    #[test]
+    fn oversized_ttl_write_is_saturated_positive_not_negative() {
+        let db = unique_db("write");
+        let store = LocalStore::open(&db).expect("open");
+        store
+            .set_secret_ttl("c1", true, u64::MAX)
+            .expect("set_secret_ttl 超大值应被饱和接受而非报错");
+
+        let ttls = store.load_secret_ttls().expect("load");
+        let stored = ttls.get("c1").copied().expect("TTL 已持久化");
+        assert_eq!(stored, i64::MAX as u64, "超大 TTL 饱和为 i64::MAX（正哨兵）");
+        assert!(stored > 0, "绝不能回绕成负值/0");
+
+        drop(store);
+        cleanup(&db);
+    }
 }

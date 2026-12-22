@@ -1,17 +1,29 @@
-//! 本地渲染缓存：断网时应用还能显示什么。
+//! FFI 渲染缓存适配层：薄包装统一版本化 [`SqliteStore`]。
 //!
-//! 它**不是**第二套消息库。排序、seq、未读、去重的真相在服务端信箱
+//! # 为什么还保留 `Cache` 类型
+//!
+//! 历史上 FFI 有独立的 `crates/ffi/src/cache.rs`（rusqlite 直连 `wxlike.db`，
+//! 自建 `messages/conversations/meta` 三张表）。#685 起 schema 所有者统一为
+//! `wxlike_client_native::SqliteStore`（见 `crates/client-native/src/store/`）：
+//! 本模块**不持有第二连接、不建第二套 schema/迁移**，只通过
+//! [`SqliteStore::lock_connection`] 在同一连接上执行既有 DML，把
+//! `ChatMessage`/`ConversationRow` 与统一表 `messages`/`conversations`/`meta`
+//! 互转，最小化 `WxlikeClient` 调用点改动。
+//!
+//! 它**不是**第二套消息库：排序、seq、未读、去重的真相在服务端信箱
 //! （`crates/message`）；这张表只存"上一次在线时看到过的行"，好让飞行模式下
-//! 打开应用不是一片空白。也因此它的写入永远来自服务端回复或已经服务端
-//! 确认过的发送，不在这里做业务判断。
+//! 打开应用不是一片空白。写入永远来自服务端回复或已经服务端确认过的发送。
 //!
 //! 键是 `(conv_id, msg_id)` 而不是 `(conv_id, seq)`：发送成功时服务端已经
-//! 返回了 `msg_id`，此时 seq 还不知道，先按"最大 seq"占位写一行；
-//! 之后这一条从历史里回来时，同一个 `msg_id` 被就地更新成真实 seq。
-//! 用 seq 做键的话这两行会同时存在，UI 就出现重复气泡。
+//! 返回了 `msg_id`，此时 seq 还不知道，先按"最大 seq"占位写一行；之后这一条
+//! 从历史里回来时，同一个 `msg_id` 被就地更新成真实 seq。用 seq 做键的话这两行
+//! 会同时存在，UI 就出现重复气泡。
+
+use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use std::path::Path;
+use wxlike_client_native::SqliteStore;
 
 use crate::types::{ChatMessage, ConversationRow};
 
@@ -22,57 +34,27 @@ use crate::types::{ChatMessage, ConversationRow};
 /// 同时又必须远大于任何真实 seq，才能排在最下面，等真实 seq 回来时被就地更新。
 const LOCAL_TENTATIVE_SEQ: i64 = i64::MAX / 2;
 
+/// FFI 渲染缓存句柄：内部只持有统一 [`SqliteStore`] 的共享引用。
 pub struct Cache {
-    conn: wxlike_core::sql::ConnectionHandle,
+    store: Arc<SqliteStore>,
 }
 
 impl Cache {
+    /// 打开（或创建）`wxlike.db`，统一 schema 由 [`SqliteStore::open`] 引导/迁移。
+    ///
+    /// # Errors
+    /// 统一存储打开或迁移失败时返回 anyhow 错误（不吞 DB 错误）。
     pub fn open(path: &Path) -> anyhow::Result<Self> {
-        let conn = Connection::open(path)
-            .map_err(|e| anyhow::anyhow!("open mobile cache db {}: {e}", path.display()))?;
-        // outbox / 本缓存 / 将来的桌面 LocalStore 共用一个文件，写锁竞争靠这两个
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.execute_batch(
-            r#"
-            PRAGMA journal_mode = WAL;
-            CREATE TABLE IF NOT EXISTS messages (
-                conv_id     TEXT    NOT NULL,
-                msg_id      TEXT    NOT NULL,
-                seq         INTEGER NOT NULL,
-                sender      TEXT    NOT NULL,
-                kind        TEXT    NOT NULL,
-                text        TEXT    NOT NULL DEFAULT '',
-                media_id    TEXT    NOT NULL DEFAULT '',
-                sent_at_ms  INTEGER NOT NULL,
-                withdrawn   INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (conv_id, msg_id)
-            );
-            CREATE INDEX IF NOT EXISTS messages_page ON messages(conv_id, seq DESC);
-
-            CREATE TABLE IF NOT EXISTS conversations (
-                conv_id   TEXT PRIMARY KEY,
-                kind      TEXT NOT NULL,
-                title     TEXT NOT NULL,
-                members   INTEGER NOT NULL,
-                unread    INTEGER NOT NULL,
-                updated_at_ms INTEGER NOT NULL
-            );
-
-            -- token 与 user_id：应用重启后免登录用（见 WxlikeClient::create）
-            CREATE TABLE IF NOT EXISTS meta (
-                key   TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            "#,
-        )
-        .map_err(|e| anyhow::anyhow!("mobile cache schema: {e}"))?;
+        let store = SqliteStore::open(path)
+            .map_err(|e| anyhow::anyhow!("open unified local store {}: {e}", path.display()))?;
         Ok(Self {
-            conn: wxlike_core::sql::ConnectionHandle::new(conn),
+            store: Arc::new(store),
         })
     }
 
+    /// 取得统一连接锁（与 `SqliteStore` 异步方法共用同一把 Mutex）。
     fn c(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.conn.lock()
+        self.store.lock_connection()
     }
 
     fn upsert(&self, m: &ChatMessage) -> rusqlite::Result<usize> {
@@ -95,7 +77,7 @@ impl Cache {
     /// 把服务端回复的一批行写进本地库。返回写入条数。
     ///
     /// 没有 `msg_id` 的行**不写**：那是服务端还没确认的东西，落进缓存就成了
-    /// 一条永远对不上号的孤儿。
+    /// 一条永远对不上号的孤儿。单行写失败（磁盘满、锁不住）不影响整页其余行。
     pub fn put_messages(&self, rows: &[ChatMessage]) -> usize {
         let mut written = 0;
         for m in rows {
@@ -176,6 +158,7 @@ impl Cache {
         Ok(())
     }
 
+    /// 读取会话列表（直聊标题为对方 user id，过滤掉自己那一行）。
     pub fn conversations(&self, my_id: &str) -> rusqlite::Result<Vec<ConversationRow>> {
         let c = self.c();
         let mut stmt = c.prepare(
@@ -199,6 +182,7 @@ impl Cache {
         Ok(out)
     }
 
+    /// 写一个 meta 键值（token / user_id 等）。
     pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
         self.c().execute(
             "INSERT INTO meta(key, value) VALUES(?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -207,6 +191,7 @@ impl Cache {
         Ok(())
     }
 
+    /// 读一个 meta 键值。
     pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
         self.c()
             .query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| {

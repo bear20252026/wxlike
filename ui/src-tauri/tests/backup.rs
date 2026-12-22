@@ -128,8 +128,8 @@ async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
     let envelope: Value = serde_json::from_str(&envelope_text).unwrap();
     assert_eq!(envelope["format"], json!("wxlike-backup-v2"));
     assert_eq!(envelope["account_id"], json!(account_id));
-    // 信封 schema_version 记录导出时源库的 PRAGMA user_version（当前 = store_migrate::SCHEMA_VERSION=2）。
-    assert_eq!(envelope["schema_version"], json!(2));
+    // 信封 schema_version 记录导出时源库的 PRAGMA user_version（当前 = 统一 schema 版本 3）。
+    assert_eq!(envelope["schema_version"], json!(3));
 
     let verified = call(&handle, "backup.verify", json!({"base64": outer}));
     let verified_data = ok_data(&verified, "校验备份");
@@ -213,11 +213,11 @@ async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
 }
 
 // ---------------------------------------------------------------------------
-// 备份版本兼容：当前版本 round-trip、旧版头(1)接受且导入后真迁移、未来版本(3)明确拒绝。
+// 备份版本兼容：当前版本 round-trip、旧版头(1)接受且导入后真迁移、未来版本(4)明确拒绝。
 //
 // 注意：信封 schema_version 参与 ChaCha20-Poly1305 的 AAD 绑定（见 storage.inc::backup_aad），
 // 因此不能在加密后裸改 JSON 头（会解密失败）；下面用本机备份密钥合法重加密来模拟
-// 旧客户端(v1)/未来客户端(v3)产出的备份。
+// 旧客户端(v1)/未来客户端(v4)产出的备份。
 // ---------------------------------------------------------------------------
 
 use chacha20poly1305::aead::{Aead as _, KeyInit as _, Payload};
@@ -374,21 +374,21 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     let outer_env: Value =
         serde_json::from_str(&String::from_utf8(decode_b64(&outer)).unwrap()).unwrap();
 
-    // ① 当前版本备份 round-trip：verify valid，且回显 schema_version=2。
+    // ① 当前版本备份 round-trip：verify valid，且回显 schema_version=3。
     let current_verify = call(&handle, "backup.verify", json!({"base64": outer}));
     let current_data = ok_data(&current_verify, "当前备份校验");
     assert_eq!(current_data["valid"], json!(true), "当前版本备份必须 valid: {current_data}");
-    assert_eq!(current_data["schema_version"], json!(2));
+    assert_eq!(current_data["schema_version"], json!(3));
 
-    // ③ 未来版本 3：合法重加密后仍被明确拒绝（reason 可识别），import 走 VALIDATION。
+    // ③ 未来版本 4：合法重加密后仍被明确拒绝（reason 可识别），import 走 VALIDATION。
     let plaintext_current = decrypt_envelope(&outer_env, &key);
-    let future_b64 = rewrap_envelope(&outer_env, &plaintext_current, 3, &key);
+    let future_b64 = rewrap_envelope(&outer_env, &plaintext_current, 4, &key);
     let future_verify = call(&handle, "backup.verify", json!({"base64": future_b64}));
     let future_data = ok_data(&future_verify, "未来版本校验");
-    assert_eq!(future_data["valid"], json!(false), "版本 3 必须判无效");
+    assert_eq!(future_data["valid"], json!(false), "版本 4 必须判无效");
     let reason = future_data["reason"].as_str().unwrap_or_default();
     assert!(
-        reason.contains("高于当前支持的 2"),
+        reason.contains("高于当前支持的 3"),
         "未来版本拒绝原因必须明确可识别: {reason}"
     );
     let future_import = call(
@@ -398,14 +398,14 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     );
     assert_eq!(error_code(&future_import), "VALIDATION", "未来版本导入必须被拒绝");
 
-    // ②a 信封头改成旧版 1（同一密钥合法重加密）：verify 仍 valid（落在 [1,2] 区间）。
+    // ②a 信封头改成旧版 1（同一密钥合法重加密）：verify 仍 valid（落在 [1,3] 区间）。
     let legacy_header_b64 = rewrap_envelope(&outer_env, &plaintext_current, 1, &key);
     let legacy_verify = call(&handle, "backup.verify", json!({"base64": legacy_header_b64}));
     let legacy_data = ok_data(&legacy_verify, "旧版头校验");
     assert_eq!(legacy_data["valid"], json!(true), "信封头 1 属于可接受区间: {legacy_data}");
 
     // ②b 真正的 v1 旧库备份（user_version=1 + 同 msg_id 重复行）导入后必须跑迁移：
-    // user_version=2、部分唯一索引建成、历史重复行被确定性归并为胜者。
+    // user_version=3（统一 schema）、部分唯一索引建成、历史重复行被确定性归并为胜者。
     let v1_db = build_legacy_v1_db(&account_id);
     let v1_b64 = rewrap_envelope(&outer_env, &v1_db, 1, &key);
     let v1_import = call(
@@ -420,7 +420,7 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(user_version, 2, "v1 备份导入后必须迁移到 user_version=2");
+    assert_eq!(user_version, 3, "v1 备份导入后必须迁移到统一 user_version=3");
     let index_sql: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_local_messages_conv_msg_uniq'",
