@@ -174,6 +174,26 @@ where
         })?
 }
 
+/// 同步平台门面调用进阻塞池，闭包返回 `Result<T, ApiError>`（ADR-28）：
+/// 与 platform 侧 `db::offload_api` 同语义，供迁入 `identity_mount` 的
+/// devices/keys/recovery handler 保留稳定错误码与 `?` 传播；async handler
+/// 不持连接锁跨 await，也不新增 block_on / 独立 runtime。
+pub(super) async fn platform_call_api<T, F>(
+    platform: &PlatformState,
+    f: F,
+) -> Result<T, wxlike_platform::ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&wxlike_platform::Platform) -> Result<T, wxlike_platform::ApiError> + Send + 'static,
+{
+    let p = platform.clone();
+    tokio::task::spawn_blocking(move || f(&p))
+        .await
+        .map_err(|join_err| {
+            wxlike_platform::ApiError::internal(format!("platform blocking task: {join_err}"))
+        })?
+}
+
 /// identity 域错误 → 稳定 HTTP 状态码 + 分类码。
 pub(super) fn id_error_response(e: &IdError) -> Response {
     let (status, code) = match e {

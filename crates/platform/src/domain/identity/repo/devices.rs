@@ -1,7 +1,7 @@
 //! **仓储层**（`devices`）：只干 SQL。可见性 `pub(in crate::domain)`——
 //! handler 层在编译期看不到这里，绕不过去。
 
-use crate::domain::devices::DeviceRow;
+use crate::domain::identity::devices::DeviceRow;
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 

@@ -4,7 +4,7 @@
 //! token (a fresh install must invalidate the old token — "多设备保留最新"),
 //! while a phone and a tablet coexist and both get notified.
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::devices`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::identity::repo::devices`]。
 //!
 //! P0 远程下线：`DELETE /api/devices/{device_id}` 走 [`Platform::revoke_device`]，
 //! 复用登录会话域的 `revoke_device_sessions`（删 `sessions` 行 + 撤刷新令牌链），

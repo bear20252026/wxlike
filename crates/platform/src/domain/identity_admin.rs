@@ -9,10 +9,43 @@
 
 use serde::Serialize;
 
-use crate::domain::qr_login::id_err;
 use crate::error::{ApiError, PlatformError};
 use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
+
+/// identity 域错误 → HTTP（旧 QR secret 流的错误映射随 `/api/qr/tickets` 一并删除；
+/// 治理端仍需同一映射，Db/存储/编码分支不回显内部细节）。
+fn id_err(err: wxlike_identity::IdError) -> ApiError {
+    use wxlike_identity::IdError;
+    match err {
+        IdError::BadInput(what) => ApiError::unprocessable(format!("bad input: {what}")),
+        IdError::Unauthorized(what) => ApiError::unauthorized(format!("unauthorized: {what}")),
+        IdError::Forbidden(what) => ApiError::forbidden(format!("forbidden: {what}")),
+        IdError::NotFound(what) => ApiError::not_found(format!("no such {what}")),
+        IdError::Conflict(what) => ApiError::conflict(what),
+        IdError::Expired => ApiError::new(axum::http::StatusCode::GONE, "ticket expired"),
+        IdError::RateLimited { retry_after_ms } => ApiError::new(
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            format!("rate limited, retry after {retry_after_ms} ms"),
+        ),
+        IdError::Db(err) => {
+            tracing::error!(error = %err, "qr login: database failure");
+            ApiError::internal("database failure")
+        }
+        IdError::Corrupt(what) => {
+            tracing::error!(row = %what, "qr login: corrupt stored row");
+            ApiError::internal("storage failure")
+        }
+        IdError::Storage(msg) => {
+            tracing::error!(error = %msg, "qr login: storage failure");
+            ApiError::internal("storage failure")
+        }
+        IdError::Json(err) => {
+            tracing::error!(error = %err, "qr login: encoding failure");
+            ApiError::internal("encoding failure")
+        }
+    }
+}
 use wxlike_identity::governance::{
     self, AdminDeviceView, AdminUserView, GovernCommand, GovernEffect, PlatformGovernancePort,
 };

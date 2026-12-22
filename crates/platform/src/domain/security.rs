@@ -151,7 +151,7 @@ impl Platform {
         BackendUsersRepo::new(&c)?.totp_secret(user_id)
     }
 
-    pub(crate) fn totp_enabled(&self, user_id: &str) -> Result<bool> {
+    pub fn totp_enabled(&self, user_id: &str) -> Result<bool> {
         let c = self.db().acquire();
         BackendUsersRepo::new(&c)?.totp_enabled(user_id)
     }

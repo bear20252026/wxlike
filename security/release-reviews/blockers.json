@@ -1,6 +1,6 @@
 {
   "schema": "wxlike.release-blockers.v1",
-  "updated_at": "2026-11-05",
+  "updated_at": "2026-12-23",
   "note": "发布阻塞的唯一清单。每条必须有 owner + issue：没人认领的阻塞不是阻塞，只是一句感慨。status=closed 必须带 closed_evidence（补丁 commit / 测试链接 / CI 运行），否则评审不认。",
   "blockers": [
     {
@@ -79,6 +79,16 @@
       "evidence": "integration-requests/G17/G17-01…05.yaml",
       "closed_evidence": "https://github.com/bear20252026/wxlike/actions/runs/40179362885/job/121126886340（实际故意改坏 → exit 3）+ https://github.com/bear20252026/wxlike/actions/runs/40179362885/job/121126886254（51 passed）；PR #276 恢复后最终门禁 https://github.com/bear20252026/wxlike/pull/276/checks",
       "closed_at": "2026-10-25"
+    },
+    {
+      "id": "SEC-AUTHZ-3B2-LEGACY",
+      "title": "server identity_mount/legacy 迁移路由未纳入 source-audit authz 矩阵扫描（scanner 仅扫 crates/platform/src）",
+      "severity": "medium",
+      "owner": "G03",
+      "issue": "#684",
+      "status": "open",
+      "evidence": "迁移路由 server/src/identity_mount/legacy/{devices,keys,recovery}.rs 经 mount_common::actor_or_response 强制会话鉴权；sourceaudit authz check 当前 rc=0（旧 platform 矩阵行已删，server 路由尚未进矩阵）。认证态行为由 server/tests/identity_mount_devices_keys.rs 覆盖。",
+      "notes": "follow-up：扩展 tools/source-audit/sourceaudit/authz.py scan_routes 覆盖 server/src/identity_mount/legacy/*.rs（识别 actor_or_response 鉴权 + .route），再用 authz sync 补矩阵与 tests 引用；在此之前 server 侧鉴权由 actor_or_response 保证，非活体越权。release-review 显式 dispatch 时会按 open blocker 报 REL-BLOCKER-OPEN，属预期 follow-up。"
     }
   ]
 }

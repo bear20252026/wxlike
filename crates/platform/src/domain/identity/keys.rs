@@ -9,7 +9,7 @@
 //! an empty `one_time_keys` list — the caller retries after the owner tops up
 //! (`Crypto::bundle_refilled` exists for exactly that).
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::keys`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::identity::repo::keys`]。
 
 use crate::error::{PlatformError, Result};
 use crate::validate;

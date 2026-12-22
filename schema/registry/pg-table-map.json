@@ -72,7 +72,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/recovery.rs"
+        "crates/platform/src/domain/identity/recovery.rs"
       ],
       "pg_sources": []
     },
@@ -108,7 +108,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/devices.rs",
+        "crates/platform/src/domain/identity/devices.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -541,9 +541,7 @@
         "crates/features/identity/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/features/identity/src/qr_login.rs",
-        "crates/platform/src/domain/repo/qr_login.rs",
-        "crates/platform/src/domain/qr_login.rs"
+        "crates/features/identity/src/qr_login.rs"
       ],
       "pg_sources": [
         "schema/proposals/G02/identity.sql"
@@ -929,7 +927,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/keys.rs",
+        "crates/platform/src/domain/identity/keys.rs",
         "crates/platform/src/storage.rs",
         "crates/platform/src/domain/account.rs"
       ],
@@ -968,9 +966,7 @@
       "sqlite_sources": [
         "crates/platform/src/storage.rs"
       ],
-      "top_ref_files": [
-        "crates/platform/src/domain/repo/qr_login.rs"
-      ],
+      "top_ref_files": [],
       "pg_sources": []
     },
     {
@@ -1005,7 +1001,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/recovery.rs",
+        "crates/platform/src/domain/identity/recovery.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []

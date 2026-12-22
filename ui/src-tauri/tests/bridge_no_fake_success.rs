@@ -355,7 +355,10 @@ async fn an_unreachable_logout_reports_offline_and_keeps_the_session() {
         "Connection Failed",
         "Connect error",
     ] {
-        assert!(!text.contains(leaked), "OFFLINE 信封不得泄漏 {leaked}：{reply}");
+        assert!(
+            !text.contains(leaked),
+            "OFFLINE 信封不得泄漏 {leaked}：{reply}"
+        );
     }
     assert_eq!(
         handle.state::<AppState>().auth_token().as_deref(),

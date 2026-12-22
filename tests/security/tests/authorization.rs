@@ -549,12 +549,11 @@ async fn audit_surfaces_do_not_leak_secrets() {
     let (status, me) = call(&app, req("GET", "/api/me", None, Some(&tok))).await;
     assert_eq!(status, StatusCode::OK);
 
-    for path in [
-        "/api/audit/self",
-        "/api/sessions",
-        "/api/me",
-        "/api/devices",
-    ] {
+    // `/api/devices` 已随 #684 3B-2 迁至 server `identity_mount`；本独立
+    // security workspace 只挂 `Platform::router`，无法挂载 server 栈，故不在此
+    // 断言。认证态设备列表不泄 token/密钥字段的检查迁到
+    // `server/tests/identity_mount_devices_keys.rs` 的认证用例覆盖。
+    for path in ["/api/audit/self", "/api/sessions", "/api/me"] {
         let (status, body) = call(&app, req("GET", path, None, Some(&tok))).await;
         assert_eq!(status, StatusCode::OK, "{path}: {body}");
         let keys = json_keys(&body);

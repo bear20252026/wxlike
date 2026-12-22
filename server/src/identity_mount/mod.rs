@@ -21,8 +21,10 @@
 //!
 //! 子模块按子域拆分：`sms`（登录方式/挑战/校验/重发/密钥轮换）、`qr`（扫码
 //! 建票/扫描/批准/绑定/刷新/轮询/兑换）、`refresh`（刷新令牌旋转）、`session`
-//! （隐私策略评估），共享状态与阻塞辅助在 `support`。公开路由路径、错误码与
-//! 鉴权行为与拆分前单文件版本 100% 等价。
+//! （隐私策略评估）、`legacy`（#684 3B-2 从 Platform::router 迁入的 devices/
+//! keys(publish/own/claim)/captcha/recovery 旧 identity HTTP 面），共享状态与
+//! 阻塞辅助在 `support`。公开路由路径、错误码与鉴权行为与拆分前单文件版本等价
+//! （旧 `/api/qr/tickets/*` secret 流按口径收敛到 `/api/qr/login*`，不在此保留）。
 
 // axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
 // 阻塞 DB 辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在鉴权/坏输入
@@ -39,6 +41,7 @@ use wxlike_platform::{storage::StorageConnection, PlatformState};
 
 use support::{spawn_qr_counter_sweeper, IdentityState};
 
+mod legacy;
 mod qr;
 mod refresh;
 mod session;
@@ -143,6 +146,9 @@ pub fn assemble_with_secrets(
         .route("/api/v1/identity/login/resend", post(login_resend))
         // 设备密钥轮换（会话鉴权）。
         .route("/api/keys/rotate", post(keys_rotate))
+        // #684 3B-2：从 Platform::router 迁入的 devices/keys(publish/own/claim)/
+        // captcha/recovery 旧 identity HTTP 面（会话鉴权 + 稳定错误码，不双挂）。
+        .merge(legacy::routes())
         // 桌面扫码登录：建票（PKCE 流入口）+ 桥碎片实际使用的带 challenge_id 路径。
         .route("/api/qr/login", post(qr_create))
         .route("/api/qr/login/scan", post(qr_scan))

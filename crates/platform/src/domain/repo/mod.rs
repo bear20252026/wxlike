@@ -7,7 +7,6 @@
 
 pub(in crate::domain) mod account_jobs;
 pub(in crate::domain) mod preferences;
-pub(in crate::domain) mod qr_state;
 
 macro_rules! forward_backend {
     ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty;)*) => {
@@ -29,19 +28,15 @@ crate::domain::repo_modules! {
     call,
     call_signaling,
     communities,
-    devices,
     friends,
     governance,
     groups,
     groups_admin,
     inbox,
-    keys,
     live,
     notification,
     perms,
-    qr_login,
     read,
-    recovery,
     relations,
     report,
     secret,
