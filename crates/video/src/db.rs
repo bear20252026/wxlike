@@ -4,7 +4,7 @@
 //! 加进本 crate 不会引入新的依赖版本；而播放统计要按人聚合、作业队列要按
 //! "最早该重试"筛选，JSON 文件两者都做不好（前者要全量重读，后者要自己造索引）。
 //!
-//! 连接形状照搬 `crates/core/src/outbox.rs`：单连接 + `Mutex` +
+//! 连接形状照搬 `crates/client-core/src/outbox_kernel.rs`：单连接 + `Mutex` +
 //! `PoisonError::into_inner`（一次 panic 不该把存储永久锁死）、
 //! WAL + `busy_timeout(5s)`。video-service 与平台库各开各的连接，
 //! 同一进程内并发写靠这两条 pragma 兜住。
@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS watch_events (
 CREATE INDEX IF NOT EXISTS watch_events_video
     ON watch_events(video_id, created_at);
 
--- E3 转码作业 + 出站回调，状态机形状照搬 crates/core/src/outbox.rs
+-- E3 转码作业 + 出站回调，状态机形状照搬 crates/client-core/src/outbox_kernel.rs
 CREATE TABLE IF NOT EXISTS video_jobs (
     job_id                TEXT PRIMARY KEY,
     -- 提交者（issue #7）：查作业/重试只对自己的人开放

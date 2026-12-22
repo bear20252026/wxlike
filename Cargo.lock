@@ -7121,10 +7121,13 @@ dependencies = [
 name = "wxlike-client-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.23.1",
  "chacha20poly1305 0.10.1",
  "hex",
+ "rand 0.8.8",
+ "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7786,6 +7789,7 @@ dependencies = [
  "tracing",
  "ureq",
  "wxlike-api",
+ "wxlike-client-core",
  "wxlike-core",
 ]
 

@@ -9,11 +9,9 @@ pub use wxlike_limits as limits;
 pub mod level;
 pub mod msgmeta;
 pub mod net;
-pub mod outbox;
 pub mod privacy;
 /// 日志 PII 脱敏唯一权威实现（server 与桌面壳共用）。
 pub mod redact;
-pub mod retry;
 pub mod secure;
 pub mod sql;
 pub mod store;

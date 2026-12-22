@@ -32,8 +32,8 @@ pub struct AppState {
     /// disk instantly, the server history only *adds* older rows.
     pub(super) local: Arc<Mutex<Option<LocalStore>>>,
     /// 发送队列：`send()` 失败的消息落盘，连上后自动重发。
-    /// 进程被杀也不丢——见 `wxlike_core::outbox`。
-    pub(super) outbox: Mutex<Option<Arc<wxlike_core::outbox::Outbox>>>,
+    /// 进程被杀也不丢——见 `wxlike_client_core::outbox_kernel::Outbox`。
+    pub(super) outbox: Mutex<Option<Arc<wxlike_client_core::outbox_kernel::Outbox>>>,
     /// 重发泵只起一次：每次 `connect_hub` 都 spawn 一个的话，
     /// 重连三次就有三个线程同时抢同一条任务（靠数据库状态不会重发两次，
     /// 但白烧 CPU）。
@@ -43,7 +43,7 @@ pub struct AppState {
     /// 旧泵断开时还会误报 `im-down`）。
     pub(super) pump_generation: Arc<AtomicU64>,
     /// 本地防雪崩：给**自动重发**用的频率/流量漏斗。
-    /// 用户手点发送不走它（`set_active` 的语义见 `crates/net/src/avalanche.rs`）。
+    /// 用户手点发送不走它（`set_active` 的语义见 `wxlike_client_core::avalanche`）。
     pub(super) avalanche: Arc<wxlike_transport_client::avalanche::Avalanche>,
     /// 当前控制面基址的来源（`default`/`saved`/`env`），由引导与 config.set 维护。
     pub(super) server_source: Mutex<String>,
@@ -269,7 +269,7 @@ impl AppState {
             .clone()
     }
 
-    pub(crate) fn outbox(&self) -> Option<Arc<wxlike_core::outbox::Outbox>> {
+    pub(crate) fn outbox(&self) -> Option<Arc<wxlike_client_core::outbox_kernel::Outbox>> {
         self.outbox
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

@@ -123,7 +123,7 @@ pub struct OutboxSummary {
     pub entries: Vec<OutboxEntry>,
 }
 
-/// `flush_outbox()` 一轮的结果（对应 `wxlike_core::outbox::FlushReport`）。
+/// `flush_outbox()` 一轮的结果（对应 `wxlike_client_core::outbox_kernel::FlushReport`）。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FlushReport {
     pub sent: i64,

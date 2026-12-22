@@ -82,36 +82,24 @@ impl AppState {
     }
 }
 
-/// 重发泵的一轮任务：解码 → 本地限流 → 发送 → 落本地库。
+/// 重发泵的一轮任务：解码 → 发送 → 落本地库。
+///
+/// 本地防雪崩由 [`wxlike_client_core::outbox_kernel::Outbox::flush_with_limiter`]
+/// 在取任务后、调用本函数前统一执行（Deny 映射为 throttled，不累计 attempts），
+/// 键用 `conv_id`——同一条命令不同会话互不牵连。
 fn flush_outbox_task(
     client: &Client,
     secret: &Arc<Mutex<Option<SecretStore>>>,
     local: &Arc<Mutex<Option<LocalStore>>>,
-    avalanche: &wxlike_transport_client::avalanche::Avalanche,
-    task: &wxlike_core::outbox::OutboxTask,
-    now: i64,
-) -> Result<(), wxlike_core::outbox::SendFailure> {
+    task: &wxlike_client_core::outbox_kernel::OutboxTask,
+) -> Result<(), wxlike_client_core::outbox_kernel::SendFailure> {
     let (env, echo) = decode_outbox_task(&task.payload)?;
-    // 本地防雪崩：弱网下重发风暴会把流量打光、把连接堵死。
-    // 键用 conv_id——同一条命令不同会话互不牵连。
-    let bytes = task.payload.to_string().len();
-    if let wxlike_transport_client::avalanche::Verdict::Deny {
-        reason,
-        retry_after_ms,
-    } = avalanche.check(&task.conv_id, bytes, now)
-    {
-        return Err(wxlike_core::outbox::SendFailure::throttled(format!(
-            "本地限流（{}），{}ms 后再试",
-            reason.as_str(),
-            retry_after_ms
-        )));
-    }
     match wait(client.send(&env)) {
         Ok(()) => {
             persist_local_echo(&env, echo.as_deref(), secret, local);
             Ok(())
         }
-        Err(e) => Err(wxlike_core::outbox::SendFailure::retryable(format!(
+        Err(e) => Err(wxlike_client_core::outbox_kernel::SendFailure::retryable(format!(
             "{e:#}"
         ))),
     }
@@ -147,7 +135,7 @@ pub(super) fn append_local_event(
 
 /// 重发泵线程主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
 fn run_outbox_pump(
-    outbox: Arc<wxlike_core::outbox::Outbox>,
+    outbox: Arc<wxlike_client_core::outbox_kernel::Outbox>,
     client_slot: Arc<Mutex<Option<Client>>>,
     local: Arc<Mutex<Option<LocalStore>>>,
     secret: Arc<Mutex<Option<SecretStore>>>,
@@ -175,10 +163,12 @@ fn run_outbox_pump(
         // （前端入站只听 core://event），0.6.0 双轨清理移除该孤儿发射，
         // 发送统计不再经无订阅的原始事件外发。
         // 单轮批量与移动端共用 `outbox_kernel::FLUSH_BATCH`，避免两端各自维护魔数。
-        let _ = outbox.flush_with(
+        // 限流在队列侧统一执行：Deny 计 throttled、不烧 attempts、本轮停止。
+        let _ = outbox.flush_with_limiter(
             now,
             wxlike_client_core::outbox_kernel::FLUSH_BATCH,
-            |task| flush_outbox_task(&client, &secret, &local, &avalanche, task, now),
+            &avalanche,
+            |task| flush_outbox_task(&client, &secret, &local, task),
         );
     }
 }

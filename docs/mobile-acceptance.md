@@ -117,7 +117,7 @@ adb shell settings put system user_rotation 0
    但文档此前没写，容易被当成偶发。
 3. **网络恢复后不自动补发**。断开通道 → 消息入队 → 恢复通道 → 等了 10 秒仍是
    "待发送 · 第 2 次"，必须手动点重试。Mars 那套"网络变化触发队列泵"在
-   FFI/移动端这一层没接上（`core::outbox` 本身有 `flush`，缺的是触发源）。
+   FFI/移动端这一层没接上（`wxlike_client_core::outbox_kernel` 本身有 `flush_with`，缺的是触发源）。
 4. **重试成功后消息不进列表**。服务端已收到（seq 3），UI 里那条"待发送"气泡
    消失了，但正常气泡没出现——要退出重进才显示。发送成功的返回值没 append 到
    `_messages`。

@@ -9,6 +9,12 @@ description = "wxlike 客户端核心：端口（ports）与运行时状态机�
 # #685：E2EE / 秘密聊天纯策略内核（PeerIdentityPin / GroupReplayGuard /
 # secret_state+TTL）。默认关闭：不启用时不编译 e2ee 模块，也不新增依赖。
 e2ee = []
+# 默认无原生重依赖：纯类型（SendFailure/FlushReport/OutboxTask/PumpPolicy）
+# 与纯 std 的 avalanche/backoff 在默认特性下即可用。
+default = []
+# 启用 outbox 的 SQLite 落盘、anyhow 错误与任务 id 随机生成；
+# client-native / ffi / 桌面壳启用，client-web 不启用。
+sqlite = ["dep:rusqlite", "dep:anyhow", "dep:rand"]
 
 [dependencies]
 wxlike-types = { path = "../types" }
@@ -26,6 +32,11 @@ base64 = "0.23"
 # 关掉默认的 getrandom，否则 wasm 目标编译不过（随机数由各平台自己给）。
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 hex = { workspace = true }
+# outbox_kernel 的 SQLite 持久化实现仅在 `sqlite` feature 下启用；
+# 默认特性保持空，client-web 的 wasm32 构建不会拉入 rusqlite/anyhow/rand。
+rusqlite = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+rand = { workspace = true, optional = true }
 
 [dev-dependencies]
 # 测试要跑 async 端口；tokio 已在 workspace 里，不引入新依赖

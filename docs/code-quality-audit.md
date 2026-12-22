@@ -96,7 +96,7 @@
    语义完全相同（Read/Write/Destructive + `as_str`），是两个独立的类型。
    **这是安全语义分裂**：将来给 `cmd` 加一档 `Sensitive`，admin 不会跟着变，
    而且没有任何编译错误。
-2. **退避重试三份**：`core/src/outbox.rs:26`（`BASE_DELAY_MS=1000/MAX=30000`）、
+2. **退避重试三份**：`crates/client-core/src/outbox_kernel.rs`（`BASE_DELAY_MS=1000/MAX=30000`）、
    `video/src/jobs.rs:40`（注释写着"与 outbox 的 `BASE_DELAY_MS` 一致"——这句话
    本身就是重复的证据）、`ffi/src/cache.rs:71`（重试状态机另写一份）。
    三处的指数退避公式相同，参数相同，注释互相指认。
@@ -205,10 +205,10 @@ agent 侧认为"Write 需要 `--allow-write`"，后台侧认为"Write 需要角�
 
 ### P1-1 退避重试三份实现（违反 DRY，且已经互相指认）
 
-**证据**：`core/outbox.rs:26-28`、`video/jobs.rs:40-43`（注释："与 outbox 的
+**证据**：`crates/client-core/src/outbox_kernel.rs`、`video/jobs.rs:40-43`（注释："与 outbox 的
 `BASE_DELAY_MS` 一致"）、`ffi/cache.rs:71` 附近的重试状态机。
 
-**修法**：在 `core` 里抽 `retry` 模块：
+**修法**（#685 落地）：退避统一到 `wxlike_client_core::runtime::Backoff`（原计划在 `core` 抽 `retry` 模块，下沉切片改到 client-core）：
 
 ```rust
 pub struct Backoff { base_ms: u64, max_ms: u64 }
@@ -410,7 +410,7 @@ search、video、hub、router 全串在一个函数里。
 | 项 | 动作 | 验收 |
 |---|---|---|
 | P0-3 | `admin` 复用 `cmd::Capability` | 全仓库 1 处定义 + 一致性测试 |
-| P1-1 | 抽 `core::retry::Backoff`，三处引用 | `BASE_DELAY_MS` 1 处定义 |
+| P1-1 | 抽 `wxlike_client_core::runtime::Backoff`，三处引用 | `BASE_DELAY_MS` 1 处定义 |
 | P1-2 | 抽 `cmd::render_policy`，两个 CLI 共用 | 输出快照一致 |
 | P2-1a | `300`/`64`/`50`/`20` 四个高频值先收口 | 这 4 个值的裸数字为 0 |
 
@@ -460,7 +460,7 @@ search、video、hub、router 全串在一个函数里。
 |---|---|---|---|
 | 0 | 闸门（clippy 阈值 + 基线门禁 + CI job） | ✅ | 已实测能拦住"新增 70 行函数" |
 | 1 | P0-3 权限枚举收口 | ✅ | `admin` 复用 `wxlike_cmd::Capability`；新增序列化一致性测试 |
-| 1 | P1-1 退避重试收口 | ✅ | `core::retry::Backoff` 一份实现，outbox / video::jobs 委托；4 条测试 |
+| 1 | P1-1 退避重试收口 | ✅ | `wxlike_client_core::runtime::Backoff` 一份实现，outbox / video::jobs 委托；4 条测试 |
 | 1 | P1-2 权限表渲染收口 | ✅ | `cmd::policy::render`，两个二进制输出逐字节相同；2 条测试 |
 | 1 | P2-1 魔法数字（第一批） | ✅ | 新增 `core::limits`（按含义命名），hash 长度 `64` 全部收口 |
 | 2 | `run()` 处理表 | ✅ | 220 行 → 15 行；顺手修掉两条绕过审计标记的命令 |
@@ -558,7 +558,7 @@ resume）与入站泵；两者都降到约 30 行。`handle_inbound`（316 行 /
 `dpage` 二进制按子命令拆成 `pack_command` / `unpack_command` / `info_command` /
 `write_page_file`；`video` 的 live ingest `send` 拆出 `push_once` + `PushFailure`；
 `core::e2ee::drain_parked` 的到点查找与解密收进 `next_due` / `deliver_parked`；
-`core::outbox::flush_with` 的单条记账收进 `deliver_one`；`search::rank_trends_paged`
+`wxlike_client_core::outbox_kernel::Outbox::flush_with` 的单条记账收进 `deliver_one`；`search::rank_trends_paged`
 的窗口交集与分页收进 `effective_window` / `page_slice`；`push::aggregator::spawn`
 的冲刷循环搬进 `flush_loop` / `flush_once`；`server::serve_http` 的服务循环搬进
 `serve_http_loop`；`mcp::server::start` 的会话拉起搬进 `spawn_session`；

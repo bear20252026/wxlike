@@ -12,13 +12,15 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use wxlike_client_core::outbox_kernel::{prepare_send_payload, PumpPolicy, FLUSH_BATCH};
+use wxlike_client_core::avalanche::{Avalanche, AvalancheConfig};
+use wxlike_client_core::outbox_kernel::{
+    prepare_send_payload, Outbox, OutboxTask, PumpPolicy, SendFailure, FLUSH_BATCH,
+};
 
 use serde_json::{json, Value};
 use wxlike_client::execute::Executor;
 use wxlike_client::Http;
 use wxlike_cmd::policy::Policy;
-use wxlike_core::outbox::{Outbox, OutboxTask, SendFailure};
 
 use crate::error::{classify, WxlikeError};
 use crate::types::{
@@ -100,6 +102,8 @@ pub struct WxlikeClient {
     pub(super) send_lock: Mutex<()>,
     pub(super) policy: Policy,
     pub(super) outbox: Outbox,
+    /// 补发防雪崩漏斗（与桌面端共用 `client-core::avalanche` 口径）。
+    pub(super) avalanche: Avalanche,
     pub(super) cache: Arc<Cache>,
     /// 实时事件回调（沿用 CoreHandle 的 [`EventSink`] 与专用分发线程）。
     pub(super) sinks: Arc<crate::core_handle::Sinks>,

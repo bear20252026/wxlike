@@ -95,7 +95,7 @@ https://github.com/bluexsx/box-im
 - **Zulip** (zulip/zulip, Apache-2.0): "topic is a first-class attribute of a
   message" — the reason thread replies keep their own sequence and never enter
   the channel timeline (invariant 3). Concept only, no code.
-- **本仓库 `crates/core/src/outbox.rs`** (Zone E): 转码作业队列的状态机/退避/幂等入队/
+- **本仓库 `crates/client-core/src/outbox_kernel.rs`** (Zone E): 转码作业队列的状态机/退避/幂等入队/
   `throttled 不烧次数` → `crates/video/src/jobs.rs`（同仓库参照重写，两处偏离写在模块头）。
 - **本仓库 `crates/platform/src/media.rs`** (Zone E): `Range` 解析与 206/416/Accept-Ranges
   语义 → `crates/video/src/range.rs`。日后应统一到 `crates/core`，删掉其中一份。

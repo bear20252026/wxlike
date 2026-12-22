@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn backoff_ladder_matches_the_outbox() {
-    // 与 crates/core/src/outbox.rs 同一个 1/2/4/8/16/30s：两套退避会让用户在
+    // 与 client-core outbox_kernel 同一个 1/2/4/8/16/30s：两套退避会让用户在
     // 一处等 30 秒、另一处等 5 分钟
     assert_eq!(backoff_ms(0), BASE_DELAY_MS);
     assert_eq!(backoff_ms(1), 1_000);
