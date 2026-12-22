@@ -9,8 +9,6 @@
 //!
 //! 所有 commerce_* 表名/列名对齐 G06/0001 + M031（`schema/proposals/G06/`）。
 
-use super::*;
-
 use sqlx::PgConnection;
 use sqlx::Row;
 

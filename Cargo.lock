@@ -7207,6 +7207,7 @@ dependencies = [
  "wxlike-core",
  "wxlike-ledger",
  "wxlike-limits",
+ "wxlike-persistence",
 ]
 
 [[package]]

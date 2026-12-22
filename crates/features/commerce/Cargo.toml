@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 wxlike-core = { path = "../../core" }
 wxlike-ledger = { path = "../../ledger" }
+wxlike-persistence = { path = "../../persistence" }
 # 默认页/搜索条数的唯一出处（见 `crates/limits` 的 "放什么、不放什么"）
 wxlike-limits = { path = "../../limits" }
 thiserror = { workspace = true }
