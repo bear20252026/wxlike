@@ -522,7 +522,7 @@ fn classify(err: &CommerceError) -> (StatusCode, &'static str) {
         }
         CommerceError::MembershipUnavailable => (StatusCode::BAD_GATEWAY, "MEMBERSHIP_UNAVAILABLE"),
         CommerceError::ProviderUnavailable => (StatusCode::BAD_GATEWAY, "PROVIDER_UNAVAILABLE"),
-        CommerceError::Ledger(_) | CommerceError::Storage(_) => {
+        CommerceError::Ledger(_) | CommerceError::Storage(_) | CommerceError::PgStorage(_) => {
             (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
         }
     }
