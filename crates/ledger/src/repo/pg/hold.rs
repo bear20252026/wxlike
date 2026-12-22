@@ -532,6 +532,8 @@ mod tests {
 
         repo.hold("h2", "alice", 100, "CNY", NOW).expect("hold h2");
         repo.release_hold("h2", NOW).expect("release h2");
+        // 重复解冻走冗余释放幂等路径（触发 release_hold_async 的 rollback 分支）。
+        repo.release_hold("h2", NOW).expect("release h2 idempotent");
         repo.hold("h3", "alice", 100, "CNY", NOW).expect("hold h3");
 
         repo.block_on(async {
@@ -579,6 +581,27 @@ mod tests {
             }
             tx.rollback().await.expect("rollback");
         });
+
+        // 并发同键捕获：赢家落正式分录，落败方走 CAS 落败回查（覆盖
+        // replay_after_cas_lost 幂等路径），全部调用都应收敛到同一笔交易。
+        repo.hold("h4", "alice", 100, "CNY", NOW).expect("hold h4");
+        let cap4 = post_req("cap-4", "capture", &[("alice", -100), ("bob", 100)]);
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let repo = repo.clone();
+            let cap4 = cap4.clone();
+            handles.push(std::thread::spawn(move || {
+                repo.capture_hold("h4", &cap4, NOW)
+            }));
+        }
+        for handle in handles {
+            let txn = handle
+                .join()
+                .expect("capture thread")
+                .expect("concurrent capture replay");
+            assert_eq!(txn.business_key, "cap-4");
+        }
+        assert_eq!(repo.balance_minor("alice").expect("balance"), 800);
 
         repo.block_on(async {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
