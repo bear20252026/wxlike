@@ -79,6 +79,13 @@
       "reason": "桌面客户端运行时，非服务端 handler；SKIP_DIR_PARTS 跳过 /client。客户端单线程事件循环形状与服务端不同，另行治理。"
     },
     {
+      "crate": "wxlike-desktop-core",
+      "manifest": "ui/desktop-core/Cargo.toml",
+      "src": "ui/desktop-core/src",
+      "status": "covered",
+      "note": "#686：桌面业务/app_state/core_bridge 从 ui/src-tauri/src 迁出到独立桌面核心 crate；继续纳入 ADR-28 扫描，不得静默跳过。"
+    },
+    {
       "crate": "wxlike-ui",
       "manifest": "ui/src-tauri/Cargo.toml",
       "src": "ui/src-tauri/src",

@@ -1091,13 +1091,13 @@ function readSource(rel: string): string {
   const LF = String.fromCharCode(10);
   const normalize = (text: string): string => text.split(CR).join("");
   if (rel === BRIDGE_REL) {
-    const dir = path.join(ROOT, "ui/src-tauri/src/core_bridge");
+    const dir = path.join(ROOT, "ui/desktop-core/src/core_bridge");
     const entry = path.join(dir, "mod.rs");
     let text = "";
     if (existsSync(entry)) {
       text = normalize(readFileSync(entry, "utf8"));
     } else {
-      const legacy = path.join(ROOT, "ui/src-tauri/src/core_bridge.rs");
+      const legacy = path.join(ROOT, "ui/desktop-core/src/core_bridge.rs");
       if (existsSync(legacy)) text = normalize(readFileSync(legacy, "utf8"));
     }
     if (existsSync(dir)) {

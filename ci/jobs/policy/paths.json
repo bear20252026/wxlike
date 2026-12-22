@@ -13,6 +13,7 @@
     "composition/data-import/**",
     "schema/proposals/**",
     "ui/src-tauri/**",
+    "ui/desktop-core/**",
     "security/**",
     "tests/security/**"
   ],

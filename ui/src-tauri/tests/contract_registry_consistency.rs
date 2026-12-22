@@ -2,7 +2,7 @@
 //!
 //! 单一真值是 `contracts/actions/registry.yaml`；`scripts/gen-contract.py` 从它生成：
 //!   1. `apps/desktop-web/src/shell/core-contract.ts` 的 `ActionId` 联合；
-//!   2. `ui/src-tauri/src/core_bridge/action_ids.rs` 的 `ALL_ACTION_IDS`；
+//!   2. `ui/desktop-core/src/core_bridge/action_ids.rs` 的 `ALL_ACTION_IDS`；
 //!   3. `support_state.inc` 的 `IMPLEMENTED_ACTIONS` / `STUBBED_ACTIONS`。
 //!
 //! 本测试在**编译后的活符号**与**磁盘生成段**两个层面比对 registry ↔ 三处产物，
@@ -176,7 +176,7 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
         .collect();
 
     // 2) 生成物①：action_ids.rs 的 ALL_ACTION_IDS。
-    let action_ids_inc = include_str!("../src/core_bridge/action_ids.rs");
+    let action_ids_inc = include_str!("../../desktop-core/src/core_bridge/action_ids.rs");
     let all_inc = quoted_tokens(&region(action_ids_inc, "pub const ALL_ACTION_IDS", "];"));
     assert_eq!(
         all_inc, all,
@@ -184,7 +184,7 @@ fn registry_matches_all_three_generated_artifacts_and_live_symbols() {
     );
 
     // 3) 生成物②：support_state.inc 的 IMPLEMENTED / STUBBED 两表。
-    let support_state = include_str!("../src/core_bridge/support/state.rs");
+    let support_state = include_str!("../../desktop-core/src/core_bridge/support/state.rs");
     let impl_inc = quoted_tokens(&region(
         support_state,
         "@@gen:implemented-actions BEGIN",

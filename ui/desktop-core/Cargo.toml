@@ -1,0 +1,47 @@
+[package]
+name = "wxlike-desktop-core"
+version = "0.6.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "wxlike 桌面宿主核心：从 ui/src-tauri 迁出的客户端业务/桥接层（client-native 桌面适配）"
+
+[build-dependencies]
+# build.rs 编译期解析 contracts/lock-policy.json 并 codegen 锁策略常量。
+serde_json = "1"
+
+[dependencies]
+wxlike-client = { path = "../../crates/client" }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+anyhow = "1"
+wxlike-core = { path = "../../crates/core" }
+wxlike-transport-client = { path = "../../crates/transport-client" }
+wxlike-client-core = { path = "../../crates/client-core", features = ["e2ee", "sqlite"] }
+wxlike-client-native = { path = "../../crates/client-native" }
+wxlike-translation = { path = "../../crates/translation" }
+wxlike-types = { path = "../../crates/types" }
+async-trait = "0.1"
+wxlike-rtc = { path = "../../crates/rtc" }
+ureq = { version = "3", features = ["json"] }
+http = "1"
+base64 = "0.23"
+sha2 = "0.11"
+argon2 = "0.6"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+hex = "0.4"
+rusqlite = { version = "0.41", features = ["bundled"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+
+[features]
+default = []
+audio = ["wxlike-rtc/audio"]
+
+[dev-dependencies]
+tauri = { version = "2.13.1", features = ["test"] }

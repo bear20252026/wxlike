@@ -27,7 +27,7 @@ import { loadAndValidate } from "./lock-policy/validate.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const POLICY_PATH = path.join(ROOT, "contracts", "lock-policy.json");
 const VALIDATOR_PATH = path.join(ROOT, "scripts", "lock-policy", "validate.mjs");
-const RUST_MANIFEST_DIR = path.join(ROOT, "ui", "src-tauri");
+const RUST_MANIFEST_DIR = path.join(ROOT, "ui", "desktop-core");
 const RUST_SRC = path.join(RUST_MANIFEST_DIR, "src");
 const DISPATCH_INC = path.join(RUST_SRC, "core_bridge", "dispatch.rs");
 const BUILD_RS = path.join(RUST_MANIFEST_DIR, "build.rs");
@@ -85,7 +85,7 @@ function stripComments(src) {
 // 2.1 dispatch.rs：必须 include 生成物，且无运行时解析残留。
 const dispatchSrc = fs.existsSync(DISPATCH_INC) ? fs.readFileSync(DISPATCH_INC, "utf8") : "";
 if (!dispatchSrc) {
-  fail("找不到 ui/src-tauri/src/core_bridge/dispatch.rs");
+  fail("找不到 ui/desktop-core/src/core_bridge/dispatch.rs");
 } else {
   const dispatchCode = stripComments(dispatchSrc);
 
@@ -146,7 +146,7 @@ if (!dispatchSrc) {
 // 2.2 build.rs：先调共享校验器，再 codegen 四常量；自身不得保留第二份规则表。
 const buildSrc = fs.existsSync(BUILD_RS) ? fs.readFileSync(BUILD_RS, "utf8") : "";
 if (!buildSrc) {
-  fail("找不到 ui/src-tauri/build.rs");
+  fail("找不到 ui/desktop-core/build.rs");
 } else {
   const buildCode = stripComments(buildSrc);
   const requiredMarkers = [
@@ -195,7 +195,7 @@ if (!buildSrc) {
 // 2.3 Cargo.toml：build-dependencies 必须独立声明 serde_json。
 const cargoSrc = fs.existsSync(CARGO_TOML) ? fs.readFileSync(CARGO_TOML, "utf8") : "";
 if (!cargoSrc) {
-  fail("找不到 ui/src-tauri/Cargo.toml");
+  fail("找不到 ui/desktop-core/Cargo.toml");
 } else {
   const buildDepSection = cargoSrc.slice(
     cargoSrc.indexOf("[build-dependencies]"),
@@ -207,7 +207,10 @@ if (!cargoSrc) {
 }
 
 // 2.4 全 Rust 源码：JSON 里的 deny 中文原因不得再以字符串字面量硬编码（单一来源）。
-const rustFiles = walkFiles(RUST_SRC, [".rs", ".inc"]);
+const rustFiles = [
+  ...walkFiles(RUST_SRC, [".rs", ".inc"]),
+  ...walkFiles(path.join(ROOT, "ui", "src-tauri", "src"), [".rs", ".inc"]),
+];
 for (const file of rustFiles) {
   const code = stripComments(fs.readFileSync(file, "utf8"));
   for (const d of deny) {

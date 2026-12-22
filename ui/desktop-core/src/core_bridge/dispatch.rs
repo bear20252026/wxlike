@@ -107,6 +107,7 @@ pub(crate) fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> 
         ("relations", _) => relations_router::<R>,
         // #684 3B-1c：旧 wallet.* 子路由已删除，资金动作统一走下方 commerce_router。
         ("call", _) => call_router::<R>,
+        ("rtc", _) => g09_calls_router::<R>,
         ("video", _) => video_router::<R>,
         ("live", _) => video_router::<R>,
         ("moment", _) => content_router::<R>,

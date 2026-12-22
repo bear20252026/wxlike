@@ -106,7 +106,7 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
     );
 
     // ② Rust code() match 臂：声明了 rust_variants 的码必须有对应生成臂。
-    let support_state = include_str!("../src/core_bridge/support/state.rs");
+    let support_state = include_str!("../../desktop-core/src/core_bridge/support/state.rs");
     let code_region = region(
         support_state,
         "@@gen:bridge-error-code BEGIN",
@@ -164,7 +164,7 @@ fn string_error_fallback_is_deterministic_other_without_substring_heuristic() {
     // 必须移除。为兼容既有 `?` 站点（含 Wave 2 并行维护的 messaging.inc），保留一个
     // **确定性**兜底：任何 String 都映射到 BridgeError::Other（INTERNAL），函数体不做
     // 任何子串猜测；需要精确码的调用方必须显式构造变体。
-    let support_state = include_str!("../src/core_bridge/support/state.rs");
+    let support_state = include_str!("../../desktop-core/src/core_bridge/support/state.rs");
     let header = "impl From<String> for BridgeError";
     let start = support_state
         .find(header)
@@ -211,7 +211,7 @@ fn string_error_fallback_is_deterministic_other_without_substring_heuristic() {
     }
 
     // dispatch 总入口不得用 BridgeError::from(String) 隐式分类（臂语义保持显式）。
-    let dispatch = include_str!("../src/core_bridge/dispatch.rs");
+    let dispatch = include_str!("../../desktop-core/src/core_bridge/dispatch.rs");
     assert!(
         !dispatch.contains("BridgeError::from("),
         "dispatch.rs 不得用 BridgeError::from(String) 隐式分类"

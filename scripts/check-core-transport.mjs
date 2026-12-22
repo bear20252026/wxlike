@@ -116,13 +116,13 @@ function normalize(text) {
  * `ui/src-tauri/src/core_bridge.rs`，以兼容既有 override 注入与断言文案。
  */
 function readBridgeSource() {
-  const dir = path.join(ROOT, "ui/src-tauri/src/core_bridge");
+  const dir = path.join(ROOT, "ui/desktop-core/src/core_bridge");
   const entry = path.join(dir, "mod.rs");
   let text = "";
   if (fs.existsSync(entry)) {
     text += normalize(fs.readFileSync(entry, "utf8"));
   } else {
-    const legacy = path.join(ROOT, "ui/src-tauri/src/core_bridge.rs");
+    const legacy = path.join(ROOT, "ui/desktop-core/src/core_bridge.rs");
     if (fs.existsSync(legacy)) text += normalize(fs.readFileSync(legacy, "utf8"));
   }
   if (fs.existsSync(dir)) {
