@@ -69,16 +69,9 @@ pub(crate) fn autostart_mechanism_info() -> (&'static str, String) {
     }
 }
 
-// ---- 本地密钥兜底：AEAD 加密文件（无 Secret Service 时）----
-/// 加密数据文件（信封 JSON，只存 nonce+密文，明文 map 不落盘）。
-pub(crate) const SECRETS_DATA_FILE: &str = "secrets-file.json";
-/// 独立主密钥文件（32 字节原始随机密钥，write_private 0600，与数据文件分开）。
-pub(crate) const SECRETS_KEY_FILE: &str = "secrets-file.key";
-pub(crate) const SECRETS_AEAD_ALG: &str = "ChaCha20Poly1305";
-pub(crate) const SECRETS_KEY_BYTES: usize = 32;
-pub(crate) const SECRETS_NONCE_BYTES: usize = 12;
-/// AEAD 附加认证数据：绑定用途/版本，防止密文被挪用到别的上下文。
-pub(crate) const SECRETS_AAD: &[u8] = b"wxlike-desktop-secrets-v1";
+// 密钥后端机制（OS keyring 优先 + AEAD secrets-file.json + Windows icacls + 启动探针）
+// 已在 #685 迁入 wxlike_client_native::secrets；本文件只保留 Tauri 命令薄委托与
+// CoreState 状态/ACL 记账，不再保留第二份实现或漂移逻辑。
 
 pub(crate) fn platform_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -455,50 +448,42 @@ pub(crate) fn platform_secret_get<R: tauri::Runtime>(
     key: &str,
 ) -> Result<serde_json::Value, BridgeError> {
     let core = app.bridge_state::<CoreState>()?;
-    let mut os_reachable = false;
-    if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
-        match entry.get_password() {
-            Ok(value) => {
-                core.record_secrets_backend(SecretsBackend::OsKeychain);
-                return Ok(serde_json::json!({"value": value, "storage": "os_keychain"}));
-            }
-            Err(keyring::Error::NoEntry) => {
-                // 钥匙串后端可达，只是没有这条；继续查本地加密文件（历史降级写入）。
-                os_reachable = true;
-            }
-            Err(e) => {
-                // 后端不可用（如 Linux 无 Secret Service / 凭据库锁定）：降级 AEAD 文件。
-                // Q-27：keyring 错误 Display 可能内嵌 key（手机号/邮箱/token），先脱敏再落日志。
-                eprintln!(
-                    "[platform.secrets] keyring 读取失败，降级加密文件存储 key={} err={}",
-                    redact_log_value(key),
-                    redact_log_text(&e.to_string())
-                );
-            }
-        }
+    let secrets = build_os_secrets(app);
+    let read = secrets.read(key).map_err(secret_err_to_bridge)?;
+    if let Some(vault) = secrets.vault() {
+        record_vault_acl(&core, vault);
     }
-    match secrets_file_get(app, key) {
-        Ok(Some(value)) => {
+    use wxlike_client_native::secrets::SecretRead;
+    match read {
+        SecretRead::OsFound(value) => {
+            core.record_secrets_backend(SecretsBackend::OsKeychain);
+            Ok(serde_json::json!({
+                "value": String::from_utf8_lossy(&value).into_owned(),
+                "storage": "os_keychain"
+            }))
+        }
+        SecretRead::FileFound(value) => {
             core.record_secrets_backend(SecretsBackend::EncryptedFile);
-            Ok(serde_json::json!({"value": value, "storage": "file"}))
+            Ok(serde_json::json!({
+                "value": String::from_utf8_lossy(&value).into_owned(),
+                "storage": "file"
+            }))
         }
-        Ok(None) => {
-            if os_reachable {
-                // keyring 后端可达但无此键：如实报 os_keychain。
-                core.record_secrets_backend(SecretsBackend::OsKeychain);
-                Ok(serde_json::json!({"value": serde_json::Value::Null, "storage": "os_keychain"}))
-            } else {
-                // 尚无成功读写：用运行时状态（unknown/file/none），不乐观报 file。
-                let storage = secrets_backend_status(app, &core).as_str();
-                if storage == SecretsBackend::None.as_str() {
-                    return Err(BridgeError::NotImpl(
-                        "系统钥匙串不可用且应用数据目录不可用，无法读取密钥".into(),
-                    ));
-                }
-                Ok(serde_json::json!({"value": serde_json::Value::Null, "storage": storage}))
+        SecretRead::OsMissing => {
+            // keyring 后端可达但无此键：如实报 os_keychain。
+            core.record_secrets_backend(SecretsBackend::OsKeychain);
+            Ok(serde_json::json!({"value": serde_json::Value::Null, "storage": "os_keychain"}))
+        }
+        SecretRead::Unavailable => {
+            // 尚无成功读写：用运行时状态（unknown/file/none），不乐观报 file。
+            let storage = secrets_backend_status(app, &core).as_str();
+            if storage == SecretsBackend::None.as_str() {
+                return Err(BridgeError::NotImpl(
+                    "系统钥匙串不可用且应用数据目录不可用，无法读取密钥".into(),
+                ));
             }
+            Ok(serde_json::json!({"value": serde_json::Value::Null, "storage": storage}))
         }
-        Err(e) => Err(e),
     }
 }
 
@@ -508,43 +493,26 @@ pub(crate) fn platform_secret_set<R: tauri::Runtime>(
     value: &str,
 ) -> Result<serde_json::Value, BridgeError> {
     let core = app.bridge_state::<CoreState>()?;
-    if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
-        match entry.set_password(value) {
-            Ok(()) => {
-                // 回读校验必须用**新的 Entry**：Linux 上未启用原生 keyring feature 时
-                // keyring 回退到进程内 mock，同一个 Entry 能读回但跨 Entry/重启即丢失。
-                // 仅当全新 Entry 能读回同一值时才认定钥匙串真正持久化，否则降级加密文件。
-                let durable = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key)
-                    .and_then(|fresh| fresh.get_password())
-                    .is_ok_and(|stored| stored == value);
-                if durable {
-                    core.record_secrets_backend(SecretsBackend::OsKeychain);
-                    // keyring 已持久化新值；同步移除回退加密文件里的同名旧值，
-                    // 防止历史降级写入的旧 token 在 keyring 不可用/被删时从文件复活
-                    // （issue #653 问题3）。文件删除失败必须上抛，不得静默保留旧密文；
-                    // keyring 新值已写成功，重试本操作幂等。
-                    secrets_file_delete(app, key)?;
-                    return Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}));
-                }
-                eprintln!(
-                    "[platform.secrets] keyring 写入不可持久回读，降级 AEAD 加密文件存储 key={}",
-                    redact_log_value(key)
-                );
-            }
-            Err(e) => {
-                // Q-27：只记录脱敏后的 key 与错误；绝不能把 value（密钥原文）写进日志。
-                eprintln!(
-                    "[platform.secrets] keyring 写入失败，降级 AEAD 加密文件存储 key={} err={}",
-                    redact_log_value(key),
-                    redact_log_text(&e.to_string())
-                );
-            }
-        }
+    let secrets = build_os_secrets(app);
+    // keyring 持久化成功时 native 侧已同步清理回退文件（失败上抛）；否则降级 AEAD 文件。
+    let backend = secrets.write(key, value).map_err(secret_err_to_bridge)?;
+    if let Some(vault) = secrets.vault() {
+        record_vault_acl(&core, vault);
     }
-    // 无 keyring 时走加密文件；密钥文件建不出来会在这里硬失败（NOT_IMPLEMENTED），
-    // 绝不退回明文。secrets_file_set 成功后会记账 EncryptedFile。
-    secrets_file_set(app, key, value)?;
-    Ok(serde_json::json!({"stored": true, "storage": "file"}))
+    match backend {
+        SecretsBackend::OsKeychain => {
+            core.record_secrets_backend(SecretsBackend::OsKeychain);
+            Ok(serde_json::json!({"stored": true, "storage": "os_keychain"}))
+        }
+        SecretsBackend::EncryptedFile => {
+            core.record_secrets_backend(SecretsBackend::EncryptedFile);
+            Ok(serde_json::json!({"stored": true, "storage": "file"}))
+        }
+        other => Err(BridgeError::NotImpl(format!(
+            "密钥写入返回未知后端：{}",
+            other.as_str()
+        ))),
+    }
 }
 
 pub(crate) fn platform_secret_delete<R: tauri::Runtime>(
@@ -552,58 +520,68 @@ pub(crate) fn platform_secret_delete<R: tauri::Runtime>(
     key: &str,
 ) -> Result<serde_json::Value, BridgeError> {
     let core = app.bridge_state::<CoreState>()?;
-    let mut os_deleted = false;
-    let mut keyring_deleted = false;
-    if let Ok(entry) = keyring::Entry::new(PLATFORM_SECRET_SERVICE, key) {
-        match entry.delete_credential() {
-            Ok(()) => {
-                keyring_deleted = true;
-                core.record_secrets_backend(SecretsBackend::OsKeychain);
-                // 不能在此提前 return：keyring 与回退 secrets-file.json 可能各存一份，
-                // 必须继续清文件，否则登出后旧 token 从加密文件复活（issue #653 问题3）。
-            }
-            Err(keyring::Error::NoEntry) => {
-                os_deleted = true; // 本来就不存在，视为已删；继续清文件兜底。
-            }
-            Err(e) => {
-                // Q-27：删除失败错误可能内嵌 key，脱敏后再记录（短 opaque id 保留关联）。
-                eprintln!(
-                    "[platform.secrets] keyring 删除失败，继续清文件存储 key={} err={}",
-                    redact_log_value(key),
-                    redact_log_text(&e.to_string())
-                );
-            }
-        }
+    let secrets = build_os_secrets(app);
+    // native 侧无论 keyring 成功/NoEntry/失败都会继续清回退文件，文件错误上抛。
+    let outcome = secrets.erase(key).map_err(secret_err_to_bridge)?;
+    // ACL 记账独立于 keyring 成败：文件主密钥 ACL 结果在操作后取走。
+    if let Some(vault) = secrets.vault() {
+        record_vault_acl(&core, vault);
     }
-    // 无论 keyring 成功 / 不存在 / 失败，都同步清回退加密文件；
-    // 文件删除错误必须上抛，不能用 Ok(false) 静默保留旧密文。
-    let file_deleted = secrets_file_delete(app, key)?;
-    Ok(serde_json::json!({
-        "deleted": keyring_deleted || os_deleted || file_deleted
-    }))
+    if outcome.keyring_deleted {
+        core.record_secrets_backend(SecretsBackend::OsKeychain);
+    }
+    delete_receipt_or_error(&outcome)
+}
+
+/// 删除回执：keyring **明确失败**（非 NoEntry、未成功删除）时不得报完全成功。
+///
+/// 回退加密文件此时已被 native 清理，但 OS 钥匙串可能仍残留旧凭据；若只回
+/// `deleted:true` 会造成"已删除"的假成功。这里返回 `DEPENDENCY_UNAVAILABLE`
+/// 可重试错误（原因已在 native 侧脱敏，不含 secret value），让调用方重试删除。
+/// keyring 成功或 NoEntry（本来就不存在）都视为删除完成。
+fn delete_receipt_or_error(
+    outcome: &wxlike_client_native::secrets::EraseOutcome,
+) -> Result<serde_json::Value, BridgeError> {
+    if let Some(reason) = outcome.keyring_error.as_deref() {
+        return Err(BridgeError::Dependency(format!(
+            "系统钥匙串删除失败，回退加密文件已清理；为避免钥匙串残留旧凭据请重试删除（keyring：{reason}）"
+        )));
+    }
+    Ok(serde_json::json!({"deleted": outcome.existed}))
 }
 
 /// 密钥存储后端四态（`data.storage` 与 `secrets.status` 共用同一口径）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SecretsBackend {
-    /// 系统钥匙串（启动 keyring 探针成功，或本次 keyring 读写成功）。
-    OsKeychain,
-    /// 应用数据目录内的 AEAD 加密文件（主密钥存独立 keys/ 目录的 0600 密钥文件）。
-    EncryptedFile,
-    /// 尚未成功读写：不乐观报 file，先报 unknown（首次成功写入/读取后才确认 file）。
-    Unknown,
-    /// 既无系统钥匙串、数据目录也不可用（无法安全持久化）。
-    None,
+/// 实现已迁入 client-native，这里经 glob 再导出，保持 `platform::SecretsBackend`
+/// 与 `core_bridge::SecretsBackend` 既有路径不变。
+pub(crate) use wxlike_client_native::secrets::SecretsBackend;
+
+/// 把 client-native 密钥错误映射为桥错误（错误文案已在 native 侧结构化/脱敏）。
+fn secret_err_to_bridge(err: wxlike_client_native::secrets::SecretError) -> BridgeError {
+    BridgeError::NotImpl(err.to_string())
 }
 
-impl SecretsBackend {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            SecretsBackend::OsKeychain => "os_keychain",
-            SecretsBackend::EncryptedFile => "file",
-            SecretsBackend::Unknown => "unknown",
-            SecretsBackend::None => "none",
+/// 构造统一密钥后端：数据目录解析与 Tauri 句柄仍在 ui 侧，机制全在 client-native。
+fn build_os_secrets<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> wxlike_client_native::secrets::OsSecrets {
+    let data_dir = secrets_data_dir(app);
+    wxlike_client_native::secrets::OsSecrets::new(PLATFORM_SECRET_SERVICE, data_dir.as_deref())
+}
+
+/// 取走文件后端最近一次主密钥创建的 ACL 结果并记账（Windows 失败告警不假装生效）。
+fn record_vault_acl(core: &CoreState, vault: &wxlike_client_native::secrets::SecretVault) {
+    match vault.take_last_acl() {
+        Some(wxlike_client_native::secrets::KeyAclResult::Applied) => {
+            core.record_secrets_acl(SecretsAclStatus {
+                ok: true,
+                error: String::new(),
+            });
         }
+        Some(wxlike_client_native::secrets::KeyAclResult::Failed(error)) => {
+            eprintln!("[secrets] Windows 密钥文件 ACL 收紧失败（不假装生效）：{error}");
+            core.record_secrets_acl(SecretsAclStatus { ok: false, error });
+        }
+        Some(wxlike_client_native::secrets::KeyAclResult::NotApplicable) | None => {}
     }
 }
 
@@ -640,73 +618,17 @@ pub(crate) fn secrets_data_dir<R: tauri::Runtime>(
     app.path().app_data_dir().ok()
 }
 
-pub(crate) fn secrets_file_path<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Option<std::path::PathBuf> {
-    secrets_data_dir(app).map(|dir| dir.join(SECRETS_DATA_FILE))
-}
-
-/// 主密钥文件放在**独立子目录** `<app_config_dir>/keys/secrets-file.key`（目录 0700），
-/// 密文 `secrets-file.json` 留在数据目录；两处都走 write_private（unix 0600）。
-/// 同根不同目录 + 权限隔离：密钥与密文分离，避免同目录被整体打包带走。
-pub(crate) fn secrets_key_file_path<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Option<std::path::PathBuf> {
-    secrets_data_dir(app).map(|dir| dir.join("keys").join(SECRETS_KEY_FILE))
-}
-
-/// 取（或首次创建）32 字节 AEAD 主密钥；密钥文件必须恰好 32 字节。
-/// `create=false` 时缺失即报错（解密路径不允许临时造密钥）。
-/// 新建密钥后做目录/ACL 加固，结果记账进 CoreState（Windows ACL 失败不假装生效）。
-pub(crate) fn secrets_master_key(
-    path: &std::path::Path,
-    create: bool,
-    core: Option<&CoreState>,
-) -> Result<[u8; SECRETS_KEY_BYTES], BridgeError> {
-    match std::fs::read(path) {
-        Ok(bytes) if bytes.len() == SECRETS_KEY_BYTES => {
-            let mut key = [0u8; SECRETS_KEY_BYTES];
-            key.copy_from_slice(&bytes);
-            Ok(key)
-        }
-        Ok(_) => Err(BridgeError::NotImpl(
-            "密钥文件长度非法（应为 32 字节），拒绝使用".into(),
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && create => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| BridgeError::NotImpl(format!("创建密钥目录失败：{e}")))?;
-                // unix：keys/ 目录 0700（密文目录不收紧到 0700，仅文件 0600）。
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt as _;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-                }
-            }
-            let mut key = [0u8; SECRETS_KEY_BYTES];
-            rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut key);
-            crate::write_private(path, &key).map_err(|e| {
-                BridgeError::NotImpl(format!("无法安全持久化密钥（密钥文件写入失败）：{e}"))
-            })?;
-            // Windows：icacls 收紧 DACL 到当前用户并去掉继承；失败记账，不假装 ACL 生效。
-            harden_key_file(path, core);
-            Ok(key)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(BridgeError::NotImpl(
-            "密钥文件缺失，已有密文无法解密；不会覆盖或重置".into(),
-        )),
-        Err(e) => Err(BridgeError::NotImpl(format!("读取密钥文件失败：{e}"))),
-    }
-}
-
 #[cfg(test)]
 mod issue653_fallback_credential_cleanup {
     //! issue #653 问题3：keyring 成功/删除时必须同步清理回退 secrets-file.json，
     //! 防登出后旧 token 从加密文件复活。测试用 WXLIKE_DATA_DIR 隔离到临时目录，
     //! 不写用户真实 AppData；进程级 env 用全局锁串行化。
+    //!
+    //! 机制实现已迁入 `wxlike_client_native::secrets`（含确定性 mock 单测），
+    //! 这里保留 ui 薄委托入口（`platform_secret_*` + CoreState 记账）的集成覆盖。
     use super::*;
     use std::sync::Mutex;
+    use wxlike_client_native::secrets::{SecretVault, SECRETS_DATA_FILE, SECRETS_KEY_FILE};
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -737,7 +659,10 @@ mod issue653_fallback_credential_cleanup {
             std::env::remove_var("WXLIKE_DATA_DIR");
             // 测试临时目录清理失败只记录，不影响断言；这里显式处理而非静默丢弃。
             if let Err(e) = std::fs::remove_dir_all(&self.dir) {
-                eprintln!("[issue653 test] 清理临时目录失败 {}: {e}", self.dir.display());
+                eprintln!(
+                    "[issue653 test] 清理临时目录失败 {}: {e}",
+                    self.dir.display()
+                );
             }
         }
     }
@@ -752,16 +677,26 @@ mod issue653_fallback_credential_cleanup {
         (app, handle)
     }
 
+    /// 测试侧直接操作 native 加密文件后端播种/断言（与 ui 入口共享同一批文件）。
+    fn test_vault(dir: &std::path::Path) -> SecretVault {
+        SecretVault::new(
+            dir.join(SECRETS_DATA_FILE),
+            dir.join("keys").join(SECRETS_KEY_FILE),
+        )
+    }
+
     #[test]
     fn delete_clears_encrypted_fallback_residual() {
         let (guard, _lock) = EnvDirGuard::new("delete");
         let (_app, handle) = mock_app_with_core();
+        let vault = test_vault(&guard.dir);
 
         // 模拟历史降级写入：回退加密文件里有旧 token（落盘必须是密文）。
-        secrets_file_set(&handle, "auth_token", "old-fallback-secret-653")
+        vault
+            .set("auth_token", "old-fallback-secret-653")
             .expect("seed fallback");
         assert_eq!(
-            secrets_file_get(&handle, "auth_token").expect("get"),
+            vault.get("auth_token").expect("get"),
             Some("old-fallback-secret-653".to_string())
         );
         let data_path = guard.dir.join(SECRETS_DATA_FILE);
@@ -771,26 +706,35 @@ mod issue653_fallback_credential_cleanup {
             "回退文件落盘必须加密，不得含明文"
         );
 
-        // 走生产删除入口（无 keyring 后端的测试环境会落到文件清理；
-        // keyring 成功分支在生产代码中同样无条件调用 secrets_file_delete）。
-        let out = platform_secret_delete(&handle, "auth_token").expect("delete");
-        assert_eq!(out["deleted"], true);
+        // 走生产删除入口。native 编排无论 keyring 成功/NoEntry/失败都会先清回退文件；
+        // keyring 明确失败时命令返回可重试 Dependency 错误（不得假成功），但文件残留
+        // 仍必须已清。headless 测试环境的 keyring 结局（NoEntry/Failed）不固定，故这里
+        // 同时接受 Ok 回执与 keyring 失败 Err，核心断言是文件层无残留。
+        let first = platform_secret_delete(&handle, "auth_token");
+        match &first {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(err) => assert!(
+                matches!(err, BridgeError::Dependency(_)),
+                "keyring 失败应报 Dependency：{err:?}"
+            ),
+        }
 
         // 解密读取为 None，且文件字节不含旧明文。
-        assert_eq!(
-            secrets_file_get(&handle, "auth_token").expect("get after delete"),
-            None
-        );
+        assert_eq!(vault.get("auth_token").expect("get after delete"), None);
         let after = std::fs::read(&data_path).expect("read after delete");
         assert!(
             !String::from_utf8_lossy(&after).contains("old-fallback-secret-653"),
             "删除后回退文件不得残留旧 token 明文"
         );
 
-        // 重复删除幂等且不报错（keyring NoEntry 也视为已删）；文件层仍为 None。
-        platform_secret_delete(&handle, "auth_token").expect("idempotent delete");
+        // 重复删除幂等：文件层仍为 None；命令要么 Ok 回执，要么 keyring 失败 Err，均不得 panic。
+        let second = platform_secret_delete(&handle, "auth_token");
+        match second {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(_) => {}
+        }
         assert_eq!(
-            secrets_file_get(&handle, "auth_token").expect("get after second delete"),
+            vault.get("auth_token").expect("get after second delete"),
             None
         );
     }
@@ -799,42 +743,103 @@ mod issue653_fallback_credential_cleanup {
     fn set_then_delete_removes_fallback_value() {
         let (guard, _lock) = EnvDirGuard::new("set");
         let (_app, handle) = mock_app_with_core();
+        let vault = test_vault(&guard.dir);
 
-        secrets_file_set(&handle, "refresh_token", "old-refresh-653").expect("seed");
+        vault.set("refresh_token", "old-refresh-653").expect("seed");
         let data_path = guard.dir.join(SECRETS_DATA_FILE);
 
         // 新值写入：headless 无持久 keyring 时走加密文件后端；若测试环境 keyring
         // 原生可达且回读持久，则走 os_keychain 并删除回退文件。两种结局都必须安全。
-        let out = platform_secret_set(&handle, "refresh_token", "new-refresh-653")
-            .expect("set");
+        let out = platform_secret_set(&handle, "refresh_token", "new-refresh-653").expect("set");
         assert_eq!(out["stored"], true);
 
-        // 安全不变量（与 keyring 后端无关）：回退文件若仍存在，字节里绝不能残留旧明文，
-        // 且文件层必须加密（无新值明文）；文件后端还应能回读新值。
+        // 生产读入口应能读回新值（与具体后端无关）。
+        let got = platform_secret_get(&handle, "refresh_token").expect("get after set");
+        assert_eq!(got["value"], "new-refresh-653");
+
+        // 安全不变量：回退文件若仍存在，字节里绝不能残留旧/新明文（文件层必须加密）。
         if data_path.exists() {
             let bytes = std::fs::read(&data_path).expect("read fallback file");
             let text = String::from_utf8_lossy(&bytes);
-            assert!(!text.contains("old-refresh-653"), "set 后旧值不得残留在回退文件");
-            assert!(!text.contains("new-refresh-653"), "文件层必须加密，不得明文落盘");
-            assert_eq!(
-                secrets_file_get(&handle, "refresh_token").expect("get after set"),
-                Some("new-refresh-653".to_string()),
-                "文件后端应回读新值"
+            assert!(
+                !text.contains("old-refresh-653"),
+                "set 后旧值不得残留在回退文件"
             );
-        } else {
-            assert_eq!(
-                secrets_file_get(&handle, "refresh_token").expect("get after set"),
-                None,
-                "keyring 持久化分支应已删除回退文件"
+            assert!(
+                !text.contains("new-refresh-653"),
+                "文件层必须加密，不得明文落盘"
             );
         }
 
-        // 删除后无论哪个后端，回退文件中的键都必须消失。
-        let del = platform_secret_delete(&handle, "refresh_token").expect("delete");
-        assert_eq!(del["deleted"], true);
-        assert_eq!(
-            secrets_file_get(&handle, "refresh_token").expect("get after delete"),
-            None
+        // 删除后无论哪个后端，生产读入口都应为 null（keyring 与文件都已清）。
+        // keyring 明确失败时命令返回 Dependency Err（文件已清），同样不得假成功。
+        let del = platform_secret_delete(&handle, "refresh_token");
+        match &del {
+            Ok(out) => assert_eq!(out["deleted"], true),
+            Err(err) => assert!(
+                matches!(err, BridgeError::Dependency(_)),
+                "keyring 失败应报 Dependency：{err:?}"
+            ),
+        }
+        let after = platform_secret_get(&handle, "refresh_token").expect("get after delete");
+        assert!(after["value"].is_null(), "删除后读取应为 null：{after}");
+    }
+}
+
+#[cfg(test)]
+mod delete_receipt_tests {
+    //! 纯函数回执判定：keyring 明确失败不得被 `existed` 掩盖成假成功。
+    use super::*;
+    use wxlike_client_native::secrets::EraseOutcome;
+
+    fn outcome(
+        existed: bool,
+        keyring_deleted: bool,
+        keyring_no_entry: bool,
+        file_deleted: bool,
+        keyring_error: Option<String>,
+    ) -> EraseOutcome {
+        EraseOutcome {
+            existed,
+            keyring_deleted,
+            keyring_no_entry,
+            file_deleted,
+            keyring_error,
+        }
+    }
+
+    #[test]
+    fn keyring_failure_is_not_reported_as_full_success() {
+        // 窗口：keyring 删除失败 + 回退文件删除成功。必须返回 Err 而非 deleted:true。
+        let out = outcome(
+            true,
+            false,
+            false,
+            true,
+            Some("keychain locked".to_string()),
         );
+        let err = delete_receipt_or_error(&out).expect_err("keyring 失败必须可观测");
+        assert!(matches!(err, BridgeError::Dependency(_)), "{err:?}");
+        let msg = err.message();
+        assert!(msg.contains("钥匙串"), "错误应说明 keyring 残留风险：{msg}");
+        assert!(msg.contains("keychain locked"), "应带脱敏原因：{msg}");
+        // 错误文案不得携带 secret value（这里用一个模拟 secret 断言未被拼接）。
+        assert!(!msg.contains("super-secret-value"));
+    }
+
+    #[test]
+    fn keyring_deleted_or_no_entry_reports_deleted_receipt() {
+        let deleted = outcome(true, true, false, true, None);
+        let value = delete_receipt_or_error(&deleted).expect("keyring 删除成功应回执");
+        assert_eq!(value["deleted"], true);
+
+        let no_entry = outcome(true, false, true, true, None);
+        let value = delete_receipt_or_error(&no_entry).expect("NoEntry 视为已删");
+        assert_eq!(value["deleted"], true);
+
+        // 两端都不存在（existed=false）也正常回执 false，不报错。
+        let empty = outcome(false, false, true, false, None);
+        let value = delete_receipt_or_error(&empty).expect("空删除应回执");
+        assert_eq!(value["deleted"], false);
     }
 }

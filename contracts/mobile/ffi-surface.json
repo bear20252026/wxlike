@@ -1364,6 +1364,26 @@
       "error_type": "WxlikeError"
     },
     {
+      "id": "CoreHandle.open_with_secrets_callback",
+      "owner": "CoreHandle",
+      "name": "open_with_secrets_callback",
+      "kind": "method",
+      "async": false,
+      "constructor": true,
+      "params": [
+        {
+          "name": "config_json",
+          "type": "String"
+        },
+        {
+          "name": "secrets",
+          "type": "Box<dyn SecretsCallback>"
+        }
+      ],
+      "return_type": "Arc<Self>",
+      "error_type": "WxlikeError"
+    },
+    {
       "id": "CoreHandle.outbox_drop",
       "owner": "CoreHandle",
       "name": "outbox_drop",
@@ -1643,6 +1663,58 @@
       ],
       "return_type": "FfiTranslationResult",
       "error_type": "FfiTranslationError"
+    },
+    {
+      "id": "SecretsCallback.delete",
+      "owner": "SecretsCallback",
+      "name": "delete",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "SecretsCallback.get",
+      "owner": "SecretsCallback",
+      "name": "get",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "Option<Vec<u8>>",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "SecretsCallback.put",
+      "owner": "SecretsCallback",
+      "name": "put",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        },
+        {
+          "name": "value",
+          "type": "Vec<u8>"
+        }
+      ],
+      "return_type": "()",
+      "error_type": "WxlikeError"
     },
     {
       "id": "WxlikeClient.clear_token",

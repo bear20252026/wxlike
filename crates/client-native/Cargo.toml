@@ -24,6 +24,14 @@ tokio = { workspace = true }
 rand = { workspace = true }
 # 敏感缓存的静态加密（与 crates/core 同一套算法，密钥来自设备密钥存储）
 chacha20poly1305 = { workspace = true }
+# AEAD secrets-file.json 信封的 base64 编解码（与桌面 ui 同版本线）
+base64 = "0.23"
+
+# OS 钥匙串（keyring）只在桌面三平台启用：移动端走 FFI SecretsCallback 注入
+# Android Keystore / iOS Keychain，wasm 客户端不依赖本 crate。按 target_os 门控
+# 而非 target_arch，避免被 ci/jobs/build/check_wasm.py 的 Cargo.toml 标记扫描误判。
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+keyring = { version = "3", default-features = true }
 
 [dev-dependencies]
 tempfile = "3"
