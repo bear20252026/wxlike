@@ -93,7 +93,7 @@ impl Commerce {
     /// 可见性暂为 `pub(crate)`：3B-1d 逐域迁移期间外部若拿到半 PG 实例会
     /// 在尚未迁移的方法上触发 fail-closed panic；全部域切换并完成 server
     /// 装配后才改为 `pub`。
-    pub(crate) fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
+    pub fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
         config.validate()?;
         if ports.provider.mode() != config.credentials.mode {
             return Err(Error::BadInput(
