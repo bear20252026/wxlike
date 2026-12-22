@@ -1297,7 +1297,7 @@
       ],
       "top_ref_files": [
         "crates/platform/src/domain/account.rs",
-        "crates/platform/src/domain/relations.rs"
+        "server/src/relations_mount/domain/relations.rs"
       ],
       "pg_sources": [
         "schema/proposals/G02/identity.sql"
@@ -1392,7 +1392,7 @@
         "crates/features/relations/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/relations.rs",
+        "server/src/relations_mount/domain/relations.rs",
         "crates/features/relations/src/friend.rs",
         "crates/platform/src/domain/repo/video_feed.rs"
       ],
@@ -1434,8 +1434,8 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/friends.rs",
-        "crates/platform/src/domain/repo/friends.rs",
+        "server/src/relations_mount/domain/friends/mod.rs",
+        "server/src/relations_mount/repo/friends.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -1551,7 +1551,7 @@
         "crates/features/relations/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/friends.rs",
+        "server/src/relations_mount/domain/friends/mod.rs",
         "crates/features/relations/src/friend.rs",
         "crates/platform/src/domain/account.rs"
       ],
@@ -1635,7 +1635,7 @@
         "crates/features/relations/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/friends.rs",
+        "server/src/relations_mount/domain/friends/mod.rs",
         "crates/platform/src/domain/moments.rs",
         "crates/features/relations/src/friend.rs"
       ],
@@ -1677,7 +1677,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups_admin.rs"
+        "server/src/relations_mount/domain/groups_admin/mod.rs"
       ],
       "pg_sources": []
     },
@@ -1757,7 +1757,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups_admin.rs",
+        "server/src/relations_mount/domain/groups_admin/mod.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -1794,7 +1794,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups_admin.rs",
+        "server/src/relations_mount/domain/groups_admin/mod.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -1873,9 +1873,9 @@
         "crates/features/relations/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups.rs",
+        "server/src/relations_mount/domain/groups/mod.rs",
         "crates/features/relations/src/group.rs",
-        "crates/platform/src/domain/groups_admin.rs"
+        "server/src/relations_mount/domain/groups_admin/mod.rs"
       ],
       "pg_sources": [
         "schema/proposals/G02/relations.sql"
@@ -1920,7 +1920,7 @@
       "top_ref_files": [
         "crates/features/relations/src/group.rs",
         "crates/features/relations/src/governance.rs",
-        "crates/platform/src/domain/groups.rs"
+        "server/src/relations_mount/domain/groups/mod.rs"
       ],
       "pg_sources": [
         "schema/proposals/G02/relations.sql"
@@ -1956,7 +1956,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups_admin.rs",
+        "server/src/relations_mount/domain/groups_admin/mod.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -1994,8 +1994,8 @@
         "crates/features/relations/src/lib.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups.rs",
-        "crates/platform/src/domain/groups_admin.rs",
+        "server/src/relations_mount/domain/groups/mod.rs",
+        "server/src/relations_mount/domain/groups_admin/mod.rs",
         "crates/features/relations/src/group.rs"
       ],
       "pg_sources": [
@@ -3636,7 +3636,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/relations.rs",
+        "server/src/relations_mount/domain/relations.rs",
         "crates/platform/src/domain/account.rs"
       ],
       "pg_sources": []
@@ -5153,7 +5153,7 @@
         "crates/platform/src/db/schema.rs"
       ],
       "top_ref_files": [
-        "crates/platform/src/domain/groups.rs"
+        "server/src/relations_mount/domain/groups/mod.rs"
       ],
       "pg_sources": []
     },

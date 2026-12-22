@@ -7,8 +7,10 @@
 //! use per-user salted PBKDF2-HMAC-SHA256.
 //!
 //! Each feature area is a module exposing `routes() -> Router<PlatformState>`,
-//! merged by `Platform::router`, so endpoints for accounts, friends, groups,
-//! moments and media stay in separate files with one shared state.
+//! merged by `Platform::router`, so endpoints for accounts, moments and other
+//! surviving platform areas stay in separate files with one shared state.
+//! Friends/groups/relations HTTP orchestration moved to server
+//! `relations_mount` (#684 3B-2f) and is merged by the server composition root.
 //!
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
@@ -19,19 +21,19 @@
 
 mod account;
 mod audit_mw;
-mod auth;
+pub mod auth;
 mod call;
 mod call_signaling;
 mod communities;
 mod conversations;
-mod db;
-mod domain;
-mod error;
+pub mod db;
+pub mod domain;
+pub mod error;
 pub mod extract;
 mod facade;
-mod friends;
-mod groups;
-mod groups_admin;
+// #684 3B-2f：friends / groups / groups_admin / relations 的 HTTP 编排已整体
+// 迁入 server `relations_mount`，platform 不再保留这四个根模块。
+// #683 R1：admin 管理面已删除，platform 不再保留 identity_admin 路由。
 mod inbox;
 mod live;
 // #683：旧 `mod media`（platform 私有 `/api/media` REST 链）已删除；
@@ -40,7 +42,7 @@ mod notification;
 mod page;
 pub mod perms;
 mod read;
-mod relations;
+pub mod relation_facts;
 mod report;
 mod risk_mw;
 mod secret;
@@ -51,7 +53,7 @@ mod status;
 pub mod storage;
 mod trust;
 mod users;
-mod validate;
+pub mod validate;
 mod video_refs;
 
 use std::sync::Arc;
@@ -69,12 +71,10 @@ pub use crate::domain::account::{spawn_account_job_worker, JobReply};
 pub use crate::domain::account_funds::AccountFundsGate;
 pub use crate::domain::call::{CallRegistry, CallView};
 pub use crate::domain::communities::{ChannelRole, ChannelRoleRow};
-pub use crate::domain::friends::RequestRow;
-pub use crate::domain::friends::{ChangeRow, FriendRow};
-pub use crate::domain::groups::GroupQrJoinability;
-pub use crate::domain::groups_admin::GroupInvite;
 pub use crate::domain::identity::devices::{DeviceReg, DeviceRow, DeviceView};
 pub use crate::domain::identity::recovery::{ResetBody, CAPTCHA_TTL_MS, RECOVERY_TTL_MS};
+// #684 3B-2f：关系域 DTO（RequestRow/FriendRow/ChangeRow/GroupQrJoinability/
+// GroupInvite/StrangerRequest/StrangerState）随域迁入 server `relations_mount`。
 pub use crate::domain::live::{LiveSession, LiveState};
 // #683：旧 `domain::media`（LocalDirStore/MediaStore/MAX_MEDIA_BYTES 等）已删除；
 // 头像校验与账号导出产物改走 media 端口，由 server 适配 wxlike-media。
@@ -82,7 +82,6 @@ pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
 pub use crate::domain::read::{SyncView, UnreadView};
-pub use crate::domain::relations::{StrangerRequest, StrangerState};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
     hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step,
@@ -93,12 +92,15 @@ pub use crate::domain::trust::{QueuedItem, SendVerdict};
 pub use crate::domain::users::{Credentials, Profile, ProfilePatch, PublicProfile};
 pub use crate::domain::video_refs::VideoRefView;
 pub use crate::error::{ApiError, PlatformError, Result};
+pub use crate::relation_facts::RelationFacts;
+// #684 3B-2f：FriendRequests / SocialRelations / GroupMembership / SocialGraph /
+// GroupModeration 五个关系门面 trait 随关系域迁入 server `relations_mount::facade`。
 pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AdminOpsDesk,
-    AuditTrail, CallInspector, CommunityOps, ConversationAccess, FriendRequests, GovernanceGate,
-    GroupMembership, GroupModeration, LiveOps, MailboxRead, MediaOps, MessagingPrefs,
-    ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice, SessionPair, SocialGraph,
-    SocialRelations, StatusOps,
+    AuditTrail,
+    CallInspector, CommunityOps, ConversationAccess, GovernanceGate, LiveOps, MailboxRead,
+    MediaOps, MessagingPrefs, ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice,
+    SessionPair, StatusOps,
 };
 pub use crate::facade::{
     AdminRead, AdminReadError, AuditFilter as AdminAuditFilter, AuditQuery as AdminAuditQuery,
@@ -210,12 +212,8 @@ async fn audit_self(
     })))
 }
 
-pub(crate) fn system_envelope(
-    conv_id: &str,
-    sender: &str,
-    to: Vec<String>,
-    text: &str,
-) -> Envelope {
+/// 构造一条系统消息信封（关系域好友/群生命周期事件复用，#684 3B-2f 提升为 pub）。
+pub fn system_envelope(conv_id: &str, sender: &str, to: Vec<String>, text: &str) -> Envelope {
     Envelope {
         version: wxlike_core::PROTOCOL_VERSION,
         conv_id: conv_id.to_string(),
@@ -257,16 +255,18 @@ pub struct Platform {
     db: Db,
     options: PlatformOptions,
     sink: std::sync::Mutex<Option<Arc<dyn EventSink>>>,
-    /// group_id -> 带 DB 版本的成员名单，本地变更即时失效、读时比对 DB 版本
-    /// 实现跨节点失效（#636 P2）。Arc 化：G02-09 治理端口共享同一把缓存执行
-    /// CacheClear 联动。
-    group_cache: Arc<
-        std::sync::Mutex<std::collections::HashMap<String, crate::domain::groups::GroupCacheEntry>>,
-    >,
+    // #684 3B-2f：群成员进程内缓存（group_id -> 带 DB 版本的成员名单）已随
+    // 关系域迁入 server `relations_mount::RelationsService`；治理 CacheClear
+    // 经 `governance` 内的清理钩子回调到挂载侧缓存（见 set_group_cache_clear_hook）。
     /// G02-09 账户治理联动端口（镜像 users 补列 + 群缓存清理 + 跨域计数）。
     /// 独立第二条连接：域调用在 spawn_blocking 里持有主库锁，端口复用同一
     /// 把锁立即死锁（`domain::governance`）。
     governance: crate::domain::governance::GovernanceLinks,
+    /// #684 3B-2f 关系事实端口：关系域迁入 server 后，存活 platform 域
+    /// （keys/status/profile_visibility/call/read）经此只读查询好友/拉黑/群成员。
+    /// 由 server `relations_mount::assemble` 注入 `RelationsService`；未注入时
+    /// 各助手按 fail-closed 兜底（见 `rel_*` 方法）。
+    relation_facts: std::sync::Mutex<Option<Arc<dyn RelationFacts>>>,
     /// #683 媒体资产端口（头像校验 / 账号导出产物读写）。server 组合根用
     /// `wxlike_media::MediaService` 适配后经 [`Platform::set_media_asset_port`]
     /// 注入；`None` 时头像设置与导出产物读写 fail-closed，不静默降级到旧目录。
@@ -303,8 +303,8 @@ pub struct Platform {
     moderation: std::sync::Mutex<wxlike_moderation::Pipeline>,
     /// P4/P5 通话房间注册表（进程内，重启即散）。
     calls: CallRegistry,
-    /// 测试专用故障注入：建群事务"群行写入后、提交前"返回 Err（S-04 崩溃重试）。
-    fault_after_group_create: std::sync::atomic::AtomicBool,
+    // #684 3B-2f：建群提交前故障注入开关随关系域迁入 server
+    // `relations_mount::RelationsService::fault_inject_group_create`。
     /// 账户注销资金闸（#684 三账本合一）：由 server 组合根用 `Arc<Commerce>`
     /// 注入唯一账本实现；未注入时注销作业 fail-closed 拒绝，绝不静默放行。
     funds_gate: std::sync::OnceLock<Arc<dyn crate::domain::account_funds::AccountFundsGate>>,
@@ -339,19 +339,14 @@ impl Platform {
     pub fn in_memory_with(options: PlatformOptions) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-            String,
-            crate::domain::groups::GroupCacheEntry,
-        >::new()));
-        let governance =
-            crate::domain::governance::GovernanceLinks::open(None, None, Arc::clone(&group_cache))?;
+        let governance = crate::domain::governance::GovernanceLinks::open(None, None)?;
         let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(None)?);
         Ok(Self {
             db: Db::open(None)?,
             options,
             sink: std::sync::Mutex::new(None),
-            group_cache,
             governance,
+            relation_facts: std::sync::Mutex::new(None),
             // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
             media_asset: std::sync::Mutex::new(None),
             message_store: Some(
@@ -365,7 +360,6 @@ impl Platform {
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
             funds_gate: std::sync::OnceLock::new(),
-            fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -422,23 +416,16 @@ impl Platform {
     pub fn open_with(path: Option<&str>, options: PlatformOptions) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let group_cache = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
-            String,
-            crate::domain::groups::GroupCacheEntry,
-        >::new()));
         let db = Db::open(path)?;
-        let governance = crate::domain::governance::GovernanceLinks::open(
-            path,
-            db.postgres_pool(),
-            Arc::clone(&group_cache),
-        )?;
+        let governance =
+            crate::domain::governance::GovernanceLinks::open(path, db.postgres_pool())?;
         let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(path)?);
         Ok(Self {
             db,
             options,
             sink: std::sync::Mutex::new(None),
-            group_cache,
             governance,
+            relation_facts: std::sync::Mutex::new(None),
             // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
             media_asset: std::sync::Mutex::new(None),
             message_store: Some(
@@ -452,7 +439,6 @@ impl Platform {
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
             funds_gate: std::sync::OnceLock::new(),
-            fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -533,14 +519,128 @@ impl Platform {
         self.funds_gate.get().cloned()
     }
 
-    /// 测试专用：打开/关闭建群事务"提交前"故障注入（S-04 崩溃/中断重试回归）。
+    /// 注入关系域群成员缓存清理钩子（#684 3B-2f）。
     ///
-    /// 打开后，带幂等键的建群在群行与成员行写入后、幂等回执与提交前返回
-    /// 错误并整体回滚，确定性复现"进程在 commit 前崩溃"。默认 `false`。
-    #[doc(hidden)]
-    pub fn fault_inject_group_create(&self, on: bool) {
-        self.fault_after_group_create
-            .store(on, std::sync::atomic::Ordering::SeqCst);
+    /// server `relations_mount::assemble` 在构造 `RelationsService` 后调用一次，
+    /// 把挂载侧 `Arc<Mutex<HashMap<..>>>` 的按 key 移除动作接进治理端口；
+    /// 此后治理 `CacheClear{scope:"group"}` 与账户注销联动（`invalidate_group`）
+    /// 都会清到同一份缓存。未注入时治理清理仅留痕。
+    pub fn set_group_cache_clear_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+        self.governance.set_group_cache_clear_hook(hook);
+    }
+
+    /// 按 group_id 失效群成员缓存（账户注销 / 治理联动等存活 platform 路径调用）。
+    /// 缓存本体在 server 关系挂载，经 [`Self::set_group_cache_clear_hook`] 注入。
+    ///
+    /// `pub`：server `relations_mount`（跨 crate 的 `RelationsService` Deref 调用）
+    /// 与 platform 集成测试（经 dev-dep 复用 server 关系挂载）都需要触发该失效入口。
+    pub fn invalidate_group(&self, group_id: &str) {
+        self.governance.clear_group_cache(group_id);
+    }
+
+    /// 注入关系事实端口（#684 3B-2f）。server `relations_mount::assemble` 在
+    /// 构造 `RelationsService` 后调用一次；重复注入以最后一次为准。
+    pub fn set_relation_facts(&self, facts: Arc<dyn RelationFacts>) {
+        *self
+            .relation_facts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(facts);
+    }
+
+    /// 关系事实端口克隆；未装配返回 `None`（纯 platform 单测 / 嵌入式形态）。
+    pub(crate) fn relation_facts(&self) -> Option<Arc<dyn RelationFacts>> {
+        self.relation_facts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// 好友判定；端口未装配时 fail-closed 为 `false`（生产由 server 注入）。
+    pub(crate) fn rel_are_friends(&self, a: &str, b: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.are_friends(a, b),
+            None => Ok(false),
+        }
+    }
+
+    /// 拉黑判定；端口未装配时按"已拉黑"fail-closed（密钥认领等安全闸门）。
+    pub(crate) fn rel_is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.is_blocked(user, by),
+            None => Ok(true),
+        }
+    }
+
+    /// 共同群 id；端口未装配时返回空列表（资料页同群富化降级为无同群）。
+    pub(crate) fn rel_shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+        match self.relation_facts() {
+            Some(facts) => facts.shared_group_ids(a, b),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// 群成员缓存快照；端口未装配时返回 `None`（调用方回退到频道/NotFound 路径）。
+    pub(crate) fn rel_cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
+        match self.relation_facts() {
+            Some(facts) => facts.cached_group_members(group_id),
+            None => Ok(None),
+        }
+    }
+
+    /// 群成员判定；端口未装配时 fail-closed 为 `false`（会话参与者闸门）。
+    pub fn rel_is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.is_group_member(group_id, user_id),
+            None => Ok(false),
+        }
+    }
+
+    /// 用户所在群 id 列表；端口未装配时返回空列表。
+    pub fn rel_groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
+        match self.relation_facts() {
+            Some(facts) => facts.groups_of_user(user_id),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// 群成员角色；端口未装配时按非成员返回 `Forbidden`（调用方 `.ok()` 降级）。
+    pub fn rel_role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
+        match self.relation_facts() {
+            Some(facts) => facts.role_of(group_id, user_id),
+            None => Err(PlatformError::Forbidden),
+        }
+    }
+
+    /// 群是否存在；端口未装配时返回 `false`。
+    pub fn rel_group_exists(&self, group_id: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.group_exists(group_id),
+            None => Ok(false),
+        }
+    }
+
+    /// 群禁言判定；端口未装配时 fail-open 为 `false`（hub 投递策略自身再兜底）。
+    pub fn rel_is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.is_muted(group_id, user_id),
+            None => Ok(false),
+        }
+    }
+
+    /// 陌生人请求是否已接受；端口未装配时返回 `false`。
+    pub fn rel_stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+        match self.relation_facts() {
+            Some(facts) => facts.stranger_accepted(from, to),
+            None => Ok(false),
+        }
+    }
+
+    /// 好友分组标签；端口未装配时返回 `None`。
+    pub fn rel_friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
+        match self.relation_facts() {
+            Some(facts) => facts.friend_group(owner, friend),
+            None => Ok(None),
+        }
     }
 
     pub fn options(&self) -> &PlatformOptions {
@@ -620,10 +720,11 @@ impl Platform {
     pub fn router(state: PlatformState) -> Router {
         Router::new()
             .merge(users::routes())
-            .merge(friends::routes())
-            .merge(groups::routes())
-            .merge(relations::routes())
-            .merge(groups_admin::routes())
+            // #684 3B-2f：friends/groups/groups_admin/relations 路由已迁至
+            // server `relations_mount::assemble`，由 feature_apps 合并进同一 app。
+            // #684 3B-2e：devices/keys/captcha/recovery/qr 路由已迁至 server
+            // `identity_mount`，由 feature_apps 合并；Platform::router 不再挂旧面，避免双挂。
+            // #683 R1：admin 管理面删除后不再挂 identity_admin。
             .merge(communities::routes())
             .merge(notification::routes())
             .merge(sessions::routes())
@@ -673,7 +774,10 @@ impl Platform {
     /// Best-effort push: a peer that cannot be reached must not roll back an
     /// already-committed relationship change, so delivery failures are logged
     /// and the caller's data stays committed.
-    pub(crate) async fn emit(&self, env: Envelope) {
+    ///
+    /// #684 3B-2f：关系域迁入 server 后仍需经 `Platform` 事件槽推送好友/群
+    /// 生命周期系统事件，故提升为 `pub`。
+    pub async fn emit(&self, env: Envelope) {
         let sink = {
             let guard = self
                 .sink

@@ -1,11 +1,11 @@
-//! **仓储层**（`groups`）：只干 SQL 适配。可见性 `pub(in crate::domain)`——
+//! **仓储层**（`groups`）：只干 SQL 适配。可见性 `pub(crate)`——
 //! handler 层在编译期看不到这里，绕不过去。
 //!
 //! 业务规则（谁能建群、谁能移除谁、成员上限、解散语义）留在
-//! [`crate::domain::groups`]；本文件只负责语句、事务边界外的读写与行映射。
+//! [`crate::relations_mount::domain::groups`]；本文件只负责语句、事务边界外的读写与行映射。
 //!
 //! 方向 3（#571）：群资料 / 成员 / 分页 / 汇总等后端中立读模型已收敛到
-//! `wxlike_relations::group::*_via`（经 [`crate::storage::sql_port::StorageSqlExec`]
+//! `wxlike_relations::group::*_via`（经 [`wxlike_platform::storage::sql_port::StorageSqlExec`]
 //! 走 `RelExec` 端口）。本文件保留：
 //! * 平台领域行类型（[`MemberRow`] / [`GroupSummary`]）与 relations 行的映射；
 //! * `RelError → PlatformError` 错误映射；
@@ -18,13 +18,13 @@
 //! * `groups.members_version` 的**触发器自增与进程内缓存失效编排**仍在平台域层；
 //!   其只读 SELECT 已下沉到 [`wxlike_relations::group::group_members_version_via`]。
 
-use crate::domain::groups::{GroupSummary, MemberRow};
-use crate::error::Result;
-use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
+use crate::relations_mount::domain::groups::{GroupSummary, MemberRow};
+use wxlike_platform::error::Result;
+use wxlike_platform::storage::{params, OptionalExt as _, StorageConnection, StorageDialect};
 
 /// 读一条幂等回执：`(response_json, request_hash)`。
 /// 复合主键 `(user_id, key)` 让不同用户的同键互不干扰（S-04）。
-pub(in crate::domain) fn idempotent_response(
+pub(crate) fn idempotent_response(
     conn: &StorageConnection<'_>,
     user_id: &str,
     key: &str,
@@ -37,7 +37,7 @@ pub(in crate::domain) fn idempotent_response(
     .optional()
 }
 
-pub(in crate::domain) fn remember_idempotent(
+pub(crate) fn remember_idempotent(
     conn: &StorageConnection<'_>,
     user_id: &str,
     key: &str,
@@ -52,30 +52,27 @@ pub(in crate::domain) fn remember_idempotent(
     Ok(())
 }
 
-pub(in crate::domain) fn member_ids(
-    conn: &StorageConnection<'_>,
-    group_id: &str,
-) -> Result<Vec<String>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn member_ids(conn: &StorageConnection<'_>, group_id: &str) -> Result<Vec<String>> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_member_ids_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) use crate::domain::repo::users::user_exists;
+pub(crate) use wxlike_platform::domain::repo::users::user_exists;
 
 /// 插入群主表行。SQL 收敛到
 /// [`wxlike_relations::group::insert_group_row_via`]（经 `RelExec` 端口，
 /// SQLite/PG 同一份）；建群幂等与 `with_tx` 边界仍在平台域层。
-pub(in crate::domain) fn insert_group(
+pub(crate) fn insert_group(
     conn: &StorageConnection<'_>,
     id: &str,
     name: &str,
     owner: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::insert_group_row_via(&exec, id, name, owner, now)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
@@ -84,35 +81,32 @@ pub(in crate::domain) fn insert_group(
 /// SQL 收敛到 [`wxlike_relations::group::insert_group_member_via`]（经 `RelExec`
 /// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，
 /// 权限、成员上限与事务边界仍在平台域层（建群 `with_tx`、加人循环）。
-pub(in crate::domain) fn insert_member(
+pub(crate) fn insert_member(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     role: &str,
     now: i64,
 ) -> Result<usize> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::insert_group_member_via(&exec, group_id, user_id, role, now)
         .map_err(Into::into)
 }
 
-pub(in crate::domain) fn group_header(
+pub(crate) fn group_header(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<(String, String, String, i64)>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     let row = wxlike_relations::group::group_header_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)?;
+        .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(|r| (r.id, r.name, r.owner_uid, r.created_at)))
 }
 
-pub(in crate::domain) fn group_exists(
-    conn: &StorageConnection<'_>,
-    group_id: &str,
-) -> Result<bool> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn group_exists(conn: &StorageConnection<'_>, group_id: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_exists_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 事务内锁定群行并确认群存在（#652 HIGH 6）。
@@ -122,10 +116,7 @@ pub(in crate::domain) fn group_exists(
 /// SQLite：`Db::with_tx` 已在进程内 `Mutex<Connection>` 上持锁，写事务天然
 /// 串行，且 SQLite 不支持 `FOR UPDATE` 语法，故只做存在性读取。
 /// 群不存在时 `query_row` 以 `NotFound` 失败，调用方无需再单独查存在性。
-pub(in crate::domain) fn lock_group_row(
-    conn: &StorageConnection<'_>,
-    group_id: &str,
-) -> Result<()> {
+pub(crate) fn lock_group_row(conn: &StorageConnection<'_>, group_id: &str) -> Result<()> {
     let sql = match conn.dialect() {
         StorageDialect::Postgres => "SELECT id FROM groups WHERE id = ?1 FOR UPDATE",
         StorageDialect::Sqlite => "SELECT id FROM groups WHERE id = ?1",
@@ -140,32 +131,29 @@ pub(in crate::domain) fn lock_group_row(
 /// `storage::migrate::migrate_group_members_version`）；进程内缓存据此做跨节点
 /// 失效校验，而不是靠 TTL 猜测。只读 SELECT 已下沉到
 /// [`wxlike_relations::group::group_members_version_via`]，触发器与缓存编排仍在平台。
-pub(in crate::domain) fn group_members_version(
+pub(crate) fn group_members_version(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<i64>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_members_version_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) fn role_of(
+pub(crate) fn role_of(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
 ) -> Result<Option<String>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_member_role_via(&exec, group_id, user_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) fn members(
-    conn: &StorageConnection<'_>,
-    group_id: &str,
-) -> Result<Vec<MemberRow>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn members(conn: &StorageConnection<'_>, group_id: &str) -> Result<Vec<MemberRow>> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     let rows = wxlike_relations::group::group_members_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)?;
+        .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
         .map(|r| MemberRow {
@@ -177,7 +165,7 @@ pub(in crate::domain) fn members(
         .collect())
 }
 
-pub(in crate::domain) fn members_page(
+pub(crate) fn members_page(
     conn: &StorageConnection<'_>,
     group_id: &str,
     after_user: Option<&str>,
@@ -186,9 +174,9 @@ pub(in crate::domain) fn members_page(
     // 键集游标、负数哨兵省略 LIMIT、死游标空页、参数顺序等语义全部在
     // `wxlike_relations::group::group_members_page_via` 内逐字保留；这里只做
     // 端口适配与行映射。
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     let rows = wxlike_relations::group::group_members_page_via(&exec, group_id, after_user, limit)
-        .map_err(crate::error::PlatformError::from)?;
+        .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
         .map(|r| MemberRow {
@@ -200,13 +188,10 @@ pub(in crate::domain) fn members_page(
         .collect())
 }
 
-pub(in crate::domain) fn summary(
-    conn: &StorageConnection<'_>,
-    me: &str,
-) -> Result<Vec<GroupSummary>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn summary(conn: &StorageConnection<'_>, me: &str) -> Result<Vec<GroupSummary>> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     let rows = wxlike_relations::group::group_summary_via(&exec, me)
-        .map_err(crate::error::PlatformError::from)?;
+        .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
         .map(|r| GroupSummary {
@@ -219,20 +204,20 @@ pub(in crate::domain) fn summary(
         .collect())
 }
 
-pub(in crate::domain) fn member_count(conn: &StorageConnection<'_>, group_id: &str) -> Result<i64> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn member_count(conn: &StorageConnection<'_>, group_id: &str) -> Result<i64> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_member_count_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) fn has_member(
+pub(crate) fn has_member(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
 ) -> Result<bool> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_has_member_via(&exec, group_id, user_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 按群 + 用户方向删除成员行，返回受影响行数（非成员为 0；平台踢人/退群在
@@ -241,113 +226,107 @@ pub(in crate::domain) fn has_member(
 /// SQL 收敛到 [`wxlike_relations::group::delete_group_member_via`]（经 `RelExec`
 /// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，
 /// 编排仍在平台域层。
-pub(in crate::domain) fn delete_member(
+pub(crate) fn delete_member(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
 ) -> Result<usize> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::delete_group_member_via(&exec, group_id, user_id).map_err(Into::into)
 }
 
 /// 成员个人群备注 UPDATE，返回受影响行数（调用方 `ensure_updated`）。
 /// SQL 收敛到 [`wxlike_relations::group::set_group_member_remark_via`]。
-pub(in crate::domain) fn set_my_remark(
+pub(crate) fn set_my_remark(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     remark: &str,
 ) -> Result<usize> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::set_group_member_remark_via(&exec, remark, group_id, user_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) fn groups_of_user(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-) -> Result<Vec<String>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn groups_of_user(conn: &StorageConnection<'_>, user_id: &str) -> Result<Vec<String>> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_ids_of_user_via(&exec, user_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
-pub(in crate::domain) fn owner_of(
-    conn: &StorageConnection<'_>,
-    group_id: &str,
-) -> Result<Option<String>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn owner_of(conn: &StorageConnection<'_>, group_id: &str) -> Result<Option<String>> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_owner_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 群改名：只更新 `groups.name`；调用方负责权限与名称校验。SQL 收敛到
 /// [`wxlike_relations::group::rename_group_via`]。
-pub(in crate::domain) fn rename_group(
+pub(crate) fn rename_group(
     conn: &StorageConnection<'_>,
     group_id: &str,
     name: &str,
 ) -> Result<usize> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::rename_group_via(&exec, name, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 角色任免（owner/admin/member）；调用方负责"谁能改谁"的规则。SQL 收敛到
 /// [`wxlike_relations::group::set_group_member_role_via`]。
-pub(in crate::domain) fn set_member_role(
+pub(crate) fn set_member_role(
     conn: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     role: &str,
 ) -> Result<usize> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::set_group_member_role_via(&exec, role, group_id, user_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 群内管理员数量（不含 owner——owner 是独立角色，不占 admin 名额）。
-pub(in crate::domain) fn count_admins(conn: &StorageConnection<'_>, group_id: &str) -> Result<i64> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+pub(crate) fn count_admins(conn: &StorageConnection<'_>, group_id: &str) -> Result<i64> {
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::group_admin_count_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 写群可见性（UPSERT `group_meta.visibility`）。SQL 收敛到
 /// [`wxlike_relations::group::set_group_visibility_via`]；owner 校验在平台域层。
-pub(in crate::domain) fn set_visibility(
+pub(crate) fn set_visibility(
     conn: &StorageConnection<'_>,
     group_id: &str,
     visibility: &str,
 ) -> Result<()> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::set_group_visibility_via(&exec, group_id, visibility)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
 /// 解散软删标记（逐字保留平台口径：INSERT 分支硬编码 `'public'`，CONFLICT 分支
 /// 只更新 `dissolved_at/dissolved_by`）。SQL 收敛到
 /// [`wxlike_relations::group::mark_group_dissolved_via`]；owner 校验与成员通知在平台域层。
-pub(in crate::domain) fn mark_dissolved(
+pub(crate) fn mark_dissolved(
     conn: &StorageConnection<'_>,
     group_id: &str,
     now: i64,
     actor: &str,
 ) -> Result<()> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     wxlike_relations::group::mark_group_dissolved_via(&exec, group_id, now, actor)
-        .map_err(crate::error::PlatformError::from)
+        .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
-pub(in crate::domain) fn meta_of(
+pub(crate) fn meta_of(
     conn: &StorageConnection<'_>,
     group_id: &str,
 ) -> Result<Option<(String, Option<i64>)>> {
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(conn);
     let row = wxlike_relations::group::group_meta_via(&exec, group_id)
-        .map_err(crate::error::PlatformError::from)?;
+        .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(|r| (r.visibility, r.dissolved_at)))
 }
 

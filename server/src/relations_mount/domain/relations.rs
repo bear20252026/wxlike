@@ -8,44 +8,31 @@
 //! 拉黑是前置闸门：被拉黑者的好友申请与陌生人请求都直接拒绝（hub 侧的投递
 //! 收件过滤随 P3-8 信箱接线落地，那里复用 `is_blocked`）。
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::relations`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::relations`]。
 
-use crate::error::{PlatformError, Result};
-use crate::validate;
-use crate::Platform;
+use crate::relations_mount::RelationsService;
+
 use serde::{Deserialize, Serialize};
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
+use wxlike_platform::Platform;
 
-use super::repo::relations::{
+use crate::relations_mount::repo::relations::{
     accepted_request, allow_strangers, blocked, blocked_ids, decide_request, delete_block,
     insert_block, message_gate, patch_friend_meta, requests_in, requests_out, set_allow_strangers,
     shared_group_ids, upsert_request, user_exists,
 };
 
-/// 关系域错误 → 平台错误。规则在 `wxlike-relations` 里，这里只做类型搬运；
-/// HTTP 状态由既有的 `From<PlatformError> for ApiError` 统一决定。
-impl From<wxlike_relations::RelError> for PlatformError {
-    fn from(err: wxlike_relations::RelError) -> Self {
-        use wxlike_relations::RelError as E;
-        match err {
-            E::BadInput(msg) => Self::BadInput(msg),
-            E::Forbidden(_) => Self::Forbidden,
-            E::NotFound(_) => Self::NotFound,
-            E::Conflict(msg) => Self::Conflict(msg.to_string()),
-            // 坏数据是服务端故障（500），不伪装成客户端错误：宁可失败，
-            // 也不能让读不出的行折成"这条关系正常"。见 `RelError::Corrupt` 文档。
-            E::Corrupt(msg) => Self::Internal(format!("corrupt relation row: {msg}")),
-            E::Db(e) => Self::Sqlite(e),
-            E::Storage(msg) => Self::Storage(msg),
-            E::Json(e) => Self::Codec(e),
-        }
-    }
-}
+// 注：`From<wxlike_relations::RelError> for PlatformError` 定义在 platform
+// crate（`crates/platform/src/error.rs`），因为 `PlatformError` 是 platform 类型，
+// 不能在 server crate 为外 crate 类型实现 orphan trait。server 侧 `?` 转换
+// 经该 impl 全局生效。
 
 // ---------------------------------------------------------------------------
 // blocklist
 // ---------------------------------------------------------------------------
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     pub(crate) fn block_user(&self, user: &str, target: &str) -> Result<()> {
         let (user, target) = (validate::id(user)?, validate::id(target)?);
         if user == target {
@@ -69,7 +56,7 @@ impl Platform {
             let c = self.db().acquire();
             delete_block(&c, user, target)?
         };
-        crate::db::ensure_updated(changed)?;
+        wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 
@@ -101,10 +88,10 @@ pub struct StrangerRequest {
 
 const MAX_STRANGER_TEXT: usize = 500;
 
-/// 免打扰级别合法值（通知规则与陌生人开关共用校验面）。
-pub const MUTE_LEVELS: [&str; 3] = ["all", "mention", "none"];
+// #684 3B-2f：免打扰级别白名单 `MUTE_LEVELS` 的唯一消费方是 platform 通知偏好
+// 校验，已移至 `wxlike_platform::domain::notification::MUTE_LEVELS` 单一来源。
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     /// 陌生人首条消息：非好友、未拉黑、对方允许 → 请求箱。已好友直接放行
     /// （调用方返回 Accepted 语义）；重复 pending 请求幂等更新文本。
     pub(crate) fn send_stranger_message(
@@ -133,7 +120,7 @@ impl Platform {
         // 幂等：同 from→to 已有 pending 则更新文本与时间
         upsert_request(
             &c,
-            &crate::auth::random_hex(8),
+            &wxlike_platform::auth::random_hex(8),
             from,
             to,
             text,
@@ -168,7 +155,7 @@ impl Platform {
             let c = self.db().acquire();
             decide_request(&c, user, id, status)?
         };
-        crate::db::ensure_updated(changed)?;
+        wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 
@@ -217,7 +204,7 @@ impl Platform {
             tags_json,
             group,
         )?;
-        crate::db::ensure_updated(changed)?;
+        wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 }
@@ -235,7 +222,7 @@ pub enum StrangerState {
 // 跨域只读闸门（G02-02）：聊天/搜索不许自己查 friends / blocks / group_members
 // ---------------------------------------------------------------------------
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     /// 这条消息能不能发。`Blocked` 不告诉调用方是哪一侧拉黑的。
     pub(crate) fn may_message(
         &self,

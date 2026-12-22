@@ -66,14 +66,16 @@ SKIP_DIR_PARTS = ("/cmd/", "/mcp/", "/client", "/ffi/", "/apps/", "/target/")
 # 只留 handler 路径等于把闸门的下半截悄悄撤掉——`mention_all` 的
 # `TODO(ADR-28)` 就是这样变成"挂着的待办"的。
 ENFORCED_FILES = (
-    "crates/platform/src/friends.rs",
-    "crates/platform/src/groups.rs",
-    "crates/platform/src/groups_admin.rs",
+    # #684 3B-2f：关系域 HTTP 编排迁入 server relations_mount（friends/groups/
+    # groups_admin/relations），ADR-28 强制名单随路由一并迁移。
+    "server/src/relations_mount/http/friends.rs",
+    "server/src/relations_mount/http/groups.rs",
+    "server/src/relations_mount/http/groups_admin.rs",
     "crates/platform/src/inbox.rs",
     "crates/platform/src/account.rs",
     "crates/platform/src/call.rs",
     "crates/platform/src/communities.rs",
-    "crates/platform/src/relations.rs",
+    "server/src/relations_mount/http/relations.rs",
     "crates/platform/src/report.rs",
     "crates/platform/src/wallet.rs",
     "crates/platform/src/stickers.rs",
@@ -99,9 +101,10 @@ ENFORCED_FILES = (
     "crates/platform/src/auth.rs",
     "crates/platform/src/risk_mw.rs",
     "crates/platform/src/audit_mw.rs",
-    "crates/platform/src/domain/friends.rs",
-    "crates/platform/src/domain/groups.rs",
-    "crates/platform/src/domain/groups_admin.rs",
+    # 关系域 domain 薄入口随迁为 relations_mount/domain/<name>/mod.rs（实现见 core.rs）。
+    "server/src/relations_mount/domain/friends/mod.rs",
+    "server/src/relations_mount/domain/groups/mod.rs",
+    "server/src/relations_mount/domain/groups_admin/mod.rs",
     "crates/platform/src/domain/live.rs",
 )
 # adminx（第四轮审计 N1）：整 crate 强制。它的 async handler 经

@@ -69,6 +69,7 @@ impl Platform {
     /// `captcha` 为 `Some((id, answer))` 时，Challenge 分支会真正校验并消费
     /// 题目；缺失则返回 [`PlatformError::CaptchaRequired`]（HTTP 428），
     /// 客户端据此取题重试。
+    // #684 3B-2f：关系域迁入 server 后仍经 Platform 风控闸门，提升为 pub。
     pub fn risk_gate(
         &self,
         action: wxlike_risk::Action,

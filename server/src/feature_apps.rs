@@ -33,6 +33,8 @@ pub(crate) struct FeatureApps {
     pub(crate) ai: Router,
     /// G02 身份域（`/api/login/*`、`/api/keys/rotate`、`/api/qr/login/*`、`/api/privacy/evaluate`）。
     pub(crate) identity: Router,
+    /// #684 3B-2f 关系域（`/api/friends*`、`/api/groups*`、`/api/relations*`）。
+    pub(crate) relations: Router,
     /// G05 内容域（`/api/v1/content/actions/{action}`）。
     pub(crate) content: Router,
     /// G05 收藏域（`/api/v1/favorites/actions/{action}`）。
@@ -98,6 +100,8 @@ pub(crate) fn build_app(
         .merge(features.ai)
         // G02 身份域（登录/扫码/密钥轮换/隐私评估）。
         .merge(features.identity)
+        // #684 3B-2f 关系域（好友/群/群管理/陌生人与可见性），由 server 挂载承接。
+        .merge(features.relations)
         // G05 内容/收藏/搜索域（转发领域 http::dispatch，域内可见性过滤）。
         .merge(features.content)
         .merge(features.favorites)

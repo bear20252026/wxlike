@@ -8,22 +8,24 @@
 //! Authorization rule: a request is always attributed to the authenticated
 //! caller — the body cannot name another `from_uid` (WP-02 A3).
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::friends`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::friends`]。
 
-use crate::error::{PlatformError, Result};
-use crate::validate;
-use crate::Platform;
+use crate::relations_mount::RelationsService;
+
 use serde::Serialize;
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
+use wxlike_platform::Platform;
 // `find_id_by_name` 是 wxlike-persistence `UsersRepo` trait 的方法；
 // `BackendUsersRepo` 实现了它，但 trait 必须在作用域内才能调用。
 use wxlike_persistence::UsersRepo;
 
-use super::super::repo::friends::{
+use crate::relations_mount::repo::friends::{
     accept_request, are_friends, changes, changes_head, decline_request, delete_friend,
     ensure_friend, friends, incoming_requests, insert_request, log, outgoing_requests,
     reopen_request, request_by_id, request_by_pair, set_remark, user_exists,
 };
-use super::super::repo::users::{self as users_repo, BackendUsersRepo};
+use wxlike_platform::domain::repo::users::{self as users_repo, BackendUsersRepo};
 
 /// 好友申请行；状态机在领域层，仓储层只负责存取。
 ///
@@ -105,7 +107,7 @@ pub(crate) fn display_name(p: &Platform, user_id: &str) -> String {
     p.profile_of(user_id).map(|x| x.name).unwrap_or_default()
 }
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     /// Creates (or reuses) the pending request from `from_uid` to `to_uid`.
     /// Returns `(request_id, recipient_id)`.
     pub(crate) fn send_friend_request(
@@ -124,7 +126,7 @@ impl Platform {
         if from_uid == to_uid {
             return Err(PlatformError::BadInput("cannot add yourself"));
         }
-        let id = crate::auth::random_hex(8);
+        let id = wxlike_platform::auth::random_hex(8);
         let now = wxlike_core::types::now_ms() as i64;
         // 申请行 + 双向 contact_log 必须在同一事务内提交（#635 P1-5）：
         // 任一日志写失败都回滚申请，避免"有申请无日志"或半条申请。

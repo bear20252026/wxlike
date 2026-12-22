@@ -159,12 +159,13 @@ impl Platform {
         if meta.owner == viewer {
             return Ok(true);
         }
-        if self.is_blocked(viewer, &meta.owner)? || self.is_blocked(&meta.owner, viewer)? {
+        // #684 3B-2f：拉黑/好友事实经关系事实端口（server RelationsService 注入）。
+        if self.rel_is_blocked(viewer, &meta.owner)? || self.rel_is_blocked(&meta.owner, viewer)? {
             return Ok(false);
         }
         match meta.audience.as_str() {
             "public" => Ok(true),
-            "friends" => self.are_friends(&meta.owner, viewer),
+            "friends" => self.rel_are_friends(&meta.owner, viewer),
             _ => Ok(false),
         }
     }

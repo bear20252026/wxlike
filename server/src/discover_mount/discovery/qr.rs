@@ -194,12 +194,13 @@ fn group_qr_facts(
     group_id: &str,
     actor: &str,
 ) -> Result<(), GroupQrDeny> {
+    // #684 3B-2f：群事实经 Platform 关系事实端口（rel_* 助手）访问。
     let exists = platform
-        .group_exists(group_id)
+        .rel_group_exists(group_id)
         .map_err(|_| GroupQrDeny::Storage)?;
     let is_member = platform
-        .is_member(group_id, actor)
+        .rel_is_group_member(group_id, actor)
         .map_err(|_| GroupQrDeny::Storage)?;
-    let role = platform.role_of(group_id, actor).ok();
+    let role = platform.rel_role_of(group_id, actor).ok();
     group_qr_authorize(exists, is_member, role.as_deref(), None, None)
 }

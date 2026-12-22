@@ -24,11 +24,9 @@ pub mod call;
 pub mod call_signaling;
 pub mod communities;
 pub mod conversations;
-pub mod friends;
+// #684 3B-2f：friends/groups/groups_admin/groups_create/relations 域模块已整体
+// 迁入 server `relations_mount::domain`，platform 不再保留这些模块。
 pub(crate) mod governance;
-pub mod groups;
-pub mod groups_admin;
-pub mod groups_create;
 pub mod idem;
 pub mod identity;
 pub mod identity_admin;
@@ -41,7 +39,6 @@ pub mod notification;
 pub mod perms;
 pub mod profile_visibility;
 pub mod read;
-pub mod relations;
 pub mod report;
 pub mod secret;
 pub mod security;

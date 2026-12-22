@@ -49,6 +49,10 @@ wxlike-content = { path = "../crates/features/content" }
 # G02：身份域（登录挑战/扫码/会话）与安全域（隐私纯函数评估）首次进组合根
 wxlike-identity = { path = "../crates/features/identity" }
 wxlike-security = { path = "../crates/features/security" }
+# #684 3B-2f：关系域挂载复用 wxlike-relations 规则（RelExec/MessageGate 等）
+# 与 wxlike-persistence 的 UsersRepo/BackendUsersRepo 适配，避免在 server 重写规则。
+wxlike-relations = { path = "../crates/features/relations" }
+wxlike-persistence = { path = "../crates/persistence" }
 # 与 crates/mq 同款：关掉默认特性里的 `nkeys`（NKey 认证），
 # 避免 ed25519-dalek 2 → curve25519-dalek 4（RUSTSEC-2026-0620）进依赖图。
 async-nats = { version = "0.50", optional = true, default-features = false, features = [

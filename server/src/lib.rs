@@ -47,6 +47,10 @@ mod mount_common;
 mod platform_sessions;
 /// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。
 mod redact;
+/// #684 3B-2f：关系域挂载（friends/groups/groups_admin/relations），承接原
+/// platform 18 个文件的 HTTP 编排与同步领域/仓储适配，以 `wxlike-relations`
+/// 域 + `StorageSqlExec` 双后端路径提供服务。
+pub mod relations_mount;
 /// G05：搜索域组合根装配（`SearchService` + `TrendsSource`，热搜无源 `available:false`）。
 pub mod search_mount;
 /// A2：`/app` 静态托管（`WXLIKE_WEB_DIR`）。

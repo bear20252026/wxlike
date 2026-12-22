@@ -1,20 +1,22 @@
 //! **handler 层**（`friends`）：路由 + 提取器 + 响应组装。
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
-use crate::auth::Authed;
-use crate::db::{offload, offload_api};
-use crate::error::ApiError;
-use crate::extract::ApiJson;
-use crate::validate;
-use crate::{direct_conv_id, system_envelope, PlatformState};
+use crate::relations_mount::{offload, offload_api};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use wxlike_platform::auth::Authed;
+use wxlike_platform::error::ApiError;
+use wxlike_platform::extract::ApiJson;
+use wxlike_platform::validate;
+use wxlike_platform::{direct_conv_id, system_envelope};
 
-use crate::domain::friends::{display_name, FriendRow, FriendTargetError, RequestRow};
+use crate::relations_mount::domain::friends::{
+    display_name, FriendRow, FriendTargetError, RequestRow,
+};
 
-pub fn routes() -> Router<PlatformState> {
+pub fn routes() -> Router<crate::relations_mount::RelationsState> {
     Router::new()
         .route("/api/friends/requests", post(create_request))
         .route("/api/friends/requests/{req_id}/accept", post(accept))
@@ -89,7 +91,7 @@ pub struct ChangesQuery {
 }
 
 async fn create_request(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     ApiJson(body): ApiJson<RequestBody>,
 ) -> std::result::Result<(StatusCode, Json<RequestRow>), ApiError> {
@@ -107,7 +109,7 @@ async fn create_request(
     let to_phone = body.to_phone.clone();
     // 目标解析（user_id/handle/phone → user_id）与申请落库在同一个阻塞闭包里，
     // 解析失败经 map_target_error 变成带稳定 code 的 ApiError（400/404/429）。
-    let (req_id, to_uid, from_name) = offload_api(&platform, move |p| {
+    let (req_id, to_uid, from_name) = offload_api(&state, move |p| {
         let target = p
             .resolve_friend_target(
                 &me,
@@ -131,20 +133,20 @@ async fn create_request(
         vec![to_uid.clone()],
         &note,
     );
-    platform.emit(env).await;
-    let row = offload(&platform, move |p| p.load_request(&req_id)).await?;
+    state.platform.emit(env).await;
+    let row = offload(&state, move |p| p.load_request(&req_id)).await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
 async fn accept(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     Path(req_id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     // ADR-28 样板 ②「关系写」：读请求 → 鉴权 → 好友双向行 + 两条 contact_log
     // 在同一个事务里提交，整段搬到阻塞线程池；handler 只 `await`。
     let me = authed.user_id.clone();
-    let (req, my_name) = offload(&platform, move |p| {
+    let (req, my_name) = offload(&state, move |p| {
         let req = p.accept_request(&me, &req_id)?;
         Ok((req, display_name(p, &me)))
     })
@@ -155,7 +157,7 @@ async fn accept(
         vec![req.from_uid.clone()],
         &format!("{my_name} 已同意你的好友请求"),
     );
-    platform.emit(env).await;
+    state.platform.emit(env).await;
     Ok(Json(serde_json::json!({
         "friend_id": req.from_uid,
         "status": "accepted",
@@ -163,13 +165,13 @@ async fn accept(
 }
 
 async fn decline(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     Path(req_id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     // ADR-28 样板 ②「关系写」：同 `accept`，decline 也是双向日志 + 状态位一个事务。
     let me = authed.user_id.clone();
-    let (req, my_name) = offload(&platform, move |p| {
+    let (req, my_name) = offload(&state, move |p| {
         let req = p.decline_request(&me, &req_id)?;
         Ok((req, display_name(p, &me)))
     })
@@ -180,39 +182,39 @@ async fn decline(
         vec![req.from_uid.clone()],
         &format!("{my_name} 拒绝了你的好友请求"),
     );
-    platform.emit(env).await;
+    state.platform.emit(env).await;
     Ok(Json(serde_json::json!({ "status": "declined" })))
 }
 
 async fn incoming(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
 ) -> std::result::Result<Json<Vec<RequestRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.incoming_requests(&me)).await?;
+    let rows = offload(&state, move |p| p.incoming_requests(&me)).await?;
     Ok(Json(rows))
 }
 
 async fn outgoing(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
 ) -> std::result::Result<Json<Vec<RequestRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.outgoing_requests(&me)).await?;
+    let rows = offload(&state, move |p| p.outgoing_requests(&me)).await?;
     Ok(Json(rows))
 }
 
 async fn list_friends(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
 ) -> std::result::Result<Json<Vec<FriendRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.friends(&me)).await?;
+    let rows = offload(&state, move |p| p.friends(&me)).await?;
     Ok(Json(rows))
 }
 
 async fn set_remark(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     Path(user_id): Path<String>,
     ApiJson(body): ApiJson<RemarkBody>,
@@ -221,12 +223,12 @@ async fn set_remark(
     // 看它是不是在 await 上下文里占线程。
     let me = authed.user_id.clone();
     let remark = body.remark.clone();
-    offload(&platform, move |p| p.set_remark(&me, &user_id, &remark)).await?;
+    offload(&state, move |p| p.set_remark(&me, &user_id, &remark)).await?;
     Ok(StatusCode::OK)
 }
 
 async fn remove_friend(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     Path(user_id): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
@@ -235,7 +237,7 @@ async fn remove_friend(
     let other = validate::id(&user_id).map_err(ApiError::from)?.to_string();
     let me = authed.user_id.clone();
     let target = other.clone();
-    let (was_friend, my_name) = offload(&platform, move |p| {
+    let (was_friend, my_name) = offload(&state, move |p| {
         let was_friend = p.are_friends(&me, &target)?;
         p.remove_friend(&me, &target)?;
         Ok((was_friend, display_name(p, &me)))
@@ -248,19 +250,19 @@ async fn remove_friend(
             vec![other.clone()],
             &format!("{my_name} 已将你从通讯录移除"),
         );
-        platform.emit(env).await;
+        state.platform.emit(env).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn changes(
-    State(platform): State<PlatformState>,
+    State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
     Query(q): Query<ChangesQuery>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let since = q.since.unwrap_or(0).max(0);
     let me = authed.user_id.clone();
-    let (rows, head) = offload(&platform, move |p| {
+    let (rows, head) = offload(&state, move |p| {
         Ok((p.changes(&me, since, 200)?, p.changes_head(&me)?))
     })
     .await?;

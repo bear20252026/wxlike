@@ -104,6 +104,30 @@ impl From<wxlike_risk::RiskError> for PlatformError {
     }
 }
 
+/// 关系域错误 → 平台错误。规则在 `wxlike-relations` 里，这里只做类型搬运；
+/// HTTP 状态由既有的 `From<PlatformError> for ApiError` 统一决定。
+///
+/// #684 3B-2f：关系域编排迁入 `server/src/relations_mount` 后，该转换仍属
+/// platform 的 `PlatformError` 类型，必须留在 platform crate（server 不能为
+/// 外 crate 类型实现 orphan trait）；server 侧 `?` 转换经此 impl 全局生效。
+impl From<wxlike_relations::RelError> for PlatformError {
+    fn from(err: wxlike_relations::RelError) -> Self {
+        use wxlike_relations::RelError as E;
+        match err {
+            E::BadInput(msg) => Self::BadInput(msg),
+            E::Forbidden(_) => Self::Forbidden,
+            E::NotFound(_) => Self::NotFound,
+            E::Conflict(msg) => Self::Conflict(msg.to_string()),
+            // 坏数据是服务端故障（500），不伪装成客户端错误：宁可失败，
+            // 也不能让读不出的行折成"这条关系正常"。见 `RelError::Corrupt` 文档。
+            E::Corrupt(msg) => Self::Internal(format!("corrupt relation row: {msg}")),
+            E::Db(e) => Self::Sqlite(e),
+            E::Storage(msg) => Self::Storage(msg),
+            E::Json(e) => Self::Codec(e),
+        }
+    }
+}
+
 impl PlatformError {
     /// HTTP 状态码。
     ///
