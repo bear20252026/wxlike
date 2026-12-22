@@ -184,7 +184,7 @@ pub struct PgStatus {
 /// 原生 PostgreSQL 内容仓储。内部持有连接池，可廉价 `clone` 共享。
 #[derive(Clone)]
 pub struct PgContentStore {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl PgContentStore {
@@ -675,6 +675,19 @@ impl PgContentStore {
         doc_json: &str,
         body_html: &str,
     ) -> PgResult<PgArticle> {
+        // 写 IDOR 双保险：若 publisher 行存在则 owner 必须为发文者（对齐 SQLite articles.rs）；
+        // 动作分发层已强制 publisher 存在性与归属，此处仅对真实 publisher 行做仓储级拦截，
+        // 兼容仓储测试使用的合成 publisher_id（无 publishers 行）。
+        let owner: Option<String> =
+            sqlx::query_scalar("SELECT owner_id FROM content.publishers WHERE id=$1")
+                .bind(publisher_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some(owner) = owner {
+            if owner != author_id {
+                return Err(PgContentError::Forbidden("只能在自己的发布者下发文".into()));
+            }
+        }
         let now = crate::now_ms_global();
         let id = crate::new_id("art");
         sqlx::query(
@@ -705,40 +718,36 @@ impl PgContentStore {
         row.map(|r| decode_article(&r)).transpose()
     }
 
-    /// 列出公众号文章（state 过滤可选）。
+    /// 列出公众号文章（§9.3④ B2 修复：viewer 可见性强制）。
+    ///
+    /// 与 SQLite `articles.rs::publisher_articles` 同口径：已发布文章对所有人可见；
+    /// 非 published 草稿仅 `author_id=$viewer` 可见。客户端 `state` 过滤只作用于**作者本人
+    /// 草稿分支**（`author_id=$2 AND ($3 IS NULL OR state=$3)`），不会把 published 行过滤掉，
+    /// 因此非属主传 `state=draft` 仍只拿到 published（他人草稿绝不泄漏）；属主传
+    /// `state=draft` 可筛出自己的草稿。
     pub async fn list_articles_by_publisher(
         &self,
         publisher_id: &str,
+        viewer: &str,
         state: Option<&str>,
         limit: i64,
         offset: i64,
     ) -> PgResult<Vec<PgArticle>> {
         let limit = limit.clamp(1, 200);
-        let rows = match state {
-            Some(s) => {
-                sqlx::query(
-                    "SELECT * FROM content.articles WHERE publisher_id=$1 AND state=$2 \
-                     ORDER BY seq DESC, created_at DESC LIMIT $3 OFFSET $4",
-                )
-                .bind(publisher_id)
-                .bind(s)
-                .bind(limit)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await?
-            }
-            None => {
-                sqlx::query(
-                    "SELECT * FROM content.articles WHERE publisher_id=$1 \
-                     ORDER BY seq DESC, created_at DESC LIMIT $2 OFFSET $3",
-                )
-                .bind(publisher_id)
-                .bind(limit)
-                .bind(offset)
-                .fetch_all(&self.pool)
-                .await?
-            }
-        };
+        let rows = sqlx::query(
+            "SELECT * FROM content.articles \
+             WHERE publisher_id=$1 \
+               AND ( state='published' \
+                     OR (author_id=$2 AND ($3::text IS NULL OR state=$3)) ) \
+             ORDER BY seq DESC, created_at DESC LIMIT $4 OFFSET $5",
+        )
+        .bind(publisher_id)
+        .bind(viewer)
+        .bind(state)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&self.pool)
+        .await?;
         rows.iter().map(decode_article).collect()
     }
 
@@ -1105,7 +1114,7 @@ fn decode_content_index(row: &sqlx::postgres::PgRow) -> PgResult<PgContentIndexR
     })
 }
 
-fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
+pub(crate) fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
     Ok(PgArticle {
         id: row.try_get("id")?,
         publisher_id: row.try_get("publisher_id")?,
@@ -1122,7 +1131,7 @@ fn decode_article(row: &sqlx::postgres::PgRow) -> PgResult<PgArticle> {
     })
 }
 
-fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
+pub(crate) fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
     Ok(PgVideoPost {
         id: row.try_get("id")?,
         author_id: row.try_get("author_id")?,
@@ -1138,7 +1147,7 @@ fn decode_video(row: &sqlx::postgres::PgRow) -> PgResult<PgVideoPost> {
     })
 }
 
-fn decode_status(row: &sqlx::postgres::PgRow) -> PgResult<PgStatus> {
+pub(crate) fn decode_status(row: &sqlx::postgres::PgRow) -> PgResult<PgStatus> {
     Ok(PgStatus {
         id: row.try_get("id")?,
         owner_id: row.try_get("owner_id")?,

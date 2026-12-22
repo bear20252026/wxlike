@@ -15,7 +15,9 @@
 pub mod error;
 pub mod http;
 pub mod model;
+pub mod pg_dispatch;
 pub mod pg_store;
+pub mod pg_store_extra;
 pub mod service;
 pub mod store;
 

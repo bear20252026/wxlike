@@ -239,27 +239,80 @@ pub async fn start_stack(opts: StackOptions) -> anyhow::Result<Stack> {
     start_stack_with_secrets(opts, None).await
 }
 
-/// #682 PR2.4 B1（verifier CHANGES_REQUIRED）：content/favorites 原生 PG action
-/// 分发尚未实现（见 `docs/plan/issue682-pr2-parity-matrix.md` §9.3），当前装配为
-/// 显式内存 SQLite（重启不保留）。生产默认 `db_path=Some(<data_dir>/wxlike.db)`、
-/// `allow_nonpersistent_content=false` 且无 env，必须 fail-closed 拒启动，杜绝
-/// “生产静默用内存库接收写入”。放行仅限显式 dev/test 画像：
+/// #682 PR2.5 §9.3④：content/favorites 原生 PG action 分发已接线（`PgContentDispatcher`/
+/// `PgFavoritesDispatcher` 真实读写 `PgContentStore`/`PgFavoritesStore`，共享同一 `PgPool`）。
+/// 因此：
+/// * **PG 配置存在即放行**：`WXLIKE_STORAGE=postgres` + `WXLIKE_PG_URL`（经
+///   [`wxlike_platform::storage::StorageProfile::from_env`] 解析）时，content/favorites
+///   走原生 PG 后端，生产可启动；
+/// * **无 PG 时仍 fail-closed**：生产默认 `db_path=Some(<data_dir>/wxlike.db)`、
+///   `allow_nonpersistent_content=false` 且无 PG env，必须拒启动，杜绝“生产静默用内存库
+///   接收写入”。放行仅限显式 dev/test 画像：
 /// 1. `StackOptions.allow_nonpersistent_content=true`（测试/本地 dev 显式 opt-in）；
 /// 2. `WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1`（bin/运维显式放行）；
 /// 3. `db_path=None` 的纯内存测试/演示路径（集成测试链接非 test lib，不能用 `#[cfg(test)]`）。
+///
+/// 注意：无 PG 且无显式 opt-in 的内存启动仍被拒绝；内存 SQLite 绝不被伪装成 PG 成功回退。
 fn ensure_content_backend_allowed(opts: &StackOptions) -> anyhow::Result<()> {
+    let pg_configured = matches!(
+        wxlike_platform::storage::StorageProfile::from_env(),
+        Ok(wxlike_platform::storage::StorageProfile::Postgres { .. })
+    );
+    if pg_configured {
+        return Ok(());
+    }
     let allow_nonpersistent_content = opts.allow_nonpersistent_content
         || std::env::var("WXLIKE_ALLOW_NONPERSISTENT_CONTENT").as_deref() == Ok("1")
         || opts.db_path.is_none();
     if !allow_nonpersistent_content {
         return Err(anyhow::anyhow!(
-            "content/favorites 尚无原生 PG action 分发（issue682-pr2-parity-matrix.md §9.3），\
-             默认内存 SQLite 不持久化；生产启动被 fail-closed 拒绝。请先完成 PG 割接，\
+            "content/favorites 未配置原生 PostgreSQL（WXLIKE_STORAGE=postgres + WXLIKE_PG_URL），\
+             且默认内存 SQLite 不持久化；生产启动被 fail-closed 拒绝。请配置 PG 后端，\
              或仅在本地开发/测试显式设置 WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1 / \
              StackOptions::test_in_memory()"
         ));
     }
     Ok(())
+}
+
+/// 按已解析的消息后端打开 content/favorites 共享 PG 池（#682 PR2.5 §9.3④）。
+///
+/// 复用 `message_backend` 的 `WXLIKE_STORAGE`/`WXLIKE_PG_URL` 发现结果，不另造解析；
+/// PG 模式下 [`wxlike_content::pg_dispatch::open_content_pg`] 建一个 `PgContentStore`，
+/// 再由其 `PgPool` 派生 `PgFavoritesStore`，二者共享同一连接池。SQLite 后端返回 `None`，
+/// content/favorites mount 走显式内存 SQLite（B1 门控已在启动前守门）。
+async fn open_content_pg_backend(
+    message_backend: &crate::message_backend::MessageBackend,
+) -> anyhow::Result<
+    Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
+> {
+    match message_backend {
+        crate::message_backend::MessageBackend::Postgres { url } => {
+            let (content_store, favorites_store) =
+                wxlike_content::pg_dispatch::open_content_pg(url)
+                    .await
+                    .map_err(|e| anyhow::anyhow!("content/favorites PG 连接失败: {e}"))?;
+            Ok(Some((content_store, favorites_store)))
+        }
+        crate::message_backend::MessageBackend::Sqlite => Ok(None),
+    }
+}
+
+/// 把平台治理断连通道与 hub 事件 sink 接到运行中的 hub（M-36/M-11），返回后台任务句柄。
+///
+/// 治理断连消费者在后台跑 `drain_governance_disconnects`；停机时由 `Stack` abort。
+fn wire_governance_sink(
+    platform: &PlatformState,
+    handle: &HubHandle,
+) -> tokio::task::JoinHandle<()> {
+    let (governance_sink, governance_rx) = wxlike_platform::ChannelGovernanceSink::new();
+    platform.set_governance_sink(Arc::new(governance_sink));
+    let governance_task = tokio::spawn(drain_governance_disconnects(handle.clone(), governance_rx));
+    platform.set_event_sink(Arc::new(HubSink(handle.clone())));
+    governance_task
 }
 
 /// 与 [`start_stack`] 相同，但允许 binary 注入**已严格加载/校验**的
@@ -278,6 +331,9 @@ pub async fn start_stack_with_secrets(
     // 仅显式 WXLIKE_PG_PARTIAL_OPT_IN=1 才允许受控部分 PG 启动（守卫内打印警告）。
     let message_backend = crate::message_backend::message_backend_from_env()?;
     crate::message_backend::ensure_stack_message_backend(&message_backend)?;
+
+    // #682 PR2.5 §9.3④：content/favorites 原生 PG 共享池（复用 message_backend 解析）。
+    let content_pg = open_content_pg_backend(&message_backend).await?;
 
     let router = build_mq_router(&opts.mq_mode).await?;
     let (message_port, platform) =
@@ -303,14 +359,8 @@ pub async fn start_stack_with_secrets(
     let quic_addr = hub.local_addr()?;
     let handle = hub.handle();
 
-    // M-36：平台治理端口（封禁/撤销会话/撤销设备）必须真正接到 hub。
-    // 只删除 sessions 行不够：一个 idle 的 WS/QUIC 连接不会收到下一帧，
-    // 于是"后台封了、前端还收消息"会一直持续到它自己断开。
-    let (governance_sink, governance_rx) = wxlike_platform::ChannelGovernanceSink::new();
-    platform.set_governance_sink(Arc::new(governance_sink));
-    let governance_task = tokio::spawn(drain_governance_disconnects(handle.clone(), governance_rx));
-    platform.set_event_sink(Arc::new(HubSink(handle.clone())));
-    // M-11：hub 泄漏常驻 + 停机钩子（原先裸 mem::forget，注销无门）
+    // M-36/M-11：治理断连消费者 + hub 事件 sink 接到平台（helper 内 spawn，随栈 abort）。
+    let governance_task = wire_governance_sink(&platform, &handle);
 
     // media 域先装配：HistoryDeps 的图片发送归属校验与 FeatureApps 共用同一个
     // MediaService 句柄（只装配一次，避免双份迁移/后台作业/路由）。
@@ -335,6 +385,7 @@ pub async fn start_stack_with_secrets(
         media_app,
         media_service,
         store.clone(),
+        content_pg,
     )
     .await?;
     let app = build_app(
@@ -387,6 +438,62 @@ fn content_shared_memory_uri() -> String {
     )
 }
 
+/// content/favorites/search 三域装配产物（#682 PR2.5 §9.3④）。
+struct ContentFavoritesAssembly {
+    content_router: Router,
+    favorites_router: Router,
+    search_router: Router,
+    /// 状态到期 sweep 后台 worker（PG 或 SQLite 实现，按装配后端选择）。
+    sweep_worker: tokio::task::JoinHandle<()>,
+}
+
+/// 装配 content/favorites/search：无 PG 时走共享命名内存 SQLite URI；`content_pg=Some`
+/// 时两 mount 共享同一 `PgPool` 走原生 PG 分发。sweep worker 按后端选择（§9.3①）。
+async fn assemble_content_favorites(
+    platform: &PlatformState,
+    media_service: Arc<wxlike_media::MediaService>,
+    message_store: Arc<Store>,
+    content_pg: Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
+) -> anyhow::Result<ContentFavoritesAssembly> {
+    let content_db_uri = content_shared_memory_uri();
+    let (pg_content, pg_favorites) = match content_pg {
+        Some((c, f)) => (Some(c), Some(f)),
+        None => (None, None),
+    };
+    // content 先建：平台关系图/媒体闸/收藏撤权/举报端口真实注入；PG 模式额外挂 dispatcher。
+    let content_asm = content_mount::assemble(
+        platform,
+        media_service.clone(),
+        &content_db_uri,
+        pg_content.clone(),
+    )?;
+    let (favorites_router, _favorites) = favorites_mount::assemble(
+        platform,
+        content_asm.content.clone(),
+        media_service.clone(),
+        message_store,
+        &content_db_uri,
+        pg_content.clone(),
+        pg_favorites,
+    )?;
+    let search_router = search_mount::assemble(platform, content_asm.content.clone());
+    // §9.3①：PG 走批量事务原语；SQLite 走 Content 同事务实现。
+    let sweep_worker = if let Some(pg_content) = pg_content {
+        content_mount::spawn_status_sweep_worker_pg(pg_content)
+    } else {
+        content_mount::spawn_status_sweep_worker(content_asm.content.clone())
+    };
+    Ok(ContentFavoritesAssembly {
+        content_router: content_asm.router,
+        favorites_router,
+        search_router,
+        sweep_worker,
+    })
+}
+
 /// 各功能域的装配：装表（幂等）、拼路由、起清理作业。返回 [`FeatureApps`]
 /// 与 commerce 句柄（作业循环与 `/health` 还要用它）。
 async fn assemble_apps(
@@ -396,6 +503,10 @@ async fn assemble_apps(
     media_app: Router,
     media_service: Arc<wxlike_media::MediaService>,
     message_store: Arc<Store>,
+    content_pg: Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
 ) -> anyhow::Result<(
     FeatureApps,
     Arc<wxlike_commerce::Commerce>,
@@ -410,22 +521,14 @@ async fn assemble_apps(
         commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
     let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
-    // G05：content 先建（共享内存装配，无 g05.db 侧车 + 平台关系图/媒体闸/收藏撤权端口）；
-    // favorites 与 search 复用同一个 Arc<Content>，不各建一份。
-    // #682 PR2.4 B2：Content 与 Favorites 共享同一个命名内存 SQLite URI（cache=shared），
-    // 删帖事务经 content 事务连接在同一库内撤收藏（同事务原子）；Content 持有的长连接
-    // 即该共享内存库的锚点（组合根装配图持有 Arc<Content> 至栈生命周期结束）。
-    // 生产原生 PG action 分发割接未完成前，默认栈不写 g05.db（见 parity-matrix §9）。
-    let content_db_uri = content_shared_memory_uri();
-    let content_asm = content_mount::assemble(platform, media_service.clone(), &content_db_uri)?;
-    let (favorites_app, _favorites) = favorites_mount::assemble(
+    // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
+    let content_fav = assemble_content_favorites(
         platform,
-        content_asm.content.clone(),
         media_service.clone(),
         message_store.clone(),
-        &content_db_uri,
-    )?;
-    let search_app = search_mount::assemble(platform, content_asm.content.clone());
+        content_pg,
+    )
+    .await?;
     // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
     let withdrawal_app = withdrawal_mount::assemble(platform, db_path);
     // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
@@ -437,10 +540,8 @@ async fn assemble_apps(
     // （#636 P2），不再 drop 句柄让 worker detached 写库。
     let mut workers = Vec::new();
     workers.extend(spawn_background_workers(platform, &media_service));
-    // #682 PR2.5 §9.3①：状态到期周期 sweep（SQLite 同事务撤收藏+审计），句柄随栈停机 abort。
-    workers.push(content_mount::spawn_status_sweep_worker(
-        content_asm.content.clone(),
-    ));
+    // #682 PR2.5 §9.3①：状态到期 sweep worker 已在 helper 内按 PG/SQLite 选好，随栈 abort。
+    workers.push(content_fav.sweep_worker);
     // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
     // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
     workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(
@@ -458,9 +559,9 @@ async fn assemble_apps(
             discovery: discover_bundle.discovery.router,
             ai: ai_mount.router,
             identity: identity_app,
-            content: content_asm.router,
-            favorites: favorites_app,
-            search: search_app,
+            content: content_fav.content_router,
+            favorites: content_fav.favorites_router,
+            search: content_fav.search_router,
             withdrawal: withdrawal_app,
         },
         commerce,
