@@ -7,7 +7,7 @@
 use sqlx::Row;
 use wxlike_persistence::{
     LedgerClosingBalance, LedgerClosingReport, LedgerEntryRow, LedgerHoldRow, LedgerPostingInput,
-    LedgerTransactionRow,
+    LedgerStatementPage, LedgerTransactionRow,
 };
 
 use crate::model::{AccountType, Asset, Metadata};
@@ -121,7 +121,7 @@ pub(super) struct AccountMeta {
     pub(super) fund_class: String,
 }
 
-pub(super) async fn load_account_meta(
+pub(crate) async fn load_account_meta(
     conn: &mut sqlx::PgConnection,
     name: &str,
 ) -> Result<Option<AccountMeta>> {
@@ -136,7 +136,51 @@ pub(super) async fn load_account_meta(
     }))
 }
 
-pub(super) async fn balance_sum(conn: &mut sqlx::PgConnection, account: &str) -> Result<i64> {
+/// 开户事务体（不 own 事务）：`ON CONFLICT (name) DO NOTHING` 后回查同参
+/// 幂等、异参 [`LedgerError::DuplicateAccount`]。调用方负责 begin/commit/rollback。
+pub(crate) async fn create_account_on(
+    conn: &mut sqlx::PgConnection,
+    name: &str,
+    kind: &str,
+    currency: &str,
+    fund_class: &str,
+    owner_id: &str,
+    now_ms: i64,
+) -> Result<()> {
+    // 先插后查：`ON CONFLICT (name) DO NOTHING` 让并发同名开户败者 0 行受影响，
+    // 再回查胜者参数比对——同参幂等、异参 DuplicateAccount，消除"先 SELECT 无行、
+    // 并发双插"的唯一约束竞态。
+    sqlx::query(
+        "INSERT INTO ledger_accounts(name, kind, currency, fund_class, owner_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (name) DO NOTHING",
+    )
+    .bind(name)
+    .bind(kind)
+    .bind(currency)
+    .bind(fund_class)
+    .bind(owner_id)
+    .bind(now_ms)
+    .execute(&mut *conn)
+    .await?;
+    let existing = sqlx::query(
+        "SELECT kind, currency, fund_class, owner_id FROM ledger_accounts WHERE name = $1",
+    )
+    .bind(name)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| LedgerError::PgStorage(sqlx::Error::RowNotFound))?;
+    let same = existing.get::<String, _>(0) == kind
+        && existing.get::<String, _>(1) == currency
+        && existing.get::<String, _>(2) == fund_class
+        && existing.get::<String, _>(3) == owner_id;
+    if same {
+        return Ok(());
+    }
+    Err(LedgerError::DuplicateAccount(name.to_string()))
+}
+
+pub(crate) async fn balance_sum(conn: &mut sqlx::PgConnection, account: &str) -> Result<i64> {
     let v: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount_minor), 0)::bigint FROM ledger_entries WHERE account = $1",
     )
@@ -146,7 +190,7 @@ pub(super) async fn balance_sum(conn: &mut sqlx::PgConnection, account: &str) ->
     Ok(v)
 }
 
-pub(super) async fn locked_sum(conn: &mut sqlx::PgConnection, account: &str) -> Result<i64> {
+pub(crate) async fn locked_sum(conn: &mut sqlx::PgConnection, account: &str) -> Result<i64> {
     let v: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount_minor), 0)::bigint FROM ledger_holds
          WHERE account = $1 AND status = 'held'",
@@ -155,6 +199,78 @@ pub(super) async fn locked_sum(conn: &mut sqlx::PgConnection, account: &str) -> 
     .fetch_one(&mut *conn)
     .await?;
     Ok(v)
+}
+
+/// 账户流水读取事务体（不 own 事务）：账户不存在报 [`LedgerError::UnknownAccount`]。
+/// `cursor`/`limit` 已由调用方归一化（cursor ≥ 0、1 ≤ limit ≤ [`crate::MAX_PAGE`]）。
+pub(crate) async fn statement_on(
+    conn: &mut sqlx::PgConnection,
+    account: &str,
+    cursor: i64,
+    limit: u32,
+) -> Result<LedgerStatementPage> {
+    let meta = load_account_meta(conn, account)
+        .await?
+        .ok_or_else(|| LedgerError::UnknownAccount(account.to_string()))?;
+    let rows = sqlx::query(
+        "SELECT id, journal_id, seq, account, amount_minor, currency, memo, created_at
+         FROM ledger_entries WHERE account = $1 AND id > $2
+         ORDER BY id ASC LIMIT $3",
+    )
+    .bind(account)
+    .bind(cursor)
+    .bind((limit as i64) + 1)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut items = Vec::with_capacity(rows.len());
+    for r in &rows {
+        items.push(LedgerEntryRow {
+            id: r.get(0),
+            journal_id: r.get(1),
+            seq: r.get::<i32, _>(2) as i64,
+            account: r.get(3),
+            amount_minor: r.get(4),
+            currency: r.get(5),
+            memo: r.get(6),
+            created_at: r.get(7),
+        });
+    }
+    let has_more = items.len() > limit as usize;
+    if has_more {
+        items.truncate(limit as usize);
+    }
+    let next_cursor = items.last().map(|e| e.id);
+    Ok(LedgerStatementPage {
+        items,
+        next_cursor,
+        has_more,
+        currency: meta.currency,
+    })
+}
+
+/// 全账本按币种守恒校验事务体（不 own 事务）。
+pub(crate) async fn total_sum_is_zero_on(conn: &mut sqlx::PgConnection) -> Result<bool> {
+    let bad: Option<String> = sqlx::query_scalar(
+        "SELECT currency FROM ledger_entries
+         GROUP BY currency HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(bad.is_none())
+}
+
+/// 每笔 journal 借贷相抵校验事务体（不 own 事务）。
+pub(crate) async fn verify_journals_on(conn: &mut sqlx::PgConnection) -> Result<()> {
+    let bad: Option<String> = sqlx::query_scalar(
+        "SELECT journal_id FROM ledger_entries
+         GROUP BY journal_id HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    match bad {
+        Some(id) => Err(LedgerError::ConservationViolated(id)),
+        None => Ok(()),
+    }
 }
 
 /// 记账前校验：币种/资金性质一致、借贷平衡、资产类账户透支检查。
