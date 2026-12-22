@@ -252,7 +252,8 @@ impl PgBackend {
             let due = due_transfer_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
-                if self.expire_transfer_in_tx(&id, now).await? {
+                // 单笔失败只跳过该笔，不影响本轮其它到期项；事务随 drop 回滚。
+                if let Ok(true) = self.expire_transfer_in_tx(&id, now).await {
                     expired += 1;
                 }
             }
@@ -485,7 +486,8 @@ impl PgBackend {
             let due = due_redpacket_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
-                if self.expire_redpacket_in_tx(&id, now).await? {
+                // 单笔失败只跳过该笔，不影响本轮其它到期项；事务随 drop 回滚。
+                if let Ok(true) = self.expire_redpacket_in_tx(&id, now).await {
                     expired += 1;
                 }
             }
