@@ -4,7 +4,8 @@
  * （ledgerRow/redpacketRecord/LEDGER_KINDS）随 /api/wallet 路由一并删除；
  * commerce 响应字段映射在 win/service/commerce.ts 内完成。
  */
-import { ApiError, type Json } from "../http";
+import { ApiError } from "./errors";
+import type { Json } from "./types";
 
 // ---------------------------------------------------------------------------
 // 投影用到的严格读数（缺字段就抛，不兜默认值）

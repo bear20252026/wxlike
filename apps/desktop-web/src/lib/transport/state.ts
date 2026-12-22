@@ -4,8 +4,8 @@
  * 会话切换（resetCoreSession）会让旧代次在途请求一律丢弃；dispatch 与错误归一化
  * 都从这里读当前 generation / pending 台账。状态集中在本模块，避免 session↔dispatch
  * 循环依赖。
+ * #686 起旧 HTTP fallback 已删除，本模块不再持有任何传输回落注册表。
  */
-import { setFallbackTransport } from "../http";
 import type { CoreHandle } from "../../shell/core-contract";
 
 export interface CoreSessionSnapshot {
@@ -38,7 +38,6 @@ export function coreSessionSnapshot(): CoreSessionSnapshot {
 /** 只给用例读：重置全部模块级状态（代次与台账），避免跨用例串味。 */
 export function __resetCoreSessionForTests(): void {
   session = { core: null, generation: 0, pending: new Set(), dropped: 0 };
-  setFallbackTransport(null);
 }
 
 /** 装上核心句柄（installCoreSession 调用）。 */
