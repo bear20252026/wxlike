@@ -13,6 +13,8 @@ use crate::redpackets::{RedPacket, RedPacketClaim, RedPacketStatus, RedPacketVie
 use crate::transfers::{Transfer, TransferDraft, TransferStatus};
 use crate::Commerce;
 
+use super::*;
+
 impl PgBackend {
     /// 准备转账（纯计算，不触库；PG 下与 SQLite 同口径）。
     pub(crate) fn prepare_transfer(

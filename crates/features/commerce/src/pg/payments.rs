@@ -43,6 +43,8 @@ struct PgRawIntent {
     digest: String,
 }
 
+use super::*;
+
 impl PgBackend {
     /// 创建支付意图并返回二维码票据（对应 SQLite `Commerce::create_payment_intent`）。
     pub(crate) fn pay_create_intent(
