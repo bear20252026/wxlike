@@ -12,6 +12,7 @@ pub mod http;
 pub mod infrastructure;
 pub mod orders;
 pub mod payments;
+mod pg;
 pub mod ports;
 pub mod redpackets;
 pub mod settlement;
@@ -27,6 +28,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 
 use rusqlite::Connection;
+
+use crate::pg::PgBackend;
 
 pub use config::{CommerceConfig, ProviderCredentials, ProviderMode, SecretBytes};
 pub use error::{CommerceError, Result};
@@ -45,7 +48,10 @@ use crate::error::CommerceError as Error;
 
 /// commerce 组合根。
 pub struct Commerce {
-    pub(crate) conn: Mutex<Connection>,
+    /// SQLite 后端连接；PG 后端下为 `None`（PG 化逐域迁移期间双后端并存）。
+    pub(crate) conn: Option<Mutex<Connection>>,
+    /// PostgreSQL 后端；SQLite 模式下为 `None`。配置后各域优先走 PG。
+    pub(crate) pg: Option<PgBackend>,
     /// 每订单一条进程内支付互斥锁（弱引用缓存）：串行化同进程并发 `pay_order`，
     /// 跨连接/跨进程的取消竞争由 `orders.rs` 的数据库条件认领兜底。
     pub(crate) order_payment_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
@@ -67,7 +73,37 @@ impl Commerce {
         }
         let conn = store::open_conn(path)?;
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Some(Mutex::new(conn)),
+            pg: None,
+            order_payment_locks: Mutex::new(HashMap::new()),
+            config,
+            ports,
+        })
+    }
+
+    /// 打开 PostgreSQL 后端（#684 Stage 3B-1d）。
+    ///
+    /// 表结构由 `schema/proposals/G06/0001_ledger_commerce.sql` + 根迁移应用；
+    /// 本构造器只校验配置/供应商模式并建连接池，不执行 DDL。同步阻塞桥兼容
+    /// 普通线程、multi-thread 与 current-thread tokio 上下文（见 `pg.rs`）。
+    ///
+    /// # Errors
+    /// 配置非法、供应商模式与凭据不匹配、连接或健康检查失败。
+    ///
+    /// 可见性暂为 `pub(crate)`：3B-1d 逐域迁移期间外部若拿到半 PG 实例会
+    /// 在尚未迁移的方法上触发 fail-closed panic；全部域切换并完成 server
+    /// 装配后才改为 `pub`。
+    pub(crate) fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
+        config.validate()?;
+        if ports.provider.mode() != config.credentials.mode {
+            return Err(Error::BadInput(
+                "provider implementation does not match configured mode".into(),
+            ));
+        }
+        let pg = PgBackend::open(url)?;
+        Ok(Self {
+            conn: None,
+            pg: Some(pg),
             order_payment_locks: Mutex::new(HashMap::new()),
             config,
             ports,
@@ -83,7 +119,11 @@ impl Commerce {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+        let conn = self
+            .conn
+            .as_ref()
+            .expect("commerce SQLite backend is not configured");
+        conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn now(&self) -> i64 {
@@ -113,6 +153,9 @@ impl Commerce {
     /// # Errors
     /// 账本不一致或存储失败。
     pub fn verify_books(&self) -> Result<()> {
+        if let Some(pg) = &self.pg {
+            return pg.verify_books();
+        }
         let conn = self.lock();
         wxlike_ledger::verify_journals(&conn)?;
         if !wxlike_ledger::total_sum_is_zero(&conn)? {

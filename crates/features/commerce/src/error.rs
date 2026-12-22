@@ -46,6 +46,8 @@ pub enum CommerceError {
     Money(#[from] wxlike_ledger::MoneyError),
     #[error("storage error")]
     Storage(#[from] rusqlite::Error),
+    #[error("postgres storage error")]
+    PgStorage(#[from] sqlx::Error),
 }
 
 /// commerce 结果。

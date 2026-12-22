@@ -57,8 +57,11 @@ impl Commerce {
     /// 参数非法或存储失败。
     pub fn wallet_balance(&self, owner: &str, currency: Currency) -> Result<WalletBalance> {
         store::validate_id("owner", owner)?;
-        let conn = self.lock();
         let name = store::wallet_account(owner, currency);
+        if let Some(pg) = &self.pg {
+            return pg.wallet_balance(&name, currency);
+        }
+        let conn = self.lock();
         let total = match wxlike_ledger::load_account(&conn, &name) {
             Ok(Some(_)) => wxlike_ledger::balance_minor(&conn, &name)?,
             Ok(None) => 0,
@@ -89,8 +92,11 @@ impl Commerce {
         limit: u32,
     ) -> Result<StatementPage> {
         store::validate_id("owner", owner)?;
-        let conn = self.lock();
         let name = store::wallet_account(owner, currency);
+        if let Some(pg) = &self.pg {
+            return pg.wallet_statement(&name, currency, cursor, limit);
+        }
+        let conn = self.lock();
         if wxlike_ledger::load_account(&conn, &name)?.is_none() {
             return Ok(StatementPage {
                 items: Vec::new(),
@@ -122,6 +128,16 @@ impl Commerce {
         store::check_limit(amount, self.config.max_payment_minor)?;
         let now = self.now();
         let provider = self.provider_name();
+        if let Some(pg) = &self.pg {
+            return pg.sandbox_credit(
+                owner,
+                amount,
+                business_key,
+                self.config.fund_class,
+                self.provider_name(),
+                now,
+            );
+        }
         let key = format!("grant:{owner}:{business_key}");
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
