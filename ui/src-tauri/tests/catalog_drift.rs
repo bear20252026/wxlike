@@ -884,28 +884,37 @@ fn capabilities_advertise_exactly_the_catalog() {
     );
 }
 
-/// #293 的钱包切片：这七条就是"UI 不再自己发 HTTP、钱只经核心"的全部依赖。
+/// #684 3B-1c 资金域切片：旧 wallet.* 七条粗粒度动作已退场，统一到 commerce.* 动作面。
 ///
 /// 通用的目录/路由对账（上面几条）已经能抓到"挂臂没登记"和"登记了没挂臂"；
-/// 这里再按**名单**逐条钉一次，因为切片被削弱的方式恰好是通用对账抓不到的那类：
-/// * 把 `wallet.redpacket.list` 从 `STUBBED_ACTIONS` 搬进 `IMPLEMENTED_ACTIONS`
-///   （服务端根本没有那条路由 → capabilities 说谎，UI 的红包列表点进去是死的）；
-/// * 把 `("wallet", _)` 那行前缀删掉（臂还在、目录还报，但永远走不到 → 空壳）；
-/// * 把某条臂改名/挪进别的子路由（对账只看"路由==目录"，看不出它走错了域）。
+/// 这里再按**名单**逐条钉一次资金主链路，因为切片被削弱的方式恰好是通用对账抓不到的那类：
+/// * 把某条 commerce 资金动作从 `IMPLEMENTED_ACTIONS` 删掉（capabilities 说谎，UI 发现不了）；
+/// * 把 `("commerce", _)` 那行前缀删掉（臂还在、目录还报，但永远走不到 → 空壳）；
+/// * 把某条臂改名/挪进别的子路由（对账只看"路由==目录"，看不出它走错了域）；
+/// * 让已删除的旧 `wallet.*` 动作在目录/臂/前缀解析里复活（旧栈回潮）。
 #[test]
-fn the_wallet_vertical_slice_stays_registered() {
+fn the_commerce_vertical_slice_stays_registered() {
     let SRC = bridge_source();
-    // 真实现的六条：读余额/账本，写转账/发红包/读红包/领红包。
-    const REAL: [&str; 6] = [
+    // 资金主链路真实动作：余额/流水、转账两步、红包发/领、对账。
+    const REAL: [&str; 7] = [
+        "commerce.balance.get",
+        "commerce.statement.page",
+        "commerce.transfer.prepare",
+        "commerce.transfer.create",
+        "commerce.redpacket.create",
+        "commerce.redpacket.claim",
+        "commerce.reconcile.run",
+    ];
+    // 旧 wallet.* 动作已物理退场：既不许在目录里，也不许有桥臂或前缀解析。
+    const RETIRED: [&str; 7] = [
         "wallet.balance.get",
         "wallet.ledger.page",
         "wallet.transfer",
         "wallet.redpacket.create",
         "wallet.redpacket.get",
         "wallet.redpacket.claim",
+        "wallet.redpacket.list",
     ];
-    // 如实拒绝的一条：`crates/platform/src/wallet.rs` 没有 GET /api/wallet/redpacket。
-    const REFUSED: &str = "wallet.redpacket.list";
 
     let tables = routing_tables(SRC);
     let arms = router_arms(&tables);
@@ -916,10 +925,10 @@ fn the_wallet_vertical_slice_stays_registered() {
             .expect("route_for 必须存在")
             .1,
     );
-    let wallet_body = &tables
+    let commerce_body = &tables
         .iter()
-        .find(|(name, _)| name == "wallet_router")
-        .expect("wallet_router 必须存在（钱包域的子路由）")
+        .find(|(name, _)| name == "commerce_router")
+        .expect("commerce_router 必须存在（资金域的子路由）")
         .1;
 
     let implemented = catalog();
@@ -927,53 +936,69 @@ fn the_wallet_vertical_slice_stays_registered() {
     for action in REAL {
         assert!(
             implemented.contains(action),
-            "{action} 是真实现了的，不在 IMPLEMENTED_ACTIONS 里 UI 就发现不了它：\
-             修法是把臂与目录一起补上，不是把臂删掉。"
+            "{action} 是真实现了的，不在 IMPLEMENTED_ACTIONS 里 UI 就发现不了它：             修法是把臂与目录一起补上，不是把臂删掉。"
         );
         assert!(
             !stubs.contains(action),
             "{action} 既算已实现又算 stub：{action}"
         );
         assert!(
-            arms.contains(&(action.to_string(), "wallet_router".to_string())),
-            "{action} 要挂在 wallet_router 的臂上（名单的唯一来源）"
+            arms.contains(&(action.to_string(), "commerce_router".to_string())),
+            "{action} 要挂在 commerce_router 的臂上（名单的唯一来源）"
         );
         assert_eq!(
             resolve(&prefixes, action),
-            Some("wallet_router"),
-            "{action} 的域前缀走到的不是 wallet_router，等于挂在了别的域上"
+            Some("commerce_router"),
+            "{action} 的域前缀走到的不是 commerce_router，等于挂在了别的域上"
         );
     }
 
-    assert!(
-        stubs.contains(REFUSED),
-        "{REFUSED} 要登记在 STUBBED_ACTIONS：路由有臂、服务端没路由，如实拒绝"
-    );
-    assert!(
-        !implemented.contains(REFUSED),
-        "{REFUSED} 做不到就不许出现在 IMPLEMENTED_ACTIONS 里（capabilities 会说谎）"
-    );
-    let refused_handlers: Vec<String> = routes(wallet_body)
+    // 旧 wallet.* 动作不得在目录、stub 表、桥臂或前缀解析中复活。
+    for action in RETIRED {
+        assert!(
+            !implemented.contains(action),
+            "旧动作 {action} 已随 #684 退场，不许留在 IMPLEMENTED_ACTIONS"
+        );
+        assert!(
+            !stubs.contains(action),
+            "旧动作 {action} 已随 #684 退场，不许留在 STUBBED_ACTIONS"
+        );
+        assert!(
+            !arms.iter().any(|(arm, _)| arm == action),
+            "旧动作 {action} 不许再有桥臂"
+        );
+        assert_eq!(
+            resolve(&prefixes, action),
+            None,
+            "旧动作 {action} 不应再解析到任何子路由"
+        );
+    }
+
+    // 资金主链路的臂必须统一走到 act_commerce_action（透传 /api/v1/commerce/actions/*）。
+    let fund_handlers: Vec<String> = routes(commerce_body)
         .into_iter()
-        .filter(|(action, _)| action == REFUSED)
+        .filter(|(action, _)| REAL.contains(&action.as_str()))
         .map(|(_, handler)| handler)
         .collect();
     assert_eq!(
-        refused_handlers,
-        vec!["act_wallet_redpacket_list".to_string()],
-        "{REFUSED} 必须走到那条如实返回 NOT_IMPLEMENTED 的处理器"
+        fund_handlers.len(),
+        REAL.len(),
+        "七条资金主链路动作都要有臂"
+    );
+    assert!(
+        fund_handlers.iter().all(|handler| handler == "act_commerce_action"),
+        "资金动作必须统一走 act_commerce_action：{fund_handlers:?}"
     );
 
-    // 反向兜底：钱包域里不许出现没在 #293 名单上的臂（要加就得连名单一起改并说明理由）。
-    let stray: Vec<String> = arms
+    // 反向兜底：桥里不许再出现任何 wallet.* 臂（旧栈回潮即红）。
+    let wallet_revival: Vec<String> = arms
         .iter()
         .map(|(action, _)| action.clone())
         .filter(|action| action.starts_with("wallet."))
-        .filter(|action| !REAL.contains(&action.as_str()) && action.as_str() != REFUSED)
         .collect();
     assert!(
-        stray.is_empty(),
-        "wallet 域冒出了没在 #293 名单里的臂：{stray:?}（要改就改这份名单并说明理由）"
+        wallet_revival.is_empty(),
+        "wallet 域旧臂回潮：{wallet_revival:?}（要恢复就得连契约/路由/测试一起改并说明理由）"
     );
 }
 

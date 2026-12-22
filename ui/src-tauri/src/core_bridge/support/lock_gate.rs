@@ -73,7 +73,7 @@ mod tests {
                 "锁定态应放行锁屏必需事件 {event_type}"
             );
         }
-        // 消息/会话/好友/钱包/内容等业务事件与未知类型一律拒绝。
+        // 消息/会话/好友/资金/内容等业务事件与未知类型一律拒绝。
         for event_type in [
             "message.created",
             "message.updated",
@@ -83,7 +83,7 @@ mod tests {
             "group.members.updated",
             "preferences.updated",
             "search.invalidated",
-            "wallet.transfer",
+            "commerce.transfer.create",
             "secret.session.exit_cleared",
             "platform.shortcut",
             "unknown.event",

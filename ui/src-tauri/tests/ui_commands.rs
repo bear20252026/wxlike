@@ -6,16 +6,27 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use wxlike_platform::{AccountSessions, Platform, WalletLedger};
+use wxlike_platform::{AccountSessions, Platform};
 use wxlike_ui_lib::AppState;
 
 /// Boots a fresh real server stack per test: platform HTTP + QUIC hub **with
 /// message storage**, so history/search/typing semantics are the deployed
-/// ones. Per-test isolation is not optional here — wallet and friend events
-/// are broadcast on the hub, so a shared hub would leak one test's traffic
-/// into another's event stream. The hub + HTTP tasks live on this test's
-/// runtime, which outlives the assertions.
+/// ones. Per-test isolation is not optional here — 资金/好友事件都在 hub 上
+/// 广播，共享 hub 会把一个测试的流量漏进另一个的事件流。hub + HTTP 任务活在
+/// 本测试的 runtime 上，比断言活得久。
 async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
+    let (http, quic, platform, _commerce) = stack_with_commerce().await;
+    (http, quic, platform)
+}
+
+/// 同 [`stack`]，额外返回 commerce 域句柄：资金守恒测试用它做沙箱注资
+/// （`sandbox_credit`，真实复式分录）；资金动作本身仍走真实 HTTP 动作面。
+async fn stack_with_commerce() -> (
+    String,
+    std::net::SocketAddr,
+    Arc<Platform>,
+    Arc<wxlike_commerce::Commerce>,
+) {
     let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
@@ -23,7 +34,55 @@ async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
         format!("http://{}", stack.http_addr),
         stack.quic_addr,
         stack.platform.clone(),
+        stack.commerce.clone(),
     )
+}
+
+/// 经真实 HTTP 调 commerce 动作面（`POST /api/v1/commerce/actions/<action>`），
+/// 返回 `(HTTP status, JSON body)`。4xx/5xx 不 panic，交给调用方断言稳定错误标签
+/// （与 `server/tests/commerce_actions.rs` 同口径）；传输层错误才 panic。
+fn commerce_action(
+    http: &str,
+    token: &str,
+    action: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let url = format!("{http}/api/v1/commerce/actions/{action}");
+    // 4xx/5xx 是业务断言的一部分（如超额转账被拒），让 ureq 把它们作为正常响应
+    // 返回；只有真正的传输层错误才 panic（与 bridge_files_auth 的 Agent 配置一致）。
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .proxy(None)
+        .build()
+        .into();
+    let mut resp = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send_json(body)
+        .unwrap_or_else(|err| panic!("commerce action {action} transport error: {err}"));
+    let status = resp.status().as_u16();
+    let value = resp
+        .body_mut()
+        .read_json()
+        .unwrap_or(serde_json::Value::Null);
+    (status, value)
+}
+
+/// 读 `balance.get` 的 `total`/`available`/`locked` minor 字符串为 i64。
+fn balance_minor(http: &str, token: &str, field: &str) -> i64 {
+    let (status, body) = commerce_action(
+        http,
+        token,
+        "balance.get",
+        serde_json::json!({"currency": "CNY"}),
+    );
+    assert_eq!(status, 200, "balance.get: {body}");
+    body[field]["minor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("balance.get 缺 {field}.minor: {body}"))
+        .parse()
+        .unwrap()
 }
 
 /// Distinct usernames per test would matter only on a shared platform; kept
@@ -208,7 +267,9 @@ async fn group_create_list_and_info() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wallet_transfer_redpacket_conservation() {
-    let (http, _quic, platform) = stack().await;
+    // #684 3B-1c：旧 AppState wallet_* 直连 /api/wallet 已删，资金守恒改经
+    // commerce 动作面（真实 HTTP + 沙箱注资）驱动；断言强度与旧测试一致。
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
     let alice = AppState::new(&http);
     let bob = AppState::new(&http);
     let bob_id = bob.register(&who_name("bob"), "pw").unwrap()["user_id"]
@@ -219,47 +280,153 @@ async fn wallet_transfer_redpacket_conservation() {
         .as_str()
         .unwrap()
         .to_string();
+    let alice_tok = alice.auth_token().unwrap();
+    let bob_tok = bob.auth_token().unwrap();
 
-    // faucet seam (same one the server's dev endpoint uses)
-    platform.fund(&alice_id, 100_000, "test").unwrap();
-    assert_eq!(alice.wallet_balance().unwrap(), 100_000);
+    // 沙箱注资（与 server/tests/commerce_actions.rs 同一 seam：真实复式分录）。
+    commerce
+        .sandbox_credit(
+            &alice_id,
+            wxlike_commerce::Money::from_minor(100_000, wxlike_commerce::Currency::CNY),
+            "ui-conservation-fund",
+        )
+        .expect("sandbox fund alice");
+    assert_eq!(balance_minor(&http, &alice_tok, "total"), 100_000);
 
-    // transfer
-    alice
-        .wallet_transfer(&bob_id, 30_000, "午饭", "ui-conservation-1")
-        .unwrap();
-    assert_eq!(alice.wallet_balance().unwrap(), 70_000);
-    assert_eq!(bob.wallet_balance().unwrap(), 30_000);
-
-    // red packet: total frozen at creation, claim splits it.
-    // #636 P1：无会话回退包已禁止第三方领取，红包必须绑定真实会话（alice↔bob 直聊）。
-    let conv = wxlike_ui_lib::direct_conv_id(&alice_id, &bob_id);
-    let rp = alice
-        .wallet_redpacket(20_000, 2, "手气红包", Some(&conv))
-        .unwrap();
-    assert_eq!(
-        alice.wallet_balance().unwrap(),
-        50_000,
-        "frozen on creation"
+    // 转账两步：prepare（无副作用，回 confirmation_token）→ create（冻结）→
+    // 收款人 accept（escrow 入账）。
+    let (st, prepared) = commerce_action(
+        &http,
+        &alice_tok,
+        "transfer.prepare",
+        serde_json::json!({"payee_id": bob_id, "amount": "300.00", "memo": "午饭"}),
     );
-    let claimed = bob.wallet_claim(&rp).unwrap();
+    assert_eq!(st, 200, "transfer.prepare: {prepared}");
+    let draft = prepared["draft"].clone();
+    let confirmation_token = draft["confirmation_token"].as_str().unwrap().to_string();
+    let (st, created) = commerce_action(
+        &http,
+        &alice_tok,
+        "transfer.create",
+        serde_json::json!({
+            "draft": draft,
+            "confirmation_token": confirmation_token,
+            "idempotency_key": "ui-conservation-1",
+        }),
+    );
+    assert_eq!(st, 200, "transfer.create: {created}");
+    let transfer_id = created["transfer"]["transfer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, accepted) = commerce_action(
+        &http,
+        &bob_tok,
+        "transfer.accept",
+        serde_json::json!({"transfer_id": transfer_id}),
+    );
+    assert_eq!(st, 200, "transfer.accept: {accepted}");
+    assert_eq!(balance_minor(&http, &alice_tok, "total"), 70_000);
+    assert_eq!(balance_minor(&http, &bob_tok, "total"), 30_000);
+
+    // 流水：注资 + 转账必须落 statement.page（旧测试只看余额，这里补流水断言）。
+    let (st, statement) = commerce_action(
+        &http,
+        &alice_tok,
+        "statement.page",
+        serde_json::json!({"currency": "CNY", "limit": 50}),
+    );
+    assert_eq!(st, 200, "statement.page: {statement}");
+    assert!(
+        !statement["items"].as_array().unwrap().is_empty(),
+        "注资/转账应产生流水: {statement}"
+    );
+
+    // 红包：commerce 红包必须绑定真实群成员（#636 无会话回退包已禁第三方领取）。
+    let group_id = alice
+        .groups_create("手气红包群", &[bob_id.clone()])
+        .unwrap();
+    let (st, rp) = commerce_action(
+        &http,
+        &alice_tok,
+        "redpacket.create",
+        serde_json::json!({
+            "conversation_id": group_id,
+            "amount": "200.00",
+            "count": 2,
+            "idempotency_key": "ui-conservation-rp",
+        }),
+    );
+    assert_eq!(st, 200, "redpacket.create: {rp}");
+    let packet_id = rp["packet_id"].as_str().unwrap().to_string();
+    // 创建即 wallet→escrow 划出 20000 分，发送方余额 70000-20000=50000。
+    assert_eq!(balance_minor(&http, &alice_tok, "total"), 50_000);
+
+    let (st, claimed_resp) = commerce_action(
+        &http,
+        &bob_tok,
+        "redpacket.claim",
+        serde_json::json!({"packet_id": packet_id}),
+    );
+    assert_eq!(st, 200, "redpacket.claim: {claimed_resp}");
+    let claimed: i64 = claimed_resp["amount"]["minor"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert!(
         (1..=19_999).contains(&claimed),
-        "a random share of 20_000 over 2: {claimed}"
+        "20000 分两份，随机一份应在 1..=19999: {claimed}"
     );
-    assert_eq!(bob.wallet_balance().unwrap(), 30_000 + claimed);
+    assert_eq!(balance_minor(&http, &bob_tok, "total"), 30_000 + claimed);
 
-    // conservation: balances + the unclaimed frozen remainder == funded total
+    // 守恒：alice 钱包 + bob 钱包 + 红包 escrow 未领剩余 == 初始注资 100000。
     let frozen = 20_000 - claimed;
-    let total = alice.wallet_balance().unwrap() + bob.wallet_balance().unwrap() + frozen;
+    let total = balance_minor(&http, &alice_tok, "total")
+        + balance_minor(&http, &bob_tok, "total")
+        + frozen;
     assert_eq!(total, 100_000);
 
-    // over-spend is refused and rolls back cleanly
-    let err = alice
-        .wallet_transfer(&bob_id, 999_999_999, "豪", "ui-conservation-2")
-        .unwrap_err();
-    assert!(!err.is_empty());
-    assert_eq!(alice.wallet_balance().unwrap(), 50_000);
+    // 超额转账被拒且干净回滚：prepare 无副作用；create 余额不足(409)或超额(400)。
+    let (st, prepared2) = commerce_action(
+        &http,
+        &alice_tok,
+        "transfer.prepare",
+        serde_json::json!({"payee_id": bob_id, "amount": "9999.00", "memo": "豪"}),
+    );
+    if st == 200 {
+        let draft2 = prepared2["draft"].clone();
+        let token2 = draft2["confirmation_token"].as_str().unwrap().to_string();
+        let (cst, err) = commerce_action(
+            &http,
+            &alice_tok,
+            "transfer.create",
+            serde_json::json!({
+                "draft": draft2,
+                "confirmation_token": token2,
+                "idempotency_key": "ui-conservation-2",
+            }),
+        );
+        assert!(
+            cst == 409 || cst == 400,
+            "超额/余额不足应被拒: status={cst} body={err}"
+        );
+        let label = err["error"].as_str().unwrap_or("");
+        assert!(
+            label == "INSUFFICIENT_FUNDS" || label == "AMOUNT_TOO_LARGE",
+            "应回稳定错误标签: {err}"
+        );
+    } else {
+        assert!(
+            st == 400 || st == 409,
+            "prepare 阶段超额也应拒绝: status={st} body={prepared2}"
+        );
+    }
+    assert_eq!(
+        balance_minor(&http, &alice_tok, "total"),
+        50_000,
+        "拒绝后余额必须回滚干净"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

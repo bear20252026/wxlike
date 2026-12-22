@@ -1,6 +1,5 @@
 /** 已迁移域路径归属：阻塞前缀、模板匹配、路由查找与汇总路由表（B3 拆出，issue #527）。 */
 import type { Match, WalletRoute } from "./types";
-import { WALLET_ROUTES } from "./routes-wallet";
 import { CALL_ROUTES } from "./routes-calls";
 import { VIDEO_ROUTES } from "./routes-video";
 import { CONTENT_ROUTES } from "./routes-content";
@@ -9,13 +8,15 @@ import { DISCOVER_ROUTES, MINI_ROUTES } from "./routes-discovery";
 
 /**
  * 已迁移域里**明确没有 provider** 的出口：登记在此，运行时一律 `blocked`（501），
- * 静态检查据此确认"钱包域的每条路径都有归属"——要么进 `WALLET_ROUTES` 走核心，
+ * 静态检查据此确认"每个已迁移域的每条路径都有归属"——要么进对应域的 ROUTES 走核心，
  * 要么进这张表显式阻塞。两条都不在就是"偷偷回落到旧 HTTP"，判红。
  *
- * 这些都是 G06 CommercePort 的契约面（`features/commerce/api.ts` 还在按服务端 REST
- * 形状调用它们）。#293 没有交付这些 action，所以这里不猜、不代打、不返回空数组。
+ * 资金域（#684 3B-1c）已统一到 commerce.* 动作面（win/service/commerce.ts），
+ * 旧 /api/wallet/* 路由表已删除；下列 G06 契约面（payment-intents/payments/
+ * withdrawals/topups/cards/entitlements）服务端与桥仍无对应 action，故显式阻塞，
+ * 不猜、不代打、不返回空数组。
  */
-export const BLOCKED_WALLET_PREFIXES: readonly string[] = [
+export const BLOCKED_CORE_PREFIXES: readonly string[] = [
   "/api/payment-intents",
   "/api/payments",
   "/api/withdrawals",
@@ -65,13 +66,13 @@ function matchesPattern(bare: string, pattern: string): boolean {
 export function isRoutedOrBlocked(path: string): boolean {
   const bare = path.split("?")[0] ?? path;
   if (
-    [...WALLET_ROUTES, ...CALL_ROUTES, ...VIDEO_ROUTES, ...CONTENT_ROUTES, ...FILES_ROUTES, ...DISCOVER_ROUTES, ...MINI_ROUTES].some((route) =>
+    [...CALL_ROUTES, ...VIDEO_ROUTES, ...CONTENT_ROUTES, ...FILES_ROUTES, ...DISCOVER_ROUTES, ...MINI_ROUTES].some((route) =>
       matchesPattern(bare, route.pattern),
     )
   ) {
     return true;
   }
-  return BLOCKED_WALLET_PREFIXES.some((prefix) => bare === prefix || bare.startsWith(`${prefix}/`));
+  return BLOCKED_CORE_PREFIXES.some((prefix) => bare === prefix || bare.startsWith(`${prefix}/`));
 }
 
 /** 路径（去掉 query）+ 方法 → 指定路由表里的条目；不匹配返回 null。 */
@@ -103,4 +104,4 @@ export function matchRoute(
 }
 
 /** 已迁移域的路由表（按域顺序匹配；各域控制面 URL 模板互不重叠）。 */
-export const CORE_ROUTES: readonly WalletRoute[] = [...WALLET_ROUTES, ...CALL_ROUTES, ...VIDEO_ROUTES, ...CONTENT_ROUTES, ...FILES_ROUTES, ...DISCOVER_ROUTES, ...MINI_ROUTES];
+export const CORE_ROUTES: readonly WalletRoute[] = [...CALL_ROUTES, ...VIDEO_ROUTES, ...CONTENT_ROUTES, ...FILES_ROUTES, ...DISCOVER_ROUTES, ...MINI_ROUTES];

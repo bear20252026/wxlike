@@ -12,11 +12,13 @@
  * - 这里使用后端 `crates/features/commerce/src/http.rs` 实际分发的 commerce action 标签
  *   （`balance.get` / `transfer.prepare` / `redpacket.claim` …），与 Android FFI
  *   方法语义一一对应（见报告 FFI 对照表）。
- * - 桌面 core_bridge 当前在 `src/shell/core-contract.ts` 登记的是粗粒度 `wallet.*`
- *   动作（`wallet.balance.get` / `wallet.transfer` / `wallet.redpacket.*`），
- *   其中 `wallet.transfer` 是一次性动作，无法承载 prepare→确认→create 两阶段。
- *   生产宿主需要把下列 commerce action 路由到 commerce HTTP/核心桥（BLOCKED，见报告）；
- *   单元测试用 `createFakeCore` 注入替身，断言 actionId/params/幂等键，不依赖真实宿主。
+ * - #684 Stage 3B-1c：桌面 core_bridge 的 `commerce_router`（ui/src-tauri
+ *   `core_bridge/domains/commerce.rs`）已把 `commerce.*` 动作统一透传到
+ *   `POST /api/v1/commerce/actions/<action>`；旧 `wallet.*` 粗粒度桥动作
+ *   （`wallet.balance.get` / `wallet.transfer` / `wallet.redpacket.*`）已删除，
+ *   `wallet.transfer` 那种一次性动作本就无法承载 prepare→确认→create 两阶段。
+ *   本服务经 CoreClient 直连 commerce 唯一动作面；单元测试用 `createFakeCore`
+ *   注入替身，断言 actionId/params/幂等键，不依赖真实宿主。
  *
  * 错误：`CoreClient.call` 失败抛 `ServiceError`（`./errors`）。本文件只做
  * 面向用户的中文归一 `commerceErrorText`，不吞错、不伪造成功。

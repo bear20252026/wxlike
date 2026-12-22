@@ -111,8 +111,7 @@ pub const ALL_ACTION_IDS: &[&str] = &[
     "translate.data.delete", "translate.local.cancel", "translate.local.consent.grant", "translate.local.consent.revoke",
     "translate.local.consent.status", "translate.local.mode.get", "translate.local.mode.set", "translate.local.text",
     "translate.text", "video.feed", "video.meta", "video.stats",
-    "video.view", "wallet.balance.get", "wallet.ledger.page", "wallet.redpacket.claim",
-    "wallet.redpacket.create", "wallet.redpacket.get", "wallet.redpacket.list", "wallet.transfer",
+    "video.view",
 ];
 
 /// 每个 action 的字符串常量，供 dispatch 臂引用（语义不变，仅去手抄字面量）。
@@ -553,10 +552,3 @@ pub const ACTION_VIDEO_FEED: &str = "video.feed";
 pub const ACTION_VIDEO_META: &str = "video.meta";
 pub const ACTION_VIDEO_STATS: &str = "video.stats";
 pub const ACTION_VIDEO_VIEW: &str = "video.view";
-pub const ACTION_WALLET_BALANCE_GET: &str = "wallet.balance.get";
-pub const ACTION_WALLET_LEDGER_PAGE: &str = "wallet.ledger.page";
-pub const ACTION_WALLET_REDPACKET_CLAIM: &str = "wallet.redpacket.claim";
-pub const ACTION_WALLET_REDPACKET_CREATE: &str = "wallet.redpacket.create";
-pub const ACTION_WALLET_REDPACKET_GET: &str = "wallet.redpacket.get";
-pub const ACTION_WALLET_REDPACKET_LIST: &str = "wallet.redpacket.list";
-pub const ACTION_WALLET_TRANSFER: &str = "wallet.transfer";

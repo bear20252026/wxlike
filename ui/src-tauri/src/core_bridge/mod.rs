@@ -68,7 +68,6 @@ mod server;
 mod storage;
 mod translate_local;
 mod video;
-mod wallet;
 
 use call::*;
 use content::*;
@@ -88,7 +87,6 @@ use server::*;
 use storage::*;
 use translate_local::*;
 use video::*;
-use wallet::*;
 
 // 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
 pub use dispatch::{capabilities, dispatch};

@@ -9078,6 +9078,7 @@ dependencies = [
  "wxlike-client",
  "wxlike-client-core",
  "wxlike-client-native",
+ "wxlike-commerce",
  "wxlike-core",
  "wxlike-mq",
  "wxlike-net",

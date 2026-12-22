@@ -13,6 +13,18 @@ use wxlike_ui_lib::AppState;
 /// storage + video-service. Broadcasts on a shared hub would leak one test's
 /// traffic into another's event stream, so isolation beats amortized boot.
 pub async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
+    let (http, quic, platform, _commerce) = stack_with_commerce().await;
+    (http, quic, platform)
+}
+
+/// 同 [`stack`]，额外返回 commerce 域句柄：资金桥测试用 `sandbox_credit` 做真实注资，
+/// 资金动作本身仍经桥走 `/api/v1/commerce/actions/*`。
+pub async fn stack_with_commerce() -> (
+    String,
+    std::net::SocketAddr,
+    Arc<Platform>,
+    Arc<wxlike_commerce::Commerce>,
+) {
     let stack = wxlike_server::start_stack(wxlike_server::StackOptions::test_in_memory())
         .await
         .unwrap();
@@ -20,6 +32,7 @@ pub async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
         format!("http://{}", stack.http_addr),
         stack.quic_addr,
         stack.platform.clone(),
+        stack.commerce.clone(),
     )
 }
 

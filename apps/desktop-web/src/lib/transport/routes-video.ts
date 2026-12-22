@@ -29,7 +29,7 @@ const VIDEO_ACTIONS = {
 // action 字段仍是桥 id video.feed）；meta/stats/view 与 live.* 仍走留存的
 // /api/video/*、/api/live/* 控制面（crates/video、crates/platform live，无 action 面）。
 // 播放面（play.mp4/playlist.m3u8/thumb.png/分片）服务端按设计匿名，不在 CORE_ONLY
-// 拒绝面里；上传（POST /api/video）无流式提供者，归入 BLOCKED_WALLET_PREFIXES 显式阻塞。
+// 拒绝面里；上传（POST /api/video）无流式提供者，归入 BLOCKED_CORE_PREFIXES 显式阻塞。
 // ---------------------------------------------------------------------------
 
 

@@ -6,7 +6,6 @@
  */
 export * from "./types";
 export * from "./projection";
-export * from "./routes-wallet";
 export * from "./routes-calls";
 export * from "./routes-video";
 export * from "./routes-content";

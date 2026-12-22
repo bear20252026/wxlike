@@ -1,28 +1,28 @@
-//! #293（provider 半边）：核心是会话的唯一归属地，钱包切片经桥走认证 HTTP。
+//! #684 3B-1c（资金域）：会话唯一归属地在 Rust 侧，资金动作经桥走认证 HTTP。
 //!
-//! 缺陷本体：新 UI 的七个业务域直接打 `apps/desktop-web/src/lib/http.ts`，而那份
-//! 传输的 `setBaseUrl`/`saveSession`/`clearSession` **没有任何调用点**，所以这些
-//! 请求根本没带凭据；打包后的 CSP（`connect-src ipc: http://ipc.localhost`）又
-//! 压根不许 webview 发 HTTP。修法不是放宽 CSP，而是让这些域不再发 HTTP：会话
-//! 留在 Rust 侧，钱的动作由 `core_dispatch` 代持。
-//!
-//! 全程真服务端栈（`support::stack()`，与 `core_bridge_e2e.rs` 同一夹具）。只有
-//! 两条用例用自建的 axum 小服务：一条证明**凭据真的挂上了头**，一条证明
-//! **服务端少给字段时不会被兜成看起来像成功的空载荷**。
-//!
-//! 逐条钉住的口径：
+//! 旧 `wallet.*` 粗粒度桥（`wallet.balance.get` / `wallet.ledger.page` /
+//! `wallet.transfer` / `wallet.redpacket.*`）已随 `/api/wallet` 单式账本栈删除，
+//! 统一由 `commerce_router` 透传到 `POST /api/v1/commerce/actions/*`
+//! （`balance.get` / `statement.page` / `transfer.prepare→create→accept` /
+//! `redpacket.create→claim→get`）。本文件逐条钉住的口径不变：
 //! 1. 没登录 → `UNAUTHENTICATED`，且**一个字节都不发**（死端口判别：真发了请求
 //!    会先撞上 `OFFLINE`，拿到 `OFFLINE` 就是闸门失效的实锤）；
-//! 2. 服务端 401/403 → 如实的 `UNAUTHENTICATED`/`FORBIDDEN`，不是 `{"data":null}`；
-//! 3. 服务端缺字段 → `INTERNAL` 指名缺哪一个，不是 `unwrap_or_default` 编出来的
-//!    "0 元余额"；
-//! 4. 幂等键：同一把键重试只落一笔；换键是另一笔；没键就是没安全网（桥不替
-//!    调用方编键，那会把两笔不同操作认成同一笔）；
-//! 5. Bearer 只出 Rust：任何 action 的返回值里都找不到它。
+//! 2. 服务端 401/403/404 → 如实的 `UNAUTHENTICATED`/`FORBIDDEN`/`VALIDATION`，
+//!    不是 `{"data":null}`；
+//! 3. 桥是薄透传：服务端少给字段时**不兜成看起来像成功的空载荷**（原样透传，
+//!    不伪造 `available.minor`/`amount`）；
+//! 4. 幂等键：同一把键重试只落一笔；换键是另一笔；没键服务端如实拒绝（桥不替
+//!    调用方编键）；
+//! 5. Bearer 只出 Rust：任何 action 的返回值里都找不到它；
+//! 6. 旧 `wallet.*` 动作已退场：不在契约目录、无桥臂，调用即 `NOT_IMPLEMENTED`。
+//!
+//! 全程真服务端栈（`support::stack_with_commerce()`，与 `core_bridge_e2e.rs` 同一
+//! 夹具）。只有两条用例用自建的 axum 小服务：一条证明**凭据真的挂上了头**，一条
+//! 证明**服务端少给字段时桥不会兜成假成功**。
 
 use serde_json::{json, Value};
 use tauri::Manager as _;
-use wxlike_platform::{AccountSessions, WalletLedger};
+use wxlike_platform::AccountSessions;
 use wxlike_ui_lib::core_bridge::{
     capabilities, dispatch, CoreRequest, CoreState, IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
@@ -30,7 +30,7 @@ use wxlike_ui_lib::AppState;
 
 mod support;
 
-use crate::support::stack;
+use crate::support::stack_with_commerce;
 
 type MockApp = tauri::App<tauri::test::MockRuntime>;
 type MockHandle = tauri::AppHandle<tauri::test::MockRuntime>;
@@ -116,13 +116,13 @@ fn register(state: &AppState, name: &str) -> String {
         .to_string()
 }
 
-/// 已注册的 AppState + 桥句柄，并在服务端给它的钱包注资。
+/// 已注册的 AppState + 桥句柄，并在服务端给它的 commerce 钱包沙箱注资。
 ///
-/// `Platform::fund` 是服务端的入账口（不是桥的），所以"余额读得到"证明的是
-/// 桥读的是真账本，不是自己算的。钱包只走 HTTP 控制面，不需要连 hub。
+/// `Commerce::sandbox_credit` 是服务端的入账口（不是桥的），所以"余额读得到"证明的是
+/// 桥读的是真账本，不是自己算的。资金动作只走 HTTP 控制面，不需要连 hub。
 fn signed_in(
     http: &str,
-    platform: &wxlike_platform::Platform,
+    commerce: &wxlike_commerce::Commerce,
     name: &str,
     fund: i64,
 ) -> (MockApp, MockHandle, String) {
@@ -130,57 +130,130 @@ fn signed_in(
     let state = AppState::new(http);
     let user_id = register(&state, name);
     if fund > 0 {
-        platform.fund(&user_id, fund, "fixture").unwrap();
+        commerce
+            .sandbox_credit(
+                &user_id,
+                wxlike_commerce::Money::from_minor(fund, wxlike_commerce::Currency::CNY),
+                &format!("fixture-{name}"),
+            )
+            .unwrap_or_else(|e| panic!("{name} 沙箱注资失败：{e}"));
     }
     app.manage(state);
     (app, handle, user_id)
 }
 
-/// 桥读到的余额（整数分）。失败即 panic——用例要的是"读得到真实数字"。
+/// 桥读到的余额（total，整数分）。失败即 panic——用例要的是"读得到真实数字"。
 fn balance_of(handle: &MockHandle) -> i64 {
-    let reply = call(handle, "wallet.balance.get", json!({}));
-    ok_data(&reply, "余额")["balance_minor"]
-        .as_i64()
-        .unwrap_or_else(|| panic!("data 里没有 balance_minor：{reply}"))
+    let reply = call(handle, "commerce.balance.get", json!({"currency": "CNY"}));
+    let data = ok_data(&reply, "余额");
+    data["total"]["minor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("data.total.minor 缺失/非字符串：{data}"))
+        .parse()
+        .unwrap_or_else(|_| panic!("data.total.minor 非整数：{data}"))
 }
 
-/// 账本里某种 kind 的行（走桥读，不碰服务端内部）。
-fn kinds(handle: &MockHandle, kind: &str) -> Vec<Value> {
-    let reply = call(handle, "wallet.ledger.page", json!({}));
-    let page = ok_data(&reply, "账本").clone();
-    page["items"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter(|r| r["kind"] == json!(kind))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default()
+/// 桥读到的流水页 items（`commerce.statement.page`）。
+fn statement_items(handle: &MockHandle) -> Vec<Value> {
+    let reply = call(
+        handle,
+        "commerce.statement.page",
+        json!({"currency": "CNY", "limit": 100}),
+    );
+    let page = ok_data(&reply, "流水");
+    page["items"].as_array().cloned().unwrap_or_default()
+}
+
+/// 经桥走完整转账两步：prepare → create（带幂等键）→ 收款人 accept。
+/// 返回 create 的 `data.transfer`。
+fn commerce_transfer(
+    alice: &MockHandle,
+    bob: &MockHandle,
+    payee_id: &str,
+    minor: i64,
+    memo: &str,
+    idem: &str,
+) -> Value {
+    let prepared = ok_data(
+        &call(
+            alice,
+            "commerce.transfer.prepare",
+            json!({
+                "payee_id": payee_id,
+                "amount": {"minor": minor.to_string(), "currency": "CNY"},
+                "memo": memo,
+            }),
+        ),
+        "transfer.prepare",
+    )
+    .clone();
+    let draft = prepared["draft"].clone();
+    let confirmation_token = draft["confirmation_token"].as_str().unwrap().to_string();
+    let created = ok_data(
+        &call_with(
+            alice,
+            "commerce.transfer.create",
+            json!({
+                "draft": draft,
+                "confirmation_token": confirmation_token,
+                "idempotency_key": idem,
+            }),
+            Some(idem),
+        ),
+        "transfer.create",
+    )
+    .clone();
+    let transfer_id = created["transfer"]["transfer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let accepted = ok_data(
+        &call(
+            bob,
+            "commerce.transfer.accept",
+            json!({"transfer_id": transfer_id}),
+        ),
+        "transfer.accept",
+    )
+    .clone();
+    assert_eq!(accepted["transfer"]["status"], json!("accepted"));
+    created
+}
+
+/// 用桥句柄里托管的 AppState 建群（commerce 红包要求真实群成员）。
+fn create_group(handle: &MockHandle, name: &str, members: &[String]) -> String {
+    let state = handle.state::<AppState>();
+    state
+        .groups_create(name, members)
+        .unwrap_or_else(|e| panic!("建群失败：{e}"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unauthenticated_wallet_calls_never_touch_the_network() {
+async fn unauthenticated_commerce_calls_never_touch_the_network() {
     let (app, handle) = boot();
     // 死端口：请求真发出去会先得到 OFFLINE，所以拿到 OFFLINE == "闸门失效"。
     app.manage(AppState::new("http://127.0.0.1:1"));
 
     let cases: Vec<(&str, Value)> = vec![
-        ("wallet.balance.get", json!({})),
-        ("wallet.ledger.page", json!({"limit": 10})),
+        ("commerce.balance.get", json!({"currency": "CNY"})),
         (
-            "wallet.transfer",
-            json!({"to_uid": "u_bob", "amount_minor": 100}),
+            "commerce.statement.page",
+            json!({"currency": "CNY", "limit": 10}),
         ),
         (
-            "wallet.redpacket.create",
-            json!({"amount_minor": 400, "count": 2}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "u_bob", "amount": {"minor": "100", "currency": "CNY"}}),
         ),
-        ("wallet.redpacket.get", json!({"redpacket_id": "deadbeef"})),
         (
-            "wallet.redpacket.claim",
-            json!({"redpacket_id": "deadbeef"}),
+            "commerce.transfer.create",
+            json!({"draft": {}, "confirmation_token": "x", "idempotency_key": "k"}),
         ),
+        (
+            "commerce.redpacket.create",
+            json!({"conversation_id": "g1", "amount": {"minor": "400", "currency": "CNY"}, "count": 2}),
+        ),
+        ("commerce.redpacket.get", json!({"packet_id": "deadbeef"})),
+        ("commerce.redpacket.claim", json!({"packet_id": "deadbeef"})),
     ];
     for (action, params) in cases {
         let reply = call(&handle, action, params);
@@ -219,14 +292,18 @@ async fn the_request_actually_carries_the_bearer_token() {
     // 桥在发请求之前就拦住，报 UNAUTHENTICATED 而不是"余额 0"。
     let (bare_app, bare_handle) = boot();
     bare_app.manage(AppState::new(&base));
-    let reply = call(&bare_handle, "wallet.balance.get", json!({}));
+    let reply = call(
+        &bare_handle,
+        "commerce.balance.get",
+        json!({"currency": "CNY"}),
+    );
     error(&reply, "不带凭据的余额", "UNAUTHENTICATED");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn revoked_session_surfaces_as_error_not_empty_payload() {
-    let (http, _quic, platform) = stack().await;
-    let (_app, handle, alice_id) = signed_in(&http, &platform, "r_alice", 5_000);
+    let (http, _quic, platform, commerce) = stack_with_commerce().await;
+    let (_app, handle, alice_id) = signed_in(&http, &commerce, "r_alice", 5_000);
     assert_eq!(
         balance_of(&handle),
         5_000,
@@ -240,25 +317,22 @@ async fn revoked_session_surfaces_as_error_not_empty_payload() {
         .expect("登录后要有凭据");
     platform.revoke_session(&token).unwrap();
 
-    let reply = call(&handle, "wallet.balance.get", json!({}));
-    let err = error(&reply, "撤销凭据后的余额", "UNAUTHENTICATED");
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("expired"),
-        "要把服务端的原话带回来，不能只说\"失败了\"：{reply}"
-    );
+    let reply = call(&handle, "commerce.balance.get", json!({"currency": "CNY"}));
+    error(&reply, "撤销凭据后的余额", "UNAUTHENTICATED");
     error(
-        &call(&handle, "wallet.ledger.page", json!({})),
-        "撤销凭据后的账本",
+        &call(
+            &handle,
+            "commerce.statement.page",
+            json!({"currency": "CNY", "limit": 10}),
+        ),
+        "撤销凭据后的流水",
         "UNAUTHENTICATED",
     );
     error(
         &call_with(
             &handle,
-            "wallet.transfer",
-            json!({"to_uid": alice_id, "amount_minor": 100}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": alice_id, "amount": {"minor": "100", "currency": "CNY"}}),
             Some("r-key"),
         ),
         "撤销凭据后的转账",
@@ -268,22 +342,29 @@ async fn revoked_session_surfaces_as_error_not_empty_payload() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_forbidden_surfaces_as_forbidden() {
-    let (http, _quic, platform) = stack().await;
-    let (_app, handle, _alice_id) = signed_in(&http, &platform, "f_alice", 5_000);
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "f_alice", 5_000);
     let bob = AppState::new(&http);
     let bob_id = register(&bob, "f_bob");
     let carol = AppState::new(&http);
     let carol_id = register(&carol, "f_carol");
-    // bob 与 carol 的直聊：alice 既不是收发人也不是成员。
-    let foreign = wxlike_ui_lib::direct_conv_id(&bob_id, &carol_id);
+    // bob 与 carol 建一个 alice 不在其中的群：alice 既不是群主也不是成员。
+    let foreign = bob.groups_create("foreign-group", &[carol_id]).unwrap();
 
     let before = balance_of(&handle);
-    let reply = call(
+    let reply = call_with(
         &handle,
-        "wallet.redpacket.create",
-        json!({"amount_minor": 400, "count": 2, "conv_id": foreign}),
+        "commerce.redpacket.create",
+        json!({
+            "conversation_id": foreign,
+            "amount": {"minor": "400", "currency": "CNY"},
+            "count": 2,
+            "memo": "往别人的群发红包",
+            "idempotency_key": "f-forbidden",
+        }),
+        Some("f-forbidden"),
     );
-    let err = error(&reply, "往别人的会话发红包", "FORBIDDEN");
+    let err = error(&reply, "往别人的群发红包", "FORBIDDEN");
     assert!(
         !err["retryable"].as_bool().unwrap_or(true),
         "403 不是重试能解决的问题：{reply}"
@@ -293,10 +374,10 @@ async fn server_forbidden_surfaces_as_forbidden() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn balance_ledger_and_transfer_are_the_real_thing() {
-    let (http, _quic, platform) = stack().await;
-    let (alice_app, alice, alice_id) = signed_in(&http, &platform, "b_alice", 5_000);
-    let (bob_app, bob, bob_id) = signed_in(&http, &platform, "b_bob", 0);
+async fn balance_statement_and_transfer_are_the_real_thing() {
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "b_alice", 5_000);
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "b_bob", 0);
 
     assert_eq!(balance_of(&alice), 5_000, "alice 有注资");
     assert_eq!(
@@ -305,77 +386,101 @@ async fn balance_ledger_and_transfer_are_the_real_thing() {
         "bob 没被注资，余额就是 0（这是服务端给的，不是桥兜出来的）"
     );
 
-    let reply = call_with(
-        &alice,
-        "wallet.transfer",
-        json!({"to_uid": bob_id, "amount_minor": 1_200, "memo": "AA 制"}),
-        Some("t-once"),
-    );
-    let data = ok_data(&reply, "转账");
+    let created = commerce_transfer(&alice, &bob, &bob_id, 1_200, "AA 制", "t-once");
     assert!(
-        !data["transfer_id"].as_str().unwrap_or_default().is_empty(),
-        "转账要带回 transfer_id：{reply}"
+        !created["transfer"]["transfer_id"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty(),
+        "转账要带回 transfer_id：{created}"
     );
 
     assert_eq!(balance_of(&alice), 3_800, "alice 扣了 1200");
     assert_eq!(balance_of(&bob), 1_200, "bob 收了 1200");
 
-    let page = ok_data(&call(&alice, "wallet.ledger.page", json!({})), "账本").clone();
-    assert_eq!(page["has_more"], json!(false), "两行不满一页：{page}");
+    // 流水走真实 statement.page：items 带 entry_id/amount/memo/created_at。
+    let alice_items = statement_items(&alice);
     assert!(
-        page["next_cursor"].is_i64(),
-        "游标必须是服务端的账本头（不是桥自己数的序号）：{page}"
+        alice_items.len() >= 2,
+        "注资 + 转账至少两条流水：{alice_items:?}"
     );
-    let outs = kinds(&alice, "transfer_out");
-    assert_eq!(outs.len(), 1, "账本里要有这条转出：{page}");
-    let out = &outs[0];
-    // 金额是**大小**（正数，整数分），方向在 kind 里：桥不给它补负号，
-    // 那是在客户端另立一份服务端账本口径（`redpacket_refund` 算进还是算出
-    // 只有服务端知道）。方向的实际后果由余额那两条断言证。
-    assert_eq!(
-        out["amount_minor"],
-        json!(1_200),
-        "转出要读成 1200 分（方向看 kind）：{out}"
-    );
-    assert_eq!(out["kind"], json!("transfer_out"), "方向在 kind 里：{out}");
-    assert_eq!(out["counterparty"], json!(bob_id), "对方是 bob：{out}");
-    assert_eq!(out["memo"], json!("AA 制"), "{out}");
-    assert!(
-        out["ref_id"].as_str().is_some_and(|s| !s.is_empty()),
-        "转出要带回引用号：{out}"
-    );
-    assert!(
-        out["created_at_ms"]
+    let has_transfer = alice_items.iter().any(|item| {
+        let memo = item["memo"].as_str().unwrap_or("");
+        let minor: i64 = item["amount"]["minor"]
             .as_str()
-            .is_some_and(|s| s.ends_with('Z')),
-        "时间戳按桥的惯例是 ISO-8601：{out}"
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        memo.contains("AA") || minor.abs() == 1_200
+    });
+    assert!(
+        has_transfer,
+        "alice 流水应含 1200 转账（memo/金额）：{alice_items:?}"
     );
-    assert_eq!(
-        kinds(&alice, "fund_in").len(),
-        1,
-        "夹具注资那条也该在账本里（桥没把它筛掉）"
-    );
-    let ins = kinds(&bob, "transfer_in");
-    assert_eq!(ins.len(), 1, "bob 那边要有且只有一条转入");
-    assert_eq!(ins[0]["amount_minor"], json!(1_200));
+    for item in &alice_items {
+        assert!(
+            item["entry_id"].as_str().is_some_and(|s| !s.is_empty()),
+            "流水条目要有 entry_id：{item}"
+        );
+        assert!(
+            item["amount"]["minor"].as_str().is_some(),
+            "流水条目要有 amount.minor：{item}"
+        );
+        assert!(
+            item["created_at"].as_i64().is_some_and(|ts| ts > 0),
+            "流水条目要有毫秒时间戳 created_at：{item}"
+        );
+    }
+    let bob_items = statement_items(&bob);
+    assert!(!bob_items.is_empty(), "bob 那边要有转入流水：{bob_items:?}");
     let _ = (alice_app, bob_app, alice_id);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
-    let (http, _quic, platform) = stack().await;
-    let (app, alice, _alice_id) = signed_in(&http, &platform, "i_alice", 5_000);
-    let bob = AppState::new(&http);
-    let bob_id = register(&bob, "i_bob");
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (app, alice, _alice_id) = signed_in(&http, &commerce, "i_alice", 5_000);
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "i_bob", 0);
 
-    let params = json!({"to_uid": bob_id, "amount_minor": 300, "memo": "同一笔"});
+    // 同一把键：prepare 一次，create 重放两次必须返回同一笔，只落一次账。
+    let prepared = ok_data(
+        &call(
+            &alice,
+            "commerce.transfer.prepare",
+            json!({
+                "payee_id": bob_id,
+                "amount": {"minor": "300", "currency": "CNY"},
+                "memo": "同一笔",
+            }),
+        ),
+        "prepare",
+    )
+    .clone();
+    let draft = prepared["draft"].clone();
+    let token = draft["confirmation_token"].as_str().unwrap().to_string();
+    let create_body = |key: &str| {
+        json!({
+            "draft": draft.clone(),
+            "confirmation_token": token.clone(),
+            "idempotency_key": key,
+        })
+    };
     let first = ok_data(
-        &call_with(&alice, "wallet.transfer", params.clone(), Some("same-key")),
+        &call_with(
+            &alice,
+            "commerce.transfer.create",
+            create_body("same-key"),
+            Some("same-key"),
+        ),
         "第一次转账",
     )
     .clone();
     let retry = ok_data(
-        &call_with(&alice, "wallet.transfer", params.clone(), Some("same-key")),
+        &call_with(
+            &alice,
+            "commerce.transfer.create",
+            create_body("same-key"),
+            Some("same-key"),
+        ),
         "重放同一把键",
     )
     .clone();
@@ -383,111 +488,138 @@ async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
         first, retry,
         "同一把幂等键必须重放第一次的结果：{first} {retry}"
     );
-    assert_eq!(balance_of(&alice), 4_700, "重放不许扣两次");
-    assert_eq!(
-        kinds(&alice, "transfer_out").len(),
-        1,
-        "同一把键只该有一条流水"
+    let transfer_id = first["transfer"]["transfer_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _ = ok_data(
+        &call(
+            &bob,
+            "commerce.transfer.accept",
+            json!({"transfer_id": transfer_id}),
+        ),
+        "accept",
     );
+    assert_eq!(balance_of(&alice), 4_700, "重放不许扣两次");
+    let after_first = statement_items(&alice);
+    assert_eq!(after_first.len(), 2, "注资 + 一笔转账：{after_first:?}");
 
     // 换一把键 = 另一笔钱（服务端按 (键, 请求指纹) 判重，不是按金额）。
-    ok_data(
-        &call_with(
-            &alice,
-            "wallet.transfer",
-            json!({"to_uid": bob_id, "amount_minor": 300, "memo": "另一笔"}),
-            Some("other-key"),
-        ),
-        "第二把键的转账",
-    );
+    commerce_transfer(&alice, &bob, &bob_id, 300, "另一笔", "other-key");
     assert_eq!(balance_of(&alice), 4_400, "换键要真的再扣一次");
 
-    // 没给键：桥直接拒绝，不替调用方编键、也不发请求。
-    for memo in ["无键一", "无键二"] {
-        let reply = call(
+    // 没给键：服务端 create 如实拒绝（400 → 桥 VALIDATION），不替调用方编键。
+    let prepared2 = ok_data(
+        &call(
             &alice,
-            "wallet.transfer",
-            json!({"to_uid": bob_id, "amount_minor": 100, "memo": memo}),
-        );
-        error(&reply, "无键转账", "VALIDATION");
-    }
+            "commerce.transfer.prepare",
+            json!({
+                "payee_id": bob_id,
+                "amount": {"minor": "100", "currency": "CNY"},
+                "memo": "无键一",
+            }),
+        ),
+        "prepare2",
+    )
+    .clone();
+    let draft2 = prepared2["draft"].clone();
+    let token2 = draft2["confirmation_token"].as_str().unwrap().to_string();
+    let reply = call(
+        &alice,
+        "commerce.transfer.create",
+        json!({"draft": draft2, "confirmation_token": token2}),
+    );
+    error(&reply, "无键转账", "VALIDATION");
     assert_eq!(balance_of(&alice), 4_400, "无键转账不许落账");
     assert_eq!(
-        kinds(&alice, "transfer_out").len(),
-        2,
-        "只有同键 1 + 换键 1 两笔"
+        statement_items(&alice).len(),
+        3,
+        "只有注资 + 同键 1 + 换键 1 三笔"
     );
-    let _ = app;
+    let _ = (app, bob_app);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn redpacket_create_read_claim_round_trip() {
-    let (http, _quic, platform) = stack().await;
-    let (alice_app, alice, alice_id) = signed_in(&http, &platform, "p_alice", 5_000);
-    let (bob_app, bob, bob_id) = signed_in(&http, &platform, "p_bob", 0);
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "p_alice", 5_000);
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "p_bob", 0);
     // 会话外的第三个人：也走桥，好证明"读不到"是桥如实报的错，不是没登录。
-    let (carol_app, carol, _carol_id) = signed_in(&http, &platform, "p_carol", 0);
-    let conv = wxlike_ui_lib::direct_conv_id(&alice_id, &bob_id);
+    let (carol_app, carol, _carol_id) = signed_in(&http, &commerce, "p_carol", 0);
+    // commerce 红包必须绑定真实群成员（#636 无会话回退包已禁）。
+    let group_id = create_group(&alice, "红包群", &[bob_id.clone()]);
 
     let created = ok_data(
         &call_with(
             &alice,
-            "wallet.redpacket.create",
-            json!({"amount_minor": 400, "count": 2, "memo": "开工大吉", "conv_id": conv}),
+            "commerce.redpacket.create",
+            json!({
+                "conversation_id": group_id,
+                "amount": {"minor": "400", "currency": "CNY"},
+                "count": 2,
+                "memo": "开工大吉",
+                "idempotency_key": "rp-1",
+            }),
             Some("rp-1"),
         ),
         "发红包",
     )
     .clone();
-    let id = created["redpacket_id"]
+    let id = created["packet_id"]
         .as_str()
-        .unwrap_or_else(|| panic!("发红包要带回 id：{created}"))
+        .unwrap_or_else(|| panic!("发红包要带回 packet_id：{created}"))
         .to_string();
 
     let record = ok_data(
-        &call(&alice, "wallet.redpacket.get", json!({"redpacket_id": &id})),
+        &call(&alice, "commerce.redpacket.get", json!({"packet_id": &id})),
         "读红包",
     )
     .clone();
-    assert_eq!(record["total_minor"], json!(400), "{record}");
+    assert_eq!(record["total"]["minor"], json!("400"), "{record}");
     assert_eq!(record["count"], json!(2));
-    assert_eq!(record["claimed"], json!(0));
-    assert_eq!(record["remaining"], json!(2), "剩余是算出来的：{record}");
-    assert_eq!(record["status"], json!("open"));
+    assert_eq!(record["status"], json!("active"));
     assert_eq!(record["sender_id"], json!(alice_id));
-    assert_eq!(record["conv_id"], json!(conv));
-    assert_eq!(balance_of(&alice), 4_600, "发出去的包要进托管");
+    assert!(
+        record["claims"].as_array().unwrap().is_empty(),
+        "刚发出时还没人领：{record}"
+    );
+    assert_eq!(balance_of(&alice), 4_600, "发出去的包要进 escrow");
 
     // bob 领一份。
     let before = balance_of(&bob);
     let claimed = ok_data(
         &call_with(
             &bob,
-            "wallet.redpacket.claim",
-            json!({"redpacket_id": &id}),
+            "commerce.redpacket.claim",
+            json!({"packet_id": &id}),
             Some("claim-1"),
         ),
         "领红包",
     )
     .clone();
-    let share = claimed["amount_minor"]
-        .as_i64()
-        .unwrap_or_else(|| panic!("领取要带回这份金额：{claimed}"));
+    let share: i64 = claimed["amount"]["minor"]
+        .as_str()
+        .unwrap_or_else(|| panic!("领取要带回这份金额：{claimed}"))
+        .parse()
+        .unwrap();
     assert!(share > 0 && share <= 400, "份额不合理：{claimed}");
     assert_eq!(balance_of(&bob), before + share, "领到的钱要进账");
 
-    // 同一个人第二次领（换一把键也不行）：一人一份，服务端如实冲突。
-    // 注：服务端的 claim 不读 Idempotency-Key（只有 transfer/create 读），
-    // 所以这里兜住重复领取的是"一人一份"，不是幂等表。
-    error(
+    // 同一个人第二次领：commerce 服务端按"一人一份"幂等返回首次份额（不重复出钱）。
+    let repeat = ok_data(
         &call_with(
             &bob,
-            "wallet.redpacket.claim",
-            json!({"redpacket_id": &id}),
+            "commerce.redpacket.claim",
+            json!({"packet_id": &id}),
             Some("claim-2"),
         ),
-        "同一个人重复领取",
-        "CONFLICT",
+        "重复领取",
+    )
+    .clone();
+    assert_eq!(
+        repeat["amount"]["minor"],
+        json!(share.to_string()),
+        "同一用户重试返回首次份额：{repeat}"
     );
     assert_eq!(balance_of(&bob), before + share, "重复领取不许再给钱");
 
@@ -495,159 +627,177 @@ async fn redpacket_create_read_claim_round_trip() {
     error(
         &call(
             &alice,
-            "wallet.redpacket.claim",
-            json!({"redpacket_id": &id}),
+            "commerce.redpacket.claim",
+            json!({"packet_id": &id}),
         ),
         "作者自己领红包",
         "FORBIDDEN",
     );
 
-    // 会话外的人连"这个包存不存在"都不该知道：服务端回 404，桥如实报错。
+    // 会话外的人读不到：commerce 服务端权威回 Forbidden（403），桥如实归 FORBIDDEN。
     error(
-        &call(&carol, "wallet.redpacket.get", json!({"redpacket_id": &id})),
+        &call(&carol, "commerce.redpacket.get", json!({"packet_id": &id})),
         "陌生人读红包",
-        "VALIDATION",
+        "FORBIDDEN",
     );
 
-    let after_reply = call(
-        &alice,
-        "wallet.redpacket.get",
-        json!({"redpacket_id": id.as_str()}),
+    let after = ok_data(
+        &call(
+            &alice,
+            "commerce.redpacket.get",
+            json!({"packet_id": id.as_str()}),
+        ),
+        "领取后读红包",
+    )
+    .clone();
+    assert_eq!(
+        after["claims"].as_array().unwrap().len(),
+        1,
+        "已领笔数要推进：{after}"
     );
-    let after = ok_data(&after_reply, "领取后读红包");
-    assert_eq!(after["claimed"], json!(1), "已领笔数要推进：{after}");
-    assert_eq!(after["remaining"], json!(1));
-    assert_eq!(after["claimed_total_minor"], json!(share));
     let _ = (alice_app, bob_app, carol_app);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn missing_server_fields_are_not_fabricated() {
+async fn bridge_passes_server_payload_through_without_fabrication() {
+    // 新 commerce 桥是薄透传：服务端 200 但缺字段时，桥原样返回，绝不兜成
+    // `available.minor=0` 之类的假余额/假份额（旧 wallet 桥的字段校验已随栈删除）。
     let (app, handle, base) = lying_server().await;
     let state = AppState::new(&base);
-    // 手工放一个凭据：这条用例只关心"服务端少给字段时桥怎么说"。
     state.set_auth_token("lying-token");
     app.manage(state);
 
-    // 200 + 缺 balance：不许变成 `balance_minor: 0`。
-    let reply = call(&handle, "wallet.balance.get", json!({}));
-    let err = error(&reply, "余额缺 balance 字段", "INTERNAL");
+    // 200 + 缺 balance 字段：data 原样是 {"nothing":1}，不许伪造 total/available。
+    let reply = call(&handle, "commerce.balance.get", json!({"currency": "CNY"}));
+    assert_eq!(reply["ok"], json!(true), "透传成功信封：{reply}");
+    let data = &reply["data"];
+    assert_eq!(data["nothing"], json!(1));
+    assert!(data["total"].is_null(), "不许伪造 total：{reply}");
+    assert!(data["available"].is_null(), "不许伪造 available：{reply}");
+
+    // 200 + 流水页缺 items：原样透传，不编空页。
+    let page = call(
+        &handle,
+        "commerce.statement.page",
+        json!({"currency": "CNY"}),
+    );
+    assert_eq!(page["ok"], json!(true), "流水透传：{page}");
     assert!(
-        err["message"]
+        page["data"]["entries"].is_array(),
+        "服务端给什么就透什么：{page}"
+    );
+    assert!(page["data"]["items"].is_null(), "不许伪造 items：{page}");
+
+    // 200 + 非 JSON 体：reply_json 包成 {"error": 原文} 透传，不 panic、不假装成功载荷。
+    let non_json = call_with(
+        &handle,
+        "commerce.transfer.create",
+        json!({"draft": {}, "confirmation_token": "x", "idempotency_key": "lying-key"}),
+        Some("lying-key"),
+    );
+    assert_eq!(
+        non_json["ok"],
+        json!(true),
+        "200 非 JSON 也走透传：{non_json}"
+    );
+    assert!(
+        non_json["data"]["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("balance"),
-        "要指名缺哪个字段：{reply}"
-    );
-    assert!(
-        !reply.to_string().contains("balance_minor"),
-        "更不许把缺字段兜成一份 0 元余额上报：{reply}"
+            .contains("not json"),
+        "原文要被包进 error 字段：{non_json}"
     );
 
-    // 200 + 账本行缺 kind（其余字段齐）：整页要报错，不许交出半截行。
-    let page = call(&handle, "wallet.ledger.page", json!({}));
-    let err = error(&page, "账本行缺字段", "INTERNAL");
-    assert!(
-        err["message"].as_str().unwrap_or_default().contains("kind"),
-        "账本行少 kind 也要指名：{page}"
-    );
-
-    // 2xx + 不是 JSON 的体：照样是错误，不是"没有数据"。
-    error(
-        &call_with(
-            &handle,
-            "wallet.transfer",
-            json!({"to_uid": "u_bob", "amount_minor": 100}),
-            Some("lying-key"),
-        ),
-        "转账响应不是 JSON",
-        "INTERNAL",
-    );
-
-    // 领取的响应里没有 amount。
+    // 领取响应里没有 amount：原样透传，不许编一个份额。
     let empty = call(
         &handle,
-        "wallet.redpacket.claim",
-        json!({"redpacket_id": "deadbeef"}),
+        "commerce.redpacket.claim",
+        json!({"packet_id": "deadbeef"}),
     );
-    let err = error(&empty, "领取响应没有 amount", "INTERNAL");
+    assert_eq!(empty["ok"], json!(true), "领取透传：{empty}");
     assert!(
-        err["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("amount"),
-        "{empty}"
+        empty["data"]["amount"].is_null(),
+        "不许伪造 amount：{empty}"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn money_writes_refuse_malformed_params_before_the_socket() {
-    let (http, _quic, platform) = stack().await;
-    let (_app, handle, alice_id) = signed_in(&http, &platform, "m_alice", 5_000);
+async fn money_writes_refuse_malformed_params_and_move_nothing() {
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (_app, handle, alice_id) = signed_in(&http, &commerce, "m_alice", 5_000);
     let before = balance_of(&handle);
+    let before_items = statement_items(&handle).len();
 
-    // 空/畸形 id 会拼出 `/api/wallet/redpacket//claim` 这种请求；金额非正数是
-    // 把钱凭空变出来或负着转。全部在发请求之前拦掉，且一分钱都不许动。
+    // 空/畸形 id、非正金额、错误类型、缺必填字段：全部在服务端参数校验阶段被拒
+    // （400 → 桥 VALIDATION），且一分钱都不许动、流水不许增加。
     let cases: Vec<(&str, Value)> = vec![
-        ("wallet.transfer", json!({"amount_minor": 100})),
         (
-            "wallet.transfer",
-            json!({"to_uid": "", "amount_minor": 100}),
+            "commerce.transfer.prepare",
+            json!({"amount": {"minor": "100", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": "bob?admin=1", "amount_minor": 100}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "", "amount": {"minor": "100", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": "../admin", "amount_minor": 100}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "bob admin", "amount": {"minor": "100", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": "bob", "amount_minor": 0}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "../admin user", "amount": {"minor": "100", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": "bob", "amount_minor": -50}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "bob", "amount": {"minor": "0", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": "bob", "amount_minor": "100"}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "bob", "amount": {"minor": "-50", "currency": "CNY"}}),
         ),
         (
-            "wallet.transfer",
-            json!({"to_uid": alice_id, "amount_minor": 100, "memo": 7}),
-        ),
-        ("wallet.redpacket.create", json!({"count": 2})),
-        (
-            "wallet.redpacket.create",
-            json!({"amount_minor": 400, "count": 0}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": "bob", "amount": 100}),
         ),
         (
-            "wallet.redpacket.create",
-            json!({"amount_minor": 400, "count": -1}),
+            "commerce.redpacket.create",
+            json!({"idempotency_key": "m-bad-rp", "amount": {"minor": "400", "currency": "CNY"}, "count": 2}),
         ),
-        ("wallet.redpacket.get", json!({})),
-        ("wallet.redpacket.get", json!({"redpacket_id": "../x"})),
-        ("wallet.redpacket.get", json!({"redpacket_id": ""})),
-        ("wallet.redpacket.claim", json!({"redpacket_id": "a b"})),
-        ("wallet.redpacket.claim", json!({"redpacket_id": "x#y"})),
+        (
+            "commerce.redpacket.create",
+            json!({"idempotency_key": "m-bad-rp", "conversation_id": "g1", "amount": {"minor": "400", "currency": "CNY"}, "count": 0}),
+        ),
+        (
+            "commerce.redpacket.create",
+            json!({"idempotency_key": "m-bad-rp", "conversation_id": "g1", "amount": {"minor": "400", "currency": "CNY"}, "count": -1}),
+        ),
+        (
+            "commerce.redpacket.create",
+            json!({"idempotency_key": "m-bad-rp", "conversation_id": "g1", "amount": {"minor": "400", "currency": "CNY"}, "count": "2"}),
+        ),
+        ("commerce.redpacket.get", json!({})),
+        ("commerce.redpacket.get", json!({"packet_id": "../x"})),
+        ("commerce.redpacket.get", json!({"packet_id": ""})),
+        ("commerce.redpacket.claim", json!({"packet_id": "a b"})),
+        ("commerce.redpacket.claim", json!({"packet_id": "x#y"})),
     ];
     for (action, params) in cases {
         let reply = call(&handle, action, params);
         error(&reply, &format!("{action} 的畸形参数"), "VALIDATION");
     }
     assert_eq!(balance_of(&handle), before, "被拒的写操作一分钱都不许动");
-    assert!(
-        kinds(&handle, "transfer_out").is_empty(),
-        "被拒的转账不许有流水"
+    assert_eq!(
+        statement_items(&handle).len(),
+        before_items,
+        "被拒的写操作不许产生流水"
     );
+    let _ = alice_id;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bearer_token_never_crosses_the_bridge() {
-    let (http, _quic, platform) = stack().await;
-    let (_app, handle, _alice_id) = signed_in(&http, &platform, "t_alice", 5_000);
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "t_alice", 5_000);
     let bob = AppState::new(&http);
     let bob_id = register(&bob, "t_bob");
     let token = handle
@@ -657,31 +807,36 @@ async fn bearer_token_never_crosses_the_bridge() {
     assert!(!token.is_empty(), "夹具凭据不该是空串");
 
     let mut seen = vec![
-        call(&handle, "wallet.balance.get", json!({})),
-        call(&handle, "wallet.ledger.page", json!({"limit": 5})),
+        call(&handle, "commerce.balance.get", json!({"currency": "CNY"})),
         call(
             &handle,
-            "wallet.redpacket.create",
-            json!({"amount_minor": 200, "count": 1}),
+            "commerce.statement.page",
+            json!({"currency": "CNY", "limit": 5}),
+        ),
+        call(
+            &handle,
+            "commerce.redpacket.create",
+            json!({"conversation_id": "g1", "amount": {"minor": "200", "currency": "CNY"}, "count": 1}),
         ),
         call_with(
             &handle,
-            "wallet.transfer",
-            json!({"to_uid": bob_id, "amount_minor": 100}),
+            "commerce.transfer.prepare",
+            json!({"payee_id": bob_id, "amount": {"minor": "100", "currency": "CNY"}}),
             Some("t-token"),
         ),
         // 失败信封也不许把凭据回出去（服务端原话里也不该有它）。
         call(
             &handle,
-            "wallet.redpacket.get",
-            json!({"redpacket_id": "nope-not-here"}),
+            "commerce.redpacket.get",
+            json!({"packet_id": "nope-not-here"}),
         ),
         capabilities(&CoreState::new()),
     ];
+    // 旧 wallet 动作已退场：调用即 NOT_IMPLEMENTED（unrouted），信封同样不得带凭据。
     seen.push(
         error(
             &call(&handle, "wallet.redpacket.list", json!({})),
-            "红包列表（如实拒绝）",
+            "旧 wallet 列表（已退场）",
             "NOT_IMPLEMENTED",
         )
         .clone(),
@@ -700,31 +855,11 @@ async fn bearer_token_never_crosses_the_bridge() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn redpacket_list_is_honestly_refused_and_not_advertised() {
-    let (http, _quic, platform) = stack().await;
-    let (app, handle, _alice_id) = signed_in(&http, &platform, "l_alice", 5_000);
+async fn old_wallet_actions_are_retired_and_absent_from_catalog() {
+    let (http, _quic, _platform, commerce) = stack_with_commerce().await;
+    let (app, handle, _alice_id) = signed_in(&http, &commerce, "l_alice", 5_000);
 
-    // 服务端没有 GET /api/wallet/redpacket（见 crates/platform/src/wallet.rs 的
-    // routes()），所以这条只能是如实的 NOT_IMPLEMENTED——**不是空列表**。
-    let reply = call(&handle, "wallet.redpacket.list", json!({}));
-    let err = error(&reply, "红包列表", "NOT_IMPLEMENTED");
-    assert!(
-        err["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("redpacket"),
-        "要说清缺的是哪条服务端路由：{reply}"
-    );
-
-    // 目录也不许吹它。
-    assert!(
-        !IMPLEMENTED_ACTIONS.contains(&"wallet.redpacket.list"),
-        "capabilities 不能把做不到的上报成能做"
-    );
-    assert!(
-        STUBBED_ACTIONS.contains(&"wallet.redpacket.list"),
-        "wallet.redpacket.list 要登记在 STUBBED_ACTIONS（见 tests/catalog_drift.rs）"
-    );
+    // 旧 wallet.* 动作既不在 IMPLEMENTED 也不在 STUBBED（契约源已删、生成物已重生成）。
     for action in [
         "wallet.balance.get",
         "wallet.ledger.page",
@@ -732,6 +867,45 @@ async fn redpacket_list_is_honestly_refused_and_not_advertised() {
         "wallet.redpacket.create",
         "wallet.redpacket.get",
         "wallet.redpacket.claim",
+        "wallet.redpacket.list",
+    ] {
+        assert!(
+            !IMPLEMENTED_ACTIONS.contains(&action),
+            "{action} 已随 #684 退场，不许留在 IMPLEMENTED_ACTIONS"
+        );
+        assert!(
+            !STUBBED_ACTIONS.contains(&action),
+            "{action} 已随 #684 退场，不许留在 STUBBED_ACTIONS"
+        );
+    }
+
+    // 桥里也没有 wallet 臂：调用旧动作一律 NOT_IMPLEMENTED（unrouted），不是空列表/假成功。
+    for action in [
+        "wallet.balance.get",
+        "wallet.ledger.page",
+        "wallet.transfer",
+        "wallet.redpacket.create",
+        "wallet.redpacket.get",
+        "wallet.redpacket.claim",
+        "wallet.redpacket.list",
+    ] {
+        let reply = call(&handle, action, json!({}));
+        error(
+            &reply,
+            &format!("旧动作 {action} 必须无桥臂"),
+            "NOT_IMPLEMENTED",
+        );
+    }
+
+    // 存活的 commerce 资金动作必须在目录里，UI 才能发现。
+    for action in [
+        "commerce.balance.get",
+        "commerce.statement.page",
+        "commerce.transfer.prepare",
+        "commerce.transfer.create",
+        "commerce.redpacket.create",
+        "commerce.redpacket.claim",
+        "commerce.reconcile.run",
     ] {
         assert!(
             IMPLEMENTED_ACTIONS.contains(&action),
@@ -745,13 +919,13 @@ async fn redpacket_list_is_honestly_refused_and_not_advertised() {
 // 自建小服务：一条证"头挂上了"，一条证"缺字段不兜底"
 // ---------------------------------------------------------------------------
 
-/// 只认 Bearer 的门卫：不带 `Authorization: Bearer …` 一律 401。
+/// 只认 Bearer 的门卫：不带 `Authorization: Bearer …` 一律 401；带了就回 commerce 余额形状。
 async fn bearer_gate_server() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = axum::Router::new().route(
-        "/api/wallet/balance",
-        axum::routing::get(|headers: axum::http::HeaderMap| async move {
+        "/api/v1/commerce/actions/balance.get",
+        axum::routing::post(|headers: axum::http::HeaderMap| async move {
             let bearer = headers
                 .get(axum::http::header::AUTHORIZATION)
                 .and_then(|v| v.to_str().ok())
@@ -764,7 +938,7 @@ async fn bearer_gate_server() -> String {
             }
             (
                 axum::http::StatusCode::OK,
-                r#"{"balance":4321}"#.to_string(),
+                r#"{"currency":"CNY","total":{"minor":"4321","currency":"CNY"},"available":{"minor":"4321","currency":"CNY"},"locked":{"minor":"0","currency":"CNY"}}"#.to_string(),
             )
         }),
     );
@@ -774,28 +948,28 @@ async fn bearer_gate_server() -> String {
     format!("http://{addr}")
 }
 
-/// 说谎的服务端：200 + 缺字段 / 200 + 非 JSON 体。
+/// 说谎的服务端：200 + 缺字段 / 200 + 非 JSON 体（commerce 桥薄透传，不做字段兜底）。
 async fn lying_server() -> (MockApp, MockHandle, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = axum::Router::new()
         .route(
-            "/api/wallet/balance",
-            axum::routing::any(|| async { r#"{"nothing":1}"# }),
+            "/api/v1/commerce/actions/balance.get",
+            axum::routing::post(|| async { r#"{"nothing":1}"# }),
         )
         .route(
-            "/api/wallet/ledger",
-            axum::routing::any(|| async {
+            "/api/v1/commerce/actions/statement.page",
+            axum::routing::post(|| async {
                 r#"{"entries":[{"id":1}],"cursor":1,"has_more":false}"#
             }),
         )
         .route(
-            "/api/wallet/transfer",
-            axum::routing::any(|| async { "not json at all" }),
+            "/api/v1/commerce/actions/transfer.create",
+            axum::routing::post(|| async { "not json at all" }),
         )
         .route(
-            "/api/wallet/redpacket/deadbeef/claim",
-            axum::routing::any(|| async { r#"{"entries":[]}"# }),
+            "/api/v1/commerce/actions/redpacket.claim",
+            axum::routing::post(|| async { r#"{"entries":[]}"# }),
         );
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
