@@ -1,5 +1,7 @@
 # 01 · 桌面新 UI（apps/desktop-web/src/win + 保留 shell/lib）只读架构审计
 
+> **历史快照提示（2026-12-22）**：本文是基线 `9fe3a6d` 的只读审计存档。`#686` 之后桌面现状已变化：旧 `lib/http.ts` 与 `routes-*.ts` 已删除、五个 `win/service` 实现文件已上移至 `packages/desktop-service/src`、`app-service` 及页面导入改走 `@service/*` 别名，Rust 业务迁至 `ui/desktop-core` 且 `ui/src-tauri` 薄化为 2.4k 行；当前代码地图与边界以 `docs/architecture/12-code-map-and-boundaries.md` §0.2.5 为准。
+
 - 审计基线：`origin/main` = `9fe3a6d`（0.4.3），审计树 `wt/audit-044`，分支 `audit/base`，工作树干净（`git status` 仅显示分支行，无改动）。
 - 审计时间：2026-12-11。审计方式：**纯静态只读**（`rg`/`wc`/脚本集合比对/读源码）；未改任何代码，未 commit/push/建分支，未跑 `npm run build`/`vitest`/`cargo`。
 - 路径约定：下文 `apps/desktop-web/src/...`、`ui/src-tauri/src/...` 均相对审计仓库根 `wt/audit-044/`。
