@@ -7,7 +7,7 @@ use super::*;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension as _, TransactionBehavior};
+use wxlike_sqlstore::{params, OptionalExtension as _, TransactionBehavior};
 
 use crate::access::object_by_id_conn;
 use crate::db::now_ms;
@@ -83,7 +83,7 @@ impl MediaService {
     ) -> Result<()> {
         let manifest_json = serde_json::to_string(manifest)?;
         let now = now_ms();
-        let mut c = self.db.lock();
+        let c = self.db.lock();
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing_owner: Option<String> = tx
             .query_row(
@@ -204,7 +204,7 @@ impl MediaService {
         backup_id: &str,
         entry: &BackupEntry,
     ) -> Result<()> {
-        let mut c = self.db.lock();
+        let c = self.db.lock();
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let guarded: String = tx.query_row(
             "SELECT state FROM media_backup WHERE backup_id = ?1",
@@ -380,7 +380,7 @@ impl MediaService {
         user_id: &str,
         backup_id: &str,
     ) -> Result<(Vec<String>, Vec<String>, u32, u32)> {
-        let mut c = self.db.lock();
+        let c = self.db.lock();
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let row: Option<(String, String)> = tx
             .query_row(

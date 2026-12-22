@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use hmac::{Hmac, Mac as _};
-use rusqlite::{params, Connection, OptionalExtension as _};
 use sha2::Sha256;
+use wxlike_sqlstore::{params, Connection, OptionalExtension as _};
 
 use crate::error::{MediaError, Result};
 use crate::ids;

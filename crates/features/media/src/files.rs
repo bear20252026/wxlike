@@ -5,9 +5,9 @@
 //! includes them. Deleting a file from the center never destroys an object that
 //! a message still references; GC is a separate reference-count step.
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, OptionalExtension as _, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use wxlike_sqlstore::Value;
+use wxlike_sqlstore::{params, params_from_iter, OptionalExtension as _, TransactionBehavior};
 
 use crate::access::{add_ref_conn, remove_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -90,7 +90,9 @@ pub struct ShareGrant {
     pub expires_at: i64,
 }
 
-fn file_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileItem> {
+fn file_from_row(
+    row: &wxlike_sqlstore::Row,
+) -> std::result::Result<FileItem, wxlike_sqlstore::Error> {
     Ok(FileItem {
         file_id: row.get(0)?,
         object_id: row.get(1)?,
@@ -353,7 +355,7 @@ impl MediaService {
         if self.store.size(&file.object_id)?.is_none() {
             return Err(MediaError::Gone("the object bytes are missing".into()));
         }
-        let mut c = self.db.lock();
+        let c = self.db.lock();
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = tx.execute(
             "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
@@ -388,7 +390,7 @@ impl MediaService {
         let file = self.trashed_file_row(user_id, file_id)?;
         let now = now_ms();
         {
-            let mut c = self.db.lock();
+            let c = self.db.lock();
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let changed = tx.execute(
                 "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2 AND trashed_at IS NOT NULL",
@@ -425,7 +427,7 @@ impl MediaService {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let (changed, should_delete) = {
-            let mut c = self.db.lock();
+            let c = self.db.lock();
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let live_refs: i64 = tx.query_row(
                 "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",

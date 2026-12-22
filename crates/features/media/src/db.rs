@@ -1,19 +1,22 @@
-//! SQLite metadata plane for media.
+//! Metadata plane for media.
 //!
-//! One connection behind a mutex, every statement parameterized. Callers drop
-//! the guard before doing filesystem or child-process work, so a long transcode
-//! never blocks the control plane.
+//! Production uses a pinned native connection from the process-wide shared
+//! PostgreSQL pool (`media` schema created by `migrations/0003_media_native.sql`).
+//! The optional `sqlite-tests` feature keeps the historical in-memory/file
+//! SQLite fixtures executable for unit and integration tests.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::Connection;
+use wxlike_sqlstore::Connection;
+use wxlike_sqlstore::PostgresPool;
 
-use crate::error::Result;
+use crate::error::{MediaError, Result};
 
-/// The platform's proposal is the single source of truth for the schema; the
-/// crate embeds it so an empty temp database migrates exactly like production.
+/// The platform's proposal remains the single source of truth for the SQLite
+/// test schema; production DDL lives in root `migrations/`.
 pub const SCHEMA_SQL: &str = include_str!("../../../../schema/proposals/G04/0001_media.sql");
 pub const BUSY_TIMEOUT_MS: u64 = 5000;
+pub const PG_SCHEMA: &str = "media";
 
 #[derive(Clone)]
 pub struct MediaDb {
@@ -21,26 +24,68 @@ pub struct MediaDb {
 }
 
 impl MediaDb {
-    pub fn open_memory() -> Result<Self> {
-        let conn = Connection::open_in_memory()?;
-        Self::from_connection(conn)
-    }
-
-    /// `None` means in-memory. A path creates parent directories first.
-    pub fn open(path: Option<&str>) -> Result<Self> {
-        let Some(path) = path else {
-            return Self::open_memory();
-        };
-        if let Some(dir) = std::path::Path::new(path).parent() {
-            if !dir.as_os_str().is_empty() {
-                std::fs::create_dir_all(dir)?;
-            }
+    /// Production PG backend: pinned connection in the `media` schema from the
+    /// shared process pool. Schema must be applied by root migrations.
+    pub fn from_pool(pool: PostgresPool) -> Result<Self> {
+        let conn = Connection::from_postgres_pool(pool, Some(PG_SCHEMA))?;
+        let missing: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM information_schema.tables \
+             WHERE table_schema = 'media' AND table_name IN \
+             ('media_object','media_ref','media_upload','media_upload_chunk','media_file',\
+              'media_share','media_job','media_backup','media_backup_entry')",
+            (),
+            |r| r.get(0),
+        )?;
+        if missing != 9 {
+            return Err(MediaError::internal(format!(
+                "media PG schema incomplete: expected 9 tables, found {missing}; run migrations/0003_media_native.sql"
+            )));
         }
-        Self::from_connection(Connection::open(path)?)
+        Ok(Self {
+            inner: Arc::new(Mutex::new(conn)),
+        })
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))?;
+    pub fn open_memory() -> Result<Self> {
+        #[cfg(feature = "sqlite-tests")]
+        {
+            let conn = Connection::open_sqlite_in_memory()?;
+            Self::from_sqlite(conn)
+        }
+        #[cfg(not(feature = "sqlite-tests"))]
+        {
+            Err(MediaError::internal(
+                "SQLite metadata backend is disabled in this build; use MediaDb::from_pool",
+            ))
+        }
+    }
+
+    /// Test/dev SQLite path. Disabled in production builds; PG uses [`Self::from_pool`].
+    pub fn open(path: Option<&str>) -> Result<Self> {
+        #[cfg(feature = "sqlite-tests")]
+        {
+            let Some(path) = path else {
+                return Self::open_memory();
+            };
+            if let Some(dir) = std::path::Path::new(path).parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)?;
+                }
+            }
+            let conn = Connection::open_sqlite(std::path::Path::new(path))?;
+            Self::from_sqlite(conn)
+        }
+        #[cfg(not(feature = "sqlite-tests"))]
+        {
+            let _ = path;
+            Err(MediaError::internal(
+                "SQLite metadata backend is disabled in this build; use MediaDb::from_pool",
+            ))
+        }
+    }
+
+    #[cfg(feature = "sqlite-tests")]
+    fn from_sqlite(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
         )?;
@@ -72,7 +117,7 @@ mod tests {
             let mut stmt = c
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .unwrap();
-            stmt.query_map([], |r| r.get(0))
+            stmt.query_map((), |r| r.get(0))
                 .unwrap()
                 .collect::<std::result::Result<_, _>>()
                 .unwrap()

@@ -93,8 +93,8 @@
 
 ### 2.2 media 域（1 个，`media.inc::act_media_blob_get`）
 
-- `media.blob.get`：复用既有 `AppState::http().download(media_id, false)`（`GET /api/media/{id}`，
-  与上传/缩略图同一条读取面，服务端 `crates/platform/src/media.rs` 确有该路由）。
+- `media.blob.get`：复用既有 v1 媒体链路（先取 `/api/v1/objects/{id}/access` 签名 URL，再下载对象；旧 `/api/media/{id}` 已删除，
+  与上传共用同一 `wxlike-media` 管线；服务端旧 platform 媒体文件已随 #683 删除）。
   - 未登录：`require_session(state)?` → `UNAUTHENTICATED`；
   - `media_id` 非法（非 ASCII 字母数字或长度 >128）→ `VALIDATION`（防路径穿越）；
   - 404 时 client 层返回 `"media not found"`，折成 `VALIDATION`（媒体不存在）；

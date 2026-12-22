@@ -21,6 +21,8 @@ wxlike-push = { path = "../crates/push" }
 wxlike-video = { path = "../crates/video" }
 wxlike-search = { path = "../crates/search" }
 # #295/G00：media 域（上传/对象授权/文件系统/转码/备份/缓存预算）首次进组合根
+# 过渡期：部署尚未切 PG profile 前，release 仍保留 media SQLite 回退；
+# PG profile 存在共享 PgPool 时 media_mount 优先走原生 PG 元数据后端。
 wxlike-media = { path = "../crates/features/media" }
 # G07/D6：服务目录域（目录/报价/订单/退款控制面）首次进组合根
 wxlike-service-catalog = { path = "../crates/service-catalog" }
@@ -93,6 +95,7 @@ redis = ["wxlike-mq/redis"]
 nats = ["wxlike-mq/nats", "dep:async-nats"]
 
 [dev-dependencies]
+wxlike-media = { path = "../crates/features/media", features = ["sqlite-tests"] }
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature
 # 打开时存在，所以这里显式开；生产构建不走 dev-dependencies，不受影响。
 wxlike-net = { path = "../crates/net" }

@@ -502,6 +502,12 @@ impl Platform {
         &self.db
     }
 
+    /// 进程级共享 PG 池（`WXLIKE_STORAGE=postgres` 时）；SQLite profile 返回 `None`。
+    /// media/admin 等新 PG 运行时复用这一份池，不各自新建 runtime。
+    pub fn postgres_pool(&self) -> Option<std::sync::Arc<crate::storage::PostgresPool>> {
+        self.db.postgres_pool()
+    }
+
     /// 注入账户注销资金闸（#684 三账本合一）。server 组合根在 commerce 装配后
     /// 调用一次；`OnceLock` 重复注入不覆盖，避免装配顺序导致静默换实现。
     pub fn set_account_funds_gate(
