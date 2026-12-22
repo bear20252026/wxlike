@@ -30,7 +30,7 @@ impl OrderStatus {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "created" => Ok(Self::Created),
             "paid" => Ok(Self::Paid),
@@ -79,6 +79,9 @@ impl Commerce {
                 "buyer and merchant must differ".into(),
             ));
         }
+        if let Some(pg) = &self.pg {
+            return pg.order_create(self, actor, payee, quote_ref, amount, business_key);
+        }
         let digest = store::digest_hex(&[
             actor,
             payee,
@@ -126,6 +129,9 @@ impl Commerce {
     /// 无权支付、订单已取消、并发取消竞争或供应商失败。
     pub fn pay_order(&self, actor: &str, order_id: &str, business_key: &str) -> Result<Order> {
         store::validate_key(business_key)?;
+        if let Some(pg) = &self.pg {
+            return pg.order_pay(self, actor, order_id, business_key);
+        }
         // 同进程并发 pay_order 串行化：后到者在锁释放后重读终态幂等返回，
         // 并把"释放预留"的竞争限制在单个持有者内。
         let order_lock = self.order_payment_lock(order_id);
@@ -185,7 +191,7 @@ impl Commerce {
     }
 
     /// 订单级进程内支付互斥锁（弱引用缓存，不随订单数无限增长）。
-    fn order_payment_lock(&self, order_id: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn order_payment_lock(&self, order_id: &str) -> Arc<Mutex<()>> {
         let mut locks = self
             .order_payment_locks
             .lock()
@@ -312,6 +318,9 @@ impl Commerce {
     ) -> Result<Order> {
         store::validate_id("operator", operator)?;
         store::validate_id("provider_ref", provider_order_ref)?;
+        if let Some(pg) = &self.pg {
+            return pg.order_fulfil(self, operator, order_id, provider_order_ref);
+        }
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -363,6 +372,9 @@ impl Commerce {
     /// # Errors
     /// 无权取消、订单已支付/已交付/支付进行中或状态竞争失败。
     pub fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
+        if let Some(pg) = &self.pg {
+            return pg.order_cancel(self, actor, order_id);
+        }
         let now = self.now();
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -405,6 +417,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn order(&self, viewer: &str, order_id: &str) -> Result<Order> {
         store::validate_id("viewer", viewer)?;
+        if let Some(pg) = &self.pg {
+            return pg.order_get(viewer, order_id);
+        }
         let conn = self.lock();
         let order = load(&conn, order_id)?.ok_or(CommerceError::NotFound)?;
         if order.actor_id != viewer && order.payee_id != viewer {
@@ -418,6 +433,9 @@ impl Commerce {
     /// # Errors
     /// 不存在或无权查看。
     pub fn order_payment(&self, viewer: &str, order_id: &str) -> Result<Option<PaymentIntent>> {
+        if let Some(pg) = &self.pg {
+            return pg.order_payment_get(self, viewer, order_id);
+        }
         let order = self.order(viewer, order_id)?;
         match order.payment_intent_id {
             Some(intent_id) => self.payment_intent(viewer, &intent_id).map(Some),
