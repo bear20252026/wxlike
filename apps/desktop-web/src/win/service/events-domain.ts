@@ -4,7 +4,7 @@
  */
 import { ACTIONS, type EventEnvelope } from "../../shell/core-contract";
 import type { ServiceContext } from "./context";
-import { ResumeCoordinator, type ResumeGapContext } from "./cursor";
+import { ResumeCoordinator, type ResumeGapContext } from "@service/cursor";
 import { asNumber, asRecord, asString, mergeMessages, normalizeConversation, normalizeMessage, normalizePreferences } from "./normalize";
 
 export interface EventsDomainDeps {

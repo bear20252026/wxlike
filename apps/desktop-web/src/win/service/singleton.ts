@@ -13,7 +13,7 @@
 import { createCoreClient, type CoreClient } from "./core-client";
 import { createAppService, type DesktopAppService } from "./app-service";
 import { createWinBridgeApi, type WinBridgeApi } from "./win-bridge";
-import { createCommerceClient, type CommerceClient } from "./commerce";
+import { createCommerceClient, type CommerceClient } from "@service/commerce";
 
 let clientSingleton: CoreClient | null = null;
 let serviceSingleton: DesktopAppService | null = null;

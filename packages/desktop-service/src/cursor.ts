@@ -21,14 +21,14 @@ import type {
   ResumeAck,
   ResumeResult,
   ResumeUnavailable,
-} from "../../shell/core-contract";
+} from "../../../apps/desktop-web/src/shell/core-contract";
 import {
   clearStoredCursor,
   loadStoredCursor,
   saveStoredCursor,
   type CursorScope,
-} from "../../shell/cursor-store";
-import type { CoreClient } from "./core-client";
+} from "../../../apps/desktop-web/src/shell/cursor-store";
+import type { CoreClient } from "../../../apps/desktop-web/src/win/service/core-client";
 
 /** gap 上下文：桥给的 reason + 要求重拉的 action 清单 + 原始回执（供日志/测试断言）。 */
 export interface ResumeGapContext {

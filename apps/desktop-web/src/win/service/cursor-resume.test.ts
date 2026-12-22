@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ACTIONS } from "../../shell/core-contract";
 import { createCoreClient } from "./core-client";
-import { ResumeCoordinator } from "./cursor";
+import { ResumeCoordinator } from "@service/cursor";
 import { createAppService } from "./app-service";
 import { createFakeCore, ok } from "./test-utils";
 import type { EventEnvelope, ResumeAck } from "../../shell/core-contract";

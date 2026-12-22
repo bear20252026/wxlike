@@ -19,7 +19,7 @@ import {
   type ReadFileChunkedOptions,
   type WinFileChunk,
   type WinOpenFileResult,
-} from "./file-chunk";
+} from "@service/file-chunk";
 
 export interface WinGroupMember {
   user_id: string;

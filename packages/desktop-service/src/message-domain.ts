@@ -2,12 +2,12 @@
  * message 域：分页拉取、乐观发送、失败重试（复用幂等键）、撤回、转发、已读回执。
  * 发送先追加 PENDING，服务端接受才落 SENT；失败落 FAILED 并保留重试入口，绝不冒充已发送。
  */
-import { ACTIONS } from "../../shell/core-contract";
-import type { ServiceContext } from "./context";
-import { ServiceError, stableIdempotencyKey } from "./errors";
-import { asBool, asNumber, mergeMessages, normalizeMessage } from "./normalize";
-import type { ChatMessage, MessageActions, MessageBody, MessageSendState, MessageState } from "./domain-types";
-import type { DomainStore } from "./domain-store";
+import { ACTIONS } from "../../../apps/desktop-web/src/shell/core-contract";
+import type { ServiceContext } from "../../../apps/desktop-web/src/win/service/context";
+import { ServiceError, stableIdempotencyKey } from "../../../apps/desktop-web/src/win/service/errors";
+import { asBool, asNumber, mergeMessages, normalizeMessage } from "../../../apps/desktop-web/src/win/service/normalize";
+import type { ChatMessage, MessageActions, MessageBody, MessageSendState, MessageState } from "../../../apps/desktop-web/src/win/service/domain-types";
+import type { DomainStore } from "../../../apps/desktop-web/src/win/service/domain-store";
 
 export interface MessageDomain {
   store: DomainStore<MessageState>;

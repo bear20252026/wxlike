@@ -22,7 +22,7 @@ import {
   type RedPacket,
   type RedPacketClaim,
   type RedPacketDetail,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles, sanitizeAmountInput } from "./money-theme";
 

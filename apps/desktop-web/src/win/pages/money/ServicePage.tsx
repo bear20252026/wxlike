@@ -34,7 +34,7 @@ import {
   formatMoney,
   type CommerceClient,
   type WalletBalance,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import { moneyColors, moneyRadius, moneyStyles } from "./money-theme";
 

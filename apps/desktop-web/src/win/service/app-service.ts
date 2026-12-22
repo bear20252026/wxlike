@@ -20,7 +20,7 @@ import {
 } from "./domain-store";
 import { createAuthDomain, type AuthDomain } from "./auth-domain";
 import { createConversationDomain, type ConversationDomain } from "./conversation-domain";
-import { createMessageDomain, type MessageDomain } from "./message-domain";
+import { createMessageDomain, type MessageDomain } from "@service/message-domain";
 import { createContactDomain, type ContactDomain } from "./contact-domain";
 import { createSettingsDomain, type SettingsDomain } from "./settings-domain";
 import { createEventsDomain, type EventsDomain } from "./events-domain";
