@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G00-04 PG 生产化演练：在一个【专用空库】上按 .github/workflows/ci.yml 的
-# pg-migration / pg-integration job 顺序应用 M010-M030 DDL（含 CI 中的幂等重跑）。
+# pg-migration / pg-integration job 顺序应用 M010-M031 DDL（含 CI 中的幂等重跑）。
 #
 # 本脚本只连接 DATABASE_URL 指向的库，不 stop/restart 任何集群，不 drop 其它库。
 # 用法：
@@ -140,7 +140,7 @@ done
 
 # 正式根 migrations/ 轨道（issue #682 PR 2.1）：PG 原生 content/favorites 表。
 # 由 scripts/pg_apply_root_migrations.sh 用 public.schema_migrations 版本防重 +
-# pg_advisory_xact_lock 串行化执行（并发/重放幂等）；与上方 M010-M030 proposals 轨道
+# pg_advisory_xact_lock 串行化执行（并发/重放幂等）；与上方 M010-M031 proposals 轨道
 # 并存（原生表在 content/favorites 专用 schema，避免与 M014 public compat 同名表冲突）。
 bash scripts/pg_apply_root_migrations.sh
 

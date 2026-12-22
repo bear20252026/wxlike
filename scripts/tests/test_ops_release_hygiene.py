@@ -127,7 +127,7 @@ class MigrationsRegistryTest(unittest.TestCase):
                     f"{entry['id']} 登记的 module 文件不存在: {module}",
                 )
 
-    def test_m027_to_m030_modules_match_script(self) -> None:
+    def test_m027_to_m031_modules_match_script(self) -> None:
         by_id = {m["id"]: m["module"] for m in self.data["migrations"]}
         for mid, rel_path in REQUIRED_MIGRATIONS.items():
             self.assertEqual(by_id[mid], rel_path, f"{mid} 登记路径与脚本不一致")
