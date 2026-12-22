@@ -137,8 +137,8 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&superadmin),
         ),
     )
@@ -190,8 +190,8 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&superadmin),
         ),
     )

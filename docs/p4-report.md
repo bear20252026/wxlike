@@ -73,20 +73,21 @@ curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/admin/reports/<tid>/clos
 ### 2.2 账本守恒与对账
 
 ```bash
-# 100 并发转账分毫不差 + 对账三条线
+# 100 并发转账分毫不差 + 对账（#684 三账本合一后统一到 wxlike-commerce / wxlike-ledger）
 cargo test -p wxlike-ledger --test conservation
-cargo test -p wxlike-platform --test p4_ops reconcile
+# commerce 动作与守恒/对账：crates/features/commerce/tests/ 与 server/tests/commerce_actions.rs
 
-# 手动触发一轮对账（管理令牌）
-curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/admin/reconcile \
-  -H 'x-admin-token: s3cret'
-# {"at_ms":...,"users_checked":2,"wallet_sum":9700,"escrow":300,
-#  "supply":10000,"funded_total":10000,"mismatches":[],"ok":true}
+# 手动触发一轮对账（admin audience，经 commerce 唯一动作面）
+curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/v1/commerce/actions/reconcile.run \
+  -H 'content-type: application/json' -H 'x-admin-token: s3cret' -d '{}'
+# {"run_id":"...","checked":N,"exceptions":[...]}
 ```
 
 对账三条线：逐用户 `balance == SUM(带符号流水)`、`供给 = 钱包 + escrow == 发行量`、
-红包算术（`claimed ≤ count`、`claimed_total ≤ total`、状态与笔数一致）。
-不通过时写 `reconcile_runs` 并在审计日志留 `wallet.reconcile` 事件。
+红包算术（`claimed ≤ count`、`claimed_total ≤ total`、状态与笔数一致），现由
+`wxlike-commerce`/`wxlike-ledger` 测试套件与 `commerce.reconcile.run` 动作覆盖。
+旧 `reconcile_runs` 表与审计 `wallet.reconcile` op 已随 #684 物理删除，
+异常以 commerce 对账结果（`exceptions`）与 commerce 审计事件呈现。
 
 ### 2.3 通话房间
 
