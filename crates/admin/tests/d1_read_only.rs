@@ -92,7 +92,7 @@ async fn reads_require_a_credential_and_reject_a_wrong_one() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
+            "/api/op/report.triage",
             Some(json!({})),
             Some(&session),
         ),
@@ -113,7 +113,6 @@ async fn dashboard_and_lists_come_from_the_real_platform_db() {
     let (_, stats) = call(&router, req("GET", "/api/stats", None, Some(ADMIN_TOKEN))).await;
     assert_eq!(stats["users_total"], json!(4), "alice bob carol dave");
     assert_eq!(stats["groups_total"], json!(1));
-    assert_eq!(stats["wallet_sum_minor"], json!(5_000), "转账是零和的");
     assert_eq!(stats["moderation_held"], json!(1));
     assert_eq!(stats["reports_open"], json!(1));
     assert!(stats["users_created_24h"].as_i64().unwrap() >= 4);
@@ -147,8 +146,6 @@ async fn dashboard_and_lists_come_from_the_real_platform_db() {
         .iter()
         .find(|u| u["name"] == json!("alice"))
         .expect("alice 在结果里");
-    assert_eq!(alice["ledger_net"], json!(3_800), "5000 入账 − 1200 转出");
-    assert_eq!(alice["wallet_balance"], json!(3_800));
     // 口令与 TOTP 字段绝不出现在读面上
     let text = alice.to_string();
     for secret in ["pw_hash", "totp_secret", "salt"] {

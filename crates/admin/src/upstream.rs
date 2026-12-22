@@ -328,8 +328,8 @@ mod tests {
         let err = render_path("/api/admin/reports/{id}/triage", Some("..%2F")).unwrap_err();
         assert!(err.to_string().contains("形状不对"), "{err}");
         assert_eq!(
-            render_path("/api/admin/reconcile", None).unwrap(),
-            "/api/admin/reconcile"
+            render_path("/api/admin/moderation/mode", None).unwrap(),
+            "/api/admin/moderation/mode"
         );
     }
 
@@ -344,7 +344,7 @@ mod tests {
         // 端口 1 上一定没有平台：必须是干净的 502 语义，不能崩也不能当成功
         let u = Upstream::new("http://127.0.0.1:1", "tok").with_timeout(Duration::from_millis(300));
         let err = u
-            .call("POST", "/api/admin/reconcile", "ops", None)
+            .call("POST", "/api/admin/moderation/mode", "ops", None)
             .await
             .unwrap_err();
         match err {
@@ -548,7 +548,10 @@ mod tests {
         });
 
         let u = Upstream::new(format!("http://{redirector_addr}"), "admin-secret-token");
-        let err = match u.call("POST", "/api/admin/reconcile", "ops", None).await {
+        let err = match u
+            .call("POST", "/api/admin/moderation/mode", "ops", None)
+            .await
+        {
             Err(e) => e,
             Ok(reply) => panic!("302 不得当成功: {reply:?}"),
         };

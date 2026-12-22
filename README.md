@@ -443,7 +443,8 @@ app 启动即开（`local_autopen`），收发两侧落库（发送侧存解密�
   `wxlike-report`（状态机，非法流转即 409）。发送侧经 `DeliveryPolicy::send_gate`
   在 hub 帧级拦截——被拒/被挂起的帧不落库、不扇出。
 - **对账三条线**：逐用户 `balance == SUM(带符号流水)`、`供给 == 钱包 + escrow == 发行量`、
-  红包算术。5 分钟一轮，异常写 `reconcile_runs` + 审计 `wallet.reconcile`。
+  红包算术，#684 三账本合一后统一在 `wxlike-commerce`/`wxlike-ledger` 与
+  `commerce.reconcile.run` 动作面；旧 `reconcile_runs` 表与审计 `wallet.reconcile` op 已删除。
 - **通话房间**（`rtc::room`）：名册/静音/踢人（禁入）/锁门/录制/主持人移交，纯内存
   状态机，不占群信箱序列号。
 - **账号面补齐**：恢复码（一次性、argon2id 摘要、重置即吊销全部会话）、算术 captcha

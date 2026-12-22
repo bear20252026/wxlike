@@ -221,16 +221,8 @@ pub const OPS: &[Op] = &[
         payload: "mode",
         description: "全站切换先审后发/先发后审（影响所有发送方）",
     },
-    Op {
-        id: "wallet.reconcile",
-        capability: Capability::Write,
-        method: Method::Post,
-        path: "/api/admin/reconcile",
-        needs_target: false,
-        needs_note: false,
-        payload: "empty",
-        description: "跑一次全量对账（只核对，不改余额）",
-    },
+    // #684：旧 platform `/api/admin/reconcile`（wallet.reconcile）已随钱包栈物理删除；
+    // 唯一账本的后台对账走 commerce 动作面 `commerce.reconcile.run`（server 组合根，admin audience）。
 ];
 
 pub fn get(id: &str) -> Option<&'static Op> {
@@ -411,7 +403,6 @@ mod tests {
     fn moderator_can_triage_but_not_punish_or_switch_mode() {
         assert!(authorize("report.triage", Role::Moderator, true, true).is_ok());
         assert!(authorize("report.close", Role::Moderator, true, true).is_ok());
-        assert!(authorize("wallet.reconcile", Role::Moderator, true, false).is_ok());
         for op in ["report.act", "moderation.reject", "moderation.mode"] {
             let err = authorize(op, Role::Moderator, true, true).unwrap_err();
             assert!(matches!(err, Deny::RoleLacks { .. }), "{op}: {err:?}");
@@ -423,8 +414,8 @@ mod tests {
         let err = authorize("report.triage", Role::Moderator, true, false).unwrap_err();
         assert!(matches!(err, Deny::MissingTarget(_)), "{err:?}");
         assert!(err.to_string().contains("{id}"), "{err}");
-        // 全局操作不需要目标
-        assert!(authorize("wallet.reconcile", Role::Moderator, true, false).is_ok());
+        // 全局操作（无 {id} 占位）不需要目标；moderation.mode 是 Destructive，用 Superadmin 验证。
+        assert!(authorize("moderation.mode", Role::Superadmin, true, false).is_ok());
     }
 
     #[test]

@@ -22,7 +22,7 @@ use tower::ServiceExt as _;
 use wxlike_admin::rbac::Role;
 use wxlike_admin::{App, Config, PlatformRead};
 use wxlike_platform::{
-    AuditTrail, GovernanceGate, Platform, PlatformOptions, PlatformState, ReportDesk, WalletLedger,
+    AuditTrail, GovernanceGate, Platform, PlatformOptions, PlatformState, ReportDesk,
 };
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -105,8 +105,8 @@ pub fn seed(p: &PlatformState) -> Seed {
         "status=200 method=POST",
     );
     p.audit(&alice, "user.login", &alice, "ok");
-    p.fund(&alice, 5_000, "seed").unwrap();
-    p.transfer(&alice, &bob, 1_200, "午饭").unwrap();
+    // #684：旧 platform 钱包 fund/transfer 已删除，资金归 commerce/ledger；
+    // 本夹具只构造举报/审核/审计数据，不再播种旧钱包余额。
     // 举报人用 dave：不自举报，形状更接近真实工单
     let ticket = p
         .create_report(&dave, "user", &bob, wxlike_report::Reason::Spam, "广告轰炸")

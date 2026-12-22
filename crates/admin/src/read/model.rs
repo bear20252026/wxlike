@@ -3,14 +3,6 @@
 use super::*;
 
 #[derive(Clone, Debug, Serialize)]
-pub struct ReconcileRow {
-    pub at_ms: i64,
-    pub users_checked: i64,
-    pub mismatches: i64,
-    pub ok: bool,
-}
-
-#[derive(Clone, Debug, Serialize)]
 pub struct Stats {
     pub at_ms: i64,
     pub users_total: i64,
@@ -27,11 +19,8 @@ pub struct Stats {
     pub reports_over_24h: i64,
     pub moderation_held: i64,
     pub friend_requests_pending: i64,
-    /// 全平台余额，整数分（永不浮点）。
-    pub wallet_sum_minor: i64,
     pub audit_sample_rows: i64,
     pub audit_in_sample_24h: i64,
-    pub last_reconcile: Option<ReconcileRow>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -41,10 +30,6 @@ pub struct UserRow {
     pub avatar: String,
     pub created_at: i64,
     pub friends: i64,
-    /// 账本流水净额。与 `wallet_balance` 不等 = 这个用户被绕过账本改过余额，
-    /// 对账页看总体，这里看单个。
-    pub ledger_net: i64,
-    pub wallet_balance: Option<i64>,
     pub last_seen: Option<i64>,
 }
 
@@ -56,9 +41,7 @@ impl UserRow {
             avatar: r.get(2)?,
             created_at: r.get(3)?,
             friends: r.get(4)?,
-            ledger_net: r.get(5)?,
-            wallet_balance: r.get(6)?,
-            last_seen: r.get(7)?,
+            last_seen: r.get(5)?,
         })
     }
 }

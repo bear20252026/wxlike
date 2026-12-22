@@ -241,7 +241,11 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 | `moderation.release` | write | 是 | `POST /api/admin/moderation/{id}/release` |
 | `moderation.reject` | **destructive** | 是 | `POST /api/admin/moderation/{id}/reject` |
 | `moderation.mode` | **destructive** | 否 | `PUT /api/admin/moderation/mode` |
-| `wallet.reconcile` | write | 否 | `POST /api/admin/reconcile` |
+
+> #684：旧 `wallet.reconcile`（`POST /api/admin/reconcile`）已随旧 platform 钱包栈
+> 物理删除；唯一账本的后台对账走 commerce 动作面 `commerce.reconcile.run`
+> （`POST /api/v1/commerce/actions/reconcile.run`，server 组合根，admin audience），
+> 不再经过嵌入式 admin 的 `/api/op/*` 转发目录。
 
 转发失败一律 502，并**保留平台的结论**：409（非法流转）、404（对象不存在）、
 401/403（平台令牌不对，消息里直接点名 `WXLIKE_ADMIN_PLATFORM_TOKEN`）。

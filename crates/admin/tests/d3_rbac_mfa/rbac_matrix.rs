@@ -61,13 +61,8 @@ async fn no_mfa_means_no_write_for_every_role() {
             }
         }
     }
-    // 证明"没碰到平台"：对账一行都没落，工单状态没动
-    let (_, stats) = call(&router, req("GET", "/api/stats", None, Some(ADMIN_TOKEN))).await;
-    assert_eq!(
-        stats["last_reconcile"],
-        serde_json::Value::Null,
-        "被拒的对账不该在平台留下运行记录: {stats}"
-    );
+    // 证明"没碰到平台"：工单状态没动（旧 wallet.reconcile 已退场；被拒写操作的
+    // 上游副作用由工单状态与 oplog 共同证明）。
     let (_, queue) = call(&router, req("GET", "/api/reports", None, Some(ADMIN_TOKEN))).await;
     assert_eq!(queue["rows"][0]["ticket"]["state"], json!("open"));
     // 但被拒的尝试全部留痕
@@ -152,7 +147,7 @@ async fn role_matrix_who_can_do_what() {
         .unwrap();
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
-    // moderator：能分诊/结案/驳回/放行/对账，不能处罚、不能丢弃内容、不能切模式
+    // moderator：能分诊/结案/驳回/放行，不能处罚、不能丢弃内容、不能切模式
     let (status, _) = post(
         &moderator,
         "report.triage",
@@ -165,11 +160,6 @@ async fn role_matrix_who_can_do_what() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::OK, "放行是 write: {body}");
-    let (status, body) = post(&moderator, "wallet.reconcile", json!({}))
-        .await
-        .unwrap();
-    assert_eq!(status, StatusCode::OK, "对账是 write: {body}");
-    assert_eq!(body["result"]["ok"], json!(true), "seed 的账本是守恒的");
     for (op, body) in [
         (
             "report.act",

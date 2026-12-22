@@ -185,3 +185,97 @@ UI 诚实口径：
    需同时补 `actions.yaml`、`http.rs`、桥碎片、`actions.ts` 与面板列表渲染。
 6. **新 G06 面板组件测试**：dispatcher 注入 mock 后覆盖充值/转账/红包/卡券/订单的成功与 NOT_IMPLEMENTED 分支。
 7. **旧 `/api/wallet/*` 面退役**：待 W1/G06 确认新面稳定后，统一旧 WalletPage 内联面板与 `crates/platform/src/wallet.rs`。
+
+## 8. #684 Stage 3B-1「三账本彻底合一」执行记录（2026-12-22）
+
+目标：删除 `crates/platform` 旧 `/api/wallet` + `reconcile` 栈并统一到 `wxlike-ledger`/`wxlike-commerce`；dev faucet 指向 commerce；合并重复 sweeper/reconciler 循环；迁移 `/api/wallet` 客户端调用方；处理 `commerce.db` 侧车。全量改动跨 server/platform/ui/src-tauri/desktop-web/测试/契约/文档且无编译器验证，按 `SMALL_CHANGE_MAX_LINES=5000` 拆为可独立合入的 stacked 子片。
+
+### 8.1 已落地：3B-1a 进程级循环合一（rebase 后 commit `475eb1d7`）
+
+- `server/src/stack/mod.rs::spawn_background_workers` 不再启动旧 platform `spawn_redpacket_sweeper`（60s）与 `spawn_reconciler`（300s）；资金域后台循环唯一由 `server/src/commerce_mount.rs::spawn_commerce_workers` 拥有（payment/transfer/redpacket/withdrawal 的 expire + reconcile.daily，env `WXLIKE_COMMERCE_RECONCILE_WORKER=0` 可关）。
+- 旧 platform 两个 spawn 函数暂留为 `pub` 死代码（`crates/platform/src/lib.rs:115`、`crates/platform/src/domain/reconcile.rs:210`），随 3B-1b 物理删除；当前无任何 server/测试调用它们（仅 `crates/platform/tests/schema_snapshot.txt` 保留 `reconcile_runs` 表快照，属 3B-1b 删表范围）。
+
+### 8.2 子片边界与状态（3B-1b 服务端 + platform 已完成，见 §8.4/§8.6；3B-1c/3B-1d 未完成）
+
+- **3B-1b 服务端 + platform 物理删除与 faucet 切换**：
+  - 删 9 个生产文件共 2710 行：`crates/platform/src/domain/{reconcile,wallet,wallet_idem,wallet_pg_sweep}.rs`、`domain/repo/{reconcile,wallet,wallet_idem}.rs`、`reconcile.rs`、`wallet.rs`；删 `crates/platform/tests/wallet/` 6 个测试共 1836 行。
+  - 清引用闭包：`lib.rs`（`mod reconcile/wallet`、`spawn_reconciler`/`RedpacketRow`/`wallet_kind`/`WalletIdemOutcome`/`REDPACKET_TTL_MS` 导出、`wallet::routes()`/`reconcile::routes()` merge）、`domain/mod.rs`、`domain/repo/mod.rs`、`risk_mw.rs`（`/api/wallet/transfer|redpacket` → `Action::Send` 规则及单测）、`facade/commerce.rs`（`WalletLedger` trait + `impl Platform`）、`db/schema.rs`、`storage/*`、`error.rs`、`idem.rs` 等。
+  - ~~dev faucet 切 commerce~~ **已在 3B-1b-1（commit `707f6f99`）完成**：`faucet_fund` 走 `Commerce::sandbox_credit`，`Platform::user_exists` 门闸保未知用户 422，ops_gating 补真实入账断言。详见 §8.4。
+  - 同步迁 server 测试：`server/tests/policy_integration.rs`（`WalletLedger::fund` 播种）、`commerce_mount.rs`/`commerce_actions.rs`（已用 `Commerce::wallet_balance` 取证，核对不回归）、`tests/security/tests/authorization.rs`（`:33` 路由清单、`:372-397` `wallet_balance_ignores_injected_user_id`）、`tests/e2e/run.py`（wallet/faucet/transfer/balance/ledger 套件）、`security/threat-model/authz-matrix.json`（六条 `/api/wallet` 路由 + 测试名）。
+- **3B-1c 客户端 + 桥 + 契约迁移**：
+  - `ui/src-tauri/src/app_state/wallet.rs`、`ui/src-tauri/src/core_bridge/wallet.rs`、`core_bridge/storage/part1.rs`、`core_bridge/support/params.rs`、`core_bridge/support/state.rs`；`apps/desktop-web/src/lib/http.ts`、`apps/desktop-web/src/lib/transport/routes-wallet.ts`（`WALLET_ROUTES` 表）。
+  - 契约硬守卫 `scripts/check-core-transport.mjs` 的 `wallet` 域（约 :257-264、:501-510）须与 `shell/core-contract.ts`、`ui/src-tauri/src/core_bridge.rs` 同步改到 commerce action，否则门禁红。
+  - 客户端测试：`ui/src-tauri/tests/bridge_wallet_auth.rs`（约 805 行，打 `/api/wallet/*`）、`ui/src-tauri/tests/ui_commands.rs`（`platform.fund`/`wallet_balance`）、`catalog_drift.rs` 注释；`apps/desktop-web/src/win/pages/money/WalletPage.tsx` 与 `service-wallet-bill.test.tsx`。
+  - **嵌入式 admin crate 旧路由客户端（3B-1b-2 新定位，同属 3B-1c）**：`crates/admin/src/rbac.rs` 的 `wallet.reconcile` Op 与单测、`crates/admin/src/web.rs` 对账按钮、`crates/admin/src/read/{model,mod}.rs` 直读 `reconcile_runs` 的仪表盘、`crates/admin/src/upstream.rs` 测试路径样例，以及 `crates/admin/tests/d1_read_only.rs`、`d3_rbac_mfa/{platform_ops,rbac_matrix,auth_self_service}.rs` 的 `/api/op/wallet.reconcile` 调用；迁 `commerce.reconcile.run` 或随 #683 adminx 退场删除。详见 §8.6 残余清单。
+- **3B-1d `commerce.db` → PG（诚实延后，不伪造 PG 完成）**：`crates/features/commerce` 与 `crates/ledger` 仍直接依赖 `rusqlite`（`commerce/Cargo.toml:13`、`ledger/Cargo.toml:9`）；commerce 全部资金写在单个 SQLite `IMMEDIATE` 事务内（`accounts.rs::sandbox_credit` 等），ledger 同时存在 sqlite store 与 PG repo（`repo/pg/`）处于迁移中途，`server/src/commerce_mount.rs:94` 打开 `commerce.db` 侧车、`server/src/withdrawal_mount.rs:31` 只读投影。单片内无编译器验证无法安全把侧车迁入唯一 PG `migrations/`，**登记为 3B-4 前独立分片**（commerce/ledger sqlite store → PG repo 收口、存量数据迁移、withdrawal 只读投影改 PG、`commerce.db` 下线）。3B-1 的完成标准是旧 platform wallet/reconcile 物理消失且所有调用方走 commerce/ledger 唯一账本，**不**要求本片完成 commerce.db 的 PG 化。
+
+### 8.3 旧 platform 测试 → commerce 覆盖映射（删除时逐用例核对，不得只删不迁）
+
+- `crates/platform/tests/wallet/idempotency.rs`、`idem_tx.rs`（转账/红包幂等与占位事务）→ `crates/features/commerce/tests/g06_04_transfers_redpackets.rs`、`g06_03_settlement.rs`；缺口在 3B-1b 于 commerce 侧补测。
+- `ledger_auth.rs`（账本越权/鉴权）→ `g06_01_accounts.rs`、`g06_02_payments.rs` 与 `tests/security` 授权矩阵。
+- `redpacket.rs`、`transfer.rs` → `g06_04_transfers_redpackets.rs`（含 claim/expire）。
+- `main.rs` 为测试入口与 `WalletLedger` 导入，随目录整体删除；删除前确认无其它 crate 引用 `wxlike_platform::WalletLedger`（server `dev.rs`/`policy_integration.rs`、ui `ui_commands.rs`/`bridge_wallet_auth.rs` 已在 8.2 列出）。
+
+### 8.4 3B-1b-1 已落地：faucet 切 commerce（commit `707f6f99`）
+
+- `server/src/routes/dev.rs`：`/api/dev/fund` 由旧 `Platform::fund`（`WalletLedger`）改为 `Commerce::sandbox_credit(Money::from_minor(amount, Currency::CNY), business_key)`，真实落入 wxlike-ledger 复式分录；`business_key` 每次唯一，避免同键重放被幂等吞成同一笔。
+- `build_app`/`dev_routes` 增 `Arc<wxlike_commerce::Commerce>` 参数并由 `stack/mod.rs` 组合根注入；admin-token 门控、`WXLIKE_DEV_FAUCET=1` 开发开关、单次上限、204 空响应均不变。
+- `Platform::user_exists`（`crates/platform/src/domain/users/core.rs`，只读 `users` 表）作为入账前门闸：commerce 会为任意合法 owner 自动建钱包，未知 `user_id` 保持 422，未放宽 `ops_gating` 断言；`server/tests/ops_gating.rs` 新增 `commerce.wallet_balance(&faucet_id, CNY).total_minor == 5` 真实入账证据。
+
+### 8.5 物理删除前必须先解的引用闭包（3B-1b-2，需编译器验证）
+
+本轮侦察确认「盲删 9 文件」会断编译/运行时；以下为蓝图未列明的隐藏耦合，须在同一可编译切片处理：
+
+1. **账户注销资金闸（最硬阻塞）**：`crates/platform/src/domain/repo/account.rs` 的 `lock_wallet_balance`（:71 查 `wallets`）、`lock_unsettled_escrow`（:96 查 `redpackets`，:114 调 `super::wallet::unsettled_escrow`）、`purge_rows`（:420 `DELETE FROM wallets`、:464 清 redpackets memo）被 `domain/account.rs::run_delete_job`（:493-503）调用，并有单测（`repo/account.rs:541-637`、`:1018-1034`）。删 `domain/repo/wallet.rs` 会断 `unsettled_escrow` 编译；删表会让注销闸运行时失效。**正解**：在 platform 定义同步资金闸 trait（platform 不能依赖 commerce，守 `wallet_layering_guard`），由 server 组合根用 `Arc<Commerce>` 实现并注入 account job；或把该闸随 §二 identity PG 化迁走。不得保留查旧空表的假闸。
+2. **`repo/wallet_idem.rs` 非钱包专属**：119 行是 `wallet_idem` 与通用 `idempotency` 两表共用的幂等 SQL，被 `domain/idem.rs`（groups/account 通用状态机）`use super::repo::wallet_idem::*` 依赖；**不能删**，可改名 `repo/idem.rs` 并同步 `domain/repo/mod.rs` 与 `domain/idem.rs`。
+3. **groups 复用钱包纯函数**：`crates/platform/src/groups.rs:79,135` 调 `crate::domain::wallet::request_hash`；删 `domain/wallet.rs` 前须把 `request_hash`（及仍被引用的 `idem_key`/`wallet_message`/`ensure_conv_postable`）迁到 `domain/idem.rs` 或中性 hash 工具。
+4. **`WalletLedger` 剩余消费方**（删 trait 前全部迁移）：`server/tests/policy_integration.rs:8`、`crates/platform/tests/p4_ops.rs:17`、`crates/platform/tests/account_surfaces/main.rs:40`、`ui/src-tauri/tests/ui_commands.rs:9`、`ui/src-tauri/tests/bridge_wallet_auth.rs:25`（ui 为独立 cargo crate，须同片迁移否则其测试编译断）。
+5. **HTTP 路由删除联动**：删 `src/wallet.rs`/`src/reconcile.rs` 与 lib.rs merge 后，`tests/security/tests/authorization.rs`（路由清单 + `wallet_balance_ignores_injected_user_id`）、`security/threat-model/authz-matrix.json`（六条 `/api/wallet` 行）、`tests/e2e/run.py`（wallet/faucet/transfer/balance/ledger 套件）必须同片迁到 `/api/v1/commerce/actions/*`，否则 sourceaudit authz 三方核对与 e2e 红；禁止只删测试/加 ignore。
+6. **可独立先删的自包含块**：reconcile 栈（`src/reconcile.rs` + `domain/reconcile.rs` + `domain/repo/reconcile.rs`，仅彼此与 lib.rs 导出引用）无账户耦合，可先于 wallet 域删除；wallet 域（`domain/wallet.rs`、`domain/wallet_idem.rs`、`domain/wallet_pg_sweep.rs`、`domain/repo/wallet.rs`、`src/wallet.rs`、`facade/commerce.rs`）受 1/3/4 阻塞，须整体在 3B-1b-2 处理。
+
+### 8.6 3B-1b-2 已落地：platform wallet/reconcile 物理删除（commit `a3844e2e`）
+
+**物理删除（15 文件 / 4546 行，与蓝图 2710+1836 一致）**
+
+- 生产 9 文件 2710 行：`crates/platform/src/{wallet.rs,reconcile.rs}`、`domain/{wallet.rs,reconcile.rs,wallet_pg_sweep.rs,wallet_idem.rs}`、`domain/repo/{wallet.rs,reconcile.rs}`、`facade/commerce.rs`。
+- 测试 6 文件 1836 行：`crates/platform/tests/wallet/{main,transfer,redpacket,ledger_auth,idempotency,idem_tx}.rs`。
+- 接线清零：`lib.rs`（mod/导出/路由 merge/旧 spawn/`fault_after_debit` 字段）、`domain/mod.rs`、`domain/repo/mod.rs`、`facade/mod.rs`、`db/schema.rs`（wallets/ledger/redpackets/reconcile_runs DDL）、`risk_mw.rs`（两条钱包风控规则 + 映射表两行）、`storage.rs`（PG 快照关键对象/列断言改指存活的 `identity_job`）。
+
+**账户注销资金闸（§8.5-1 闭环，fail-closed）**
+
+- 新增 `crates/platform/src/domain/account_funds.rs`：同步 trait `AccountFundsGate { available_minor, locked_minor }`；`Platform` 默认不注入，`run_delete_job` 缺闸时返回 `Blocked("account funds gate not configured; deletion refused")`，闸查询错误经 `?` 传播、绝不映射成 0。
+- `server/src/account_funds_gate.rs`：`CommerceFundsGate(Arc<Commerce>)` 调 `wallet_balance(CNY)` 取 `available_minor`/`locked_minor`；`server/src/stack/mod.rs::assemble_apps` 在 commerce 装配后 `platform.set_account_funds_gate(...)` 真实注入。
+- 原断言语义保留：available≠0 → `wallet not empty`；locked≠0 → `redpacket escrow not settled`。`account_surfaces/delete.rs` 用可内部突变的 `FakeFundsGate`（`Mutex<i64>`）保留「首次非零 → job failed/error 含 wallet、moments 与 pref 回滚保留；结清后 `schedule_deletion` 重试 → `run_account_jobs Ok(1)`、moments 清零、共 2 条 delete job」。
+- 跨存储原子性：commerce 侧车与 platform 注销事务不共享行锁，3B-1d PG 化前为保守「非零即拒」，强一致冻结（先冻结 commerce 账户再清 platform 行）随 PG 化补齐；trait 文档已注明。
+
+**hash 与共享 SQL（§8.5-2/3）**
+
+- `request_hash` 从已删 `domain/wallet.rs` 迁入 `domain/idem.rs`（`pub(crate)`，sha256 + NUL 分隔 + hex，语义不变），`groups.rs` 两处改引用。
+- `domain/repo/wallet_idem.rs` **保留**（wallet_idem 与通用 idempotency 共用 SQL，被 `domain/idem.rs` 依赖），仅更新模块文档头；历史 `wallet_idem_state_lease` 迁移保留在 `storage/migrate/core.rs`（避免破坏 migrator，属 §四 SQLite 终删范围）。
+
+**测试 / 契约 / 调用方迁移（不得只删不迁）**
+
+- `server/tests/policy_integration.rs`：去 `WalletLedger` 播种，静音红包帧改合成 Custom 帧（投递前按发送者裁决）。
+- `crates/platform/tests/p4_ops.rs`：删 5 个旧 reconcile/admin 测试（覆盖归 commerce `g06_03`/`g06_04` 与 server commerce audience 测试），去 `WalletLedger`。
+- `crates/platform/tests/account_surfaces/{main,export,delete}.rs`：去 `WalletLedger`；export 删旧 ledger 域种子与断言、改断言 platform 导出不再含 `ledger` 键（资金流水归 commerce 测试）；delete 改 FakeFundsGate（见上）。
+- `crates/admin/tests/common/mod.rs`：去 `WalletLedger` 与 fund/transfer 种子。
+- `tests/security/tests/authorization.rs`：删 `/api/wallet/balance` 匿名 401 条目与 `wallet_balance_ignores_injected_user_id`；IDOR 自域语义由 `server/tests/commerce_actions.rs::balance_and_statement_are_self_scoped_reads` 打真实 Stack 承接（actor 只来自会话令牌）。
+- `security/threat-model/authz-matrix.json`：删 6 条 `/api/wallet/*` + 3 条 `/api/admin/reconcile`；sourceaudit authz 三方核对 192=192 PASS。
+- `tests/e2e/run.py`：smoke wallet 套件改 `commerce.balance.get`/`statement.page`（faucet 后断言 available minor=1000、流水非空）；reconcile 改 `commerce.reconcile.run`（admin audience，断言 `checked`/`exceptions` 形状）；unauthorized 改 commerce balance 匿名 401；restart 持久化探针改 commerce balance 并去掉旧 reconcile 重启调用。`tests/perf/run.py` 删 `/api/admin/reconcile` 性能探针。
+- `crates/platform/tests/schema_snapshot.txt`：删 ledger/reconcile_runs/redpackets/wallets 共 32 列快照（保留 wallet_idem）；`scripts/platform_surface_audit.py` 删 `wallet.rs` 白名单映射。
+
+**门禁（本机禁 cargo build/check/test/clippy/tsc/npm；均为允许的静态门禁）**
+
+- `cargo fmt --all --check` PASS；`cargo metadata --locked --offline`（root、`ui/src-tauri`、`tests/security`）PASS；`git diff --check` PASS。
+- 14 项仓库守卫全 PASS：check-contract-authority、check-core-transport、guard_scope、adr28_async_db、dep_graph、wallet_layering、platform_surface_audit、check-ffi-surface、check-lock-policy、check-native-shell、check-tauri-host、quality-gate `--diff --slack 5`、count_unwraps。
+- sourceaudit 四查：provenance PASS（4 exempt）、sbom PASS（1456 组件）、advisories PASS（8 条既有 low warn，非本次引入）、authz PASS（matrix 192 / source 192 / test_fns 1860）。
+
+**未决残余（诚实边界，不伪造完成）**
+
+- **3B-1c 客户端 + 嵌入式 admin 调用方迁移（紧随其后，同一分支累积）**：
+  - `ui/src-tauri/src/{app_state/wallet.rs,core_bridge/wallet.rs,core_bridge/storage/part1.rs,core_bridge/support/{params,state}.rs}` 与测试 `ui_commands.rs`/`bridge_wallet_auth.rs`/`catalog_drift.rs` 仍引用旧 `/api/wallet` 与 `wxlike_platform::WalletLedger`；本提交后 ui crate 编译面暂红（本机禁编译，交 PR CI），需迁到 `/api/v1/commerce/actions/*` 或最少保留真实 commerce 桥。
+  - `apps/desktop-web`（`src/lib/http.ts`、`src/lib/transport/routes-wallet.ts`、`src/win/pages/money/WalletPage.tsx`、`service-wallet-bill.test.tsx`、`src/win/service/commerce.ts`）按契约守卫对齐。
+  - **嵌入式 admin crate 旧调用方**（本轮新定位，同为旧路由客户端）：`crates/admin/src/rbac.rs`（`wallet.reconcile` Op + 2 条单测断言）、`crates/admin/src/web.rs`（对账按钮/JS 面板）、`crates/admin/src/read/{model,mod}.rs`（直读已删 `reconcile_runs` 表的 `last_reconcile_run` 仪表盘）、`crates/admin/src/upstream.rs` 测试 3 处路径样例、`crates/admin/tests/d1_read_only.rs` 与 `d3_rbac_mfa/{platform_ops,rbac_matrix,auth_self_service}.rs`（`/api/op/wallet.reconcile` 与 wallet 统计断言）；迁到 `commerce.reconcile.run` 动作或随 #683 adminx 退场删除。
+  - 文档 `docs/adminx.md`、`docs/p4-report.md`、`README.md` 仍提旧 reconcile_runs/`/api/admin/reconcile`，随 3B-1c 同步。
+- **3B-1d `commerce.db` → 唯一 PG**：commerce/ledger 仍强依赖 rusqlite 侧车，单片无法安全迁 PG，登记为 3B-4 前独立分片（见 §8.2），不伪造 PG 完成。
+- 本轮所有 Rust 改动仅经 rg 闭包与源码阅读核实，**无编译器/测试运行验证**；类型/借用/可见性/测试失败以 PR CI 为准。

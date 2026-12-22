@@ -42,7 +42,7 @@ pub const DEFAULT_PAGE: usize = 50;
 pub const FILTER_MAX_CHARS: usize = 128;
 
 /// `/health` 与统计都依赖的表。缺任何一张 = 这个库不是当前版本产出的。
-pub const REQUIRED_TABLES: [&str; 12] = [
+pub const REQUIRED_TABLES: [&str; 10] = [
     "users",
     "sessions",
     "groups",
@@ -51,8 +51,6 @@ pub const REQUIRED_TABLES: [&str; 12] = [
     "audit_log",
     "reports",
     "moderation_queue",
-    "wallets",
-    "reconcile_runs",
     "communities",
     "owner_seq",
 ];
@@ -190,7 +188,6 @@ struct Gauge {
     reports_over_24h: i64,
     moderation_held: i64,
     friend_requests_pending: i64,
-    wallet_sum: i64,
 }
 
 fn gauge_counts(c: &Connection, now: i64, day: i64) -> Result<Gauge> {
@@ -222,7 +219,6 @@ fn gauge_counts(c: &Connection, now: i64, day: i64) -> Result<Gauge> {
         friend_requests_pending: scalar(
             "SELECT COUNT(*) FROM friend_requests WHERE status = 'pending'",
         )?,
-        wallet_sum: scalar("SELECT COALESCE(SUM(balance), 0) FROM wallets")?,
     })
 }
 
@@ -234,28 +230,6 @@ fn audit_in_sample(c: &Connection, cutoff: i64) -> Result<i64> {
         params![AUDIT_SAMPLE_ROWS, cutoff],
         |r| r.get(0),
     )?)
-}
-
-/// 最近一次对账；还没有跑过就是 `None`（看板显示"未跑过"）。
-fn last_reconcile_run(c: &Connection) -> Result<Option<ReconcileRow>> {
-    let row = c.query_row(
-        "SELECT at_ms, users_checked, mismatches, ok \
-         FROM reconcile_runs ORDER BY id DESC LIMIT 1",
-        [],
-        |r| {
-            Ok(ReconcileRow {
-                at_ms: r.get(0)?,
-                users_checked: r.get(1)?,
-                mismatches: r.get(2)?,
-                ok: r.get::<_, i64>(3)? != 0,
-            })
-        },
-    );
-    match row {
-        Ok(v) => Ok(Some(v)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(err) => Err(AdminError::from(err)),
-    }
 }
 
 impl PlatformRead {
@@ -345,7 +319,6 @@ impl PlatformRead {
         let gauge = gauge_counts(&c, now, day)?;
         // 无界表：先按主键倒序取窗口，再在窗口里数——绝不全表扫。
         let audit_in_sample_24h = audit_in_sample(&c, now - day)?;
-        let last_reconcile = last_reconcile_run(&c)?;
         Ok(Stats {
             at_ms: now,
             users_total: gauge.users_total,
@@ -361,10 +334,8 @@ impl PlatformRead {
             reports_over_24h: gauge.reports_over_24h,
             moderation_held: gauge.moderation_held,
             friend_requests_pending: gauge.friend_requests_pending,
-            wallet_sum_minor: gauge.wallet_sum,
             audit_sample_rows: AUDIT_SAMPLE_ROWS,
             audit_in_sample_24h,
-            last_reconcile,
         })
     }
 
@@ -542,9 +513,6 @@ impl PlatformRead {
 
 const USERS_HEAD: &str = "SELECT id, name, avatar, created_at, \
      (SELECT COUNT(*) FROM friends f WHERE f.user_id = u.id), \
-     (SELECT COALESCE(SUM(CASE WHEN kind IN ('transfer_out','redpacket_out') THEN -amount ELSE amount END), 0) \
-        FROM ledger l WHERE l.user_id = u.id), \
-     (SELECT balance FROM wallets w WHERE w.user_id = u.id), \
      (SELECT MAX(last_seen) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?3) \
      FROM users u";
 
@@ -730,9 +698,7 @@ mod tests {
         assert_eq!(s.audit_in_sample_24h, 6);
         assert_eq!(s.audit_sample_rows, AUDIT_SAMPLE_ROWS);
         assert_eq!(s.reports_open, 0);
-        assert_eq!(s.wallet_sum_minor, 0);
         assert_eq!(s.groups_total, 0);
-        assert!(s.last_reconcile.is_none(), "没跑过对账就不该有这一行");
     }
 
     #[test]

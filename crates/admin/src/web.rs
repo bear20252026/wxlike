@@ -72,13 +72,13 @@ a{color:var(--accent)}
     <h2>看板 <small>只读，来自平台库；<span id="mode"></span></small>
       <button id="refresh">刷新</button></h2>
     <div class="cards" id="stats"></div>
-    <div class="hint" id="reconcile"></div>
   </section>
 
   <section id="opsPanel" class="hide">
     <h2>写操作 <small>需登录且<b>已验动态码</b>的会话。每一次尝试（含被拒）都会留痕。</small></h2>
     <div class="row">
-      <button data-op="wallet.reconcile">跑一次对账</button>
+      <!-- #684：旧 wallet.reconcile 按钮已随 /api/admin/reconcile 删除；
+           唯一账本对账在 commerce.reconcile.run 动作面（server 组合根 admin audience）。 -->
       <button data-op="moderation.mode" data-mode="pre_review">切：先审后发</button>
       <button data-op="moderation.mode" data-mode="post_review">切：先发后审</button>
       <span class="hint" style="padding:0" id="opsNote"></span>
@@ -226,7 +226,7 @@ function fmtTime(ms){
 // ---- 看板 -----------------------------------------------------------------
 function loadStats(){
   return api("/api/stats").then(function(res){
-    if(res.code !== 200){ return fail($("reconcile"), res); }
+    if(res.code !== 200){ return fail($("stats"), res); }
     var b = res.body, host = $("stats"); host.textContent = "";
     var pairs = [
       ["用户", b.users_total, "24h 新增 "+b.users_created_24h],
@@ -237,7 +237,6 @@ function loadStats(){
       ["未结工单", b.reports_open, "超 24h "+b.reports_over_24h],
       ["审核挂起", b.moderation_held, ""],
       ["好友申请", b.friend_requests_pending, "待处理"],
-      ["余额合计", b.wallet_sum_minor, "整数分"],
       ["审计", b.audit_in_sample_24h, "24h / 采样 "+b.audit_sample_rows+" 行"]
     ];
     pairs.forEach(function(p){
@@ -247,11 +246,6 @@ function loadStats(){
       if(p[2]){ c.appendChild(mk("span", undefined, p[2])); }
       host.appendChild(c);
     });
-    var r = b.last_reconcile;
-    $("reconcile").textContent = r
-      ? ("最近对账 "+fmtTime(r.at_ms)+"：" + (r.ok ? "守恒通过" : "有 "+r.mismatches+" 处不符") + "（核对 "+r.users_checked+" 个钱包）")
-      : "还没跑过对账。上方「跑一次对账」可以手动执行。";
-    $("reconcile").className = "hint " + (r && !r.ok ? "err" : "");
   });
 }
 function loadHealth(){
@@ -269,11 +263,9 @@ function loadUsers(){
     if(res.code !== 200){ return fail($("uErr"), res); }
     $("uErr").textContent = "";
     var b = res.body; $("uCount").textContent = "共 "+b.total+" 条";
-    table("uTable", ["id","名字","朋友","余额","流水净额","最近活跃","注册于"], b.rows, function(row, r){
+    table("uTable", ["id","名字","朋友","最近活跃","注册于"], b.rows, function(row, r){
       cell(row, r.id); cell(row, r.name);
       mk(row,"td","num").appendChild(document.createTextNode(r.friends));
-      mk(row,"td","num").appendChild(document.createTextNode(r.wallet_balance===null?"—":r.wallet_balance));
-      mk(row,"td","num").appendChild(document.createTextNode(r.ledger_net));
       cell(row, r.last_seen?fmtTime(r.last_seen):"—");
       cell(row, fmtTime(r.created_at));
     });

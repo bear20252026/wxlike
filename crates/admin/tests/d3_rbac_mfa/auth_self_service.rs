@@ -126,8 +126,8 @@ async fn login_flow_and_totp_self_service() {
             &router,
             req(
                 "POST",
-                "/api/op/wallet.reconcile",
-                Some(json!({})),
+                "/api/op/moderation.mode",
+                Some(json!({"mode": "post_review"})),
                 Some(stale),
             ),
         )
@@ -167,8 +167,8 @@ async fn login_flow_and_totp_self_service() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&fresh),
         ),
     )
@@ -182,8 +182,8 @@ async fn login_flow_and_totp_self_service() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&fresh),
         ),
     )
@@ -201,8 +201,8 @@ async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&token),
         ),
     )
@@ -213,8 +213,8 @@ async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
         &router,
         req(
             "POST",
-            "/api/op/wallet.reconcile",
-            Some(json!({})),
+            "/api/op/moderation.mode",
+            Some(json!({"mode": "post_review"})),
             Some(&token),
         ),
     )
