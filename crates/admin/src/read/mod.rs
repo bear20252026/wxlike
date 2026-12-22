@@ -18,10 +18,10 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{params, Connection, OpenFlags, Row, ToSql};
 use serde::{Deserialize, Serialize};
 use wxlike_core::text::escape_like;
 use wxlike_report::{Ticket, TicketRecord};
+use wxlike_sqlstore::{params, Connection, Row, ToSql};
 
 use crate::error::{AdminError, Result};
 
@@ -236,15 +236,25 @@ impl PlatformRead {
     /// 只读打开平台库。文件不存在直接失败——创建空库会得到一个"全 0 的看板"，
     /// 那是本项目明令禁止的静默降级。
     pub fn open(path: &Path) -> Result<Self> {
-        match Self::open_with(path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        match Self::open_with(path, true) {
             Ok(read) => Ok(read),
             Err(strict_err) => Self::open_query_only(path, strict_err),
         }
     }
 
+    /// PG profile：复用进程共享池，连接以 `default_transaction_read_only=on`
+    /// 固定为只读，语义等价 SQLite `query_only`。
+    pub fn from_pool(pool: wxlike_sqlstore::PostgresPool) -> Result<Self> {
+        let conn = Connection::from_postgres_pool_read_only(pool, Some("public"))?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(conn)),
+            open_mode: "query_only",
+        })
+    }
+
     /// 严格只读失败后的回退：读写标志 + `query_only`，仍然写不进平台库。
-    fn open_query_only(path: &Path, strict_err: rusqlite::Error) -> Result<Self> {
-        match Self::open_with(path, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+    fn open_query_only(path: &Path, strict_err: wxlike_sqlstore::Error) -> Result<Self> {
+        match Self::open_with(path, false) {
             Ok(read) => {
                 tracing::warn!(
                     "严格只读打开失败（{strict_err}），改用 query_only 回退：\
@@ -259,21 +269,21 @@ impl PlatformRead {
         }
     }
 
-    fn open_with(path: &Path, flags: OpenFlags) -> rusqlite::Result<Self> {
-        let conn = Connection::open_with_flags(
-            path,
-            flags | OpenFlags::SQLITE_OPEN_URI | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+    fn open_with(
+        path: &Path,
+        read_only: bool,
+    ) -> std::result::Result<Self, wxlike_sqlstore::Error> {
+        let conn = if read_only {
+            Connection::open_sqlite_read_only(path)?
+        } else {
+            Connection::open_sqlite_read_write(path)?
+        };
         // 平台在写；读撞上 WAL 检查点要等一会儿，而不是立刻 500。
         conn.pragma_update(None, "busy_timeout", 5_000)?;
         conn.pragma_update(None, "query_only", "ON")?;
         Ok(Self {
             inner: Arc::new(Mutex::new(conn)),
-            open_mode: if flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
-                "read_only"
-            } else {
-                "query_only"
-            },
+            open_mode: if read_only { "read_only" } else { "query_only" },
         })
     }
 
@@ -295,12 +305,13 @@ impl PlatformRead {
     pub fn missing_tables(&self) -> Result<Vec<String>> {
         let c = self.lock();
         let mut missing = Vec::new();
+        let sql = if c.is_postgres() {
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ?1"
+        } else {
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1"
+        };
         for table in REQUIRED_TABLES {
-            let one: i64 = c.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                params![table],
-                |r| r.get(0),
-            )?;
+            let one: i64 = c.query_row(sql, params![table], |r| r.get(0))?;
             if one == 0 {
                 missing.push(table.to_string());
             }
@@ -470,7 +481,7 @@ impl PlatformRead {
             let mut stmt = c.prepare(&format!("{REPORTS_HEAD} WHERE id = ?1"))?;
             match stmt.query_row(params![id], ticket_load_from_row) {
                 Ok(load) => load,
-                Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+                Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => return Ok(None),
                 Err(err) => return Err(AdminError::from(err)),
             }
         };
@@ -541,7 +552,7 @@ impl<T> Paged<T> {
     ///
     /// `order` 传 `" ORDER BY created_at DESC"` 这种尾巴，**不带 LIMIT**。
     pub(crate) fn query<F>(
-        conn: &rusqlite::Connection,
+        conn: &wxlike_sqlstore::Connection,
         clause: &mut Clause,
         table: &str,
         cols: &str,
@@ -551,7 +562,7 @@ impl<T> Paged<T> {
         row: F,
     ) -> Result<Self>
     where
-        F: FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+        F: FnMut(&wxlike_sqlstore::Row) -> std::result::Result<T, wxlike_sqlstore::Error>,
     {
         let total = {
             let sql = format!("SELECT count(*) FROM {table}{}", clause.sql);
@@ -642,7 +653,7 @@ mod tests {
         let dir = TmpDir::create("fallback-write");
         let path = dir.join("wxlike.db");
         drop(Platform::open(Some(path.to_str().unwrap())).unwrap());
-        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let conn = Connection::open_sqlite_read_write(&path).unwrap();
         conn.pragma_update(None, "query_only", "ON").unwrap();
         let err = conn.execute("DELETE FROM audit_log", []).unwrap_err();
         assert!(
@@ -938,7 +949,7 @@ mod tests {
                 .expect("db lock")
                 .execute(
                     "UPDATE reports SET state = 'under_review' WHERE id = ?1",
-                    params![t.id],
+                    rusqlite::params![t.id],
                 )
                 .unwrap();
         }

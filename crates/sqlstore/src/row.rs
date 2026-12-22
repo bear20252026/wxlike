@@ -6,10 +6,12 @@ use crate::{Error, Value};
 
 pub struct Row {
     pub(crate) values: Vec<Option<Value>>,
+    pub(crate) columns: Vec<String>,
 }
 
 impl Row {
     pub(crate) fn from_pg(row: &sqlx::postgres::PgRow) -> Result<Self, Error> {
+        let columns = row.columns().iter().map(|c| c.name().to_string()).collect();
         let mut values = Vec::with_capacity(row.len());
         for i in 0..row.len() {
             let raw = row.try_get_raw(i).map_err(|e| Error::Pg(e.to_string()))?;
@@ -57,11 +59,11 @@ impl Row {
             };
             values.push(Some(val));
         }
-        Ok(Self { values })
+        Ok(Self { values, columns })
     }
 
     pub fn get<I: ColumnIndex, T: FromValue>(&self, idx: I) -> Result<T, Error> {
-        let idx = idx.index();
+        let idx = idx.index(&self.columns)?;
         let value = self
             .values
             .get(idx)
@@ -71,18 +73,33 @@ impl Row {
 }
 
 pub trait ColumnIndex {
-    fn index(self) -> usize;
+    fn index(self, columns: &[String]) -> Result<usize, Error>;
 }
 
 impl ColumnIndex for usize {
-    fn index(self) -> usize {
-        self
+    fn index(self, _columns: &[String]) -> Result<usize, Error> {
+        Ok(self)
     }
 }
 
 impl ColumnIndex for i32 {
-    fn index(self) -> usize {
-        self.max(0) as usize
+    fn index(self, _columns: &[String]) -> Result<usize, Error> {
+        Ok(self.max(0) as usize)
+    }
+}
+
+impl ColumnIndex for &str {
+    fn index(self, columns: &[String]) -> Result<usize, Error> {
+        columns
+            .iter()
+            .position(|c| c == self)
+            .ok_or_else(|| Error::Conversion(format!("unknown column: {self}")))
+    }
+}
+
+impl ColumnIndex for String {
+    fn index(self, columns: &[String]) -> Result<usize, Error> {
+        self.as_str().index(columns)
     }
 }
 

@@ -1,11 +1,11 @@
-use rusqlite::{params, Row};
+use wxlike_sqlstore::{params, Row};
 
 use crate::error::{AdminError, Result};
 
 use super::*;
 
 pub(super) fn redeem_value(
-    conn: &rusqlite::Connection,
+    conn: &wxlike_sqlstore::Connection,
     card_id: &str,
     order_id: &str,
 ) -> Result<i64> {
@@ -44,7 +44,10 @@ pub(super) fn redeem_value(
 
 /// 同一 idem 重放返回原单；只有“确实没有”才返回 None，
 /// 数据库损坏/锁失败必须冒泡，不能静默当成新申请。
-pub(super) fn refund_by_idem(conn: &rusqlite::Connection, idem: &str) -> Result<Option<Refund>> {
+pub(super) fn refund_by_idem(
+    conn: &wxlike_sqlstore::Connection,
+    idem: &str,
+) -> Result<Option<Refund>> {
     match conn.query_row(
         "SELECT id, order_id, amount_cents, state, reason, requested_by, approved_by, \
          second_approver, created_at, updated_at FROM g14_refund WHERE idem = ?1",
@@ -52,7 +55,7 @@ pub(super) fn refund_by_idem(conn: &rusqlite::Connection, idem: &str) -> Result<
         row_to_refund,
     ) {
         Ok(refund) => Ok(Some(refund)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => Ok(None),
         Err(err) => Err(err.into()),
     }
 }
@@ -60,7 +63,7 @@ pub(super) fn refund_by_idem(conn: &rusqlite::Connection, idem: &str) -> Result<
 /// H-11：同一订单的未结/已结退款总额不能超过订单金额。
 /// 查询与插入在同一把 SQLite 锁里，避免两个不同 idem 的申请并发穿透单笔校验。
 pub(super) fn ensure_refund_capacity(
-    conn: &rusqlite::Connection,
+    conn: &wxlike_sqlstore::Connection,
     order: &Order,
     amount_cents: i64,
 ) -> Result<()> {
@@ -101,7 +104,7 @@ pub(super) fn validate_refund_request(
 }
 
 pub(super) fn insert_refund(
-    conn: &rusqlite::Connection,
+    conn: &wxlike_sqlstore::Connection,
     refund: &Refund,
     idem: &str,
     now: i64,
@@ -193,7 +196,7 @@ pub(super) fn validate_journal(
 }
 
 pub(super) fn insert_journal_lines(
-    conn: &rusqlite::Connection,
+    conn: &wxlike_sqlstore::Connection,
     actor: &str,
     entry_no: &str,
     memo: &str,
@@ -261,7 +264,7 @@ pub(super) fn csv_cell(raw: &str) -> String {
     }
 }
 
-pub(super) fn row_to_order(row: &Row<'_>) -> rusqlite::Result<Order> {
+pub(super) fn row_to_order(row: &Row) -> std::result::Result<Order, wxlike_sqlstore::Error> {
     Ok(Order {
         id: row.get(0)?,
         merchant_id: row.get(1)?,
@@ -274,7 +277,7 @@ pub(super) fn row_to_order(row: &Row<'_>) -> rusqlite::Result<Order> {
     })
 }
 
-pub(super) fn row_to_refund(row: &Row<'_>) -> rusqlite::Result<Refund> {
+pub(super) fn row_to_refund(row: &Row) -> std::result::Result<Refund, wxlike_sqlstore::Error> {
     Ok(Refund {
         id: row.get(0)?,
         order_id: row.get(1)?,

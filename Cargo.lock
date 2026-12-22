@@ -7077,6 +7077,7 @@ dependencies = [
  "wxlike-persistence",
  "wxlike-platform",
  "wxlike-report",
+ "wxlike-sqlstore",
  "wxlike-types",
 ]
 

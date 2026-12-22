@@ -76,6 +76,122 @@ pub enum Connection {
 }
 
 impl Connection {
+    pub fn is_postgres(&self) -> bool {
+        matches!(self, Connection::Pg(_))
+    }
+
+    pub fn from_postgres_pool_read_only(
+        pool: PostgresPool,
+        schema: Option<&str>,
+    ) -> Result<Self, Error> {
+        let pool_for_acquire = pool.clone();
+        let mut conn = pool
+            .block_on(async move { pool_for_acquire.pool().acquire().await })
+            .map_err(|e| Error::Pg(e.to_string()))?;
+        let search_path = match schema {
+            Some(schema)
+                if !schema.is_empty()
+                    && schema
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+            {
+                format!("{schema}, public")
+            }
+            _ => "public".to_string(),
+        };
+        for sql in [
+            format!("SET search_path TO {search_path}"),
+            "SET default_transaction_read_only = on".to_string(),
+        ] {
+            pool.block_on(sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn))
+                .map_err(|e| Error::Pg(e.to_string()))?;
+        }
+        Ok(Self::Pg(PgConn {
+            pool,
+            conn: Mutex::new(Some(conn)),
+        }))
+    }
+
+    pub fn pragma_update<V: ToSql>(
+        &self,
+        _schema: Option<&str>,
+        pragma: &str,
+        value: V,
+    ) -> Result<(), Error> {
+        match self {
+            Connection::Pg(_) => {
+                if pragma.eq_ignore_ascii_case("query_only")
+                    && matches!(value.to_sql(), Value::Text(ref s) if s.eq_ignore_ascii_case("on"))
+                {
+                    self.execute_batch("SET default_transaction_read_only = on")?;
+                }
+                Ok(())
+            }
+            #[cfg(feature = "sqlite-tests")]
+            Connection::Sqlite(conn) => {
+                let v = match value.to_sql() {
+                    Value::Text(s) => s,
+                    Value::Integer(i) => i.to_string(),
+                    Value::Real(f) => f.to_string(),
+                    _ => String::new(),
+                };
+                conn.pragma_update(_schema, pragma, v).map_err(Error::from)
+            }
+        }
+    }
+
+    #[cfg(feature = "sqlite-tests")]
+    pub fn open(path: &std::path::Path) -> Result<Self, Error> {
+        sqlite::open_sqlite(path)
+    }
+
+    #[cfg(not(feature = "sqlite-tests"))]
+    pub fn open(_path: &std::path::Path) -> Result<Self, Error> {
+        Err(Error::Sqlite(
+            "SQLite backend disabled in this build; use from_postgres_pool".into(),
+        ))
+    }
+
+    #[cfg(feature = "sqlite-tests")]
+    pub fn open_in_memory() -> Result<Self, Error> {
+        sqlite::open_sqlite_in_memory()
+    }
+
+    #[cfg(not(feature = "sqlite-tests"))]
+    pub fn open_in_memory() -> Result<Self, Error> {
+        Err(Error::Sqlite(
+            "SQLite backend disabled in this build; use from_postgres_pool".into(),
+        ))
+    }
+
+    pub fn open_sqlite_read_only(path: &std::path::Path) -> Result<Self, Error> {
+        #[cfg(feature = "sqlite-tests")]
+        {
+            sqlite::open_sqlite_with_flags(path, true)
+        }
+        #[cfg(not(feature = "sqlite-tests"))]
+        {
+            let _ = path;
+            Err(Error::Sqlite(
+                "SQLite backend disabled in this build; use from_postgres_pool".into(),
+            ))
+        }
+    }
+
+    pub fn open_sqlite_read_write(path: &std::path::Path) -> Result<Self, Error> {
+        #[cfg(feature = "sqlite-tests")]
+        {
+            sqlite::open_sqlite_with_flags(path, false)
+        }
+        #[cfg(not(feature = "sqlite-tests"))]
+        {
+            let _ = path;
+            Err(Error::Sqlite(
+                "SQLite backend disabled in this build; use from_postgres_pool".into(),
+            ))
+        }
+    }
+
     pub fn from_postgres_pool(pool: PostgresPool, schema: Option<&str>) -> Result<Self, Error> {
         let pool_for_acquire = pool.clone();
         let mut conn = pool
@@ -342,6 +458,11 @@ impl Transaction<'_> {
     pub fn commit(self) -> Result<(), Error> {
         self.open.set(false);
         self.conn.execute_batch("COMMIT")
+    }
+
+    pub fn rollback(self) -> Result<(), Error> {
+        self.open.set(false);
+        self.conn.execute_batch("ROLLBACK")
     }
 }
 

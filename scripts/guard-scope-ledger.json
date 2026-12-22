@@ -16,13 +16,6 @@
       "status": "covered"
     },
     {
-      "crate": "wxlike-admin",
-      "manifest": "crates/admin/Cargo.toml",
-      "src": "crates/admin/src",
-      "status": "covered",
-      "note": "第四轮审计 N1：整 crate 纳入 SCAN_ROOTS + ENFORCED_ROOTS，async handler 的 DB 段经 offload/Store::blocking 进阻塞池。"
-    },
-    {
       "crate": "wxlike-rtc",
       "manifest": "crates/rtc/Cargo.toml",
       "src": "crates/rtc/src",

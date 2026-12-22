@@ -318,4 +318,27 @@ run_test_segment "PG-MEDIA-TESTS" "wxlike-media" "postgres_" \
   "${MEDIA_LOG_FILE}" "${MEDIA_BINS[@]}"
 echo "PG-MEDIA-TESTS: OK"
 
+
+# ---------------------------------------------------------------------------
+# 6) wxlike-admin 原生 PG 运行时（#683 Stage 3A）：
+#    自动发现 crates/admin/tests/postgres_*.rs；缺 WXLIKE_TEST_PG_URL 时测试
+#    内部 early-return，CI 已注入并迁移，run_test_segment 要求 executed>0。
+# ---------------------------------------------------------------------------
+ADMIN_BINS=()
+for test_file in crates/admin/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    ADMIN_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#ADMIN_BINS[@]}" -eq 0 ]]; then
+  echo "PG-ADMIN-TESTS: FAILURE no crates/admin/tests/postgres_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+ADMIN_LOG_FILE="$(mktemp -t pg-admin-tests.XXXXXX.log)"
+run_test_segment "PG-ADMIN-TESTS" "wxlike-admin" "postgres_" \
+  "${ADMIN_LOG_FILE}" "${ADMIN_BINS[@]}"
+echo "PG-ADMIN-TESTS: OK"
+
 exit 0

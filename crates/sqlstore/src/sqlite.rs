@@ -24,6 +24,23 @@ pub(crate) fn open_sqlite(path: &std::path::Path) -> Result<crate::Connection, E
     Ok(crate::Connection::Sqlite(conn))
 }
 
+pub(crate) fn open_sqlite_with_flags(
+    path: &std::path::Path,
+    read_only: bool,
+) -> Result<crate::Connection, Error> {
+    let flags = if read_only {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let conn = SqliteConnection::open_with_flags(
+        path,
+        flags | rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(Error::from)?;
+    Ok(crate::Connection::Sqlite(conn))
+}
+
 pub(crate) fn open_sqlite_in_memory() -> Result<crate::Connection, Error> {
     let conn = SqliteConnection::open_in_memory().map_err(Error::from)?;
     Ok(crate::Connection::Sqlite(conn))
@@ -48,11 +65,12 @@ pub(crate) fn fetch_all(
     values: &[Value],
 ) -> Result<Vec<Row>, Error> {
     let mut stmt = conn.prepare(sql).map_err(Error::from)?;
+    let columns: Vec<String> = stmt.column_names().map(str::to_string).collect();
     let refs = as_refs(values);
     let mut rows = stmt.query(refs.as_slice()).map_err(Error::from)?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().map_err(Error::from)? {
-        out.push(row_from_sqlite(row)?);
+        out.push(row_from_sqlite(row, &columns)?);
     }
     Ok(out)
 }
@@ -70,7 +88,7 @@ pub(crate) fn fetch_optional(
     }
 }
 
-fn row_from_sqlite(row: &SqliteRow<'_>) -> Result<Row, Error> {
+fn row_from_sqlite(row: &SqliteRow<'_>, columns: &[String]) -> Result<Row, Error> {
     let mut values = Vec::new();
     let mut idx = 0usize;
     loop {
@@ -88,5 +106,8 @@ fn row_from_sqlite(row: &SqliteRow<'_>) -> Result<Row, Error> {
         });
         idx += 1;
     }
-    Ok(Row { values })
+    Ok(Row {
+        values,
+        columns: columns.to_vec(),
+    })
 }

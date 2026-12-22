@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rusqlite::params;
+use wxlike_sqlstore::params;
 
 use crate::audit::{AuditLog, Draft, Outcome};
 use crate::auth::{self, Action, Resource};

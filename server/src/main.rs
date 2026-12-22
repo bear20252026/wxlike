@@ -254,25 +254,6 @@ fn embedded_admin_addr(raw: &str) -> anyhow::Result<Option<std::net::SocketAddr>
     Ok(Some(addr))
 }
 
-/// 嵌入式默认把 adminx.db 放在平台库同目录（容器里是 /data，而不是只读 HOME）；
-/// 显式 WXLIKE_ADMIN_DB 优先，不被覆盖。
-fn align_admin_db_to_parent(db: &str, admin: &mut wxlike_admin::Config) {
-    if let Some(parent) = std::path::Path::new(db).parent() {
-        if !parent.as_os_str().is_empty() {
-            admin.accounts_db = parent.join("adminx.db");
-        }
-    }
-}
-
-fn align_embedded_admin_accounts_db(cfg: &Config, admin: &mut wxlike_admin::Config) {
-    if std::env::var_os("WXLIKE_ADMIN_DB").is_some() {
-        return;
-    }
-    if let Some(db) = cfg.db_path.as_deref() {
-        align_admin_db_to_parent(db, admin);
-    }
-}
-
 /// 构造嵌入式 admin 配置（`None` = 显式关闭）。抽成纯函数便于单测覆盖启动闸门。
 fn embedded_admin_config(cfg: &Config) -> anyhow::Result<Option<wxlike_admin::Config>> {
     let Some(addr) = embedded_admin_addr(&cfg.admin_http)? else {
@@ -285,7 +266,7 @@ fn embedded_admin_config(cfg: &Config) -> anyhow::Result<Option<wxlike_admin::Co
     let mut admin_cfg = wxlike_admin::Config::from_env()
         .map_err(|err| anyhow::anyhow!("嵌入式 admin 配置无效: {err}"))?;
     admin_cfg.bind = addr.to_string();
-    align_embedded_admin_accounts_db(cfg, &mut admin_cfg);
+    let _ = cfg;
     Ok(Some(admin_cfg))
 }
 
@@ -390,8 +371,8 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_admin_db_to_parent, check_content_backend_policy, default_media_dir,
-        embedded_admin_addr, embedded_admin_config, print_check, resolve, Config,
+        check_content_backend_policy, default_media_dir, embedded_admin_addr,
+        embedded_admin_config, print_check, resolve, Config,
     };
 
     /// 本模块测试会读写进程环境变量；同一测试二进制内串行化，避免相互污染。
@@ -411,10 +392,6 @@ mod tests {
         assert!(check_content_backend_policy(true, true).expect("显式 opt-in 放行"));
         assert!(!check_content_backend_policy(false, false).expect("持久化文件库放行"));
         assert!(check_content_backend_policy(false, true).expect("持久化+opt-in 放行"));
-    }
-
-    fn admin_cfg() -> wxlike_admin::Config {
-        wxlike_admin::Config::from_env().expect("测试需已设置 admin env")
     }
 
     fn sample_config(admin_http: &str) -> Config {
@@ -460,41 +437,6 @@ mod tests {
     }
 
     #[test]
-    fn align_admin_db_moves_to_platform_db_parent_unless_explicit() {
-        let mut cfg = sample_config("127.0.0.1:8090");
-        cfg.db_path = Some("/data/sub/wxlike.db".into());
-        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("WXLIKE_ADMIN_TOKEN", "test-admin-token");
-        std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
-        std::env::remove_var("WXLIKE_ADMIN_DB");
-        let mut admin = admin_cfg();
-        super::align_embedded_admin_accounts_db(&cfg, &mut admin);
-        assert_eq!(
-            admin.accounts_db,
-            std::path::PathBuf::from("/data/sub/adminx.db")
-        );
-
-        // 显式 WXLIKE_ADMIN_DB 优先，不被默认搬迁覆盖。
-        std::env::set_var("WXLIKE_ADMIN_DB", "/srv/adminx.db");
-        let mut explicit = admin_cfg();
-        super::align_embedded_admin_accounts_db(&cfg, &mut explicit);
-        assert_eq!(
-            explicit.accounts_db,
-            std::path::PathBuf::from("/srv/adminx.db")
-        );
-        std::env::remove_var("WXLIKE_ADMIN_DB");
-
-        // 无父目录 / 内存库：保持原值。
-        let mut bare = admin_cfg();
-        let before = bare.accounts_db.clone();
-        align_admin_db_to_parent("wxlike.db", &mut bare);
-        assert_eq!(bare.accounts_db, before);
-        std::env::remove_var("WXLIKE_ADMIN_TOKEN");
-        std::env::remove_var("WXLIKE_DB");
-        drop(gate);
-    }
-
-    #[test]
     fn embedded_admin_config_none_on_off_and_error_on_bad_config() {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = sample_config("off");
@@ -512,7 +454,6 @@ mod tests {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("WXLIKE_ADMIN_TOKEN", "test-admin-token");
         std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
-        std::env::remove_var("WXLIKE_ADMIN_DB");
         std::env::remove_var("WXLIKE_ADMIN_HTTP");
         std::env::remove_var("WXLIKE_ADMIN_BIND");
         let cfg = sample_config("127.0.0.1:8090");
@@ -520,10 +461,6 @@ mod tests {
             .expect("合法回环配置应可装配")
             .expect("应启用 admin");
         assert_eq!(admin.bind, "127.0.0.1:8090");
-        assert_eq!(
-            admin.accounts_db,
-            std::path::PathBuf::from("/data/adminx.db")
-        );
         assert_eq!(
             admin.platform_db,
             std::path::PathBuf::from("/data/wxlike.db")

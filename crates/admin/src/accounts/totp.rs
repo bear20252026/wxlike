@@ -138,7 +138,7 @@ impl AccountStore {
         action: F,
     ) -> Result<u64>
     where
-        F: FnOnce(&rusqlite::Transaction<'_>, i64) -> Result<usize>,
+        F: FnOnce(&wxlike_sqlstore::Transaction<'_>, i64) -> Result<usize>,
     {
         self.check_totp_throttle(name, now)?;
         let row = self

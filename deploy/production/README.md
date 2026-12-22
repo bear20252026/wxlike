@@ -25,7 +25,7 @@ admin 不再是独立容器/镜像，而是 **server 进程内的独立回环监
 - **仅回环**：非回环地址（`0.0.0.0`、`[::]`、局域网/公网 IP）在启动时被拒绝；
   compose 不发布 8090 端口，也**不并入**公网 `WXLIKE_HTTP` router。
 - **共享平台句柄**：复用 server 组合根打开的同一个 `PlatformState`（同一库/连接
-  与内存态），admin 仍只读平台库、只写自己的 `adminx.db`（`WXLIKE_ADMIN_DB`）。
+  与内存态）；admin 复用同一 `PgPool`，只读 public 平台 schema、读写独立 `admin` schema（`migrations/0002_admin_native.sql`），不再有 adminx.db。
 - **访问方式**：容器内回环可达，例如
   `docker compose -f containers/server/compose.prod.yml exec server curl -fsS http://127.0.0.1:8090/health`；
   主机/运维浏览器访问请走 SSH 隧道、堡垒机或同命名空间反代，**不要**把 8090

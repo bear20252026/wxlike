@@ -10,9 +10,9 @@
 --      admin.g14_audit 与 admin.g14_journal 拒绝 UPDATE/DELETE。
 --   4. 全部 IF NOT EXISTS / CREATE OR REPLACE，可重入；不执行 DROP。
 --
--- 注：账号库默认仍是 adminx 自己的 SQLite 文件（部署现状）；本迁移提供 PG 模式下
--- 的独立 schema 真值，PgCommerceRepo / 账号仓储按 StorageConnection::Postgres
--- 选择接入时共用这一份 DDL，不在 public schema 建同名表。
+-- 注：生产嵌入式 admin 复用主进程共享唯一 PgPool，账号/会话/G14 运营域表均落本
+-- schema（admin 只读 public 平台 schema）；`crates/admin` 的 SQLite 后端只保留给
+-- 单元/集成测试夹具（`sqlite-tests` feature），不再作为生产 adminx.db 运行。
 
 CREATE SCHEMA IF NOT EXISTS admin;
 

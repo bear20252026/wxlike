@@ -7,7 +7,6 @@
 //! 配置（与 `wxlike-server` 同一套风格，全走环境变量）：
 //!   WXLIKE_ADMIN_TOKEN        **必填**，缺失拒绝启动（读面令牌）
 //!   WXLIKE_ADMIN_BIND         默认 127.0.0.1:8090
-//!   WXLIKE_ADMIN_DB           adminx 账号库，默认 <数据目录>/wxlike/adminx.db
 //!   WXLIKE_DB                 平台库（只读打开），默认 <数据目录>/wxlike/wxlike.db
 //!   WXLIKE_ADMIN_PLATFORM_TOKEN  转发用令牌，默认复用 WXLIKE_ADMIN_TOKEN
 //!   WXLIKE_PLATFORM_URL       平台地址，默认 http://127.0.0.1:8099
