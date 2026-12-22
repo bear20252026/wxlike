@@ -31,7 +31,8 @@ def run(*argv: str, cwd: Path = ROOT) -> subprocess.CompletedProcess[str]:
 class ComposeInvariantTest(unittest.TestCase):
     def test_prod_services_have_explicit_cpu_and_memory_limits(self):
         compose = yaml.safe_load(PROD_COMPOSE.read_text(encoding="utf-8"))
-        for name in ("server", "adminx", "redis"):
+        # #683：独立 adminx 服务已退场，admin 嵌入 server；只剩 server/redis。
+        for name in ("server", "redis"):
             service = compose["services"][name]
             self.assertIn("cpus", service, f"{name} has no CPU limit")
             self.assertIn("mem_limit", service, f"{name} has no memory limit")
@@ -39,10 +40,35 @@ class ComposeInvariantTest(unittest.TestCase):
     def test_prod_images_are_env_digest_refs_and_redis_is_pinned(self):
         compose = yaml.safe_load(PROD_COMPOSE.read_text(encoding="utf-8"))
         self.assertIn("WXLIKE_IMAGE", compose["services"]["server"]["image"])
-        self.assertIn("WXLIKE_ADMIN_IMAGE", compose["services"]["adminx"]["image"])
         self.assertIn("@sha256:", compose["services"]["redis"]["image"])
         self.assertTrue(CHECK_IMAGE.is_file())
         self.assertIn("check-image-ref.sh", UP.read_text(encoding="utf-8"))
+
+    def test_prod_admin_is_embedded_loopback_and_has_no_standalone_service(self):
+        # #683 PR2：独立 adminx 容器/镜像退场；admin 嵌入 server，仅回环、不发布端口。
+        compose = yaml.safe_load(PROD_COMPOSE.read_text(encoding="utf-8"))
+        self.assertNotIn("adminx", compose["services"], "独立 adminx 服务必须移除")
+        self.assertNotIn("WXLIKE_ADMIN_IMAGE", PROD_COMPOSE.read_text(encoding="utf-8"))
+        server = compose["services"]["server"]
+        env = server.get("environment", {})
+        self.assertEqual(env.get("WXLIKE_ADMIN_HTTP"), "127.0.0.1:8090")
+        self.assertEqual(env.get("WXLIKE_ADMIN_DB"), "/data/adminx.db")
+        # 8090 不得作为主机端口发布（嵌入式监听器只在容器回环内可达）。
+        published = [p for p in server.get("ports", []) if "8090" in str(p)]
+        self.assertEqual(published, [], f"admin 回环端口不得发布到主机: {published}")
+        # 旧的对外绑定变量不得再出现在生产 compose。
+        self.assertNotIn("WXLIKE_ADMIN_BIND", PROD_COMPOSE.read_text(encoding="utf-8"))
+
+    def test_dev_compose_embeds_admin_loopback_without_publishing_8090(self):
+        compose = yaml.safe_load(DEV_COMPOSE.read_text(encoding="utf-8"))
+        self.assertNotIn("adminx", compose["services"], "dev compose 不再有独立 adminx 服务")
+        server = compose["services"]["server"]
+        env = server.get("environment", {})
+        self.assertEqual(env.get("WXLIKE_ADMIN_HTTP"), "127.0.0.1:8090")
+        self.assertIn("WXLIKE_ADMIN_TOKEN", env)
+        published = [p for p in server.get("ports", []) if "8090" in str(p)]
+        self.assertEqual(published, [], f"dev admin 回环端口不得发布: {published}")
+        self.assertNotIn("WXLIKE_ADMIN_BIND", DEV_COMPOSE.read_text(encoding="utf-8"))
 
     def test_dev_nats_jetstream_has_a_persistent_store(self):
         compose = yaml.safe_load(DEV_COMPOSE.read_text(encoding="utf-8"))
@@ -84,22 +110,13 @@ class ImageRefTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             env_file = tmp_path / "wxlike.env"
-            admin_env = tmp_path / "wxlike-admin.env"
+            # #683：独立 admin env 文件已退场，up.sh 只加载 wxlike.env。
             env_file.write_text(
                 "WXLIKE_IMAGE=ghcr.io/bear20252026/wxlike-server:latest\n",
                 encoding="utf-8",
             )
-            admin_env.write_text(
-                f"WXLIKE_ADMIN_IMAGE=ghcr.io/bear20252026/wxlike-admin@sha256:{DIGEST}\n",
-                encoding="utf-8",
-            )
             env = os.environ.copy()
-            env.update(
-                {
-                    "WXLIKE_ENV_FILE": str(env_file),
-                    "WXLIKE_ADMIN_ENV_FILE": str(admin_env),
-                }
-            )
+            env.update({"WXLIKE_ENV_FILE": str(env_file)})
             result = subprocess.run(
                 ["bash", str(UP)],
                 cwd=ROOT,
@@ -110,6 +127,23 @@ class ImageRefTest(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("image reference rejected", result.stderr)
+            self.assertNotIn("docker: not found", result.stderr)
+
+    def test_up_wrapper_requires_the_single_env_file(self):
+        # 缺 env 文件时必须在调用 docker 之前 fail-fast（不放宽预检）。
+        with tempfile.TemporaryDirectory() as tmp:
+            env = os.environ.copy()
+            env.update({"WXLIKE_ENV_FILE": str(Path(tmp) / "missing.env")})
+            result = subprocess.run(
+                ["bash", str(UP)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing or unreadable env file", result.stderr)
             self.assertNotIn("docker: not found", result.stderr)
 
 

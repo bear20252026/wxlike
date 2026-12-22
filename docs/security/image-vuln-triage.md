@@ -6,6 +6,12 @@
 > **取证服务器**：`ubuntu@175.178.227.196`（docker 29.1.3；只写 `/opt/wxlike-build/image-vuln-p3s7/` 与 `/tmp`；未触碰 `wxlike-server-1` / `wxlike-redis-1`）。
 > **取证时间**：2026-12-14 06:48–06:54 UTC（北京 14:48–14:54）。
 > **纪律声明**：本分支**未**把 `exit-code` 改回 0、**未**把 `--fail-on` 改回 `none`、**未**删除/注释扫描步骤、**未**使用 `ignore-unfixed: true` 刷绿；只改 `containers/**` 与 `docs/**`，`docs/patches/**` 仅放 patch 文件；未改 `.github/**`、`ci/jobs/**`。
+>
+> **2026-12-22 #683 PR2 注**：本报告是 P3-S7 分支（base `8eaa52c`）的**历史取证记录**。
+> 其中 `containers/admin/Dockerfile` 对应的独立 admin 镜像已在 #683 PR2 删除，admin 现嵌入
+> `wxlike-server` 镜像（见 [`docs/adminx.md`](../adminx.md) §3.2）；报告里针对 admin 镜像的
+> 扫描/升级条目仅作历史证据保留，不再对应现存构建物。server 与 live-ingest 镜像的 trixie
+> 基础镜像结论与 `docs/security/image-vuln-exceptions.json` 例外台账仍有效。
 
 ---
 

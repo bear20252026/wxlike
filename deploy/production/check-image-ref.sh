@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fail closed unless every image reference is pinned by digest.
 #
-#   deploy/production/check-image-ref.sh "$WXLIKE_IMAGE" "$WXLIKE_ADMIN_IMAGE"
+#   deploy/production/check-image-ref.sh "$WXLIKE_IMAGE"
 #
 # Compose interpolation cannot validate `${WXLIKE_IMAGE}`. This preflight is
 # what turns "the README says use a digest" into a command that refuses a tag

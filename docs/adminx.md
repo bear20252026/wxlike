@@ -1,22 +1,39 @@
 # adminx — 运营后台（Zone D：D1 只读后台 / D2 审计检索与工单 / D3 RBAC + MFA）
 
 > 2026-10-20 · 对应 `docs/task-assignment.md` §5 Zone D 与 `docs/parallel-tracks.md` 轨道 A
-> 代码：`crates/admin`（新 crate，独立进程 `wxlike-admin`）· 蓝图位置：ADR-15 / P6
+> 代码：`crates/admin`（管理面 crate）· 蓝图位置：ADR-15 / P6
+>
+> **2026-12-22（#683 PR1 #702 + PR2 部署收口）当前形态**：admin **已嵌入 `wxlike-server`
+> 进程**，由 server 组合根在**独立回环监听器** `WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`）
+> 上承载，**仅回环、不并入公网 `WXLIKE_HTTP` router、不发布 8090 端口**，并复用 server 的
+> 同一个 `PlatformState`（共享平台句柄）。独立 `wxlike-admin` 容器/镜像（`containers/admin/`）与
+> compose `adminx` 服务已在 PR2 删除；旧 `WXLIKE_ADMIN_BIND` 仅保留兼容解析（仍强制回环）。
+> admin 的 PG schema 在 `migrations/0002_admin_native.sql`。下文 §3.2 为当前部署口径；
+> §13 是 2026-10-20 独立进程时期的历史实测快照，保留作证据。
 
 ---
 
 ## 1. 它是什么，一句话
 
-一个**独立进程**的运营面板：对平台库**只读**，看数据、检索审计、处置举报工单，
-写操作一律转发给正在运行的 `wxlike-server`。
+运营面板（adminx）：对平台库**只读**，看数据、检索审计、处置举报工单。**#683 起它嵌入
+`wxlike-server` 进程**，在进程内的独立回环监听器（默认 `127.0.0.1:8090`）上提供 HTTP 面，
+与公网 `WXLIKE_HTTP`（默认 `0.0.0.0:8099`）的 router 物理分离；写操作经共享 `PlatformState`
+/ 平台管理面落地（旧独立进程时期则经 `x-admin-token` 转发给 `wxlike-server`）。
 
 ```text
-运维浏览器 ──HTTP──> wxlike-admin (:8090)
-                        │
-                        ├── SQLite(平台库) ──(READ_ONLY + query_only)── 只读
-                        │
-                        └──写操作──x-admin-token──> wxlike-server (:8099) /api/admin/*
+运维浏览器 / 运维隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
+                                          │
+                                          ├── 共享 PlatformState（同一平台库/连接与内存态）
+                                          ├── 平台库 ──(只读 / query_only)── 只读
+                                          └── 写操作 ──> server 平台管理面 /api/admin/*
+公网 router 0.0.0.0:8099 不包含 admin 路由；8090 不发布到主机/公网。
 ```
+
+> 历史形态（2026-10-20 ~ #683 前）：adminx 曾是独立进程二进制 `wxlike-admin`
+> （`crates/admin/src/bin/wxlike_admin.rs`），监听 `:8090` 并经 `x-admin-token` 转发到
+> `wxlike-server:8099`。该独立**部署路径**（容器镜像、compose 服务、CI 构建）已在 #683 PR2
+> 退场；`crates/admin` crate 与二进制仍在仓库内作为嵌入式管理面的实现与本地调试入口，
+> 但生产部署统一由 `wxlike-server` 承载。
 
 三条不可动摇的边界，每条都在测试里被反向证明过：
 
@@ -61,25 +78,32 @@
 
 ## 3. 进程、配置与部署
 
+> **当前部署形态（#683）**：admin 随 `wxlike-server` 进程启动（嵌入式回环监听器
+> `127.0.0.1:8090`），生产/容器部署见 §3.2。下面的 `wxlike-admin` CLI 仍可用于建号、
+> 绑码等账号管理（二进制保留），但**不再是独立部署的服务进程**；本地起服务优先用
+> `scripts/dev-local-server.sh`（server 内嵌 admin）。
+
 ```bash
-# 1) 建第一个管理员（写操作要账号；读面只要令牌）
+# 1) 建第一个管理员（写操作要账号；读面只要令牌；CLI 仍由 wxlike-admin 二进制提供）
 WXLIKE_ADMIN_TOKEN=<token> WXLIKE_ADMIN_NEW_PASSWORD=<口令> \
   wxlike-admin account add --name ops --role superadmin
 # 2) 绑码、激活（否则这个账号只能读）
 wxlike-admin account totp-init --name ops            # 打印密钥与 otpauth URI
 wxlike-admin account totp-confirm --name ops --code 123456
-# 3) 起服务，浏览器打开 http://127.0.0.1:8090
-WXLIKE_ADMIN_TOKEN=<token> wxlike-admin
+# 3) 本地起服务（嵌入式，推荐）：scripts/dev-local-server.sh
+#    或直接跑 server：WXLIKE_ADMIN_TOKEN=<token> WXLIKE_ADMIN_HTTP=127.0.0.1:8090 cargo run -p wxlike-server
+#    （旧独立进程本地调试仍可用：WXLIKE_ADMIN_TOKEN=<token> wxlike-admin）
 ```
 
 | 环境变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `WXLIKE_ADMIN_TOKEN` | **是** | — | 读面令牌。缺失或全空白 → **拒绝启动**（`d1_read_only.rs::binary_refuses_to_start_without_the_admin_token` 用真子进程验退出码） |
-| `WXLIKE_DB` | 否 | `<数据目录>/wxlike/wxlike.db` | 平台库路径。`":memory:"` 被**拒绝**：独立进程读内存库只会读到空表 |
-| `WXLIKE_ADMIN_DB` | 否 | `<数据目录>/wxlike/adminx.db` | adminx 自己的账号/会话/留痕库 |
+| `WXLIKE_DB` | 嵌入式由 server 对齐 | server 的 `WXLIKE_DB` | 平台库路径。嵌入式 admin 复用 server 已打开的 `PlatformState`，组合根把 `platform_db` 对齐到 server 的持久库文件；`":memory:"` 内存库无法承载嵌入式 admin，启动即拒绝 |
+| `WXLIKE_ADMIN_DB` | 否 | `<数据目录>/wxlike/adminx.db` | admin 自己的账号/会话/留痕库（compose 显式设为 `/data/adminx.db`）；嵌入式下与平台库同目录、不同文件 |
 | `WXLIKE_ADMIN_MASTER_KEY` | 否（生产必须显式） | — | H-13：32 字节 hex master key，加密 TOTP seed、派生会话摘要 key。生产应由 secret manager 注入；缺省会退回同目录 key 文件 |
 | `WXLIKE_ADMIN_MASTER_KEY_FILE` | 否 | `<adminx.db>.master.key` | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
-| `WXLIKE_ADMIN_BIND` | 否 | `127.0.0.1:8090` | 监听地址。默认只绑回环；要对外必须显式改，并且**先上反代 + TLS** |
+| `WXLIKE_ADMIN_HTTP` | 否 | `127.0.0.1:8090` | **#683 嵌入式正式变量**：server 进程内 admin 独立回环监听。只接受 `127.0.0.1`/`[::1]`，非回环（`0.0.0.0`、`[::]`、局域网/公网 IP）启动即拒绝；`off`/`disabled`/`0` 仅本地开发可关闭管理面 |
+| `WXLIKE_ADMIN_BIND` | 否（兼容旧变量） | `127.0.0.1:8090` | 旧独立进程时期的监听变量，现仅作兼容解析（`WXLIKE_ADMIN_HTTP` 优先）；同样经回环硬校验，**不再支持改成 `0.0.0.0` 对外**。新部署一律用 `WXLIKE_ADMIN_HTTP` |
 | `WXLIKE_PLATFORM_URL` | 否 | `http://127.0.0.1:8099` | 写操作转发目标 |
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否（身份治理必填） | 复用 `WXLIKE_ADMIN_TOKEN`，仅限 `/api/admin/reports` | 平台 `x-admin-token`。身份治理端点必须使用 identity 签发的 Admin audience 会话令牌，**不能复用静态读面令牌**；只有旧 reports 写面允许沿用默认值 |
 | `WXLIKE_ADMIN_REPORT_SLA_MS` | 否 | 86 400 000 | 工单超时口径（`overdue` 用它算） |
@@ -90,29 +114,22 @@ WXLIKE_ADMIN_TOKEN=<token> wxlike-admin
 `wxlike-admin --check` 打印解析后的配置（**不打印令牌**）并验三件事：平台库能只读打开、
 必需表齐不齐、账号库可写。不绑端口、不写业务库，适合放进部署流水线。
 
-### 3.1 部署前置：平台侧还差一行（给集成方，不在本卡所有权内）
+### 3.1 平台侧接线（#683 PR1 已落地）
 
-`server/src/lib.rs` 组装 `PlatformOptions` 时**没有**设 `admin_token`，所以真实部署里
-`/api/admin/*` 一律 403（`admin_ok()` 在未配置时恒 false）。adminx 的写面因此现在还
-走不通——2026-10-20 的端到端冒烟把这条照得很清楚：MFA 会话齐备、请求发出去了，
-平台回 `403 admin endpoint unavailable`，adminx 如实报 502 并留痕 `upstream_error`。
+早期独立进程时期，`server/src/lib.rs` 组装 `PlatformOptions` 时未接 `admin_token`，
+真实部署里 `/api/admin/*` 曾一律 403（`admin_ok()` 在未配置时恒 false），2026-10-20
+端到端冒烟照出过 `403 admin endpoint unavailable`。**#683 PR1 已在 server 组合根
+（`server/src/stack/mod.rs` + `server/src/admin_mount.rs`）完成接线**：嵌入式 admin 复用
+server 已打开的同一个 `PlatformState`，`WXLIKE_ADMIN_TOKEN` 同时作为 admin 读面令牌与
+server `/metrics` 的 `x-admin-token`，admin 监听器由 `admin_mount::start_with_config`
+单独 `axum::serve`，绝不 merge 进公网 `build_app` router。
 
-需要的是 `server/src/lib.rs`（热点文件，§6.1）里一处三行：
-
-```rust
-let mut platform_options = wxlike_platform::PlatformOptions::default();
-// 管理面令牌：未配置 = 管理端点关闭（平台侧已是这个语义，这里只是把它接到环境）。
-platform_options.admin_token = std::env::var("WXLIKE_ADMIN_TOKEN")
-    .ok()
-    .map(|v| v.trim().to_string())
-    .filter(|v| !v.is_empty());
-```
-
-变量名与 adminx 的读面令牌**故意同名**，但语义只对 `/api/admin/reports` 这套旧
+变量名与 admin 读面令牌**故意同名**，但语义只对 `/api/admin/reports` 这套旧
 `AdminAuth` 成立：身份治理端点要的是 identity 签发的 Admin audience 会话令牌，
 静态读面令牌打过去仍是 401。生产部署应由运维显式设置
 `WXLIKE_ADMIN_PLATFORM_TOKEN` 为会话令牌，不要依赖“复用读面令牌”的默认值。
-合并这行之后，本卡 §13 的第 4 项才算真的可验。
+嵌入式 admin 的 `AdminSession` 提取器走 `wxlike_api::SessionResolver`（只产出
+`Audience::Admin`），再叠 admin 自己的 MFA/角色/step-up 闸门。
 
 
 **启动即失败的两类情况**（都刻意为之，宁可起不来也不要起一个空看板）：
@@ -123,51 +140,60 @@ platform_options.admin_token = std::env::var("WXLIKE_ADMIN_TOKEN")
 前台运行 + 接 SIGTERM/SIGINT，与 `wxlike-server` 同一套 supervisor 约定
 （`deploy/` 的 launchd/systemd 模板可以照抄一份，只是服务名与变量不同）。
 
-### 3.2 容器部署（docker compose）
+### 3.2 容器部署（#683 起：嵌入 server，无独立 admin 容器）
 
-镜像 `containers/admin/Dockerfile` 构建并运行 `wxlike-admin`，不变量与
-`containers/server/Dockerfile` 一致（非 root 10001、read-only 根 fs、只有
-`/data` 卷 + `/tmp` tmpfs、不烘焙密钥、`HEALTHCHECK /health`、
-`STOPSIGNAL SIGTERM`、tini），由 `containers/admin/verify-image.sh` 逐条验。
+admin 不再有独立镜像/服务：`containers/admin/`（Dockerfile、verify-image.sh、smoke.sh）
+与 compose `adminx` 服务已在 #683 PR2 删除。admin 随 `wxlike-server` 镜像一起构建
+（`server/Cargo.toml` 依赖 `wxlike-admin`），在 server 进程内起独立回环监听器。
+server 镜像不变量仍由 `containers/server/verify-image.sh` 与
+`containers/server/smoke.sh` 守（非 root 10001、read-only 根 fs、`/data` 卷 + `/tmp`
+tmpfs、不烘焙密钥、`HEALTHCHECK /health`、`STOPSIGNAL SIGTERM`）。
 
 ```bash
-# 生产（单机 compose，镜像按 digest 引用；两个 env-file 都要给）
-cp deploy/production/wxlike-admin.env.example deploy/production/wxlike-admin.env
-# 填写 WXLIKE_ADMIN_TOKEN、WXLIKE_ADMIN_PLATFORM_TOKEN 与 digest 后：
+# 生产（单机 compose，server 镜像按 digest 引用；只有一个 env-file）
+cp deploy/production/wxlike.env.example deploy/production/wxlike.env
+# 填写 WXLIKE_IMAGE digest、WXLIKE_ADMIN_TOKEN、WXLIKE_ADMIN_PLATFORM_TOKEN 后：
 deploy/production/up.sh
-# 探针：curl --noproxy '*' http://127.0.0.1:8090/health
+# 容器内回环探针（8090 不发布到主机）：
+docker compose -f containers/server/compose.prod.yml exec server \
+  curl -fsS http://127.0.0.1:8090/health
 
-# 开发（本地构建镜像）
-docker compose up -d adminx
+# 开发（本地构建 server 镜像，admin 随 server 启动）
+docker compose up -d --build server
 ```
 
-必需环境变量（完整模板见 `deploy/production/wxlike-admin.env.example`）：
+`containers/server/compose.prod.yml` 的 server 服务在 `environment:` 层强制
+`WXLIKE_ADMIN_HTTP=127.0.0.1:8090` 与 `WXLIKE_ADMIN_DB=/data/adminx.db`（优先级高于
+env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样把 admin 环境变量
+归并到 server 服务。完整变量模板见 `deploy/production/wxlike.env.example`。
+
+必需环境变量（嵌入式，统一在 server 的 `wxlike.env` / compose 注入）：
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
-| `WXLIKE_ADMIN_TOKEN` | **是** | 读面令牌。缺失或全空白 → **拒绝启动** |
+| `WXLIKE_ADMIN_TOKEN` | **是** | admin 读面令牌（兼 server `/metrics` 的 `x-admin-token`）。缺失或全空白 → server 启动 fail-fast |
+| `WXLIKE_ADMIN_HTTP` | 否（默认回环） | 嵌入式 admin 监听，默认 `127.0.0.1:8090`；非回环地址启动即拒绝；`off` 仅本地开发关闭 |
+| `WXLIKE_ADMIN_DB` | 部署建议显式 | admin 自己的账号/会话/留痕库，compose 设为 `/data/adminx.db` |
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（身份治理）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401，不能复用 `WXLIKE_ADMIN_TOKEN` |
-| `WXLIKE_DB` | 是（部署） | 平台库路径，adminx 只读打开 |
-| `WXLIKE_ADMIN_DB` | 是（部署） | adminx 自己的账号库，唯一可写文件 |
 | `WXLIKE_ADMIN_MASTER_KEY` | **是（生产）** | H-13：32 字节 hex master key；缺失时退回同目录 key 文件，生产不应依赖该默认 |
 
 两条部署约束：
 
-1. **平台库只读**。adminx 以 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only`
-   打开 `WXLIKE_DB`，不写它。compose 里 adminx 与 server 共享同一个 `/data`
-   卷（`wxlike.db` 与 `adminx.db` 是两个文件）：SQLite WAL 的 `-shm` 兄弟文件
-   必须与库同目录，挂成 `:ro` 会让 adminx 的 `query_only` 回退路径失效
-   （`read.rs::open`）。"不写平台库"由代码两层拒绝，不依赖卷的挂载模式。
-2. **平台令牌不是读面令牌**。`WXLIKE_ADMIN_PLATFORM_TOKEN` 是 adminx 转发写操作时
-   发的 `x-admin-token`；平台侧要的是 identity 域签发的 Admin audience 会话
+1. **仅回环、不进公网 router、共享平台句柄**。admin 监听器由 `server/src/admin_mount.rs`
+   单独 `axum::serve`，`validate_loopback` 拒绝一切非回环地址；它**不** merge 进公网
+   `build_app` router，也不占 `WXLIKE_HTTP` 端口。嵌入式复用 server 组合根已打开的
+   `PlatformState`（同一库/连接与内存态），admin 仍只读平台库、只写自己的
+   `adminx.db`。容器内 8090 仅回环可达，主机/浏览器访问走 SSH 隧道、堡垒机或同命名空间
+   反代；**不要**把 8090 映射到 `0.0.0.0`。旧 `WXLIKE_ADMIN_BIND` 仅兼容解析且同样强制回环。
+2. **平台令牌不是读面令牌**。`WXLIKE_ADMIN_PLATFORM_TOKEN` 是 admin 写操作使用的
+   `x-admin-token`；平台侧治理端点要的是 identity 域签发的 Admin audience 会话
    （`crates/platform/src/identity_admin.rs`）。静态 `WXLIKE_ADMIN_TOKEN` 只被
    `/api/admin/reports` 那套 `AdminAuth` 接受，打治理端点会 401。仓库目前没有专门
    签发 Admin 会话的 CLI，签发途径由 identity 域/集成方提供
    （构造方式见 `crates/admin/tests/g02_09_live_evidence.rs`）。
 
-容器冒烟：`bash containers/admin/smoke.sh wxlike-admin:test [wxlike-server:test]`
-——起一个真 server 产出平台库，再验 `/health` 公开、读面无令牌 401 / 带令牌 200、
-写面无令牌 401 / 静态令牌 403。
+> 旧独立容器冒烟 `containers/admin/smoke.sh` 已随目录删除；嵌入式 admin 的进程内装配与
+> 回环/失败关闭由 `server/tests/admin_embed.rs` 覆盖（含非回环拒绝、端口与公网 router 分离）。
 
 ---
 
@@ -394,6 +420,10 @@ cargo clippy -p wxlike-admin --all-targets -- -D warnings
 
 ## 13. 端到端实测（2026-10-20，本机 Windows，真进程 + 真 curl）
 
+> **历史快照**：本节记录的是 #683 之前**独立进程** `wxlike-admin`（18090）+
+> `wxlike-server`（18099）的实测；独立容器/部署路径已在 #683 PR2 退场，当前部署为
+> server 进程内回环 admin（见 §3.2）。下列命令与退出码作为设计证据保留，不代表当前部署形态。
+
 起 `wxlike-server`（18099）+ `wxlike-admin`（18090），跑完整流程，实测结果：
 
 | 步骤 | 结果 |
@@ -423,10 +453,12 @@ cargo clippy -p wxlike-admin --all-targets -- -D warnings
    页面显示 401 文案而不是空白卡；
 4. [ ] `account add --role viewer` 的账号登录 → 工单页按钮全部报"需要 write 级权限"；
 5. [ ] 杀掉 `wxlike-server` 再点处置 → 502 + 留痕 `transport_error`；重启后 `/health` 恢复；
-6. [ ] **Linux/macOS** 上 `systemctl stop wxlike-admin` / `launchctl bootout` → 日志出现
-   `graceful shutdown 完成`、退出码 0。（本机是 Windows，`kill -INT` 走不到 unix 信号分支，
-   这条只能在那两个平台验）；
+6. [ ] **Linux/macOS** 上 `systemctl stop wxlike-server` / `launchctl bootout` → 日志出现
+   `graceful shutdown 完成`、退出码 0（嵌入式 admin 随 server 同一停机路径排空）。
+   （本机是 Windows，`kill -INT` 走不到 unix 信号分支，这条只能在那两个平台验）；
 7. [ ] 审计行数上到 10⁶ 级时，`/api/audit?from=&to=` 不带 `actor` 的耗时——这时 §9 那两个
    索引必须已经补上；
-8. [ ] 公网部署前：反代 + TLS + 登录限流（§11）。默认只绑 127.0.0.1 是最后一道，不是全部。
+8. [ ] 运维访问前：admin 仅在 server 容器/主机回环监听（`WXLIKE_ADMIN_HTTP`），经 SSH 隧道/
+   堡垒机/同命名空间反代访问并加 TLS + 登录限流（§11）；**不要**把 8090 映射到 `0.0.0.0`。
+   回环强制是最后一道，不是全部。
 

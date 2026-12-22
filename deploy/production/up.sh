@@ -4,38 +4,34 @@
 #   deploy/production/up.sh                 # docker compose up -d
 #   deploy/production/up.sh --force-recreate
 #
-# The raw compose file interpolates WXLIKE_IMAGE / WXLIKE_ADMIN_IMAGE but cannot
-# validate their shape. This wrapper loads both protected env files, requires
-# digest-pinned references, and only then hands control to Docker Compose.
+# The raw compose file interpolates WXLIKE_IMAGE but cannot validate its
+# shape. This wrapper loads the protected env file, requires a digest-pinned
+# reference, and only then hands control to Docker Compose.
+#
+# #683：admin 已嵌入 server 容器（进程内回环监听），不再有独立 admin 镜像/
+# env 文件；admin 令牌等统一在 wxlike.env 中。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ENV_FILE="${WXLIKE_ENV_FILE:-$ROOT/deploy/production/wxlike.env}"
-ADMIN_ENV_FILE="${WXLIKE_ADMIN_ENV_FILE:-$ROOT/deploy/production/wxlike-admin.env}"
 
-for file in "$ENV_FILE" "$ADMIN_ENV_FILE"; do
-  [ -r "$file" ] || {
-    echo "missing or unreadable env file: $file" >&2
-    echo "copy the .example files and fill every CHANGE_ME value first" >&2
-    exit 1
-  }
-done
+[ -r "$ENV_FILE" ] || {
+  echo "missing or unreadable env file: $ENV_FILE" >&2
+  echo "copy deploy/production/wxlike.env.example to wxlike.env and fill every CHANGE_ME value first" >&2
+  exit 1
+}
 
-# Env files are shell assignments by contract (see the .example files). Load
-# them in a subshell, then export only the two image references needed for the
-# preflight; the compose command still receives both files explicitly.
+# Env file is shell assignments by contract (see the .example file). Load it in
+# a subshell, then export the image reference needed for the preflight; the
+# compose command still receives the file explicitly.
 set -a
 # shellcheck disable=SC1090
 . "$ENV_FILE"
-# shellcheck disable=SC1090
-. "$ADMIN_ENV_FILE"
 set +a
 
-"$ROOT/deploy/production/check-image-ref.sh" \
-  "${WXLIKE_IMAGE:-}" "${WXLIKE_ADMIN_IMAGE:-}"
+"$ROOT/deploy/production/check-image-ref.sh" "${WXLIKE_IMAGE:-}"
 
 exec docker compose \
   -f "$ROOT/containers/server/compose.prod.yml" \
   --env-file "$ENV_FILE" \
-  --env-file "$ADMIN_ENV_FILE" \
   up -d "$@"

@@ -12,7 +12,7 @@
 | 子工程 | package.json name | 本 PR 升级 | 现有 CI 覆盖 |
 | --- | --- | --- | --- |
 | `design/ui-v2/prototype` | `react-vite-tailwind` | vite `7.3.8 → 8.4.4`，配套 `@vitejs/plugin-react 6.3.1`、`@tailwindcss/vite 4.3.5`、`vite-plugin-singlefile 2.3.4`、`tailwindcss 4.3.5` | **无**。`web-v2` 作业只构建 `apps/desktop-web` + `packages/mini-sdk` |
-| `apps/admin` | `wxlike-admin-console` | React `18.3.1 → 19.3.1`、`@types/react 19.3.4`、`@types/react-dom 19.3.0`、`typescript 5.6.2 → 7.1.2`、vite `8.4.2 → 8.4.4`、`react-router-dom 7.18.8`；修复 React 19 全局 `JSX` 命名空间移除（`JSX.Element` → `ReactNode`） | **无**。`image` 作业的 `C9 build adminx image` 构建的是 `containers/admin/Dockerfile` 里的 **Rust 二进制 `wxlike-admin`**，不是本 React 控制台 |
+| `apps/admin` | `wxlike-admin-console` | React `18.3.1 → 19.3.1`、`@types/react 19.3.4`、`@types/react-dom 19.3.0`、`typescript 5.6.2 → 7.1.2`、vite `8.4.2 → 8.4.4`、`react-router-dom 7.18.8`；修复 React 19 全局 `JSX` 命名空间移除（`JSX.Element` → `ReactNode`） | **无**。历史上 `image` 作业的 `C9 build adminx image` 构建的是 `containers/admin/Dockerfile` 里的 **Rust 二进制 `wxlike-admin`**，不是本 React 控制台；该独立镜像已于 #683 PR2（2026-12-22）删除，admin 现嵌入 `wxlike-server` 镜像 |
 
 证据（2026-12-18，只读 grep）：
 
