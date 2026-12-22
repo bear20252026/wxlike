@@ -1,0 +1,10 @@
+{
+  "name": "@wxlike/desktop-service",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "wxlike desktop shared domain services (commerce/message-domain/cursor/file-chunk/bill-stats) extracted from apps/desktop-web",
+  "exports": {
+    "./*": "./src/*.ts"
+  }
+}

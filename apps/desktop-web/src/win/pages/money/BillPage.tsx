@@ -23,7 +23,7 @@ import {
   commerceErrorText,
   minorToYuan,
   type CommerceClient,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import {
   fetchAllStatement,
@@ -31,7 +31,7 @@ import {
   type BillRow,
   type FetchScope,
   type BillDirection,
-} from "../../service/bill-stats";
+} from "@service/bill-stats";
 import { moneyColors, moneyStyles } from "./money-theme";
 
 export interface BillPageProps {

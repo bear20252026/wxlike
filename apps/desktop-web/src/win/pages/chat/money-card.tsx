@@ -29,7 +29,7 @@ import {
   type CommerceClient,
   type RedPacketClaim,
   type Transfer,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import { moneyColors } from "../money/money-theme";
 

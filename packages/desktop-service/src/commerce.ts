@@ -23,8 +23,8 @@
  * 错误：`CoreClient.call` 失败抛 `ServiceError`（`./errors`）。本文件只做
  * 面向用户的中文归一 `commerceErrorText`，不吞错、不伪造成功。
  */
-import type { CoreClient } from "./core-client";
-import { ServiceError } from "./errors";
+import type { CoreClient } from "../../../apps/desktop-web/src/win/service/core-client";
+import { ServiceError } from "../../../apps/desktop-web/src/win/service/errors";
 
 /* ------------------------------------------------------------------ */
 /* 类型（与后端 http.rs JSON 形状对齐；金额字段统一字符串分）              */

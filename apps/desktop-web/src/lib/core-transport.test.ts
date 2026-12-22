@@ -48,7 +48,7 @@ import {
   type ErrorCode,
 } from "../shell/core-contract";
 import { createCoreClient } from "../win/service/core-client";
-import { COMMERCE_ACTION, createCommerceClient } from "../win/service/commerce";
+import { COMMERCE_ACTION, createCommerceClient } from "@service/commerce";
 import { COMMERCE_PROVIDER_SHA, DOMAIN_REGISTRY, MINI_PROVIDER_SHA } from "./domain-registry";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

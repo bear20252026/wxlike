@@ -11,7 +11,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { Gift, ArrowLeftRight, ShoppingBag, CircleDollarSign, Undo2, MoreHorizontal, type LucideIcon } from "lucide-react";
-import { commerceErrorText, minorToYuan, type CommerceClient } from "../../service/commerce";
+import { commerceErrorText, minorToYuan, type CommerceClient } from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import {
   fetchAllStatement,
@@ -21,7 +21,7 @@ import {
   type BillRow,
   type FetchScope,
   type BillDirection,
-} from "../../service/bill-stats";
+} from "@service/bill-stats";
 import { moneyColors, moneyStyles } from "./money-theme";
 
 export interface BillStatsPageProps {

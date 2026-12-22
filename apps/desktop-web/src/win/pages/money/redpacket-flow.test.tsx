@@ -7,7 +7,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { RedPacketFlowPage } from "./RedPacketFlowPage";
-import type { CommerceClient, RedPacket, RedPacketDetail, RedPacketClaim } from "../../service/commerce";
+import type { CommerceClient, RedPacket, RedPacketDetail, RedPacketClaim } from "@service/commerce";
 
 function stubClient(overrides: Partial<CommerceClient> = {}) {
   const packet: RedPacket = {

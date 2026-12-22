@@ -10,7 +10,7 @@ import { describe, it, expect, vi } from "vitest";
 import { PayCodePage } from "./PayCodePage";
 import { ReceiveCodePage, maskDisplayName } from "./ReceiveCodePage";
 import { TransferMethodPage } from "./TransferMethodPage";
-import type { CommerceClient, WalletBalance } from "../../service/commerce";
+import type { CommerceClient, WalletBalance } from "@service/commerce";
 
 function balanceClient(availableMinor: string): CommerceClient {
   const balance: WalletBalance = {

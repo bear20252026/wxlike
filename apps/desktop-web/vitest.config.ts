@@ -12,7 +12,10 @@ const appVersion = JSON.parse(readFileSync(path.join(here, "package.json"), "utf
 export default defineConfig({
   plugins: [react()],
   resolve: {
-    alias: { "@": path.resolve(here, "src") },
+    alias: {
+      "@": path.resolve(here, "src"),
+      "@service": path.resolve(here, "../../packages/desktop-service/src"),
+    },
   },
   define: {
     "import.meta.env.VITE_APP_VERSION": JSON.stringify(appVersion),
