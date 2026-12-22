@@ -49,6 +49,7 @@ use crate::g14::G14;
 use crate::mount::registration;
 use crate::platform_sessions::AdminSessionIssuer;
 use crate::read::PlatformRead;
+use crate::session_resolver::AdminAccountSessions;
 use crate::store::Store;
 use crate::upstream::Upstream;
 
@@ -76,6 +77,9 @@ pub struct App {
     /// 平台 admin 会话签发/吊销端口（第 4 轮）。测试可在装配后注入；
     /// 生产 `App::open` 尝试挂 `Platform`，失败则留 `None`，登录回退本地会话。
     session_issuer: OnceLock<Arc<dyn AdminSessionIssuer>>,
+    /// #683：共享鉴权脊柱的 admin 会话解析端口（`AdminSession` 提取器使用）。
+    /// 只产出 `Audience::Admin`；用户 token 在这一面永远不会被当作管理会话。
+    session_resolver: Arc<dyn wxlike_api::SessionResolver>,
     started: std::time::Instant,
 }
 
@@ -85,12 +89,7 @@ impl App {
     /// 平台库（只读）与 adminx 库（读写）指向两个文件；G14 的运营域表
     /// （`g14_*`）落在 adminx 库里，与 D1/D2/D3 的账号表同库不同表。
     pub fn open(cfg: &Config) -> Result<Arc<Self>> {
-        let read = PlatformRead::open(&cfg.platform_db)?;
-        let accounts = AccountStore::open(&cfg.accounts_db)?;
-        let store = Store::open(&cfg.accounts_db)?;
-        let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
-        let g14 = G14::with_http(store.clone(), upstream.clone());
-        let app = Self::build(read, accounts, store, g14, upstream, cfg.clone());
+        let app = Self::open_local(cfg)?;
         // 登录签发/吊销平台 admin 会话需要平台句柄。打开失败不拖垮只读后台：
         // 留 None 时 HTTP 登录回退本地会话（响应 platform:false），并在日志明示。
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
@@ -106,6 +105,34 @@ impl App {
             }
         }
         Ok(app)
+    }
+
+    /// #683 嵌入式部署：复用 server 组合根已经装配好的**同一个**平台句柄
+    /// （同一 SQLite/PG 连接与内存态），不再另开一份平台连接；登录签发/吊销
+    /// admin 会话直接走该句柄，adminx 仍只读平台库、只写自己的账号库。
+    pub fn open_with_platform(
+        cfg: &Config,
+        platform: wxlike_platform::PlatformState,
+    ) -> Result<Arc<Self>> {
+        let app = Self::open_local(cfg)?;
+        app.attach_session_issuer(platform);
+        Ok(app)
+    }
+
+    fn open_local(cfg: &Config) -> Result<Arc<Self>> {
+        let read = PlatformRead::open(&cfg.platform_db)?;
+        let accounts = AccountStore::open(&cfg.accounts_db)?;
+        let store = Store::open(&cfg.accounts_db)?;
+        let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
+        let g14 = G14::with_http(store.clone(), upstream.clone());
+        Ok(Self::build(
+            read,
+            accounts,
+            store,
+            g14,
+            upstream,
+            cfg.clone(),
+        ))
     }
 
     /// 老调用点：三个端口全部走 HTTP 转发。把库打开错误交回调用方，
@@ -159,6 +186,9 @@ impl App {
                 tracing::info!("未配置前端构建目录：/ 提供内置旧版内联页；构建 apps/admin/dist 或设置 WXLIKE_ADMIN_WEB_DIR 启用 SPA");
             }
         }
+        let session_resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(
+            AdminAccountSessions::new(accounts.clone(), cfg.token.clone()),
+        );
         Arc::new(Self {
             read,
             accounts,
@@ -168,6 +198,7 @@ impl App {
             web_dir: cfg.web_dir.clone(),
             cfg,
             session_issuer: OnceLock::new(),
+            session_resolver,
             started: std::time::Instant::now(),
         })
     }
@@ -202,13 +233,18 @@ impl App {
         self.session_issuer.get()
     }
 
+    /// #683：共享鉴权脊柱的 admin 会话解析端口（`AdminSession` 提取器使用）。
+    pub fn session_resolver(&self) -> Arc<dyn wxlike_api::SessionResolver> {
+        self.session_resolver.clone()
+    }
+
     /// G14 SPA 构建目录；`None` 表示未启用静态托管（`/` 回退旧内联页）。
     pub fn web_dir(&self) -> Option<&std::path::Path> {
         self.web_dir.as_deref()
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
-        Router::new()
+        let router = Router::new()
             // `/` 由 web_static::root 决定：SPA 入口（dist 存在）或 D1 旧内联页（未配置）。
             .route("/", get(root))
             // G14 前端构建产物（JS/CSS/字体/图片），公开只读；路径穿越在 handler 内拦截。
@@ -230,7 +266,6 @@ impl App {
             // refresh 公开（body 带 refresh_token，无 access bearer）；revoke 在门后。
             .route("/api/admin/auth/refresh", post(refresh))
             .route("/api/admin/auth/revoke", post(revoke))
-            .route("/api/me", get(me))
             .route("/api/me/totp/enroll", post(totp_enroll))
             .route("/api/me/totp/confirm", post(totp_confirm))
             .route("/api/me/totp/disable", post(totp_disable))
@@ -238,7 +273,15 @@ impl App {
             .merge(crate::g14::router())
             // 未命中路由：/api/* → JSON 404（不回退 index.html）；非 /api → SPA index.html。
             .fallback(fallback)
-            .with_state(self.clone())
+            .with_state(self.clone());
+        // `/api/me` 单独挂到本地 state 包装上，使 `AdminSession` 提取器能从该
+        // state 取到 `Arc<dyn SessionResolver>`（孤儿规则不允许直接为外部
+        // `Arc<dyn ...>` + `Arc<App>` 写 FromRef）。合并后统一套响应头与默认拒绝门。
+        let me_router: Router = Router::new()
+            .route("/api/me", get(me))
+            .with_state(AdminSessionState(self.clone()));
+        router
+            .merge(me_router)
             // M-10：安全响应头包在路由上（仅 HTML 需要 CSP，但 API 响应加上也
             // 无害，且能覆盖将来新增的页面）。
             .layer(axum::middleware::from_fn(security_headers))
@@ -255,7 +298,14 @@ impl App {
         self: &Arc<Self>,
         bind: &str,
     ) -> anyhow::Result<(std::net::SocketAddr, tokio::task::JoinHandle<()>)> {
-        let listener = tokio::net::TcpListener::bind(bind).await?;
+        // #683：管理面只允许独立回环监听，绝不接受 0.0.0.0/[::] 公网绑定。
+        let requested: std::net::SocketAddr = bind
+            .parse()
+            .map_err(|err| anyhow::anyhow!("WXLIKE_ADMIN_HTTP 非法 {bind:?}: {err}"))?;
+        if !requested.ip().is_loopback() {
+            return Err(crate::config::ConfigError::NonLoopbackBind(bind.to_string()).into());
+        }
+        let listener = tokio::net::TcpListener::bind(requested).await?;
         let addr = listener.local_addr()?;
         let app = self.clone();
         let handle = tokio::spawn(async move {
@@ -276,6 +326,37 @@ impl App {
 }
 
 type Shared = Arc<App>;
+
+/// `/api/me` 的本地 state 包装：只用于满足孤儿规则并提供 `AdminSession` 提取器
+/// 所需的 `Arc<dyn SessionResolver>`；业务处理仍委托到同一个 `Arc<App>`。
+#[derive(Clone)]
+pub(crate) struct AdminSessionState(Arc<App>);
+
+impl AdminSessionState {
+    pub(crate) fn app(&self) -> &Arc<App> {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for AdminSessionState {
+    type Target = App;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl axum::extract::FromRef<AdminSessionState> for Shared {
+    fn from_ref(state: &AdminSessionState) -> Self {
+        state.0.clone()
+    }
+}
+
+impl axum::extract::FromRef<AdminSessionState> for Arc<dyn wxlike_api::SessionResolver> {
+    fn from_ref(state: &AdminSessionState) -> Self {
+        state.0.session_resolver()
+    }
+}
 
 #[cfg(test)]
 mod tests {

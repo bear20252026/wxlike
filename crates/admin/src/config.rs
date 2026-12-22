@@ -12,8 +12,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 默认监听地址。运营后台默认只绑回环：它是给本机/内网运维用的，
-/// 要公网必须显式改 `WXLIKE_ADMIN_BIND`（改的那一刻就该上反代 + TLS）。
+/// 默认监听地址。运营后台**只允许回环监听**（#683）：它由 server 进程内的
+/// 独立内部监听器承载，不并入公网 router，也不再接受 0.0.0.0 公网绑定。
 pub const DEFAULT_BIND: &str = "127.0.0.1:8090";
 
 /// 平台 HTTP 地址的默认值（写操作只走它）。
@@ -94,6 +94,10 @@ pub enum ConfigError {
     InMemoryPlatformDb,
     #[error("环境变量 {0} 的值无法解析：{1}")]
     BadValue(String, String),
+    #[error(
+        "管理面监听地址 {0:?} 不是回环地址：拒绝启动。\n         运营后台必须绑定 127.0.0.1 / [::1]（WXLIKE_ADMIN_HTTP，默认 127.0.0.1:8090），\n         不得并入公网 router；外部访问请走受控运维隧道/堡垒机。"
+    )]
+    NonLoopbackBind(String),
 }
 
 /// 空白视作未设置：`TOKEN=""` 与 `TOKEN="   "` 都不是可用凭据。
@@ -178,7 +182,11 @@ impl Config {
             platform_token,
             platform_url: value(get, "WXLIKE_PLATFORM_URL")
                 .unwrap_or_else(|| DEFAULT_PLATFORM_URL.into()),
-            bind: value(get, "WXLIKE_ADMIN_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
+            // #683：新变量 WXLIKE_ADMIN_HTTP 优先；旧 WXLIKE_ADMIN_BIND 仍兼容解析，
+            // 但监听前统一经 loopback_socket_addr 做回环硬校验。
+            bind: value(get, "WXLIKE_ADMIN_HTTP")
+                .or_else(|| value(get, "WXLIKE_ADMIN_BIND"))
+                .unwrap_or_else(|| DEFAULT_BIND.into()),
             trust_proxy: flag(get, "WXLIKE_ADMIN_TRUST_PROXY")?,
             report_sla_ms: number(
                 get,
@@ -192,6 +200,21 @@ impl Config {
             registration_id: value(get, "WXLIKE_ADMIN_REGISTRATION_ID"),
             platform_admin_user_id: value(get, "WXLIKE_ADMIN_PLATFORM_USER_ID"),
         })
+    }
+
+    /// #683：解析并强制回环监听。任何非回环地址（`0.0.0.0`、`[::]`、局域网/公网 IP）
+    /// 都拒绝启动——管理面是内部端口，不是公网路由。
+    pub fn loopback_socket_addr(&self) -> Result<std::net::SocketAddr, ConfigError> {
+        let addr: std::net::SocketAddr = self.bind.parse().map_err(|err| {
+            ConfigError::BadValue(
+                "WXLIKE_ADMIN_HTTP".to_string(),
+                format!("{err}: {:?}", self.bind),
+            )
+        })?;
+        if !addr.ip().is_loopback() {
+            return Err(ConfigError::NonLoopbackBind(self.bind.clone()));
+        }
+        Ok(addr)
     }
 
     /// `--check` 用：打印解析结果，但**不打令牌本身**（只说长度与来源）。
@@ -412,5 +435,39 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(blank.registration_id, None);
+    }
+    #[test]
+    fn admin_http_is_preferred_and_must_be_loopback() {
+        // #683：WXLIKE_ADMIN_HTTP 为 server 嵌入式的正式变量，旧 BIND 仍兼容。
+        let cfg = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_HTTP", "127.0.0.1:18090"),
+            ("WXLIKE_ADMIN_BIND", "127.0.0.1:8090"),
+        ])
+        .unwrap();
+        assert_eq!(cfg.bind, "127.0.0.1:18090");
+        assert_eq!(
+            cfg.loopback_socket_addr().unwrap(),
+            "127.0.0.1:18090".parse::<std::net::SocketAddr>().unwrap()
+        );
+        assert!(cfg.loopback_socket_addr().unwrap().ip().is_loopback());
+
+        // 非回环（通配/公网/局域网）一律拒绝：管理面不得并入公网监听。
+        for bad in ["0.0.0.0:8090", "[::]:8090", "10.0.0.8:8090"] {
+            let cfg =
+                resolve(&[("WXLIKE_ADMIN_TOKEN", "t0ken"), ("WXLIKE_ADMIN_HTTP", bad)]).unwrap();
+            let err = cfg.loopback_socket_addr().expect_err("非回环必须拒绝");
+            assert!(matches!(err, ConfigError::NonLoopbackBind(_)), "{err}");
+        }
+        // 非法值不会默认为通配/公网，也不会 panic。
+        let cfg = resolve(&[
+            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
+            ("WXLIKE_ADMIN_HTTP", "not-an-addr"),
+        ])
+        .unwrap();
+        assert!(matches!(
+            cfg.loopback_socket_addr().unwrap_err(),
+            ConfigError::BadValue(_, _)
+        ));
     }
 }

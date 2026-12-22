@@ -1,6 +1,5 @@
 {
   "orphans": [
-    "wxlike-admin",
     "wxlike-cli",
     "wxlike-client-web",
     "wxlike-ffi",

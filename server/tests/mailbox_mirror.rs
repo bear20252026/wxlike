@@ -32,6 +32,7 @@ fn opts(name: &str) -> StackOptions {
         mq_mode: "memory".into(),
         http_bind: "127.0.0.1:0".parse().unwrap(),
         quic_bind: "127.0.0.1:0".parse().unwrap(),
+        admin: None,
     }
 }
 

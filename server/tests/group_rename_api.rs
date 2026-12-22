@@ -33,6 +33,7 @@ fn boot_opts(name: &str) -> (StackOptions, String) {
         mq_mode: "memory".into(),
         http_bind: "127.0.0.1:0".parse().expect("http bind"),
         quic_bind: "127.0.0.1:0".parse().expect("quic bind"),
+        admin: None,
     };
     (opts, db_path.to_string_lossy().to_string())
 }

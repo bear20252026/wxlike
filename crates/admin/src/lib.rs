@@ -108,6 +108,7 @@ pub mod publishing;
 pub mod rbac;
 pub mod read;
 mod secrets;
+pub mod session_resolver;
 pub mod store;
 pub mod throttle;
 pub mod upstream;

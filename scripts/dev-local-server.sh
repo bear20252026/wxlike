@@ -42,9 +42,12 @@ fi
 # ---- 1. 本地开发默认值（用户已设置的环境变量优先）-------------------------
 HTTP_USER_SET=0; [ -n "${WXLIKE_HTTP+x}" ] && HTTP_USER_SET=1
 QUIC_USER_SET=0; [ -n "${WXLIKE_QUIC+x}" ] && QUIC_USER_SET=1
+ADMIN_HTTP_USER_SET=0; [ -n "${WXLIKE_ADMIN_HTTP+x}" ] && ADMIN_HTTP_USER_SET=1
 
 : "${WXLIKE_HTTP:=127.0.0.1:8099}"
 : "${WXLIKE_QUIC:=127.0.0.1:9443}"
+# #683 嵌入式 admin 只监听回环内部端口，不进公网 router。
+: "${WXLIKE_ADMIN_HTTP:=127.0.0.1:8090}"
 : "${WXLIKE_MQ:=memory}"
 : "${WXLIKE_HUB_ID:=dev-local-hub}"
 # 开发放行唯一开关：缺三个密钥时用"本次启动随机密钥"放行，仅本机单进程。
@@ -59,7 +62,7 @@ QUIC_USER_SET=0; [ -n "${WXLIKE_QUIC+x}" ] && QUIC_USER_SET=1
 # 本机开发脚本显式 opt-in 非持久化 content 后端（PG action 割接完成前，仅开发/测试用）。
 : "${WXLIKE_ALLOW_NONPERSISTENT_CONTENT:=1}"
 
-export WXLIKE_HTTP WXLIKE_QUIC WXLIKE_MQ WXLIKE_HUB_ID WXLIKE_DEV_INSECURE \
+export WXLIKE_HTTP WXLIKE_QUIC WXLIKE_ADMIN_HTTP WXLIKE_MQ WXLIKE_HUB_ID WXLIKE_DEV_INSECURE \
        WXLIKE_ADMIN_TOKEN WXLIKE_DB WXLIKE_MEDIA_DIR WXLIKE_LOG \
        WXLIKE_ALLOW_NONPERSISTENT_CONTENT
 
@@ -123,7 +126,7 @@ ensure_port() {
   fi
   if [ "$busy" = "1" ]; then
     if [ "$user_set" = "1" ]; then
-      echo "[dev-local] $name=$addr 已被占用；请释放该端口或用 WXLIKE_HTTP/WXLIKE_QUIC 换口。" >&2
+      echo "[dev-local] $name=$addr 已被占用；请释放该端口或用 WXLIKE_HTTP/WXLIKE_QUIC/WXLIKE_ADMIN_HTTP 换口。" >&2
       exit 1
     fi
     if ! new_port="$(pick_free_loopback_port "$proto")"; then
@@ -141,9 +144,11 @@ ensure_port() {
 
 assert_loopback WXLIKE_HTTP "$WXLIKE_HTTP"
 assert_loopback WXLIKE_QUIC "$WXLIKE_QUIC"
+assert_loopback WXLIKE_ADMIN_HTTP "$WXLIKE_ADMIN_HTTP"
 WXLIKE_HTTP="$(ensure_port WXLIKE_HTTP "$WXLIKE_HTTP" tcp "$HTTP_USER_SET")"
 WXLIKE_QUIC="$(ensure_port WXLIKE_QUIC "$WXLIKE_QUIC" udp "$QUIC_USER_SET")"
-export WXLIKE_HTTP WXLIKE_QUIC
+WXLIKE_ADMIN_HTTP="$(ensure_port WXLIKE_ADMIN_HTTP "$WXLIKE_ADMIN_HTTP" tcp "$ADMIN_HTTP_USER_SET")"
+export WXLIKE_HTTP WXLIKE_QUIC WXLIKE_ADMIN_HTTP
 
 # ---- 3. 本地数据目录（SQLite 文件 + 媒体目录）------------------------------
 if [ "$WXLIKE_DB" != ":memory:" ]; then

@@ -13,8 +13,11 @@ use wxlike_platform::extract::ApiJson;
 use super::super::Shared;
 
 pub(in crate::http) async fn me(
-    State(app): State<Shared>,
+    State(app): State<super::super::AdminSessionState>,
     incoming: AdminAuth,
+    // #683：与 #680 统一鉴权脊柱共用 `AdminSession` 提取器（只认 Audience::Admin），
+    // 再叠加 adminx 本地的 MFA/写权限闸门；两者缺一不可。
+    _admin_session: wxlike_api::AdminSession,
 ) -> Result<Json<serde_json::Value>> {
     let (session, account, sla) = offload(move || {
         let session = incoming.writer()?.clone();
