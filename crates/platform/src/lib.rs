@@ -25,7 +25,6 @@ mod call_signaling;
 mod communities;
 mod conversations;
 mod db;
-mod devices;
 mod domain;
 mod error;
 pub mod extract;
@@ -35,16 +34,13 @@ mod groups;
 mod groups_admin;
 mod identity_admin;
 mod inbox;
-mod keys;
 mod live;
 // #683：旧 `mod media`（platform 私有 `/api/media` REST 链）已删除；
 // 媒体能力收口到 `wxlike-media`，platform 仅保留 `domain::media_port` 端口。
 mod notification;
 mod page;
 pub mod perms;
-mod qr_login;
 mod read;
-mod recovery;
 mod relations;
 mod report;
 mod risk_mw;
@@ -74,11 +70,12 @@ pub use crate::domain::account::{spawn_account_job_worker, JobReply};
 pub use crate::domain::account_funds::AccountFundsGate;
 pub use crate::domain::call::{CallRegistry, CallView};
 pub use crate::domain::communities::{ChannelRole, ChannelRoleRow};
-pub use crate::domain::devices::{DeviceReg, DeviceRow};
 pub use crate::domain::friends::RequestRow;
 pub use crate::domain::friends::{ChangeRow, FriendRow};
 pub use crate::domain::groups::GroupQrJoinability;
 pub use crate::domain::groups_admin::GroupInvite;
+pub use crate::domain::identity::devices::{DeviceReg, DeviceRow, DeviceView};
+pub use crate::domain::identity::recovery::{ResetBody, CAPTCHA_TTL_MS, RECOVERY_TTL_MS};
 pub use crate::domain::live::{LiveSession, LiveState};
 // #683：旧 `domain::media`（LocalDirStore/MediaStore/MAX_MEDIA_BYTES 等）已删除；
 // 头像校验与账号导出产物改走 media 端口，由 server 适配 wxlike-media。
@@ -613,14 +610,11 @@ impl Platform {
             .merge(users::routes())
             .merge(friends::routes())
             .merge(groups::routes())
-            .merge(keys::routes())
-            .merge(devices::routes())
             .merge(relations::routes())
             .merge(groups_admin::routes())
             .merge(identity_admin::routes())
             .merge(communities::routes())
             .merge(notification::routes())
-            .merge(recovery::routes())
             .merge(sessions::routes())
             .merge(secret::routes())
             .merge(trust::routes())
@@ -634,7 +628,6 @@ impl Platform {
             .merge(video_refs::routes())
             .merge(inbox::routes())
             .merge(status::routes())
-            .merge(qr_login::routes())
             // G02-05（#114）：偏好 / 导出 / 注销
             .merge(account::routes())
             .route("/api/audit/self", get(audit_self))

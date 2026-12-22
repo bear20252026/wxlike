@@ -24,16 +24,15 @@ pub mod call;
 pub mod call_signaling;
 pub mod communities;
 pub mod conversations;
-pub mod devices;
 pub mod friends;
 pub(crate) mod governance;
 pub mod groups;
 pub mod groups_admin;
 pub mod groups_create;
 pub mod idem;
+pub mod identity;
 pub mod identity_admin;
 pub mod inbox;
-pub mod keys;
 pub mod live;
 // #683：旧 `domain/media.rs`（platform 私有 media 表 + LocalDirStore）已删除，
 // 头像校验 / 账号导出产物改走 [`media_port`] 端口，由 server 适配到 wxlike-media。
@@ -41,9 +40,7 @@ pub mod media_port;
 pub mod notification;
 pub mod perms;
 pub mod profile_visibility;
-pub mod qr_login;
 pub mod read;
-pub mod recovery;
 pub mod relations;
 pub mod report;
 pub mod secret;

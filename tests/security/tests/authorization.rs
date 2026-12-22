@@ -305,24 +305,17 @@ async fn favorites_are_owner_scoped() {
         .to_string();
 
     // 属主经 `favorite.get` 可读自己的收藏。
-    let own = favorite_dispatch(
-        &favorites,
-        "favorite.get",
-        &json!({"id": fid}),
-        &a_id,
-    )
-    .expect("属主读自己的收藏");
+    let own = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &a_id)
+        .expect("属主读自己的收藏");
     assert_eq!(own["id"].as_str(), Some(fid.as_str()));
 
     // 跨用户：b 用同一 id 直取必须被拒（域内 `WHERE id=? AND user_id=?`，NotFound 防探测）。
-    let denied = favorite_dispatch(
-        &favorites,
-        "favorite.get",
-        &json!({"id": fid}),
-        &b_id,
-    );
+    let denied = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &b_id);
     assert!(
-        matches!(denied, Err(FavError::NotFound(_)) | Err(FavError::Forbidden(_))),
+        matches!(
+            denied,
+            Err(FavError::NotFound(_)) | Err(FavError::Forbidden(_))
+        ),
         "跨用户读收藏必须被拒（404/403 语义），实际: {denied:?}"
     );
 }
@@ -489,12 +482,11 @@ async fn audit_surfaces_do_not_leak_secrets() {
     let (status, me) = call(&app, req("GET", "/api/me", None, Some(&tok))).await;
     assert_eq!(status, StatusCode::OK);
 
-    for path in [
-        "/api/audit/self",
-        "/api/sessions",
-        "/api/me",
-        "/api/devices",
-    ] {
+    // `/api/devices` 已随 #684 3B-2 迁至 server `identity_mount`；本独立
+    // security workspace 只挂 `Platform::router`，无法挂载 server 栈，故不在此
+    // 断言。认证态设备列表不泄 token/密钥字段的检查迁到
+    // `server/tests/identity_mount_devices_keys.rs` 的认证用例覆盖。
+    for path in ["/api/audit/self", "/api/sessions", "/api/me"] {
         let (status, body) = call(&app, req("GET", path, None, Some(&tok))).await;
         assert_eq!(status, StatusCode::OK, "{path}: {body}");
         let keys = json_keys(&body);
