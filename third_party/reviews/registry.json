@@ -326,10 +326,10 @@
       "commit": "fe463ef1f79adbd0701219bb65514b9f7dcd4a84",
       "decision": "adapted",
       "license_spdx": "NOASSERTION",
-      "local_sha256": "ba07600da25736fce75d9bc6a32cd1c70129d0da97dbb3e5244084408dadc2e5",
+      "local_sha256": "c98b1807a53232bde2a6bbdb236f2133884b2534f9e2c2729ee4c7cb3b0fbdbb",
       "patchlog": "third_party/reviews/patches/UP-FORMANCE-ledger-errors.md",
       "used_by": "LedgerError 新增变体的载荷形状（VolumeOverflow/BadAsset/AssetMismatch/Metadata 系列）与 ApplyOutcome/PostReport 再导出",
-      "updated_at": "2026-11-24"
+      "updated_at": "2026-12-22"
     },
     {
       "path": "crates/features/commerce/src/store.rs",

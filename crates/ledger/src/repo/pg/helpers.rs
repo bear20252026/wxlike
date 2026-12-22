@@ -115,7 +115,7 @@ pub(super) async fn load_transaction_by_key(
 }
 
 /// 账户行（不含余额）。
-pub(super) struct AccountMeta {
+pub(crate) struct AccountMeta {
     pub(super) kind: String,
     pub(super) currency: String,
     pub(super) fund_class: String,
