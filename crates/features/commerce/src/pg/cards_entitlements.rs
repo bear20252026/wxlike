@@ -282,17 +282,32 @@ impl PgBackend {
             if now > entitlement.valid_to {
                 return Err(CommerceError::Expired);
             }
-            sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE commerce_entitlements SET owner_id = $1
                  WHERE id = $2 AND owner_id IS NULL",
             )
             .bind(owner)
             .bind(entitlement_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
             let updated = pg_load_entitlement(&mut tx, entitlement_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
+            if changed != 1 {
+                // READ COMMITTED 下并发认领的落败方 UPDATE 影响 0 行：
+                // 只有确认最终属主就是当前调用者才允许幂等成功，否则不得泄露权益。
+                return match updated.owner_id.as_deref() {
+                    Some(existing) if existing == owner => {
+                        tx.commit().await?;
+                        Ok(updated)
+                    }
+                    Some(_) => Err(CommerceError::Forbidden),
+                    None => Err(CommerceError::Conflict(
+                        "entitlement claim lost a concurrent race".to_string(),
+                    )),
+                };
+            }
             tx.commit().await?;
             Ok(updated)
         })
