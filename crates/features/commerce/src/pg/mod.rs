@@ -15,6 +15,7 @@ mod cards_entitlements;
 mod orders;
 mod payments;
 mod settlement;
+mod settlement_recon;
 mod transfers_redpackets;
 
 pub(crate) use cards_entitlements::{CardIssueCtx, EntitlementIssueCtx};
