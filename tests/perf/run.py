@@ -240,10 +240,6 @@ def main() -> int:
         history_ids = fetch_all_history(client, alice["token"], conv)
         missing_from_history = [mid for mid in msg_ids if mid not in history_ids]
 
-        reconcile = client.expect("POST", "/api/admin/reconcile", 200, admin_token=admin).body or {}
-        if not reconcile.get("ok"):
-            errors.append(f"reconcile: {reconcile}")
-
         observed = {
             "health_p95_ms": round(percentile(health_latencies, 0.95), 2),
             "send_p95_ms": round(percentile(send_latencies, 0.95), 2),

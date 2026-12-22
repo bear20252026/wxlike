@@ -5,7 +5,7 @@
         --admin-token "$WXLIKE_ADMIN_TOKEN" --evidence-dir /tmp/e2e
 
 Suites:
-    smoke            happy path: auth, friends, messaging, sessions, wallet
+    smoke            happy path: auth, friends, messaging, sessions, commerce ledger
     errors           success/empty/param-error/unauthorized/not-found paths
     timeout          client timeout and refused connection are classified
     restart-seed     seed durable state before a server restart
@@ -161,6 +161,9 @@ def suite_smoke(args) -> Suite:
         raise CaseFailure(f"message never became withdrawn: {last}")
 
     def wallet():
+        # #684：旧 platform /api/wallet 栈已物理删除，唯一账本是 commerce/ledger。
+        # 冒烟打真实动作面：dev faucet 入账 → balance.get 自域读数 → statement.page 流水。
+        # P2P 转账的 prepare/create/accept 两步生命周期由 server/tests/commerce_actions.rs 覆盖。
         if not args.admin_token:
             raise CaseFailure("smoke suite needs --admin-token and WXLIKE_DEV_FAUCET=1 to exercise the ledger")
         funded = client.request(
@@ -171,53 +174,60 @@ def suite_smoke(args) -> Suite:
         )
         if funded.status != 204:
             raise CaseFailure(f"funding failed: {funded.status} {redacted_tail(funded, suite)}")
-        transfer = client.expect(
+        balance = client.expect(
             "POST",
-            "/api/wallet/transfer",
+            "/api/v1/commerce/actions/balance.get",
             200,
-            body={"to_uid": bob["user_id"], "amount": 250, "memo": "e2e"},
+            body={"currency": "CNY"},
             token=alice["token"],
-            extra_headers={"Idempotency-Key": f"e2e-{uuid.uuid4()}"},
-        )
-        if not (transfer.body or {}).get("transfer_id"):
-            raise CaseFailure(f"transfer reply: {transfer.body}")
-        balances = {}
-        for who, expected in ((alice, 750), (bob, 250)):
-            result = client.expect("GET", "/api/wallet/balance", 200, token=who["token"])
-            got = (result.body or {}).get("balance")
-            balances[who["user_id"]] = got
-            if got != expected:
-                raise CaseFailure(f"balance for {who['user_id']} is {got}, expected {expected}")
-        for who, kind in ((alice, "transfer_out"), (bob, "transfer_in")):
-            ledger = client.expect("GET", "/api/wallet/ledger?limit=20", 200, token=who["token"])
-            kinds = [row.get("kind") for row in (ledger.body or {}).get("entries", [])]
-            if kind not in kinds:
-                raise CaseFailure(f"{kind} missing from ledger: {kinds}")
-        return f"balances={balances}"
+        ).body or {}
+        if str((balance.get("available") or {}).get("minor")) != "1000":
+            raise CaseFailure(f"alice commerce balance after faucet: {balance}")
+        statement = client.expect(
+            "POST",
+            "/api/v1/commerce/actions/statement.page",
+            200,
+            body={"currency": "CNY", "limit": 20},
+            token=alice["token"],
+        ).body or {}
+        if not statement.get("items"):
+            raise CaseFailure(f"commerce statement should list the faucet credit: {statement}")
+        return f"commerce available={balance.get('available')} entries={len(statement['items'])}"
 
     def reconcile():
+        # #684：旧 /api/admin/reconcile（platform 钱包对账）已删除；commerce 唯一账本的
+        # 后台对账动作是 reconcile.run（admin audience，普通会话 403，见 commerce_actions.rs）。
         if not args.admin_token:
             raise CaseFailure("smoke suite needs --admin-token for reconcile")
-        result = client.expect("POST", "/api/admin/reconcile", 200, admin_token=args.admin_token)
+        result = client.expect(
+            "POST",
+            "/api/v1/commerce/actions/reconcile.run",
+            200,
+            body={},
+            token=alice["token"],
+            admin_token=args.admin_token,
+        )
         report = result.body or {}
-        if report.get("ok") is not True or report.get("mismatches"):
-            raise CaseFailure(f"reconcile not clean: {report}")
-        return f"users={report.get('users_checked')} supply={report.get('supply')}"
+        if "checked" not in report or not isinstance(report.get("exceptions"), list):
+            raise CaseFailure(f"commerce reconcile report shape unexpected: {report}")
+        if report.get("exceptions"):
+            raise CaseFailure(f"commerce reconcile has exceptions: {report}")
+        return f"checked={report.get('checked')} exceptions={len(report.get('exceptions', []))}"
 
     def unauthorized():
         cases = [
             ("GET", "/api/me"),
             ("GET", "/api/sessions"),
-            ("GET", "/api/wallet/balance"),
+            # #684：旧 /api/wallet/balance 已删；commerce 余额动作匿名必须 401。
+            ("POST", "/api/v1/commerce/actions/balance.get"),
         ]
         for method, path in cases:
             result = client.request(method, path)
             if result.status != 401:
                 raise CaseFailure(f"{method} {path} without token -> {result.status}")
-        admin = client.request("POST", "/api/admin/reconcile")
-        if admin.status != 403:
-            raise CaseFailure(f"reconcile without admin token -> {admin.status}")
-        return "401 for bearer, 403 for admin"
+        # 后台 reconcile.run 的 admin audience（普通会话 403）由
+        # server/tests/commerce_actions.rs 的 audience 用例覆盖。
+        return "401 for bearer"
 
     alice: dict = {}
     bob: dict = {}
@@ -451,12 +461,13 @@ def suite_restart_seed(args) -> Suite:
             )
             if funded.status != 204:
                 raise CaseFailure(f"funding failed: {funded.status}")
-            client.expect(
-                "POST", "/api/wallet/transfer", 200,
-                body={"to_uid": bob["user_id"], "amount": 125}, token=alice["token"],
-                extra_headers={"Idempotency-Key": f"e2e-{uuid.uuid4()}"},
-            )
-            balance = client.expect("GET", "/api/wallet/balance", 200, token=alice["token"]).body["balance"]
+            # #684：重启持久化探针改读 commerce 唯一账本余额（minor 字符串）。
+            balance = (
+                client.expect(
+                    "POST", "/api/v1/commerce/actions/balance.get", 200,
+                    body={"currency": "CNY"}, token=alice["token"],
+                ).body or {}
+            ).get("available", {}).get("minor")
         state = {
             "alice": {"name": alice_name, "password": alice_pw, "user_id": alice["user_id"]},
             "bob": {"name": bob_name, "password": bob_pw, "user_id": bob["user_id"]},
@@ -506,20 +517,23 @@ def suite_restart_recovery(args) -> Suite:
         return "friend list intact"
 
     def wallet_survives():
+        # #684：重启后 commerce 余额必须与播种一致（唯一账本）；旧 platform reconcile
+        # 重启探针已随 /api/admin/reconcile 删除，commerce 对账由 server 测试覆盖。
         if state.get("balance") is None:
-            raise CaseFailure("seed did not record a wallet balance")
-        result = client.expect("GET", "/api/wallet/balance", 200, token=state["alice"]["token"])
-        if (result.body or {}).get("balance") != state["balance"]:
-            raise CaseFailure(f"balance {result.body} != seeded {state['balance']}")
-        result = client.expect("POST", "/api/admin/reconcile", 200, admin_token=args.admin_token)
-        if not (result.body or {}).get("ok"):
-            raise CaseFailure(f"reconcile after restart: {result.body}")
-        return f"balance {state['balance']} and reconcile ok"
+            raise CaseFailure("seed did not record a commerce balance")
+        result = client.expect(
+            "POST", "/api/v1/commerce/actions/balance.get", 200,
+            body={"currency": "CNY"}, token=state["alice"]["token"],
+        )
+        got = ((result.body or {}).get("available") or {}).get("minor")
+        if got != state["balance"]:
+            raise CaseFailure(f"commerce balance {result.body} != seeded {state['balance']}")
+        return f"commerce balance {state['balance']} survived restart"
 
     suite.case("login after restart", token_survives)
     suite.case("message persisted", message_survives)
     suite.case("friendship persisted", friendship_survives)
-    suite.case("wallet persisted and reconciles", wallet_survives)
+    suite.case("commerce balance persisted", wallet_survives)
     return suite
 
 

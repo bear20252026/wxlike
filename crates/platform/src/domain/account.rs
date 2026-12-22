@@ -14,7 +14,7 @@
 //! # 导出为什么不在请求路径里产出
 //!
 //! `POST /api/account/export` 只回执作业 handle（202）。打包由
-//! `Platform::run_account_jobs` 推进——与红包清扫 [`crate::spawn_redpacket_sweeper`]
+//! `Platform::run_account_jobs` 推进——与红包清扫 commerce 后台资金 workers（server/src/commerce_mount.rs）
 //! 同一个模式：服务端起周期任务，测试直接调函数，状态推进因此是确定的。
 //! 取件走 `export_link`/`redeem_link`（**短时 + 单次**）；产物按自身内容摘要
 //! 存在媒体仓里，`artifact` 就是那个摘要，不是路径，所以没有穿越面。
@@ -57,9 +57,8 @@ use wxlike_security::privacy::{
 
 use super::repo::account as account_repo;
 use super::repo::account::{
-    anonymize_user, deleted_at, export_contacts, export_ledger, export_media, export_messages,
-    export_profile, export_user_settings, lock_unsettled_escrow, lock_wallet_balance, mask_rows,
-    open_delete_job, purge_rows,
+    anonymize_user, deleted_at, export_contacts, export_media, export_messages, export_profile,
+    export_user_settings, open_delete_job, purge_rows,
 };
 use super::repo::account_jobs;
 use super::repo::preferences as pref_repo;
@@ -438,7 +437,7 @@ impl Platform {
 
     /// 推进作业队列：导出打包、注销清理。返回本轮完成的条数。
     ///
-    /// 与 [`crate::spawn_redpacket_sweeper`] 同一模式：服务端起周期任务，测试
+    /// 与 commerce 后台资金 workers（server/src/commerce_mount.rs） 同一模式：服务端起周期任务，测试
     /// 直接调用本函数，于是"排队 → 执行中 → 完成/失败"的推进在测试里是确定的。
     /// 第一条失败即停止，并把那条作业标成 `failed`（用户能看到为什么）。
     pub async fn run_account_jobs(self: &Arc<Self>) -> Result<usize> {
@@ -513,27 +512,28 @@ impl Platform {
     async fn run_delete_job(&self, job: &Job) -> Result<()> {
         let job = job.clone();
         let now = wxlike_core::types::now_ms() as i64;
+        // 资金闸走唯一账本（commerce/ledger）；未注入时 fail-closed，绝不把
+        // "没接账本"当成"余额为 0"放行（#684 三账本合一）。
+        let funds_gate = self.account_funds_gate();
         self.db().with_tx(move |conn| {
             // 没有标记绝不清理：一条凭空出现的 delete 作业不属于注销流程。
             if deleted_at(conn, &job.user_id)?.is_none() {
                 return Err(PlatformError::Blocked("deletion was never scheduled"));
             }
-            // 余额没清零就不清钱包：静默销毁余额是不可接受的"清理成功"。
-            // PG 下 `lock_wallet_balance` 先 `SELECT ... FOR UPDATE` 锁住钱包行，
-            // 并发入账/领红包的写事务会在该行排队，锁内读到的余额即删钱包前的
-            // 最终值，消除"先查后删"竞态（#652 子域 C）；SQLite 走写事务串行语义。
-            if lock_wallet_balance(conn, &job.user_id)? != 0 {
+            let Some(funds_gate) = funds_gate else {
+                return Err(PlatformError::Blocked(
+                    "account funds gate not configured; deletion refused",
+                ));
+            };
+            // 可用余额非零：静默销毁余额是不可接受的"清理成功"。
+            if funds_gate.available_minor(&job.user_id)? != 0 {
                 return Err(PlatformError::Blocked("wallet not empty"));
             }
-            // 余额为 0 但仍有未结算红包托管（未过期/未退款）时也不许注销：
-            // 否则 wallets 行被删，后续过期退款打到不存在的钱包，托管金凭空消失
-            // （#635 P1-4）。PG 下先锁未结红包行再聚合，并发领取/退款无法在检查
-            // 与删除之间改动托管集合。先跑红包过期巡检把托管退清，再重试注销作业。
-            if lock_unsettled_escrow(conn, &job.user_id)? > 0 {
+            // 锁定/未结算托管非零（待结算转账、未领红包冻结）：先结清再重试注销。
+            if funds_gate.locked_minor(&job.user_id)? != 0 {
                 return Err(PlatformError::Blocked("redpacket escrow not settled"));
             }
             let counts = purge_rows(conn, &job.user_id)?;
-            mask_rows(conn, &job.user_id)?;
             anonymize_user(conn, &job.user_id)?;
             let total: i64 = counts.iter().map(|(_, n)| *n as i64).sum();
             // 注销作业的 artifact 存的是"每个域清掉多少行"的摘要，不是下载地址
@@ -595,7 +595,6 @@ fn export_document_for(
         "contacts": export_contacts(port, user_id)?,
         "messages": export_messages(port, user_id)?,
         "media_manifest": export_media(port, user_id)?,
-        "ledger": export_ledger(port, user_id)?,
         "settings": settings,
     });
     Ok(serde_json::to_vec_pretty(&doc)?)
@@ -692,7 +691,7 @@ fn notify_view(prefs: &ServerPrefs, quiet_hours: bool) -> Value {
     Value::Object(out)
 }
 
-/// 注销清理的**周期任务**入口（与 [`crate::spawn_redpacket_sweeper`] 同一模式：
+/// 注销清理的**周期任务**入口（与 commerce 后台资金 workers（server/src/commerce_mount.rs） 同一模式：
 /// 服务端起循环，测试直接调 `Platform::run_account_jobs`，推进因此是确定的）。
 ///
 /// 一轮失败只记日志不退出：一条卡住的作业（比如钱包还有余额）不该把整个

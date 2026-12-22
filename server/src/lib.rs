@@ -17,6 +17,7 @@
 //! `routes`（WS/在线状态/开发辅助路由）与 `history`（历史与搜索面）。
 
 /// #683：Admin 单部署合并 —— 嵌入式 admin 独立回环监听器装配。
+mod account_funds_gate;
 pub mod admin_mount;
 /// G07/第四轮审计：识物/OCR/转写与翻译域的组合根装配（无供应商凭据诚实拒绝）。
 pub mod ai_mount;

@@ -8,7 +8,7 @@
 //!
 //! Each feature area is a module exposing `routes() -> Router<PlatformState>`,
 //! merged by `Platform::router`, so endpoints for accounts, friends, groups,
-//! moments, media and wallet stay in separate files with one shared state.
+//! moments and media stay in separate files with one shared state.
 //!
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
@@ -44,7 +44,6 @@ mod page;
 pub mod perms;
 mod qr_login;
 mod read;
-mod reconcile;
 mod recovery;
 mod relations;
 mod report;
@@ -59,7 +58,6 @@ mod trust;
 mod users;
 mod validate;
 mod video_refs;
-mod wallet;
 
 use std::sync::Arc;
 
@@ -73,6 +71,7 @@ pub use crate::auth::{
 };
 pub use crate::db::Db;
 pub use crate::domain::account::{spawn_account_job_worker, JobReply};
+pub use crate::domain::account_funds::AccountFundsGate;
 pub use crate::domain::call::{CallRegistry, CallView};
 pub use crate::domain::communities::{ChannelRole, ChannelRoleRow};
 pub use crate::domain::devices::{DeviceReg, DeviceRow};
@@ -87,7 +86,6 @@ pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
 pub use crate::domain::read::{SyncView, UnreadView};
-pub use crate::domain::reconcile::{spawn_reconciler, Mismatch, ReconcileReport};
 pub use crate::domain::relations::{StrangerRequest, StrangerState};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
@@ -98,45 +96,15 @@ pub use crate::domain::status::spawn_status_sweeper;
 pub use crate::domain::trust::{QueuedItem, SendVerdict};
 pub use crate::domain::users::{Credentials, Profile, ProfilePatch, PublicProfile};
 pub use crate::domain::video_refs::VideoRefView;
-pub use crate::domain::wallet::RedpacketRow;
-pub use crate::domain::wallet::{kind as wallet_kind, WalletIdemOutcome, REDPACKET_TTL_MS};
 pub use crate::error::{ApiError, PlatformError, Result};
 pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AuditTrail,
     CallInspector, CommunityOps, ConversationAccess, FriendRequests, GovernanceGate,
     GroupMembership, GroupModeration, LiveOps, MailboxRead, MediaOps, MessagingPrefs,
     ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice, SessionPair, SocialGraph,
-    SocialRelations, StatusOps, WalletLedger,
+    SocialRelations, StatusOps,
 };
 pub use wxlike_report::Ticket;
-
-/// Periodic refund of unclaimed red packets (WP-09). Started by `wxlike-server`;
-/// tests call `Platform::sweep_expired_redpackets` directly so the expiry path
-/// is deterministic instead of sleeping for a day.
-pub fn spawn_redpacket_sweeper(
-    state: PlatformState,
-    every: std::time::Duration,
-) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move { redpacket_sweep_loop(state, every).await })
-}
-
-async fn redpacket_sweep_loop(state: PlatformState, every: std::time::Duration) {
-    loop {
-        tokio::time::sleep(every).await;
-        // #636 P2：同步 DB 清扫进阻塞池，不压 Tokio worker。
-        let outcome = tokio::task::spawn_blocking({
-            let state = state.clone();
-            move || state.sweep_expired_redpackets()
-        })
-        .await;
-        match outcome {
-            Ok(Ok(0)) => {}
-            Ok(Ok(n)) => tracing::info!(refunded = n, "expired red packet(s) refunded"),
-            Ok(Err(err)) => tracing::error!(error = %err, "redpacket sweep failed"),
-            Err(join_err) => tracing::error!(error = %join_err, "redpacket sweep task panicked"),
-        }
-    }
-}
 
 /// Thirty days, as required by WP-01.
 pub const DEFAULT_SESSION_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -326,11 +294,11 @@ pub struct Platform {
     moderation: std::sync::Mutex<wxlike_moderation::Pipeline>,
     /// P4/P5 通话房间注册表（进程内，重启即散）。
     calls: CallRegistry,
-    /// 测试专用故障注入：钱包事务"扣款后、提交前"返回 Err，模拟崩溃回滚。
-    /// 默认关闭；生产路径不读取它以外的任何测试开关。
-    fault_after_debit: std::sync::atomic::AtomicBool,
     /// 测试专用故障注入：建群事务"群行写入后、提交前"返回 Err（S-04 崩溃重试）。
     fault_after_group_create: std::sync::atomic::AtomicBool,
+    /// 账户注销资金闸（#684 三账本合一）：由 server 组合根用 `Arc<Commerce>`
+    /// 注入唯一账本实现；未注入时注销作业 fail-closed 拒绝，绝不静默放行。
+    funds_gate: std::sync::OnceLock<Arc<dyn crate::domain::account_funds::AccountFundsGate>>,
 }
 
 /// 把"未配置"的选项归一化成可安全使用的值。
@@ -387,7 +355,7 @@ impl Platform {
                 moderation_mode,
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
-            fault_after_debit: std::sync::atomic::AtomicBool::new(false),
+            funds_gate: std::sync::OnceLock::new(),
             fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -474,7 +442,7 @@ impl Platform {
                 moderation_mode,
                 wxlike_moderation::Moderator::with_builtin_rules(),
             )),
-            fault_after_debit: std::sync::atomic::AtomicBool::new(false),
+            funds_gate: std::sync::OnceLock::new(),
             fault_after_group_create: std::sync::atomic::AtomicBool::new(false),
         })
     }
@@ -534,14 +502,20 @@ impl Platform {
         &self.db
     }
 
-    /// 测试专用：打开/关闭"扣款后、提交前"故障注入。
-    ///
-    /// 打开后，带幂等键的转账/红包事务在扣款成功后返回错误并整体回滚，
-    /// 用于确定性地复现"进程在 commit 前崩溃"。默认 `false`，生产路径零影响。
-    #[doc(hidden)]
-    pub fn fault_inject_after_debit(&self, on: bool) {
-        self.fault_after_debit
-            .store(on, std::sync::atomic::Ordering::SeqCst);
+    /// 注入账户注销资金闸（#684 三账本合一）。server 组合根在 commerce 装配后
+    /// 调用一次；`OnceLock` 重复注入不覆盖，避免装配顺序导致静默换实现。
+    pub fn set_account_funds_gate(
+        &self,
+        gate: Arc<dyn crate::domain::account_funds::AccountFundsGate>,
+    ) {
+        let _ = self.funds_gate.set(gate);
+    }
+
+    /// 注销作业读取资金闸；未注入返回 `None`，调用方必须 fail-closed。
+    pub(crate) fn account_funds_gate(
+        &self,
+    ) -> Option<Arc<dyn crate::domain::account_funds::AccountFundsGate>> {
+        self.funds_gate.get().cloned()
     }
 
     /// 测试专用：打开/关闭建群事务"提交前"故障注入（S-04 崩溃/中断重试回归）。
@@ -633,9 +607,6 @@ impl Platform {
             .merge(users::routes())
             .merge(friends::routes())
             .merge(groups::routes())
-            // #683：旧 `/api/media` 三条路由已删除；媒体 HTTP 面统一在 server
-            // 挂载的 `/api/v1/*`（wxlike-media），不再并入 platform router。
-            .merge(wallet::routes())
             .merge(keys::routes())
             .merge(devices::routes())
             .merge(relations::routes())
@@ -650,7 +621,6 @@ impl Platform {
             .merge(read::routes())
             .merge(conversations::routes())
             .merge(report::routes())
-            .merge(reconcile::routes())
             .merge(live::routes())
             .merge(call::routes())
             .merge(call_signaling::routes())

@@ -173,14 +173,13 @@ impl StackOptions {
 
 /// Boots the whole stack on the given binds (OS-assigned ports with `:0`).
 ///
-/// 进程级的后台作业循环：**谁在推进那些只入队的表**。
+/// 进程级的**非资金**后台作业循环：账户作业与媒体转码。
 ///
-/// 集中成一个函数有两个理由，都不是审美：
-/// ① `start_stack` 已经贴着质量闸门的函数长度上限（`>60 行` 是硬基线，
-///    只许变好、不许 `--update` 放宽），把四条循环摊进它中间会把它推过线；
-/// ② 这四条同构决定的**相互关系**才是要读的东西——它们不是各拍一个数：
-///    对账（300s）故意比红包清扫（60s）疏，是为了不与大表扫描抢锁；
-///    导出/注销（30s）比清扫密、比对账疏，因为两个面都是"一次做成、重试无收益"。
+/// 资金域的 sweeper/reconciler（红包到期退回、转账/提现重试、每日对账）已在
+/// #684 3B-1「三账本合一」中统一由 `commerce_mount::spawn_commerce_workers`
+/// 拥有；旧 platform 钱包的 `spawn_redpacket_sweeper` / `spawn_reconciler` 不再
+/// 在进程内启动，避免两套重复循环抢同一批资金表（旧 platform 钱包模块的物理
+/// 删除在后续 3B-1b 切片完成）。
 ///
 /// 句柄交给调用方攥着（`let _workers = …`）：这些循环都活到进程结束，
 /// 但句柄在手里，将来加停机钩子时有处可接——M-11 补的就是这种东西
@@ -190,14 +189,9 @@ fn spawn_background_workers(
     media: &Arc<wxlike_media::MediaService>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     use std::time::Duration;
-    // 写成"一条数组、每条上面挂它自己的理由"，而不是 `Vec::new()` + 四次 `push`：
-    // clippy 的 `vec_init_then_push` 会拦后者，而这里四条本来就是要一起读完的。
+    // 写成"一条数组、每条上面挂它自己的理由"，而不是 `Vec::new()` + 多次 `push`：
+    // clippy 的 `vec_init_then_push` 会拦后者，而这里每条本来就是要一起读完的。
     [
-        // 红包清扫 60s 一轮。对账不通过时由 reconcile 内部写审计并打日志，
-        // 运营看板读 reconcile_runs。
-        wxlike_platform::spawn_redpacket_sweeper(platform.clone(), Duration::from_secs(60)),
-        // 对账 300s 一轮：**故意比清扫疏**，避免与大表扫描抢锁。
-        wxlike_platform::spawn_reconciler(platform.clone(), Duration::from_secs(300)),
         // G02-05（#114）`worker_mount` 的执行。**不起这条循环，`identity_job`
         // 在真实进程里永远停在 queued**——集成测试之所以绿，是因为它们直接调
         // `run_account_jobs()`，那不等于运行中的进程里有执行者。
@@ -615,6 +609,11 @@ async fn assemble_apps(
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
         commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
+    // #684 三账本合一：把唯一 commerce/ledger 账本注入 platform 注销资金闸。
+    // 未注入时 platform 注销作业 fail-closed 拒绝；此处装配后即真实注入。
+    platform.set_account_funds_gate(std::sync::Arc::new(
+        crate::account_funds_gate::CommerceFundsGate::new(commerce.clone()),
+    ));
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
     let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
     // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
@@ -659,6 +658,7 @@ async fn assemble_apps(
             favorites: content_fav.favorites_router,
             search: content_fav.search_router,
             withdrawal: withdrawal_app,
+            commerce_handle: Arc::clone(&commerce),
         },
         commerce,
         workers,

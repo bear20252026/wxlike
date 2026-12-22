@@ -69,11 +69,8 @@ fn action_for(method: &Method, path: &str) -> Option<wxlike_risk::Action> {
         (&Method::POST, p) if p.starts_with("/api/conv/") && p.ends_with("/send") => {
             Some(Action::Send)
         }
-        // 审计第 5 轮：钱包资金写（转账 / 发红包）也是写面——轰炸者拿
-        // 重试刷转账与红包公告和刷消息是同一类消耗。领取是定向稀缺资源
-        // （每人一份、包空即止），不进反轰炸闸门。
-        (&Method::POST, "/api/wallet/transfer") => Some(Action::Send),
-        (&Method::POST, "/api/wallet/redpacket") => Some(Action::Send),
+        // #684：旧 /api/wallet/transfer|redpacket 资金写面已随 platform 钱包栈
+        // 物理删除，资金写归 commerce 动作面（自有风控/鉴权），本中间件不再保留死映射。
         // T-B2：群管理（建群 / 拉人 / 踢人）。群公告、静音、邀请链接等
         // 后台操作不在用户风控面内（低频且已有管理员权限闸门）。
         (&Method::POST, "/api/groups") => Some(Action::GroupManage),
@@ -158,8 +155,6 @@ fn mapped_actions() -> &'static [(&'static str, &'static str, &'static str)] {
     &[
         ("POST", "/api/friends/requests", "friend_request"),
         ("POST", "/api/conv/{conv}/send", "send"),
-        ("POST", "/api/wallet/transfer", "send"),
-        ("POST", "/api/wallet/redpacket", "send"),
         ("POST", "/api/groups", "group_manage"),
         ("POST", "/api/groups/{group_id}/members", "group_manage"),
         (
@@ -379,7 +374,7 @@ mod tests {
         let calls_h = calls.clone();
         let app = Router::new()
             .route(
-                "/api/wallet/transfer",
+                "/api/conv/c1/send",
                 post(move || {
                     let calls = calls_h.clone();
                     async move {
@@ -395,7 +390,7 @@ mod tests {
         for _ in 0..80 {
             let req = Request::builder()
                 .method("POST")
-                .uri("/api/wallet/transfer")
+                .uri("/api/conv/c1/send")
                 .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(axum::http::header::CONTENT_TYPE, "application/json")
                 .body(Body::from("{}"))

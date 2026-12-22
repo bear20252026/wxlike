@@ -18,6 +18,7 @@
 //! 会话签发与审计日志已分别落在本层的 `sessions` / `audit`。
 
 pub mod account;
+pub mod account_funds;
 pub mod audit;
 pub mod call;
 pub mod call_signaling;
@@ -42,7 +43,6 @@ pub mod perms;
 pub mod profile_visibility;
 pub mod qr_login;
 pub mod read;
-pub mod reconcile;
 pub mod recovery;
 pub mod relations;
 pub mod report;
@@ -54,8 +54,6 @@ pub mod status;
 pub mod trust;
 pub mod users;
 pub mod video_refs;
-pub mod wallet;
-pub mod wallet_idem;
 
 /// 仓储子模块清单只维护这一份：`repo` 的每个模块都必须有同名域模块，
 /// 两份手写 `pub mod` 列表一旦漂移就会在 `repo::x` 路径上编译失败。
@@ -67,9 +65,6 @@ macro_rules! repo_modules {
 pub(crate) use repo_modules;
 
 pub mod repo;
-
-#[cfg(test)]
-mod wallet_pg_sweep;
 
 /// 验证码字段的两段式读取：id 与答案必须同时存在，否则视为“没带验证码”。
 pub(crate) fn captcha_pair<'a>(

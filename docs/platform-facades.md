@@ -178,6 +178,12 @@ Social 公开面 21（裁掉 5 条），总公开面 62→**53**。
 `WalletLedger`，`RedpacketRow` 从 crate 根再导出。Wallet 公开面 6→**0**，
 总公开面 53→**47**。
 
+> **#684 Stage 3B-1b-2（commit `a3844e2e`）更新**：上述 `WalletLedger` trait 与
+> `crates/platform/src/facade/commerce.rs` 已随旧 platform `/api/wallet` + reconcile
+> 栈**物理删除**；唯一账本统一到 `wxlike-commerce`/`wxlike-ledger`（`/api/v1/commerce/actions/*`）。
+> 账户注销资金闸改由 platform 同步端口 `AccountFundsGate` + server `CommerceFundsGate` 注入
+> （fail-closed）。本节描述的是历史切片过程，当前 platform 已无 Wallet 公开面与 `WalletLedger` 符号。
+
 ## Social 的社区、收藏、好友申请切片
 
 Communities 的十条方法（建群/入群/建频道/频道角色/频道消息/楼中楼）里，九条

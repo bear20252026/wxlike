@@ -254,37 +254,9 @@ pub(crate) const SCHEMA: &str = r#"
             -- 媒体元数据/对象统一由 wxlike-media 的 media_object/media_ref/...
             -- 表承载（MediaDb::open，schema/proposals/G04/0001_media.sql）。
 
-            -- WP-09: a virtual ledger only. Amounts are integer minor units
-            -- (分), never floats, so conservation is exact.
-            CREATE TABLE IF NOT EXISTS wallets (
-                user_id   TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-                balance   INTEGER NOT NULL DEFAULT 0 CHECK (balance >= 0)
-            );
-            CREATE TABLE IF NOT EXISTS ledger (
-                id           INTEGER PRIMARY KEY AUTOINCREMENT,
-                user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                kind         TEXT NOT NULL,
-                amount       INTEGER NOT NULL,
-                counterparty TEXT NOT NULL DEFAULT '',
-                ref_id       TEXT NOT NULL DEFAULT '',
-                memo         TEXT NOT NULL DEFAULT '',
-                created_at   INTEGER NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_ledger_user ON ledger(user_id, id);
-            CREATE TABLE IF NOT EXISTS redpackets (
-                id            TEXT PRIMARY KEY,
-                from_uid      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                conv_id       TEXT NOT NULL DEFAULT '',
-                total         INTEGER NOT NULL,
-                count         INTEGER NOT NULL,
-                claimed       INTEGER NOT NULL DEFAULT 0,
-                claimed_total INTEGER NOT NULL DEFAULT 0,
-                claimers      TEXT NOT NULL DEFAULT '[]',
-                memo          TEXT NOT NULL DEFAULT '',
-                status        TEXT NOT NULL DEFAULT 'open',
-                created_at    INTEGER NOT NULL,
-                expire_at     INTEGER NOT NULL
-            );
+            -- #684 三账本合一：旧 platform wallets/ledger/redpackets 单式账本已物理
+            -- 删除，资金唯一归 wxlike-ledger（wxlike-commerce 拥有，独立 sidecar/PG）。
+            -- 通用幂等表 idempotency 保留（建群/加人等域共用，见 domain/idem.rs）。
 
             -- P2 资金与通话：1v1 通话信令会话（服务端权威状态机，持久化）。
             -- 状态：ringing → accepted → ended；ringing → declined/canceled/missed。
@@ -397,19 +369,8 @@ pub(crate) const SCHEMA_P4: &str = r#"
                 used_at    INTEGER
             );
 
-            -- 对账运行记录（每次 reconcile 一行，便于看趋势与追责）
-            CREATE TABLE IF NOT EXISTS reconcile_runs (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                at_ms         INTEGER NOT NULL,
-                users_checked INTEGER NOT NULL,
-                wallet_sum    INTEGER NOT NULL,
-                escrow        INTEGER NOT NULL,
-                supply        INTEGER NOT NULL,
-                funded_total  INTEGER NOT NULL,
-                mismatches    INTEGER NOT NULL,
-                detail        TEXT NOT NULL,
-                ok            INTEGER NOT NULL
-            );
+            -- #684：旧 platform reconcile_runs 对账表已随 /api/admin/reconcile 栈
+            -- 物理删除；对账唯一归 commerce.reconcile.* 动作（wxlike-commerce）。
 
             -- 举报工单（状态机在 wxlike-report，这里只持久化）
             CREATE TABLE IF NOT EXISTS reports (

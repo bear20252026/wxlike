@@ -57,63 +57,6 @@ pub(in crate::domain) fn open_delete_job(
     .optional()
 }
 
-/// 注销事务内**锁定钱包行**并返回余额（#652 子域 C：先查后删的并发窗口）。
-///
-/// * PG：`SELECT ... FOR UPDATE` 锁住 `wallets` 行，并发入账/领红包的
-///   `UPDATE wallets` 会在该行上排队，直到本注销事务提交或回滚；锁内读到的
-///   余额就是删钱包前的最终值，余额非零必然被 [`super::super::account`] 的
-///   `run_delete_job` 拦下，不会出现"检查为 0、删除前被入账"的竞态。
-/// * SQLite：不生成 `FOR UPDATE`（SQLite 语法不支持）；注销跑在 `with_tx`
-///   写事务里，单写锁 + 事务快照已提供同等串行性。
-///
-/// 没有钱包行时返回 0（"无钱包即无余额"是业务语义；查询本身的错误经 `?` 传播，
-/// 不会被当成 0 吞掉）。
-pub(in crate::domain) fn lock_wallet_balance(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-) -> Result<i64> {
-    let sql = if conn.dialect() == StorageDialect::Postgres {
-        "SELECT balance FROM wallets WHERE user_id = ?1 FOR UPDATE"
-    } else {
-        "SELECT balance FROM wallets WHERE user_id = ?1"
-    };
-    let balance = conn
-        .query_row(sql, params![user_id], |r: &StorageRow<'_>| r.get::<_, i64>(0))
-        .optional()?;
-    // `.optional()?` 已把“无钱包行”转为 `Ok(None)`、查询错误经 `?` 传播；
-    // 这里仅把“无行”这一业务语义显式映射为 0（用 `unwrap_or(0)`，不用
-    // `unwrap_or_default()` 掩盖错误）。
-    Ok(balance.unwrap_or(0))
-}
-
-/// 注销事务内**锁定未结算红包托管行**并返回托管金额（#652 子域 C）。
-///
-/// PG 先对该用户名下 `status='open' AND total > claimed_total` 的红包行加
-/// `FOR UPDATE`：并发领取（`update_claim` 会 `UPDATE redpackets ... WHERE id=?`）
-/// 与过期退款都会在这些行上排队，锁释放前托管集合不会变化；随后再聚合
-/// [`super::wallet::unsettled_escrow`]，读到的是持锁稳定值。SQLite 不支持
-/// `FOR UPDATE`，沿用写事务串行语义。
-pub(in crate::domain) fn lock_unsettled_escrow(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-) -> Result<i64> {
-    if conn.dialect() == StorageDialect::Postgres {
-        // 只锁行、不取值：用 prepare/query_map 显式执行并遍历消费全部行，
-        // 确保 SELECT 真正发出、行被取回，FOR UPDATE 行锁在事务结束前持有
-        // （execute 走 sqlx execute，对返回行 SELECT 的游标消费语义不如
-        // query_map 明确）；聚合在锁后于同一事务连接执行。
-        let stmt = conn.prepare(
-            "SELECT id FROM redpackets WHERE from_uid = ?1 AND status = 'open' \
-             AND total > claimed_total FOR UPDATE",
-        )?;
-        let rows = stmt.query_map(params![user_id], |_r: &StorageRow<'_>| Ok(()))?;
-        for row in rows {
-            row?;
-        }
-    }
-    super::wallet::unsettled_escrow(conn, user_id)
-}
-
 /// 一条只带一个用户 id 参数的查询 → JSON 数组，列名由调用方给。
 fn rows_json(
     conn: &StorageConnection<'_>,
@@ -179,12 +122,6 @@ pub(in crate::domain) fn purge_rows(
     Ok(by_domain.into_iter().collect())
 }
 
-pub(in crate::domain) fn mask_rows(conn: &StorageConnection<'_>, user_id: &str) -> Result<()> {
-    for (_, sql) in PURGE_MASKS {
-        conn.execute(sql, params![user_id])?;
-    }
-    Ok(())
-}
 
 /// 匿名化用户行本身：display name、头像、签名都不是"已注销账号"该留的东西，
 /// 口令材料全部清零（连摘要都不留，库副本泄露出去也换不回任何凭证）。
@@ -266,16 +203,6 @@ const MEDIA_COLS: &[&str] = &[
     "created_at",
 ];
 
-const SQL_LEDGER: &str = "SELECT kind, amount, counterparty, ref_id, memo, created_at FROM ledger \
-                          WHERE user_id = ?1 ORDER BY id";
-const LEDGER_COLS: &[&str] = &[
-    "kind",
-    "amount",
-    "counterparty",
-    "ref_id",
-    "memo",
-    "created_at",
-];
 
 const SQL_USER_SETTINGS: &str = "SELECT allow_strangers FROM user_settings WHERE user_id = ?1";
 const USER_SETTINGS_COLS: &[&str] = &["allow_strangers"];
@@ -335,12 +262,6 @@ pub(in crate::domain) fn export_media(
     rows_json(conn, SQL_MEDIA, user_id, MEDIA_COLS)
 }
 
-pub(in crate::domain) fn export_ledger(
-    conn: &StorageConnection<'_>,
-    user_id: &str,
-) -> Result<Vec<Value>> {
-    rows_json(conn, SQL_LEDGER, user_id, LEDGER_COLS)
-}
 
 pub(in crate::domain) fn export_user_settings(
     conn: &StorageConnection<'_>,
@@ -352,7 +273,7 @@ pub(in crate::domain) fn export_user_settings(
 /// 注销清理：八个域落到具体表的 DELETE。
 ///
 /// 口径与 `preferences.rs` 模块头一致——**本人名下的行删掉，法定/业务必需的
-/// 记录由对应域自己留着**（见 [`PURGE_MASKS`]）。
+/// 记录由对应域自己留着**（旧钱包/红包表已随 #684 删除，资金证据归 commerce/ledger）。
 ///
 /// 顺序有意义：子行先于父行（外键不是 DEFERRABLE）。
 ///
@@ -452,9 +373,7 @@ const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
     ("sessions", "DELETE FROM qr_ticket_creator WHERE creator = ?1"),
     // 通用幂等回执：按 (user_id, key) 归属，注销后重放历史不应保留。
     ("commerce", "DELETE FROM idempotency WHERE user_id = ?1"),
-    ("commerce", "DELETE FROM wallet_idem WHERE user_id = ?1"),
     // 余额非零在 `run_delete_job` 里就被拒绝了，走到这里必须是 0。
-    ("commerce", "DELETE FROM wallets WHERE user_id = ?1"),
     ("content", "DELETE FROM moment_comments WHERE author = ?1"),
     ("content", "DELETE FROM moments WHERE author = ?1"),
     ("content", "DELETE FROM moment_drafts WHERE author = ?1"),
@@ -487,19 +406,6 @@ const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
 const PURGE_DELETES_SQLITE_ONLY: &[(&str, &str)] = &[
     ("calls", "DELETE FROM call_session WHERE caller_id = ?1"),
     ("calls", "DELETE FROM call_session WHERE callee_id = ?1"),
-];
-
-/// 留下的记录做**脱敏**而不是删：账目是资金守恒的证据（审计要能对上），
-/// 红包的领取关系是**别人**账目的凭证——删掉会让另一个用户的账说不清。
-const PURGE_MASKS: &[(&str, &str)] = &[
-    (
-        "commerce",
-        "UPDATE ledger SET memo = '', counterparty = '', ref_id = '' WHERE user_id = ?1",
-    ),
-    (
-        "commerce",
-        "UPDATE redpackets SET memo = '', claimers = '[]' WHERE from_uid = ?1",
-    ),
 ];
 
 /// step-up / 登录限速桶：检查是否已封。
@@ -543,7 +449,7 @@ pub(in crate::domain) fn throttle_reset(conn: &StorageConnection<'_>, bucket: &s
 #[cfg(test)]
 mod pg_tests {
     use super::{
-        deleted_at, lock_unsettled_escrow, lock_wallet_balance, open_delete_job, purge_rows,
+        deleted_at, open_delete_job, purge_rows,
         throttle_check, throttle_record,
     };
     use crate::storage::params;
@@ -551,7 +457,7 @@ mod pg_tests {
     use crate::Db;
 
     #[test]
-    fn postgres_account_jobs_and_wallet_are_readable() {
+    fn postgres_account_jobs_are_readable() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
@@ -574,8 +480,6 @@ mod pg_tests {
         })
         .expect("tx commit");
         let conn = db.acquire();
-        // 无钱包行时锁 helper 返回 0（PG 自动提交下 FOR UPDATE 仅锁空集，语句结束即释放）。
-        assert_eq!(lock_wallet_balance(&conn, user).expect("wallet"), 0);
         assert_eq!(deleted_at(&conn, user).expect("deleted"), None);
         let counts = purge_rows(&conn, user).expect("purge");
         assert!(counts.iter().all(|(_, n)| *n == 0));
@@ -607,63 +511,6 @@ mod pg_tests {
             .is_err());
     }
 
-    /// #652 子域 C：注销事务的钱包/托管行锁在 PG 上必须是合法 SQL 且能读到
-    /// 锁内余额。真正的并发串行化由 `SELECT ... FOR UPDATE` 行锁保证（并发
-    /// `UPDATE wallets`/`UPDATE redpackets` 在同一行上排队）；这里真实播种一条
-    /// open 红包，验证 FOR UPDATE 锁语句命中行、适配器占位符转换与锁内聚合，
-    /// 避免 FOR UPDATE 被 pg_sql 重写坏或只测空集语法。
-    #[test]
-    fn postgres_delete_job_wallet_and_escrow_locks() {
-        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
-            return;
-        };
-        let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
-        let user = "pg-purge-lock-user";
-        let packet = "pg-purge-lock-rp";
-        db.with_tx(|conn| {
-            // 清理上一轮残留，保持 FK 安全顺序：先红包（子表 ON DELETE CASCADE），
-            // 再钱包，最后用户。
-            conn.execute("DELETE FROM redpackets WHERE from_uid = ?1", params![user])?;
-            conn.execute("DELETE FROM wallets WHERE user_id = ?1", params![user])?;
-            conn.execute("DELETE FROM users WHERE id = ?1", params![user])?;
-            conn.execute(
-                "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
-                 VALUES(?1, ?2, 's', 'h', 1, ?3)",
-                params![user, user, 1_i64],
-            )?;
-            conn.execute(
-                "INSERT INTO wallets(user_id, balance) VALUES(?1, ?2)",
-                params![user, 50_i64],
-            )?;
-            // 真实播种一条 open 红包：total=300、claimed_total=0，满足 PG 必填列。
-            conn.execute(
-                "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, \
-                 claimed_total, claimers, memo, status, created_at, expire_at) \
-                 VALUES(?1, ?2, 'c1', 300, 3, 0, 0, '[]', '', 'open', 1000, 9999999999999)",
-                params![packet, user],
-            )?;
-            assert_eq!(lock_wallet_balance(conn, user)?, 50);
-            // FOR UPDATE 锁语句真实命中 open 行，锁内聚合托管金额 = 300。
-            assert_eq!(lock_unsettled_escrow(conn, user)?, 300);
-            // 过期清扫后 status='expired'，锁查询只锁 open 行，托管聚合归 0。
-            conn.execute(
-                "UPDATE redpackets SET status = 'expired' WHERE id = ?1",
-                params![packet],
-            )?;
-            assert_eq!(lock_unsettled_escrow(conn, user)?, 0);
-            Ok(())
-        })
-        .expect("lock tx commit");
-        // 清理种子，避免污染共享 PG 库；FK 安全顺序：先 redpackets（其子表
-        // redpacket_claims 为 ON DELETE CASCADE），再 wallets，最后 users。
-        db.with_tx(|conn| {
-            conn.execute("DELETE FROM redpackets WHERE from_uid = ?1", params![user])?;
-            conn.execute("DELETE FROM wallets WHERE user_id = ?1", params![user])?;
-            conn.execute("DELETE FROM users WHERE id = ?1", params![user])?;
-            Ok(())
-        })
-        .expect("cleanup");
-    }
 }
 
 #[cfg(test)]
@@ -671,7 +518,7 @@ mod sqlite_purge_tests {
     //! 平台侧接线测试：14 条 relations 标签 DELETE 经 relations 薄端口执行并并入
     //! `"relations"` 域桶；逐表方向/隔离/幂等的等价覆盖在 relations crate 的
     //! `account_purge` 单测里，这里只守平台 `purge_rows` 的端口接线与桶汇总。
-    use super::{lock_unsettled_escrow, lock_wallet_balance, purge_rows};
+    use super::purge_rows;
     use crate::storage::{params, StorageProfile};
     use crate::Db;
 
@@ -988,7 +835,7 @@ mod sqlite_purge_tests {
         assert_eq!(bucket("relations"), 6);
         // sessions：identity_session_meta 1 + qr_ticket_creator 1 = 2。
         assert_eq!(bucket("sessions"), 2);
-        // commerce：idempotency 1（wallet_idem/wallets 为 0）。
+        // commerce：通用幂等 idempotency 1（旧 wallet_idem/wallets 表已随 #684 删除）。
         assert_eq!(bucket("commerce"), 1);
 
         for (table, where_col) in [
@@ -1039,35 +886,4 @@ mod sqlite_purge_tests {
         assert!(again.iter().all(|(_, n)| *n == 0));
     }
 
-    /// #652 子域 C：SQLite 下钱包/托管"锁"helper 走普通读（不生成 FOR UPDATE），
-    /// 但必须如实返回余额/托管额，供 `run_delete_job` 在事务内拦截非零钱包与未结托管。
-    #[test]
-    fn sqlite_wallet_and_escrow_locks_report_values() {
-        let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
-        let conn = db.acquire();
-        conn.execute(
-            "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
-             VALUES('u1','u1','s','h',1,1000)",
-            params![],
-        )
-        .unwrap();
-        // 无钱包行 = 0，且不报错（查询错误仍经 ? 传播）。
-        assert_eq!(lock_wallet_balance(&conn, "u1").expect("wallet lock"), 0);
-        conn.execute("INSERT INTO wallets(user_id, balance) VALUES('u1', 100)", params![])
-            .unwrap();
-        assert_eq!(lock_wallet_balance(&conn, "u1").expect("wallet lock"), 100);
-
-        conn.execute(
-            "INSERT INTO redpackets(id, from_uid, conv_id, total, count, claimed, \
-             claimed_total, claimers, memo, status, created_at, expire_at) \
-             VALUES('rp1','u1','c1',300,3,0,0,'[]','','open',1000,9999999999999)",
-            params![],
-        )
-        .unwrap();
-        assert_eq!(lock_unsettled_escrow(&conn, "u1").expect("escrow lock"), 300);
-        // 过期清扫退款后 status='expired'，不再计入未结托管。
-        conn.execute("UPDATE redpackets SET status = 'expired' WHERE id = 'rp1'", params![])
-            .unwrap();
-        assert_eq!(lock_unsettled_escrow(&conn, "u1").expect("escrow lock"), 0);
-    }
 }

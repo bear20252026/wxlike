@@ -1,9 +1,12 @@
 //! 开发/运维辅助路由：TURN 短期凭据签发与演示虚拟币水龙头（均为“没配就是关”）。
 
+use std::sync::Arc;
+
 use axum::http::StatusCode;
 use axum::Router;
+use wxlike_commerce::{Commerce, Currency, Money};
 use wxlike_platform::extract::ApiJson;
-use wxlike_platform::{AccountSessions, AdminAccess, PlatformState, WalletLedger};
+use wxlike_platform::{AccountSessions, AdminAccess, PlatformState};
 
 use crate::env::non_empty_env;
 
@@ -111,7 +114,7 @@ fn turn_rest_credentials(
 /// virtual economy in one request.
 const FAUCET_MAX_PER_CALL: i64 = 1_000_000;
 
-pub(crate) fn dev_routes(platform: PlatformState) -> Router {
+pub(crate) fn dev_routes(platform: PlatformState, commerce: Arc<Commerce>) -> Router {
     if std::env::var("WXLIKE_DEV_FAUCET").as_deref() != Ok("1") {
         return Router::new();
     }
@@ -131,7 +134,8 @@ pub(crate) fn dev_routes(platform: PlatformState) -> Router {
         axum::routing::post(
             move |headers: axum::http::HeaderMap, ApiJson(body): ApiJson<serde_json::Value>| {
                 let state = platform.clone();
-                async move { faucet_fund(state, headers, body).await }
+                let commerce = commerce.clone();
+                async move { faucet_fund(state, commerce, headers, body).await }
             },
         ),
     )
@@ -163,6 +167,7 @@ fn admin_token_of(headers: &axum::http::HeaderMap) -> Option<&str> {
 
 async fn faucet_fund(
     state: PlatformState,
+    commerce: Arc<Commerce>,
     headers: axum::http::HeaderMap,
     body: serde_json::Value,
 ) -> (StatusCode, String) {
@@ -178,15 +183,37 @@ async fn faucet_fund(
             format!("{{\"error\":\"amount must be 1..={FAUCET_MAX_PER_CALL}\"}}"),
         );
     };
-    // The fund ledger row itself is the audit trail; the log line gives
-    // operators a real-time view.
+    // commerce 沙箱注资会为任意合法 owner 自动建钱包；入账前先确认平台用户
+    // 存在，未知 user_id 保持 422（ops_gating 契约），不得把凭空 owner 注成余额。
+    let exists = match state.user_exists(user_id) {
+        Ok(exists) => exists,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{{\"error\":\"{err}\"}}"),
+            );
+        }
+    };
+    if !exists {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{\"error\":\"unknown account cannot be funded\"}".to_string(),
+        );
+    }
+    // 真实入账走 wxlike-ledger 复式分录（commerce 沙箱 Virtual 资金）；
+    // business_key 每次调用唯一，避免同键重放被幂等吞成同一笔。
+    let business_key = format!("dev-faucet-{user_id}-{}", wxlike_platform::random_hex(8));
     tracing::warn!(
         user = %crate::redact::redact_value(user_id),
         amount,
-        "dev faucet fund (admin-authenticated)"
+        "dev faucet fund via commerce sandbox_credit (admin-authenticated)"
     );
-    match state.fund(user_id, amount, "dev faucet") {
-        Ok(()) => (StatusCode::NO_CONTENT, String::new()),
+    match commerce.sandbox_credit(
+        user_id,
+        Money::from_minor(amount, Currency::CNY),
+        &business_key,
+    ) {
+        Ok(_) => (StatusCode::NO_CONTENT, String::new()),
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("{{\"error\":\"{err}\"}}"),

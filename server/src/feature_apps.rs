@@ -41,6 +41,8 @@ pub(crate) struct FeatureApps {
     pub(crate) search: Router,
     /// G06 提现只读面（`/api/withdrawals*`）。
     pub(crate) withdrawal: Router,
+    /// G06 commerce 唯一账本句柄（dev faucet 等装配依赖；动作路由在 [`Self::commerce`]）。
+    pub(crate) commerce_handle: Arc<wxlike_commerce::Commerce>,
 }
 
 /// 拼路由：健康检查、平台、media 域、视频、WS、在线状态、历史、静态页、开发辅助。
@@ -107,7 +109,7 @@ pub(crate) fn build_app(
         .merge(presence_routes(handle.clone(), platform.clone()))
         .merge(history_routes(deps))
         .merge(web_static::routes())
-        .merge(dev_routes(platform.clone()))
+        .merge(dev_routes(platform.clone(), features.commerce_handle))
         .merge(turn_routes(platform))
         // #680 PR-B：受信代理配置经 Extension 层注入全部路由，
         // `TrustedClientIp` 提取器从 request extensions 读取（缺失时默认不信任）。

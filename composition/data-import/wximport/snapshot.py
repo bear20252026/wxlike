@@ -1,7 +1,7 @@
 """Build a shape-only SQLite database from the platform schema snapshot.
 
 The platform's `schema_snapshot.txt` is the reviewed inventory of every SQLite
-table and column (the full catalog inventory; currently 119 tables). It contains
+table and column (the full catalog inventory; currently 115 tables). It contains
 no foreign keys, so a database built from it is a catalog fixture, not a data
 fixture: it exists to prove that every planned table has a PostgreSQL landing
 shape before anyone points the importer at a production snapshot. The import

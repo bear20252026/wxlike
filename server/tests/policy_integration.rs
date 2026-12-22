@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use wxlike_core::custom_kind;
 use wxlike_core::{Envelope, MsgBody, Store};
-use wxlike_platform::{GroupModeration, WalletLedger};
+use wxlike_platform::GroupModeration;
 use wxlike_server::{start_stack, StackOptions};
 use wxlike_transport_client::Client;
 
@@ -410,12 +410,8 @@ async fn redpackets_from_muted_members_are_also_gated() {
         .unwrap();
     wait_bound(&stack, 2).await;
 
-    // 被禁言者的红包帧（Custom content）同样过闸
-    stack.platform.fund(&loud, 10_000, "test").unwrap();
-    let rp = stack
-        .platform
-        .create_redpacket(&loud, 100, 1, "包", None)
-        .unwrap();
+    // 被禁言者的红包帧（Custom content）同样过闸。#684 旧 platform 红包栈已删，
+    // 静音闸在投递前按发送者裁决，帧只需合法 Custom 形态，无需真实资金/红包行。
     loud_c
         .send(&Envelope::with_body(
             &group,
@@ -424,7 +420,7 @@ async fn redpackets_from_muted_members_are_also_gated() {
             1,
             MsgBody::Custom {
                 kind: custom_kind::WALLET_REDPACKET.into(),
-                payload: serde_json::json!({"redpacket_id": rp, "amount": 100, "count": 1}),
+                payload: serde_json::json!({"redpacket_id": "migrated-redpacket", "amount": 100, "count": 1}),
             },
         ))
         .await

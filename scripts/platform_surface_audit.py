@@ -83,7 +83,6 @@ FACADE_BY_FILE = {
     "read.rs": "Messaging",
     "notification.rs": "Messaging",
     "video_refs.rs": "Media",
-    "wallet.rs": "Wallet",
     "report.rs": "Governance",
     "audit.rs": "Governance",
     "secret.rs": "Governance",

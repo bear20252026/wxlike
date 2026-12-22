@@ -304,47 +304,7 @@
         "admin_surface_requires_admin_token"
       ],
       "public_reason": "TODO：未填理由的公开端点在 check 时会失败"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/reconcile",
-      "handler": "latest",
-      "module": "crates/platform/src/reconcile.rs",
-      "auth": "admin",
-      "object": "endpoint",
-      "scope": "admin",
-      "tests": [
-        "admin_surface_requires_admin_token"
-      ],
-      "public_reason": "TODO：未填理由的公开端点在 check 时会失败"
-    },
-    {
-      "method": "POST",
-      "path": "/api/admin/reconcile",
-      "handler": "run",
-      "module": "crates/platform/src/reconcile.rs",
-      "auth": "admin",
-      "object": "endpoint",
-      "scope": "admin",
-      "tests": [
-        "admin_surface_requires_admin_token"
-      ],
-      "public_reason": "TODO：未填理由的公开端点在 check 时会失败"
-    },
-    {
-      "method": "GET",
-      "path": "/api/admin/reconcile/history",
-      "handler": "history",
-      "module": "crates/platform/src/reconcile.rs",
-      "auth": "admin",
-      "object": "endpoint",
-      "scope": "admin",
-      "tests": [
-        "admin_surface_requires_admin_token"
-      ],
-      "public_reason": "TODO：未填理由的公开端点在 check 时会失败"
-    },
-    {
+    },    {
       "method": "GET",
       "path": "/api/admin/reports",
       "handler": "queue",
@@ -2333,80 +2293,7 @@
       "scope": "owner",
       "tests": [],
       "public_reason": "按不透明 video_id 取播放引用；id 不可枚举（随机生成），本身即授权凭证"
-    },
-    {
-      "method": "GET",
-      "path": "/api/wallet/balance",
-      "handler": "balance",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "endpoint",
-      "scope": "self",
-      "tests": [
-        "wallet_balance_ignores_injected_user_id"
-      ]
-    },
-    {
-      "method": "GET",
-      "path": "/api/wallet/ledger",
-      "handler": "ledger",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "endpoint",
-      "scope": "self",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "POST",
-      "path": "/api/wallet/redpacket",
-      "handler": "create_redpacket",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "endpoint",
-      "scope": "self",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "GET",
-      "path": "/api/wallet/redpacket/{id}",
-      "handler": "redpacket_get",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "object",
-      "scope": "owner",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "POST",
-      "path": "/api/wallet/redpacket/{id}/claim",
-      "handler": "claim",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "object",
-      "scope": "owner",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    },
-    {
-      "method": "POST",
-      "path": "/api/wallet/transfer",
-      "handler": "transfer",
-      "module": "crates/platform/src/wallet.rs",
-      "auth": "user",
-      "object": "endpoint",
-      "scope": "self",
-      "tests": [
-        "unauth_sweep_rejects_every_private_route"
-      ]
-    }
-  ],
+    }  ],
   "updated_at": "2026-11-30",
   "policy": "auth 由源码扫描得出（Authed 提取器=user、require_admin/admin_ok=admin、否则 public）；check 会与源码逐条核对，手改 auth 会触发 AUTHZ-AUTH-DRIFT。tests 必须指向 tests/security 里真实存在的用例函数名；缺证据的私有端点会被 AUTHZ-NO-TEST 拦住。"
 }

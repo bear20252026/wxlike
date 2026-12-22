@@ -1,13 +1,13 @@
-//! 事务内幂等状态机（`wallet_idem` 与通用 `idempotency` 的**单一实现**）。
+//! 事务内幂等状态机（通用 `idempotency` 表的**单一实现**）。
 //!
 //! 占位生命周期判定（`Fresh` / `Replay` / `Conflict` / `InFlight`）、租约
 //! 过期接管与失败分类集中在本模块；SQL 全部走
-//! [`crate::domain::repo::wallet_idem`]（钱包与通用表共用的唯一 SQL 实现）。
-//! 业务处理器（转账/红包/建群）只负责在拿到 [`Claim`] 后执行动作，不再内嵌
+//! [`crate::domain::repo::wallet_idem`]（通用幂等表的唯一 SQL 实现）。
+//! 业务处理器（建群/加人等）只负责在拿到 [`Claim`] 后执行动作，不再内嵌
 //! 多分支分类，也不允许再写第二份状态机。
 //!
-//! 两张表的差异只在表名（[`IDEM_TABLE_WALLET`] / [`IDEM_TABLE_GENERIC`]），
-//! 列形状一致（`state` / `lease_until_ms` / 可空 `response`）。
+//! 表名由调用方传入（[`IDEM_TABLE_GENERIC`]）；历史钱包专用 `wallet_idem` 表
+//! 已随 #684 旧钱包栈删除，列形状一致（`state` / `lease_until_ms` / 可空 `response`）。
 
 use crate::error::{PlatformError, Result};
 use crate::storage::StorageConnection;
@@ -16,13 +16,29 @@ use super::repo::wallet_idem::{
     claim_insert, complete as repo_complete, fetch, gc as repo_gc, takeover, IdemRow,
 };
 
+/// 请求指纹：把会影响结果的参数串起来做一次 SHA-256（风格与
+/// `server` 的幂等 msg_id 派生一致）。
+///
+/// 原 `domain::wallet::request_hash` 随旧钱包栈删除迁到此处：建群/加人等
+/// 通用幂等写与钱包无关，指纹纯函数不应留在将被删除的钱包域里。
+pub(crate) fn request_hash(parts: &[&str]) -> String {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        // NUL 分隔：字段值里出现分隔符也不能拼出同一指纹
+        hasher.update([0]);
+    }
+    hex::encode(hasher.finalize())
+}
+
 /// `Idempotency-Key` 的有效期：同键同参在这段时间内重放同一结果。
 pub(crate) const IDEMPOTENCY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// 钱包写接口的幂等表（转账/红包）。
-pub(crate) const IDEM_TABLE_WALLET: &str = "wallet_idem";
-
 /// 通用写操作幂等表（建群/加人等群域写）。
+///
+/// 旧钱包专用 `wallet_idem` 表随 #684 钱包栈删除；`repo::wallet_idem` 里的
+/// SQL 实现仍被本通用状态机复用（表名由调用方传入），故保留该仓储模块。
 pub(crate) const IDEM_TABLE_GENERIC: &str = "idempotency";
 
 /// 事务内幂等占位的判定结果。
