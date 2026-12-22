@@ -33,6 +33,9 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.pay_create_intent(self, direction, actor, payee, amount, business_key, now);
+        }
         let row = self.prepare_intent(direction, actor, payee, amount, business_key, now)?;
         let ticket = self.ticket(&row)?;
         let intent = self.advance_provider(&row)?;
@@ -156,6 +159,9 @@ impl Commerce {
     pub fn payment_intent(&self, viewer: &str, intent_id: &str) -> Result<PaymentIntent> {
         store::validate_id("viewer", viewer)?;
         store::validate_id("intent", intent_id)?;
+        if let Some(pg) = &self.pg {
+            return pg.pay_intent(self, viewer, intent_id);
+        }
         let conn = self.lock();
         let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
         if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
@@ -172,6 +178,9 @@ impl Commerce {
         store::validate_id("payer", payer)?;
         store::validate_id("intent", intent_id)?;
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.pay_pay_intent(self, payer, intent_id);
+        }
         let row = {
             let conn = self.lock();
             load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?
@@ -234,6 +243,9 @@ impl Commerce {
     /// # Errors
     /// 票据被篡改/过期、意图不可支付或供应商失败。
     pub fn pay_with_ticket(&self, payer: &str, ticket: &str) -> Result<PaymentIntent> {
+        if let Some(pg) = &self.pg {
+            return pg.pay_with_ticket(self, payer, ticket);
+        }
         let intent_id = self.verify_ticket(ticket)?;
         self.pay_payment_intent(payer, &intent_id)
     }
@@ -257,6 +269,9 @@ impl Commerce {
             .parse()
             .map_err(|_| CommerceError::InvalidSignature)?;
         let signature = parts[6];
+        if let Some(pg) = &self.pg {
+            return pg.pay_verify_ticket(self, ticket);
+        }
         let conn = self.lock();
         let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
         let now = self.now();
@@ -300,6 +315,9 @@ impl Commerce {
     /// 存储失败。
     pub fn expire_payment_intents(&self) -> Result<usize> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.pay_expire_intents(now);
+        }
         let conn = self.lock();
         Ok(conn.execute(
             "UPDATE commerce_payment_intents
@@ -339,6 +357,9 @@ impl Commerce {
     pub fn refresh_payment_intent(&self, viewer: &str, intent_id: &str) -> Result<PaymentIntent> {
         store::validate_id("viewer", viewer)?;
         store::validate_id("intent", intent_id)?;
+        if let Some(pg) = &self.pg {
+            return pg.pay_refresh_intent(self, viewer, intent_id);
+        }
         let row = {
             let conn = self.lock();
             load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?
