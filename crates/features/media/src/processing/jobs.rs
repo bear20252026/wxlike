@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rusqlite::params;
+use wxlike_sqlstore::params;
 
 use crate::access::{add_ref_conn, RefSpec};
 use crate::db::now_ms;

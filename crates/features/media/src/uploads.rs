@@ -3,7 +3,7 @@
 //! `uploads.rs::finish_upload_locked` 键与 origin/main 对齐）。
 mod core;
 
-use rusqlite::{params, TransactionBehavior};
+use wxlike_sqlstore::{params, TransactionBehavior};
 
 use crate::access::{add_ref_conn, object_by_id_conn, RefSpec};
 use crate::db::now_ms;
@@ -36,7 +36,7 @@ impl MediaService {
         let now = now_ms();
         let file_id = format!("file_{}", row.upload_id);
         let category = category_for(row.purpose, &row.mime);
-        let mut c = self.db.lock();
+        let c = self.db.lock();
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             "INSERT INTO media_object (object_id, owner, size, digest, mime, status, access_epoch, created_at) VALUES(?1, ?2, ?3, ?4, ?5, 'ready', 0, ?6) ON CONFLICT(object_id) DO UPDATE SET owner = excluded.owner, size = excluded.size, mime = excluded.mime, status = 'ready', deleted_at = NULL WHERE media_object.status = 'deleted'",

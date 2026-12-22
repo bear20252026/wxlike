@@ -184,11 +184,11 @@ pub fn assemble(
         );
     }
     let config = MediaConfig::new(object_root(db_path)).with_signing_key(secret.as_bytes());
-    let service = Arc::new(MediaService::open(
-        config,
-        db_path,
-        Arc::new(PlatformAudience::new(platform.clone())),
-    )?);
+    let audience: Arc<dyn AudiencePort> = Arc::new(PlatformAudience::new(platform.clone()));
+    let service = Arc::new(match platform.postgres_pool() {
+        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience)?,
+        None => MediaService::open(config, db_path, audience)?,
+    });
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     // #683：platform 域的头像校验 / 账号导出产物经端口接到同一个 MediaService
     // （统一对象根、统一上限与失败语义）；未装配时 platform 侧 fail-closed。

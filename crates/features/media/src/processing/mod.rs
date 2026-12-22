@@ -17,10 +17,10 @@ use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-#[cfg(test)]
-use rusqlite::params;
-use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
+use wxlike_sqlstore::params;
+use wxlike_sqlstore::OptionalExtension as _;
 
 #[cfg(test)]
 use crate::db::now_ms;
@@ -146,7 +146,7 @@ struct JobRow {
     error: Option<String>,
 }
 
-fn row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<JobRow> {
+fn row_from_sql(row: &wxlike_sqlstore::Row) -> std::result::Result<JobRow, wxlike_sqlstore::Error> {
     let budget: String = row.get(6)?;
     let outputs: String = row.get(7)?;
     Ok(JobRow {

@@ -7385,6 +7385,7 @@ dependencies = [
  "wxlike-api",
  "wxlike-core",
  "wxlike-limits",
+ "wxlike-sqlstore",
 ]
 
 [[package]]
@@ -7716,6 +7717,15 @@ dependencies = [
  "tokio",
  "tower",
  "wxlike-api",
+]
+
+[[package]]
+name = "wxlike-sqlstore"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sqlx",
+ "wxlike-platform",
 ]
 
 [[package]]

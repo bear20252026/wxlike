@@ -1,0 +1,15 @@
+[package]
+name = "wxlike-sqlstore"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Transitional parameterized SQL execution port over SQLite (tests) and shared PostgreSQL pools"
+
+[features]
+default = []
+sqlite-tests = ["dep:rusqlite"]
+
+[dependencies]
+wxlike-platform = { path = "../platform" }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+rusqlite = { workspace = true, optional = true }

@@ -6,8 +6,8 @@ use super::*;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rusqlite::{params, OptionalExtension as _};
 use sha2::{Digest as _, Sha256};
+use wxlike_sqlstore::{params, OptionalExtension as _};
 
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};

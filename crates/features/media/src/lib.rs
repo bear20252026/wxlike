@@ -53,10 +53,11 @@ pub use processing::{
 };
 pub use store::{LocalObjectStore, ObjectStore};
 pub use uploads::{CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart};
+pub use wxlike_sqlstore::PostgresPool;
 
-/// 把域错误包成 rusqlite 参数转换错误，供行映射里的枚举解析失败使用。
-fn sql_conversion_error(err: MediaError) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(err))
+/// 把域错误包成存储端口转换错误，供行映射里的枚举解析失败使用。
+fn sql_conversion_error(err: MediaError) -> wxlike_sqlstore::Error {
+    wxlike_sqlstore::Error::Conversion(err.to_string())
 }
 
 pub const GIB: u64 = 1024 * MIB;
@@ -149,9 +150,22 @@ impl MediaService {
         db_path: Option<&str>,
         audience: Arc<dyn AudiencePort>,
     ) -> Result<Self> {
+        Self::from_db(config, MediaDb::open(db_path)?, audience)
+    }
+
+    /// Production backend: metadata on the shared PostgreSQL pool (`media` schema).
+    pub fn open_pg(
+        config: MediaConfig,
+        pool: wxlike_sqlstore::PostgresPool,
+        audience: Arc<dyn AudiencePort>,
+    ) -> Result<Self> {
+        Self::from_db(config, MediaDb::from_pool(pool)?, audience)
+    }
+
+    fn from_db(config: MediaConfig, db: MediaDb, audience: Arc<dyn AudiencePort>) -> Result<Self> {
         let store = Arc::new(LocalObjectStore::new(&config.object_root)?);
         Ok(Self {
-            db: MediaDb::open(db_path)?,
+            db,
             store,
             audience,
             chat: Arc::new(backup::NoChatSnapshot),
@@ -265,6 +279,6 @@ mod tests {
     #[test]
     fn sql_conversion_error_wraps_domain_error() {
         let err = sql_conversion_error(MediaError::bad("bad enum"));
-        assert!(matches!(err, rusqlite::Error::ToSqlConversionFailure(_)));
+        assert!(matches!(err, wxlike_sqlstore::Error::Conversion(_)));
     }
 }
