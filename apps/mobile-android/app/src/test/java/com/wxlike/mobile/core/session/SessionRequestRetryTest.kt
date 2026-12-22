@@ -5,14 +5,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -253,28 +252,20 @@ class SessionRequestRetryTest {
         private val entered: CountDownLatch,
         private val release: CountDownLatch,
     ) {
-        private val lock = Mutex()
-        private var flight: CompletableDeferred<SessionRefreshOutcome>? = null
+        private val leaderChosen = AtomicBoolean(false)
+        private val result = CompletableDeferred<SessionRefreshOutcome>()
         val calls = AtomicInteger(0)
 
         suspend fun invoke(): SessionRefreshOutcome {
-            val leader = lock.withLock {
-                val active = flight?.isActive == true
-                if (!active) {
-                    flight = CompletableDeferred()
-                }
-                !active
-            }
-            return if (leader) {
+            if (leaderChosen.compareAndSet(false, true)) {
                 calls.incrementAndGet()
                 entered.countDown()
                 release.await()
-                val result = outcome
-                flight?.complete(result)
-                result
-            } else {
-                flight?.await() ?: outcome
+                result.complete(outcome)
+                return outcome
             }
+            // 后到者复用同一次刷新结果；即使领导者已完成也不会重新发起刷新。
+            return result.await()
         }
     }
 }
