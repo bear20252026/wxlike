@@ -69,6 +69,30 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
+-- 1b. M031 commerce 列级对齐：commerce_redpackets.cover_id 必须存在且非空默认 ''
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    col_type text;
+    col_null text;
+    col_default text;
+BEGIN
+    SELECT data_type, is_nullable, column_default
+      INTO col_type, col_null, col_default
+      FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND table_name = 'commerce_redpackets'
+       AND column_name = 'cover_id';
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'M031: commerce_redpackets 缺列 cover_id';
+    END IF;
+    IF col_type <> 'text' OR col_null <> 'NO' OR col_default NOT LIKE '''''::text%' THEN
+        RAISE EXCEPTION 'M031: commerce_redpackets.cover_id 形状不符: type=% null=% default=%',
+            col_type, col_null, col_default;
+    END IF;
+END $$;
+
+-- ---------------------------------------------------------------------------
 -- 2. 触发器存在（用户触发器，不含内部触发器）
 -- ---------------------------------------------------------------------------
 DO $$

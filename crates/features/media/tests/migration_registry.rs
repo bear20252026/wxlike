@@ -25,7 +25,7 @@ const MEDIA_ID: &str = "M009";
 /// M025 由导入 run 租约、M026 由 identity_job 开放作业唯一索引占用，
 /// M027–M030 由 identity 限流/群成员版本/设备本地消息登记占用
 /// （schema/registry/migrations.json），故此处随登记表前移到 M031。
-const NEXT_ID: &str = "M031";
+const NEXT_ID: &str = "M032";
 /// M009 应当建的 9 张表。
 const MEDIA_TABLES: &[&str] = &[
     "media_object",
