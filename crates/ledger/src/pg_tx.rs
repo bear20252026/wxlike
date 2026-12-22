@@ -32,7 +32,7 @@ use wxlike_persistence::{
 use crate::repo::pg::{helpers, hold, posting};
 use crate::{LedgerError, Result};
 
-/// 在调用方事务内开户。语义与 [`crate::PgLedgerRepo::create_account`] 一致：
+/// 在调用方事务内开户。语义与 `PgLedgerRepo::create_account` 一致：
 /// 输入校验 + `INSERT ... ON CONFLICT DO NOTHING` + 回查同参幂等/异参
 /// [`LedgerError::DuplicateAccount`]，但不 own 事务。
 ///
@@ -76,7 +76,7 @@ pub async fn account_exists(conn: &mut PgConnection, name: &str) -> Result<bool>
 
 /// 账户已入账余额（最小单位，不含冻结）。
 ///
-/// 与 [`crate::PgLedgerRepo::balance_minor`] 不同：账户不存在时返回 `Ok(None)`
+/// 与 `PgLedgerRepo::balance_minor` 不同：账户不存在时返回 `Ok(None)`
 /// 而不是 [`LedgerError::UnknownAccount`]，对齐 commerce 钱包 `wallet_balance`
 /// 不隐式开户的口径；账户存在时返回全部分录金额之和（`COALESCE(SUM, 0)`）。
 ///
@@ -104,7 +104,7 @@ pub async fn locked_minor(conn: &mut PgConnection, account: &str) -> Result<Opti
     Ok(Some(helpers::locked_sum(conn, account).await?))
 }
 
-/// 在调用方事务内记一笔账。事务体与 [`crate::PgLedgerRepo::post_checked`]
+/// 在调用方事务内记一笔账。事务体与 `PgLedgerRepo::post_checked`
 /// 完全一致（幂等 replay → ensure_period_open → prepare_debits → 复查 replay →
 /// check_debit_availability → insert_journal/entries → load transaction），
 /// 但不 begin/commit/rollback。
@@ -128,7 +128,7 @@ pub async fn post_checked(
 }
 
 /// 在调用方事务内冻结一笔可用余额。逻辑与
-/// [`crate::PgLedgerRepo::hold`] 一致，不 own 事务；同键同参重放直接返回既有
+/// `PgLedgerRepo::hold` 一致，不 own 事务；同键同参重放直接返回既有
 /// 锁额，不回滚外层事务。
 ///
 /// # Errors
@@ -155,7 +155,7 @@ pub async fn hold(
         .map(|(row, _inserted)| row)
 }
 
-/// 在调用方事务内解冻。逻辑与 [`crate::PgLedgerRepo::release_hold`] 一致，
+/// 在调用方事务内解冻。逻辑与 `PgLedgerRepo::release_hold` 一致，
 /// 不 own 事务；重复解冻幂等返回 `Ok(())`，已捕获返回
 /// [`LedgerError::HoldAlreadyCaptured`]。
 ///
@@ -170,7 +170,7 @@ pub async fn release_hold(conn: &mut PgConnection, key: &str, now_ms: i64) -> Re
 }
 
 /// 在调用方事务内把锁额转正式分录。逻辑与
-/// [`crate::PgLedgerRepo::capture_hold`] 一致，不 own 事务；幂等重放与并发
+/// `PgLedgerRepo::capture_hold` 一致，不 own 事务；幂等重放与并发
 /// 冲突回查路径直接返回既有交易，不回滚外层事务。
 ///
 /// `digest` 为调用方按 [`crate::request_digest`] 规范算出的捕获请求摘要。
@@ -192,7 +192,7 @@ pub async fn capture_hold(
         .map(|(txn, _applied)| txn)
 }
 
-/// 账户流水页（调用方事务内读取）。逻辑与 [`crate::PgLedgerRepo::statement`]
+/// 账户流水页（调用方事务内读取）。逻辑与 `PgLedgerRepo::statement`
 /// 一致：账户不存在报 [`LedgerError::UnknownAccount`]，`cursor`/`limit` 按同一
 /// 规则归一化（`limit` 夹到 `1..=[crate::MAX_PAGE]`，`cursor` 取非负）。
 ///
