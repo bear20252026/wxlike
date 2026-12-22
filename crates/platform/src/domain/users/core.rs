@@ -289,44 +289,28 @@ impl Platform {
         self.profile_of(user_id)
     }
 
-    /// 把本人已上传完成的图片媒体设为头像（`POST /api/profile/avatar`）。
+    /// 把本人已上传完成的图片对象设为头像（`POST /api/profile/avatar`）。
     ///
-    /// 安全约束（移动端真实化任务 #4）：
-    /// * media 必须存在，否则 [`PlatformError::NotFound`]（handler 映射为
-    ///   `MEDIA_NOT_FOUND`，不区分"不存在"与"无权"以外的探测）；
-    /// * 属主必须是本人（`media.uploader == user_id`），否则
-    ///   [`PlatformError::Forbidden`]（`MEDIA_NOT_OWNER`）——不能拿别人的
-    ///   media_id 冒充头像；
-    /// * `content_type` 必须是 `image/*` 白名单，否则
-    ///   [`PlatformError::BadInput`]（`MEDIA_TYPE_NOT_ALLOWED`），拒绝把
-    ///   视频/任意文件设为头像；
-    /// * 校验通过后把媒体置为 `public=1`：`may_read_media` 对 public 媒体
-    ///   放行所有登录用户，好友才能经 `GET /api/media/{id}` 下载头像。
+    /// #683 收口到统一 media 管线（`/api/v1/uploads` 会话分片上传，object_id
+    /// 为 sha256 hex）：
+    /// * 对象必须存在且属主是本人（media 资产端口 `verify_avatar` 校验），
+    ///   否则 [`PlatformError::NotFound`] / [`PlatformError::Forbidden`]；
+    /// * MIME 必须是 `image/*`，否则 [`PlatformError::BadInput`]
+    ///   （`MEDIA_TYPE_NOT_ALLOWED`），拒绝把视频/任意文件设为头像；
+    /// * 校验通过后由 media 适配层登记 `Audience::Public` 头像引用，好友经
+    ///   `POST /api/v1/objects/{id}/access` 取短期签名 URL 读取（替代旧
+    ///   `media.public=1` + `GET /api/media/{id}`）。
     ///
-    /// 注意：本接口只接受旧 `/api/media` 上传链路上的 media_id（platform
-    /// `media` 表，含 uploader/content_type）。新 v1 分片上传
-    /// （`/api/v1/uploads`，wxlike-media 独立库）的 object_id 暂不在此
-    /// 校验范围，见报告 BLOCKED/后续项。
+    /// 端口未装配时 fail-closed（`Unavailable`），不静默接受未校验 id。
     pub fn set_avatar(&self, user_id: &str, media_id: &str) -> Result<Profile> {
         validate::id(media_id)?;
+        let port = self
+            .media_asset()
+            .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
+        // 存在 / 属主 / MIME / 公开头像引用由 media 适配层一次完成。
+        port.verify_avatar(user_id, media_id)
+            .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
         let c = self.db().acquire();
-        let Some((uploader, _conv_id, _public)) = crate::domain::repo::media::owner(&c, media_id)?
-        else {
-            return Err(PlatformError::NotFound);
-        };
-        if uploader != user_id {
-            return Err(PlatformError::Forbidden);
-        }
-        let Some((_size, content_type, _has_thumb)) =
-            crate::domain::repo::media::meta(&c, media_id)?
-        else {
-            return Err(PlatformError::NotFound);
-        };
-        if !content_type.starts_with("image/") {
-            return Err(PlatformError::BadInput("media content type not allowed"));
-        }
-        // 头像要对好友可见：置 public（已 public 时幂等）。
-        crate::domain::repo::media::set_public(&c, media_id, true)?;
         BackendUsersRepo::new(&c)?.update_avatar(user_id, media_id)?;
         drop(c);
         self.profile_of(user_id)

@@ -1,15 +1,15 @@
 -- G00-04 S2 / M011-M013 兼容层与账本回填断言（CI 可执行）。
 --
--- 执行前提：CI 的 pg-migration 作业已连续执行 M010、M011、M012、M013 各两次。
+-- 执行前提：CI 的 pg-migration 作业已连续执行 M010、M011、M013 各两次。
 -- 本文件只做只读断言 + 可重跑的最小 fixtures；不修改迁移 DDL。
 --
 -- 覆盖：
---   1. identity_* / media_* / migration_* 关键对象存在；
---   2. users / sessions / media 三个兼容视图的 INSERT/UPDATE/DELETE 触发器存在；
+--   1. identity_* / migration_* 关键对象存在；
+--   2. users / sessions 两个兼容视图的 INSERT/UPDATE/DELETE 触发器存在；
 --   3. users 视图写入命中 identity_user，sessions 写入命中 identity_session_token；
---   4. media 视图普通写入命中 media_object，重复写入保留第一次 owner；
---   5. M013 staging + migrate_wallets_batch 能把 100 分迁移成 wallet_balances=100，
+--   4. M013 staging + migrate_wallets_batch 能把 100 分迁移成 wallet_balances=100，
 --      且二次 CALL 不重复记账。
+-- 注：M012（media 兼容视图/触发器）已在 #683 退役删除，媒体统一到 wxlike-media v1。
 \set ON_ERROR_STOP on
 
 -- ---------------------------------------------------------------------------
@@ -23,7 +23,7 @@ BEGIN
     FROM (VALUES
         ('identity_user'), ('identity_session_token'), ('identity_refresh'),
         ('identity_user_governance'), ('identity_governance_audit'),
-        ('identity_governance_label'), ('media_object'), ('media_ref'),
+        ('identity_governance_label'),
         ('migration_wallets'), ('migration_ledger')
     ) AS wanted(name)
     WHERE to_regclass('public.' || wanted.name) IS NULL;
@@ -32,7 +32,7 @@ BEGIN
     END IF;
 
     SELECT string_agg(wanted.name, ', ' ORDER BY wanted.name) INTO missing
-    FROM (VALUES ('users'), ('sessions'), ('media'), ('wallet_balances')) AS wanted(name)
+    FROM (VALUES ('users'), ('sessions'), ('wallet_balances')) AS wanted(name)
     WHERE to_regclass('public.' || wanted.name) IS NULL;
     IF missing IS NOT NULL THEN
         RAISE EXCEPTION 'M011-M013: 缺视图: %', missing;
@@ -46,8 +46,7 @@ BEGIN
     SELECT string_agg(wanted.name, ', ' ORDER BY wanted.name) INTO missing
     FROM (VALUES
         ('users_insert_trg'), ('users_update_trg'), ('users_delete_trg'),
-        ('sessions_insert_trg'), ('sessions_update_trg'), ('sessions_delete_trg'),
-        ('media_insert_trg'), ('media_update_trg'), ('media_delete_trg')
+        ('sessions_insert_trg'), ('sessions_update_trg'), ('sessions_delete_trg')
     ) AS wanted(name)
     WHERE NOT EXISTS (
         SELECT 1 FROM pg_trigger
@@ -188,66 +187,7 @@ BEGIN
 END $$;
 
 -- ---------------------------------------------------------------------------
--- 4. media 兼容视图 -> media_object
--- ---------------------------------------------------------------------------
-DELETE FROM media WHERE id = 'ci-compat-m1';
-
-INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at)
-VALUES ('ci-compat-m1', 12, 'image/png', 'ci-compat-u2', 'ci-compat-c1', 0, 0, 10);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM media_object
-        WHERE object_id = 'ci-compat-m1' AND owner = 'ci-compat-u2'
-          AND size = 12 AND mime = 'image/png'
-    ) THEN
-        RAISE EXCEPTION 'M012: media INSERT 未命中 media_object';
-    END IF;
-END $$;
-
--- 重复插入（不同 uploader）：#669 #6 属主闸门——owner 与 size/mime 均保留第一次值，
--- 外来上传者不能借内容寻址 id 改写他人对象的任何可变字段。
-INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at)
-VALUES ('ci-compat-m1', 13, 'image/jpeg', 'ci-compat-u3', 'ci-compat-c2', 1, 0, 10);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM media_object
-        WHERE object_id = 'ci-compat-m1' AND owner = 'ci-compat-u2'
-          AND size = 12 AND mime = 'image/png'
-    ) THEN
-        RAISE EXCEPTION 'M012: 外来重复写入改写了既有 owner 或 size/mime';
-    END IF;
-END $$;
-
--- 同一属主重复上传：允许刷新 size/mime，owner 保持不变。
-INSERT INTO media(id, size, content_type, uploader, conv_id, public, has_thumb, created_at)
-VALUES ('ci-compat-m1', 13, 'image/jpeg', 'ci-compat-u2', 'ci-compat-c2', 1, 0, 10);
-
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM media_object
-        WHERE object_id = 'ci-compat-m1' AND owner = 'ci-compat-u2'
-          AND size = 13 AND mime = 'image/jpeg'
-    ) THEN
-        RAISE EXCEPTION 'M012: 同属主重复写入未更新 size/mime 或改写了 owner';
-    END IF;
-END $$;
-
-DELETE FROM media WHERE id = 'ci-compat-m1';
-
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM media_object WHERE object_id = 'ci-compat-m1') THEN
-        RAISE EXCEPTION 'M012: media DELETE 未命中 media_object';
-    END IF;
-END $$;
-
--- ---------------------------------------------------------------------------
--- 5. M013 分批回填
+-- 4. M013 分批回填
 -- ---------------------------------------------------------------------------
 DELETE FROM migration_ledger WHERE id = 9001;
 DELETE FROM migration_wallets WHERE user_id = 'ci-compat-w1';

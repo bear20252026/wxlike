@@ -418,8 +418,9 @@ cargo test -p wxlike-video                     # 纯逻辑 4 项（无需 ffmpeg
 app 启动即开（`local_autopen`），收发两侧落库（发送侧存解密后形态）；typing/回执
 **设计上不入库**。重启后 `local_history` 无网即读，服务端历史只补更早的行。
 
-**④ 头像接媒体**：`upload_avatar` = 媒体上传 + profile.avatar=media_id；公开资料带
-id，对端经 `/api/media/{id}` 渲染。"我"页可设置头像并即时回显。
+**④ 头像接媒体**：`upload_avatar` = v1 会话分片上传（`/api/v1/uploads`）+
+`POST /api/profile/avatar`（`media_id` 即 object_id）；公开资料带 object_id，对端经
+`POST /api/v1/objects/{id}/access` 取签名 URL 渲染。"我"页可设置头像并即时回显。
 
 **⑤ 消息列表虚拟化**：聊天窗 DOM 只保留最近 300 个气泡，顶部"显示更早的 N 条"
 按需扩窗（与服务端分页是两层独立的"更早"）。

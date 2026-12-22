@@ -395,15 +395,10 @@ fn migrate_p4(c: &Connection) -> Result<()> {
             ("sessions", "last_seen", "INTEGER NOT NULL DEFAULT 0"),
         ],
     )?;
-    // media 补 conv_id（issue #14）：老库里的媒体没有归属会话，
-    // 只能由上传者自己取——宁可严一点，也不要默认公开。
-    add_columns(
-        c,
-        &[
-            ("media", "conv_id", "TEXT NOT NULL DEFAULT ''"),
-            ("media", "public", "INTEGER NOT NULL DEFAULT 0"),
-        ],
-    )?;
+    // #683：旧 platform 私有 `media` 表（`/api/media` 上传链）已随
+    // `domain/media.rs` 等四文件删除，这里不再对它做 conv_id/public 补列。
+    // 老库若仍残留该表，作为孤儿表保留（不读不写、也不 DROP，避免破坏性删数据）；
+    // 媒体元数据与对象统一由 wxlike-media 的 media_object/media_ref/... 表承载。
 
     // 老会话没有 sid：补一个（12 hex），保证设备页能寻址
     let missing: Vec<String> = {

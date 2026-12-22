@@ -1,26 +1,26 @@
-//! 把 media 域（`crates/features/media`）装进运行中的 server —— issue #295 / G00。
+//! 把 media 域（`crates/features/media`）装进运行中的 server —— issue #295 / G00 / #683。
 //!
-//! 这个 crate 之前是"孤儿特性域"：路由与 29 条 `/api/v1` 接口都在
-//! `MediaApp::router`（`crates/features/media/src/http.rs:101`），但工作区里
-//! 没有任何 crate 依赖它，所以线上打不到。本模块是**组合根装配**，三条硬规矩：
+//! 本模块是**组合根装配**，三条硬规矩：
 //!
-//! 1. **鉴权只有一条路**。`Authorization: Bearer` → `Platform::lookup_token`，
-//!    读的就是 `Platform::router` 里 `Authed` 提取器读的同一张 `sessions` 表
-//!    （token 存的是 `token_digest` 摘要，过期即删）。
-//!    media crate 自带的 `StaticBearer` / `fixture_resolver` 在这里一次都不出现。
+//! 1. **鉴权只有一条路：#680 的 `wxlike_api::UserSession` 提取器**。
+//!    `Authorization: Bearer` → `PlatformSessions`（实现 `SessionResolver`，读平台
+//!    `sessions` 表，token 存 `token_digest` 摘要，过期即删）。media crate 内部
+//!    `Principal` 就是 `UserSession` 别名；本文件的 parts 适配 handler 也直接用
+//!    `UserSession`。**不再有 mount 级 gate 中间件与 MediaApp 内部提取器的双重鉴权**
+//!    （旧 `media_mount/gate.rs` 已在 #683 删除）。所有需登录路由默认拒绝（提取器
+//!    缺/错凭据即 401）；唯一例外是 `GET /api/v1/objects/{id}` 的签名 URL / 分享
+//!    token 下载——它是 capability 校验（`verify_signed`/`resolve_share`），匿名
+//!    无有效能力凭据仍被拒绝，不放宽任何未认证路径。
 //! 2. **成员事实只问平台**。`AudiencePort` 落到 `may_read_conv` / `is_member` /
 //!    `groups_of_user`，media 域不自己从 id 猜归属。
 //! 3. **签名密钥不另起一套**。下载短期链接的 HMAC 密钥就是
 //!    `PlatformOptions::media_signing_key`（由 `WXLIKE_MEDIA_SECRET` 配置），
-//!    与已挂载的 `/api/media/{id}/url` 共用一把 —— 两处各配一把，早晚会有一处
-//!    拿着旧 key 签新链接。
+//!    传给 `MediaConfig`，全进程唯一一把。
 //!
-//! 中间件口径与另外两个挂载域一致：平台域把 risk/audit 闸装在自己 router 内
-//! （`crates/platform/src/lib.rs:505-511`，`risk_mw`/`audit_mw` 两个 mod 都是
-//! 私有的，server 拿不到），视频域同理；server 顶层不套 layer。media 域自带的
-//! `DefaultBodyLimit`（16 MiB = `http.rs:40 MAX_BODY_BYTES`）在
-//! `MediaApp::router` 内部，挂载点不改它 —— 它与已挂载 `/api/media` 的
-//! 100 MiB 是两份互不相干的上限。
+//! #683 同时把 platform 域的头像校验 / 账号导出产物经 `PlatformMediaAssets`
+//! 端口接到同一个 `MediaService`（统一对象根与上限），旧 `/api/media` 三条路由与
+//! platform 私有媒体四文件已删除。media 域自带的 `DefaultBodyLimit` 与对象大小
+//! 上限都在 `MediaApp`/`MediaConfig` 内，挂载点不另设常量，避免新旧两套漂移。
 
 // axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
 // 上传阻塞辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在归属/坏输入
@@ -32,18 +32,21 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{FromRef, Path, Query, State};
 use axum::http::StatusCode;
-use axum::middleware::from_fn_with_state;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest as _;
+use wxlike_api::{SessionResolver, UserSession};
 use wxlike_media::http::MediaApp;
 use wxlike_media::{AudiencePort, MediaConfig, MediaError, MediaService};
-use wxlike_platform::{ConversationAccess, GroupMembership, PlatformState};
+use wxlike_platform::{
+    AvatarAsset, ConversationAccess, GroupMembership, MediaAssetError, MediaAssetPort,
+    PlatformState,
+};
 
 use crate::mount_common::{err_response, parse_json};
 use crate::platform_sessions::PlatformSessions;
@@ -83,12 +86,78 @@ impl AudiencePort for PlatformAudience {
     // ——宁可少显示，不泄露。等 G03 给出按用户的会话查询再接上。
 }
 
-// Q-24 / IR-074：media mount 鉴权闸门（登记表 + 运行时判定 + 路径匹配）抽到
-// `media_mount/gate.rs`，保持「鉴权单一实现点」；本模块只做路由装配与 parts 适配。
-mod gate;
-// 生产装配只用到闸门函数；登记表 / 枚举 / 匹配器仅本文件 `mod tests` 引用，
-// 故在测试模块内显式 `use super::gate::{...}`，避免 lib 构建出现未用导入。
-use gate::media_session_gate;
+/// #683：把 platform 域的 [`MediaAssetPort`] 接到 wxlike-media 的 [`MediaService`]。
+///
+/// 旧 platform 私有媒体存储（`crates/platform/src/media.rs` 等四文件）删除后，
+/// 头像校验、状态图片校验、账号导出产物存取都经此适配器复用统一对象根与元数据表：
+/// * 头像：`verify_avatar` 校验属主/MIME 并在 media 库幂等登记 `Public` avatar ref，
+///   好友经 `/api/v1/objects/{id}/access` 取签名 URL 读取（替代旧 `media.public=1`）；
+/// * 状态背景/图片：`verify_object(..., require_image=true)` 只校验不写引用；
+/// * 账号导出 zip：`put_artifact`/`get_artifact` 走同一对象存储，下载授权仍由
+///   platform 单次能力 token 把关（media 侧不写 `media_object` 行）。
+struct PlatformMediaAssets {
+    media: Arc<MediaService>,
+}
+
+impl PlatformMediaAssets {
+    fn new(media: Arc<MediaService>) -> Self {
+        Self { media }
+    }
+
+    fn map_error(e: MediaError) -> MediaAssetError {
+        match e {
+            MediaError::NotFound => MediaAssetError::NotFound,
+            MediaError::Forbidden => MediaAssetError::Forbidden,
+            MediaError::BadInput(_) => MediaAssetError::BadInput,
+            // 存储/配额/内部错误一律 fail-closed 为 Unavailable，不静默降级成"无媒体"。
+            _ => MediaAssetError::Unavailable,
+        }
+    }
+}
+
+impl MediaAssetPort for PlatformMediaAssets {
+    fn verify_object(
+        &self,
+        owner: &str,
+        object_id: &str,
+        require_image: bool,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        self.media
+            .verify_owned_object(owner, object_id, require_image)
+            .map(|(object_id, mime, size)| AvatarAsset {
+                object_id,
+                mime,
+                size,
+            })
+            .map_err(Self::map_error)
+    }
+
+    fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+        self.media
+            .verify_avatar_object(owner, object_id)
+            .map(|(object_id, mime, size)| AvatarAsset {
+                object_id,
+                mime,
+                size,
+            })
+            .map_err(Self::map_error)
+    }
+
+    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        self.media
+            .put_server_artifact(key, bytes)
+            .map_err(Self::map_error)
+    }
+
+    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        self.media.get_server_artifact(key).map_err(Self::map_error)
+    }
+}
+
+// #683：旧 `media_mount/gate.rs`（mount 级会话闸门 + 路由登记表）已删除。
+// 鉴权统一由 #680 `wxlike_api::UserSession` 提取器承担：media crate 内部
+// `Principal` 与本文件 parts handler 都用它，缺/错凭据默认 401；签名下载是
+// media crate 内部的 capability 例外（见 `download` handler），不经过任何 mount 闸门。
 
 /// 装配 media 域路由。返回值由 `build_app` 直接 `merge`。
 ///
@@ -120,13 +189,19 @@ pub fn assemble(
         db_path,
         Arc::new(PlatformAudience::new(platform.clone())),
     )?);
+    let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
+    // #683：platform 域的头像校验 / 账号导出产物经端口接到同一个 MediaService
+    // （统一对象根、统一上限与失败语义）；未装配时 platform 侧 fail-closed。
+    platform.set_media_asset_port(Arc::new(PlatformMediaAssets::new(service.clone())));
     // G05/手机端分片上传：media crate 自带顺序流式 `/api/v1/uploads/{id}/chunks`
     // （PUT + offset）；手机 FFI `media.upload.part` 目标是 part_no 语义的
     // `POST /api/v1/uploads/{id}/parts`。这里在同一 MediaService 上挂薄适配路由，
     // 真实字节仍走 `upload_chunk`（同一暂存目录、同一 complete 清单与发布逻辑）。
+    // 鉴权直接用 `UserSession` 提取器（与 media crate 内部一致），不再有 mount gate。
     let parts_state = PartsState {
         media: service.clone(),
         parts: Arc::new(Mutex::new(HashMap::new())),
+        resolver: resolver.clone(),
     };
     let parts_router = Router::new()
         .route("/api/v1/uploads/{upload_id}/parts", post(upload_part))
@@ -135,22 +210,16 @@ pub fn assemble(
             post(complete_parts),
         )
         .with_state(parts_state);
-    let router = MediaApp::new(
-        Arc::clone(&service),
-        Arc::new(PlatformSessions::new(platform.clone())),
-    )
-    .router()
-    .merge(parts_router)
-    // Q-24：mount 级统一鉴权闸门（默认拒绝 + 显式等价白名单），包住 media crate
-    // 路由与本文件 parts 适配路由；匿名会话请求在进入任何 handler 前被 401。
-    .layer(from_fn_with_state(platform.clone(), media_session_gate));
+    let router = MediaApp::new(Arc::clone(&service), resolver)
+        .router()
+        .merge(parts_router);
     Ok((router, service))
 }
 
-/// 对象根目录：优先 `WXLIKE_MEDIA_DIR`（与已挂载的 `/api/media` 同一份配置，
-/// 见 `crates/platform/src/media.rs:756`），没配则与库同级 `media/`；
-/// 内存库走唯一临时目录 —— 与 video/search 的 sidecar 惯例一致，测试不会
-/// 写进工作目录。
+/// 对象根目录（#683 后全进程唯一来源）：优先 `WXLIKE_MEDIA_DIR`，
+/// 没配则与库同级 `media/`（`sidecar_dir`）；内存库走唯一临时目录 —— 与
+/// video/search 的 sidecar 惯例一致，测试不会写进工作目录。旧 platform 私有
+/// `media` 目录与 `temp_media_dir` 已删除，不再有第二套根目录常量。
 fn object_root(db_path: Option<&str>) -> std::path::PathBuf {
     match crate::non_empty_env("WXLIKE_MEDIA_DIR") {
         Some(dir) => std::path::PathBuf::from(dir),
@@ -198,6 +267,15 @@ struct PartsState {
     /// upload_id → 分片上传会话（最后活动时间 + part_no → 首次接受的偏移），
     /// 仅用于同 part 重传定位；TTL/容量淘汰见模块常量与纯函数。
     parts: Arc<Mutex<HashMap<String, PartSession>>>,
+    /// #683：`UserSession` 提取器所需的会话解析器（与 media crate 内部同一实现）。
+    resolver: Arc<dyn SessionResolver>,
+}
+
+/// 让 `UserSession` 提取器能从 parts 路由状态里取出 `Arc<dyn SessionResolver>`。
+impl FromRef<PartsState> for Arc<dyn SessionResolver> {
+    fn from_ref(state: &PartsState) -> Self {
+        state.resolver.clone()
+    }
 }
 
 /// 一个进行中的分片上传会话：`last_touched_ms` 驱动 TTL 与容量淘汰，
@@ -283,17 +361,18 @@ struct PartQuery {
     sha256: Option<String>,
 }
 
-/// `POST /api/v1/uploads/{upload_id}/parts`（会话鉴权）。
+/// `POST /api/v1/uploads/{upload_id}/parts`（`UserSession` 会话鉴权，默认拒绝）。
 ///
-/// actor 由 [`media_session_gate`] 校验会话后通过 `Extension<String>` 注入；
-/// 匿名请求在闸门即被 401，到不了本 handler（Q-24 单一鉴权实现点）。
+/// #683 起 actor 由 `wxlike_api::UserSession` 提取器直接解析（缺/错凭据 401），
+/// 不再经 mount gate 的 `Extension<String>` 注入。
 async fn upload_part(
     State(state): State<PartsState>,
-    Extension(actor): Extension<String>,
+    auth: UserSession,
     Path(upload_id): Path<String>,
     Query(q): Query<PartQuery>,
     body: Body,
 ) -> Response {
+    let actor = auth.0;
     let part_no = match q.part_no {
         Some(n) if n >= 1 => n,
         _ => match q.part_index {
@@ -427,15 +506,17 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
     }))
 }
 
-/// `POST /api/v1/uploads/{upload_id}/parts/complete`（会话鉴权）：part 协议的
-/// 完成端点，复用 media 服务的 `upload_complete`（分片齐全 + 总大小 + 摘要校验）。
-/// 不齐时 media 服务返回 Conflict，这里映射为稳定码 `UPLOAD_INCOMPLETE`（409）。
+/// `POST /api/v1/uploads/{upload_id}/parts/complete`（`UserSession` 会话鉴权）：
+/// part 协议的完成端点，复用 media 服务的 `upload_complete`（分片齐全 + 总大小 +
+/// 摘要校验）。不齐时 media 服务返回 Conflict，这里映射为稳定码 `UPLOAD_INCOMPLETE`
+/// （409）。缺/错会话由 `UserSession` 提取器在进入 handler 前 401。
 async fn complete_parts(
     State(state): State<PartsState>,
-    Extension(actor): Extension<String>,
+    auth: UserSession,
     Path(upload_id): Path<String>,
     body: Bytes,
 ) -> Response {
+    let actor = auth.0;
     let digest = parse_json(&body)
         .and_then(|v| v.get("digest").and_then(|d| d.as_str()).map(str::to_string));
     let media = state.media.clone();
@@ -502,13 +583,11 @@ fn media_part_error(e: MediaError) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::gate::{pattern_matches, MountAuth, MEDIA_MOUNT_ROUTES};
     use super::*;
     use axum::body::Body;
     use axum::http::{header, Request, StatusCode};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
-    use wxlike_api::SessionResolver as _;
     use wxlike_platform::{AccountSessions as _, Platform, PlatformOptions};
 
     /// PBKDF2 轮数与平台测试一致：单测不该为此跑 10 万轮。
@@ -698,6 +777,21 @@ mod tests {
             .unwrap();
         assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
 
+        // 错 token（查无此会话）同样 401，不得被当成匿名放行或 500。
+        let wrong = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/v1/media/capabilities")
+                    .header(header::AUTHORIZATION, "Bearer not-a-real-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
         let authed = app
             .oneshot(
                 Request::builder()
@@ -712,8 +806,84 @@ mod tests {
         assert_eq!(authed.status(), StatusCode::OK);
         let bytes = authed.into_body().collect().await.unwrap().to_bytes();
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        // 1 GiB 是 G04 的能力承诺，落到挂载后的 app 上仍然是它。
+        // 1 GiB 是统一上传上限承诺，落到挂载后的 app 上仍然是它。
         assert_eq!(value["max_object_bytes"], wxlike_media::GIB);
+    }
+
+    /// #683 负向回归：server 薄适配的 parts 路由（`UserSession` 提取器）必须
+    /// 默认拒绝——无凭据 / 错 token 在进入 handler 前即 401，不依赖已删除的
+    /// mount gate；有效用户会话才会进入业务校验（此处用不存在的 upload_id，
+    /// 期望业务层 404 而非鉴权 401，证明鉴权已通过）。
+    #[tokio::test]
+    async fn parts_routes_default_deny_without_valid_session() {
+        let platform = platform();
+        let (app, _service) = assemble(&platform, None).unwrap();
+        let user_id = platform.register("parts", "pw").unwrap();
+        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+
+        for uri in [
+            "/api/v1/uploads/up-missing/parts?part_no=1&total=1",
+            "/api/v1/uploads/up-missing/parts/complete",
+        ] {
+            // 无凭据 → 401。
+            let no_cred = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .body(Body::from("x"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                no_cred.status(),
+                StatusCode::UNAUTHORIZED,
+                "无凭据 {uri} 必须 401"
+            );
+
+            // 错 token → 401。
+            let bad = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::AUTHORIZATION, "Bearer garbage")
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .body(Body::from("x"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                bad.status(),
+                StatusCode::UNAUTHORIZED,
+                "错 token {uri} 必须 401"
+            );
+        }
+
+        // 有效会话通过鉴权：parts 上传不存在的 upload_id → 业务 404（不是 401）。
+        let authed = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/uploads/up-missing/parts?part_no=1&total=1")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::from("x"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            authed.status(),
+            StatusCode::NOT_FOUND,
+            "有效会话应进入业务层并对缺失 upload 报 404，实际 {}",
+            authed.status()
+        );
     }
 
     /// 密钥太短 = 装配失败，不降级继续跑。`normalize_options` 只把**空**密钥
@@ -749,220 +919,5 @@ mod tests {
             MIN_SECRET_BYTES * 2
         );
         assert!(assemble(&empty, None).is_ok());
-    }
-
-    /// 登记表里的等价能力路由只有对象下载 URL：同前缀的 access/revoke 管理动作、
-    /// 其它方法、其它路径都必须仍是会话态（闸门按登记表判定，无默认放行）。
-    #[test]
-    fn equivalent_capability_is_only_the_download_url() {
-        // 每条登记都必须写明方法/路径，且鉴权类别合法。
-        for spec in MEDIA_MOUNT_ROUTES {
-            assert!(!spec.method.is_empty(), "登记项必须写明方法");
-            assert!(!spec.path.is_empty(), "登记项必须写明路径");
-            assert!(
-                matches!(
-                    spec.auth,
-                    MountAuth::Session | MountAuth::EquivalentCapability
-                ),
-                "鉴权类别必须是 Session/EquivalentCapability"
-            );
-        }
-        let download = MEDIA_MOUNT_ROUTES
-            .iter()
-            .find(|s| s.path == "/api/v1/objects/{id}")
-            .expect("下载路由必须登记");
-        assert_eq!(download.method, "GET");
-        assert!(matches!(download.auth, MountAuth::EquivalentCapability));
-
-        // 同前缀管理动作是会话态，不能被当成等价能力 URL。
-        for p in [
-            "/api/v1/objects/abc123/access",
-            "/api/v1/objects/abc123/revoke",
-        ] {
-            let matched = MEDIA_MOUNT_ROUTES
-                .iter()
-                .find(|s| s.method == "POST" && pattern_matches(s.path, p));
-            assert!(
-                matched.is_some_and(|s| matches!(s.auth, MountAuth::Session)),
-                "{p} 必须是会话态管理动作"
-            );
-        }
-        // 段数不同的占位符不会误匹配。
-        assert!(pattern_matches(
-            "/api/v1/objects/{id}",
-            "/api/v1/objects/abc123"
-        ));
-        assert!(!pattern_matches(
-            "/api/v1/objects/{id}",
-            "/api/v1/objects/abc/extra"
-        ));
-    }
-
-    /// Q-24 覆盖率锁定：遍历 media crate 的 `.route(...)` 注册点，逐条要求在
-    /// [`MEDIA_MOUNT_ROUTES`] 登记鉴权来源；反向也要求登记项在源码真实存在，
-    /// 防止登记漂移/拼写错误。server 薄适配的两条 parts 路由在本文件注册。
-    #[test]
-    fn registry_covers_every_media_crate_registration_point() {
-        let manifest = env!("CARGO_MANIFEST_DIR");
-        let http_rs =
-            std::fs::read_to_string(format!("{manifest}/../crates/features/media/src/http.rs"))
-                .expect("read crates/features/media/src/http.rs");
-        let registered = scan_route_registrations(&http_rs);
-
-        // 登记无重复。
-        let mut seen = std::collections::BTreeSet::new();
-        for spec in MEDIA_MOUNT_ROUTES {
-            let key = (spec.method, spec.path);
-            assert!(seen.insert(key), "MEDIA_MOUNT_ROUTES 重复登记 {key:?}");
-            assert!(
-                matches!(
-                    spec.auth,
-                    MountAuth::Session | MountAuth::EquivalentCapability
-                ),
-                "登记项鉴权类别非法：{} {}",
-                spec.method,
-                spec.path
-            );
-        }
-
-        let registry: std::collections::BTreeSet<(String, String)> = MEDIA_MOUNT_ROUTES
-            .iter()
-            .map(|r| (r.method.to_string(), r.path.to_string()))
-            .collect();
-
-        // 正向：media crate 每个注册点都被登记（漏登记即红）。
-        for (method, path) in &registered {
-            assert!(
-                registry.contains(&(method.clone(), path.clone())),
-                "media crate 注册点 {method} {path} 未在 MEDIA_MOUNT_ROUTES 登记鉴权来源"
-            );
-        }
-
-        // 反向：登记的 media crate 路由必须真实存在（parts 两条是 server 薄适配）。
-        for spec in MEDIA_MOUNT_ROUTES
-            .iter()
-            .filter(|r| !r.path.contains("{upload_id}"))
-        {
-            assert!(
-                registered.contains(&(spec.method.to_string(), spec.path.to_string())),
-                "登记的 {} {} 在 media crate 注册点不存在（拼写/漂移）",
-                spec.method,
-                spec.path
-            );
-        }
-
-        // server 薄适配两条 parts 路由确实在本文件注册。
-        let own = std::fs::read_to_string(format!("{manifest}/src/media_mount.rs"))
-            .expect("read server/src/media_mount.rs");
-        assert!(own.contains(".route(\"/api/v1/uploads/{upload_id}/parts\""));
-        assert!(own.contains("/api/v1/uploads/{upload_id}/parts/complete"));
-    }
-
-    /// 运行时负向探测：匿名打每条 mount 路由——session 路由必须被闸门 401
-    /// （稳定错误形状 `{"error":"UNAUTHORIZED"}`）；唯一等价白名单的下载路由
-    /// 在无能力凭据时也不得成功（handler 内部 HMAC/share 校验兜底）。
-    #[tokio::test]
-    async fn every_mount_route_rejects_anonymous_unless_equivalent_capability() {
-        let platform = platform();
-        let (app, _service) = assemble(&platform, None).unwrap();
-
-        for spec in MEDIA_MOUNT_ROUTES {
-            let uri = concretize_path(spec.path);
-            let resp = app
-                .clone()
-                .oneshot(
-                    Request::builder()
-                        .method(spec.method)
-                        .uri(uri)
-                        .body(Body::empty())
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            if matches!(spec.auth, MountAuth::Session) {
-                assert_eq!(
-                    resp.status(),
-                    StatusCode::UNAUTHORIZED,
-                    "匿名 {} {} 必须被 mount 闸门拒绝",
-                    spec.method,
-                    spec.path
-                );
-                let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-                let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(
-                    value["error"], "UNAUTHORIZED",
-                    "{} {} 闸门错误形状",
-                    spec.method, spec.path
-                );
-            } else {
-                assert!(
-                    !resp.status().is_success(),
-                    "等价鉴权路由 {} {} 匿名无能力凭据不得成功",
-                    spec.method,
-                    spec.path
-                );
-            }
-        }
-    }
-
-    /// 把路由模式里的 `{param}` 替换成具体段，供 oneshot 探测。
-    fn concretize_path(pattern: &str) -> String {
-        let mut out = String::with_capacity(pattern.len());
-        let mut in_param = false;
-        for c in pattern.chars() {
-            match c {
-                '{' => in_param = true,
-                '}' => {
-                    in_param = false;
-                    out.push_str("0000000000000000");
-                }
-                _ if !in_param => out.push(c),
-                _ => {}
-            }
-        }
-        out
-    }
-
-    /// 扫描 media crate `http.rs` 里所有 `.route("path", get/post/...)` 注册点，
-    /// 返回 `(方法大写, 路径)`。支持链式多方法（`patch(x).delete(y)`）与多行写法。
-    fn scan_route_registrations(src: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        let needle = ".route(";
-        let mut search_from = 0;
-        while let Some(rel) = src[search_from..].find(needle) {
-            let marker = search_from + rel;
-            let after_marker = marker + needle.len();
-            let Some(q1) = src[after_marker..].find('"') else {
-                search_from = after_marker;
-                continue;
-            };
-            let path_start = after_marker + q1 + 1;
-            let Some(q2) = src[path_start..].find('"') else {
-                search_from = after_marker;
-                continue;
-            };
-            let path = src[path_start..path_start + q2].to_string();
-            let seg_start = path_start + q2 + 1;
-            // 深度计数找到与 `.route(` 配对的右括号。
-            let mut depth = 1i32;
-            let mut seg_end = seg_start;
-            let bytes = src.as_bytes();
-            while seg_end < src.len() && depth > 0 {
-                match bytes[seg_end] {
-                    b'(' => depth += 1,
-                    b')' => depth -= 1,
-                    _ => {}
-                }
-                seg_end += 1;
-            }
-            let segment = &src[seg_start..seg_end];
-            for method in ["get", "post", "put", "patch", "delete"] {
-                if segment.contains(&format!("{method}(")) {
-                    out.push((method.to_uppercase(), path.clone()));
-                }
-            }
-            search_from = seg_end;
-        }
-        out
     }
 }

@@ -166,10 +166,10 @@ class A1ImportListTest(unittest.TestCase):
         self.assertIn("group_mentions", DERIVED_PROJECTION_TABLES)
         self.assertTrue(DERIVED_PROJECTION_TABLES["group_mentions"].strip())
 
-    def test_exact_skipped_set_and_final_count_108(self) -> None:
+    def test_exact_skipped_set_and_final_count_107(self) -> None:
         skipped = {name for name, _ in self.plan.skipped}
         self.assertEqual(skipped, EXPECTED_A1_SKIPPED)
-        self.assertEqual(len(self.plan.tables), 108)
+        self.assertEqual(len(self.plan.tables), 107)
         self.assertTrue(all(reason.strip() for _, reason in self.plan.skipped))
 
     def test_manifest_tables_still_exist_in_the_committed_snapshot(self) -> None:

@@ -91,6 +91,23 @@ impl Platform {
         Ok(())
     }
 
+    /// 这个用户能不能读这个会话（直聊看 id 两半，群看成员表）。
+    ///
+    /// 与 `server::authorize_conv` 同一条规则；wallet 等平台域与 server 组合根
+    /// （经 `ConversationAccess` 门面）都调它。#683 前它住在已删除的
+    /// `domain/media.rs`（媒体下载授权复用），旧媒体 REST 面删除后迁到会话读域
+    /// `domain/read.rs`，避免这条通用授权方法随 media 模块一起消失。
+    pub(crate) fn may_read_conv(&self, user_id: &str, conv_id: &str) -> bool {
+        if let Some(rest) = conv_id.strip_prefix("d-") {
+            let mut parts = rest.split('~');
+            let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
+                return false;
+            };
+            return a == user_id || b == user_id;
+        }
+        self.is_member(conv_id, user_id).unwrap_or(false)
+    }
+
     /// 调用者是不是这个会话的参与者（AUTHZ-012 / #230）。
     ///
     /// 直聊 id `d-a~b` 可预测（uid 能从好友列表/群成员拿到），所以
@@ -99,7 +116,7 @@ impl Platform {
     /// 都必须先过这道闸。
     ///
     /// 判定复用权威关系数据，不靠 id 形状猜成员：
-    /// - direct：参与者就是 id 两半（与 `media::may_read_conv` 同规则）；
+    /// - direct：参与者就是 id 两半（与 [`Self::may_read_conv`] 同规则）；
     /// - group：`group_members` 有行；
     /// - channel：`channel_role` 专属行或社区角色继承（`effective_channel_role`）。
     ///

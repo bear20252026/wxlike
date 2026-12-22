@@ -34,9 +34,11 @@ psql_run "M010 G06 ledger_commerce (1/2)" -f schema/proposals/G06/0001_ledger_co
 psql_run "M010 G06 ledger_commerce (2/2)" -f schema/proposals/G06/0001_ledger_commerce.sql
 
 # M011-M016 首次 + 重跑
+# 注：M012（schema/proposals/G04/0002_media_pg_compat.sql，PG media 兼容视图草案）
+# 已在 #683 退役删除：媒体统一到 wxlike-media v1（M009 SQLite 运行时 schema），
+# PG 原生 media 迁移待该 crate 获得 PG 仓储后在根 migrations/ 轨道续号。
 for f in \
   schema/proposals/G02/0002_identity_pg_compat.sql \
-  schema/proposals/G04/0002_media_pg_compat.sql \
   schema/proposals/G06/0002_ledger_wallets_backfill.sql \
   schema/proposals/G05/0003_content_pg_compat.sql \
   schema/proposals/G02/0003_identity_retry.sql \

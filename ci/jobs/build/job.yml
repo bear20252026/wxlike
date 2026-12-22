@@ -388,9 +388,9 @@ jobs:
           APPLY_FIXTURES: "1"
           APPLY_ASSERTS: "1"
         run: bash scripts/pg_apply_migrations.sh
-      - name: 全量导入 catalog 普查（A1 计划 108 表，精确 skip 集合断言）
+      - name: 全量导入 catalog 普查（A1 计划 107 表，精确 skip 集合断言）
         run: bash ci/jobs/build/pg_data_import_census.sh
-      - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，108 表）
+      - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，107 表）
         run: bash ci/jobs/build/pg_data_import_full_shape.sh
       - name: M023 数据导入全链路（导出/装载/摘要/续跑）
         run: bash ci/jobs/build/pg_data_import_smoke.sh

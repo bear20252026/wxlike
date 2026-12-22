@@ -7,7 +7,8 @@
 --
 -- 列序与 SQLite 侧 M001/M005/M008 对齐，`INTEGER` → `BIGINT`、
 -- `AUTOINCREMENT` → identity、`BLOB` → `BYTEA`，SQLite-only `REFERENCES` 省略；
--- 外键留给最终模型。users/sessions 用 M011 视图、media 用 M012 视图，不在这里重复。
+-- 外键留给最终模型。users/sessions 用 M011 视图；media 旧 M012 兼容视图已在 #683
+-- 退役删除，媒体统一到 wxlike-media v1（/api/v1/uploads + objects access），不在这里重复。
 --
 -- expand-only：只建表和索引，不改既有对象。全部 IF NOT EXISTS，可重入。
 -- 回滚：DROP TABLE content_media_refs / content_index / reports 以及本文件后半

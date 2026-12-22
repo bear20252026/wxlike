@@ -1,6 +1,13 @@
 # G00-04 S2 — M011 身份兼容层与第一批 repo trait
 
-状态：M011 已登记；第一批 repo trait 已落盘；M012（media 视图）已登记为草案，PG 写分支已预留但尚未端到端实跑；M013（ledger/wallets 回填）已登记。
+> **#683 更新（2026-12）**：M012（media PG 兼容视图 / INSTEAD OF 触发器草案，原
+> `schema/proposals/G04/0002_media_pg_compat.sql`）已**退役删除**，`m012_smoke.sql`、
+> CI `pg_migration_asserts_compat.sql` 的 media 段与 `pg_restore_drill.sh` 的 media 种子/
+> 计数同步移除；媒体 HTTP 面统一到 wxlike-media `/api/v1/*`（M009 SQLite 运行时 schema）。
+> 本文 §4 关于 M012 视图 upsert 限制的分析仅作历史存档，不再代表当前实现；M012 编号在
+> `migrations.json` 保留为墓碑（连续、next_id=M031，不复用）。
+
+状态：M011 已登记；第一批 repo trait 已落盘；M012（media 视图）已在 #683 退役（见顶部注记）；M013（ledger/wallets 回填）已登记。
 
 ## 1. 决策落地
 
@@ -8,7 +15,7 @@
 | --- | --- | --- |
 | `users` 保留同名表面 | `schema/proposals/G02/0002_identity_pg_compat.sql` | 物理表是 `identity_user`；`users` 是视图 + INSTEAD OF 触发器。旧 `INSERT/SELECT/UPDATE/DELETE` 不改签名 |
 | `sessions` 保留同名表面 | 同上 | 物理表是 `identity_session_token`；`sessions` 是视图 + 触发器；刷新链落 `identity_refresh` |
-| `media` 先走兼容视图 | `schema/proposals/G04/0002_media_pg_compat.sql` | 读兼容已就位；旧 upsert 不能作用在视图上，见 §4 |
+| `media` 先走兼容视图 | ~~`schema/proposals/G04/0002_media_pg_compat.sql`~~（#683 已删除） | 已退役：媒体统一到 wxlike-media v1；旧 upsert 视图限制见 §4 历史存档 |
 | `ledger/wallets` 严格分批迁移 | `schema/proposals/G06/0002_ledger_wallets_backfill.sql` | staging + `migrate_wallets_batch()`，逐行一笔 journal，严格模式余额不等即中止 |
 | 余额实时聚合 | 同上 | `wallet_balances` 视图；不建物化余额列 |
 

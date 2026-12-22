@@ -250,19 +250,9 @@ pub(crate) const SCHEMA: &str = r#"
             );
             CREATE INDEX IF NOT EXISTS idx_gm_user ON group_members(user_id);
 
-            CREATE TABLE IF NOT EXISTS media (
-                id            TEXT PRIMARY KEY,
-                size          INTEGER NOT NULL,
-                content_type  TEXT NOT NULL DEFAULT 'application/octet-stream',
-                uploader      TEXT NOT NULL DEFAULT '',
-                -- 上传时声明所属会话：只有会话成员能下载。
-                -- 空串 = 未挂到会话（只有上传者能取），不是"公开"。
-                conv_id       TEXT NOT NULL DEFAULT '',
-                -- 头像这类"所有登录用户都要能看"的资源。聊天附件一律 0。
-                public        INTEGER NOT NULL DEFAULT 0,
-                has_thumb     INTEGER NOT NULL DEFAULT 0,
-                created_at    INTEGER NOT NULL
-            );
+            -- #683：旧 platform `media` 表（/api/media 私有上传链）已删除；
+            -- 媒体元数据/对象统一由 wxlike-media 的 media_object/media_ref/...
+            -- 表承载（MediaDb::open，schema/proposals/G04/0001_media.sql）。
 
             -- WP-09: a virtual ledger only. Amounts are integer minor units
             -- (分), never floats, so conservation is exact.

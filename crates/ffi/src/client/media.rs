@@ -472,12 +472,11 @@ impl WxlikeClient {
         })
     }
 
-    /// `media.blob.get`：按 `media_id` 取媒体字节（底层走 `Http::download`，
-    /// 即 `GET /api/media/{media_id}[?thumb=1]`）。
+    /// `media.blob.get`：按 `media_id`（v1 对象 id，sha256 hex）取媒体字节。
     ///
-    /// 注意：这是平台媒体挂载的旧路由；v1 对象读 `media.object.access`
-    /// （`POST /api/v1/objects/{id}/access` 取签名 URL）是另一条路径，
-    /// 后续若服务端只开放签名短链，需要在此切换或新增方法。
+    /// #683 起底层 `Http::download` 统一走 v1 管线：先 `POST /api/v1/objects/{id}/access`
+    /// 取短期签名 URL，再 GET 签名地址下载。旧 `GET /api/media/{id}[?thumb=1]` 已删除；
+    /// v1 无服务端缩略图，`thumb` 参数仅为兼容旧 FFI 签名保留（当前不生效，客户端可自行缩放）。
     pub fn media_blob_get(
         &self,
         media_id: String,

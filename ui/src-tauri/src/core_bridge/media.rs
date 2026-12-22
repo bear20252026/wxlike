@@ -280,12 +280,12 @@ pub(crate) fn act_media_upload_cancel<R: tauri::Runtime>(
     Ok(reply)
 }
 
-/// `media.blob.get`：按 media_id 读媒体字节并分片返回 base64。
+/// `media.blob.get`：按 media_id（v1 对象 id）读媒体字节并分片返回 base64。
 ///
-/// 数据来源复用既有媒体读取路径 [`AppState::download_media`] 背后的
-/// `Http::download`（`GET /api/media/{media_id}`，与上传/缩略图同一条读取面），
-/// 不另起下载逻辑。单次返回上限 8MiB，客户端用 offset/length 翻页；
-/// 服务端没有读取接口（404/无路由）时如实报错，绝不返回空 base64 冒充成功。
+/// #683 起数据来源复用 `Http::download`：先 `POST /api/v1/objects/{id}/access`
+/// 取签名 URL，再 GET 签名地址（旧 `GET /api/media/{id}` 已删除，v1 无服务端缩略图）。
+/// 单次返回上限 8MiB，客户端用 offset/length 翻页；对象不存在/下载失败时如实报错，
+/// 绝不返回空 base64 冒充成功。
 pub(crate) fn act_media_blob_get<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -313,33 +313,17 @@ pub(crate) fn act_media_blob_get<R: tauri::Runtime>(
         .and_then(Value::as_u64)
         .unwrap_or(MEDIA_BLOB_MAX as u64) as usize;
 
-    // 类型化媒体读取面（GET /api/media/{id}）：传输失败 → OFFLINE；404 →
-    // VALIDATION（media 不存在）；其余非 2xx 由 status_error 分流。
-    let path = format!("/api/media/{media_id}");
-    let guard = state.http();
-    let mut resp = match guard.req("GET", &path).call() {
-        Ok(resp) => resp,
-        Err(err) => return Err(bridge_transport_error(&err, "GET", &path)),
-    };
-    let status = resp.status();
-    if status == http::StatusCode::NOT_FOUND {
-        return Err(BridgeError::Validation(format!("媒体不存在：{media_id}")));
-    }
-    if !status.is_success() {
-        let value = reply_json(&mut resp);
-        return Err(status_error(status, value, &path));
-    }
-    let mime = resp
-        .headers()
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    // ureq 3 的 Body 不直接实现 Read：与 `Http::download` 同一读法，
-    // `into_reader()` 后再 read_to_end（全限定，避免依赖 trait 导入作用域）。
-    let mut bytes = Vec::new();
-    std::io::Read::read_to_end(&mut resp.into_body().into_reader(), &mut bytes)
-        .map_err(|e| BridgeError::Io(format!("读取媒体字节失败：{e}")))?;
+    // #683：统一走 v1 管线（`POST /api/v1/objects/{id}/access` 取签名 URL 再 GET
+    // 签名地址），复用 `Http::download`（严格 id 校验、签名 capability、有界读取与
+    // mime 解析）。旧 `GET /api/media/{id}` 已删除；404/不存在 → VALIDATION，
+    // 其余错误如实上抛（不返回空 base64 冒充成功）。
+    let (bytes, mime) = state.http().download(&media_id, false).map_err(|e| {
+        if e.contains("not found") {
+            BridgeError::Validation(format!("媒体不存在：{media_id}"))
+        } else {
+            BridgeError::Other(format!("下载媒体失败：{e}"))
+        }
+    })?;
     let size = bytes.len();
     if offset > size {
         return Err(BridgeError::Validation(

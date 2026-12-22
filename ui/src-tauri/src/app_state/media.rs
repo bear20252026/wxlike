@@ -98,13 +98,21 @@ impl AppState {
     /// Avatar (P2: 头像接媒体): upload the bytes as media, then point the
     /// profile at the media id. The id is what other clients fetch and render.
     pub fn upload_avatar(&self, bytes: Vec<u8>, content_type: &str) -> Result<String, String> {
-        // 头像：所有登录用户都要能看到，所以标成 public
+        // 头像：所有登录用户都要能看到，所以 purpose 用 avatar。
         let up = self.upload_media(bytes, content_type, None, None, true)?;
         let media_id = up["media_id"]
             .as_str()
             .ok_or("upload returned no media_id")?
             .to_string();
-        self.update_profile(None, Some(&media_id), None)?;
+        // #683：必须走 `POST /api/profile/avatar`（domain `set_avatar`）——
+        // 这里会校验属主/MIME 并由 media 层登记 Audience::Public 头像引用；
+        // 旧的 `PUT /api/profile {avatar}` 只改字符串，不会登记公开引用，
+        // 别人拿签名 URL 时会 403。
+        self.http().expect_json(
+            "POST",
+            "/api/profile/avatar",
+            Some(&serde_json::json!({ "media_id": media_id })),
+        )?;
         Ok(media_id)
     }
 }

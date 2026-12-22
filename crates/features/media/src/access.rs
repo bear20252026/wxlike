@@ -217,6 +217,51 @@ impl MediaService {
         })
     }
 
+    /// #683 校验平台头像对象：存在、`ready`、属主匹配、MIME 为 `image/*`，
+    /// 并幂等登记 `Audience::Public` 头像引用（替代旧 platform `media.public=1`：
+    /// 好友经 `POST /api/v1/objects/{id}/access` 取短期签名 URL 读取）。
+    /// 返回 `(object_id, mime, size)`。
+    pub fn verify_avatar_object(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<(String, String, u64)> {
+        let (object_id, mime, size) = self.verify_owned_object(owner, object_id, true)?;
+        let c = self.db.lock();
+        let spec = RefSpec {
+            ref_type: RefType::Avatar,
+            ext_id: owner,
+            owner,
+            audience: &Audience::Public,
+            purpose: Purpose::Avatar,
+        };
+        add_ref_conn(&c, &object_id, &spec, crate::db::now_ms())?;
+        Ok((object_id, mime, size))
+    }
+
+    /// #683 校验对象存在、`ready`、属主匹配；`require_image=true` 时额外要求
+    /// `image/*` MIME（状态背景 / 视频状态等平台域场景）。只读，不写引用。
+    pub fn verify_owned_object(
+        &self,
+        owner: &str,
+        object_id: &str,
+        require_image: bool,
+    ) -> Result<(String, String, u64)> {
+        ids::validate_object_id(object_id)?;
+        let c = self.db.lock();
+        let object = object_by_id_conn(&c, object_id)?.ok_or(MediaError::NotFound)?;
+        if !object.ready() {
+            return Err(MediaError::NotFound);
+        }
+        if object.owner != owner {
+            return Err(MediaError::Forbidden);
+        }
+        if require_image && !object.mime.starts_with("image/") {
+            return Err(MediaError::bad("media content type not allowed"));
+        }
+        Ok((object.object_id, object.mime, object.size))
+    }
+
     pub fn verify_signed(
         &self,
         object_id: &str,

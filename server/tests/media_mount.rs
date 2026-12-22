@@ -216,6 +216,51 @@ async fn upload_and_signed_download_round_trip_through_the_mount() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&bytes[..], &payload[..]);
 
+    // #683：签名 URL 下载是唯一的匿名 capability 例外，但它**不放宽任何未认证路径**：
+    // 匿名直接打对象下载（无 exp/epoch/sig）必须 401/403；篡改 sig 必须被签名校验拒绝。
+    let object_path = format!("/api/v1/objects/{object_id}");
+    let no_capability = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&object_path)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            no_capability.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ),
+        "无签名能力凭据的匿名下载必须拒绝，实际 {}",
+        no_capability.status()
+    );
+
+    let tampered_url = match url.find("sig=") {
+        Some(idx) => format!("{}sig=deadbeef", &url[..idx]),
+        None => url.clone(),
+    };
+    let tampered = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(&tampered_url)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            tampered.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ),
+        "篡改签名必须被拒绝，实际 {}",
+        tampered.status()
+    );
+
     // 别人的会话拿不到这个对象的签名链接（内容地址不是权限）。
     let (_other_id, other_token) = register(&app, "media-mount-outsider").await;
     let (status, denied) = send(

@@ -41,12 +41,12 @@ const CONTENT_ACTIONS = {
 //   content   → POST /api/v1/content/actions/<action>
 //   favorites → POST /api/v1/favorites/actions/<action>
 // 动作面只读动作也统一 POST，id 放 body（matchRoute 按段精确匹配，:param 仅用于
-// 留存的 /api/media/:id/url）。投影在这里对齐服务端形状与消费侧期望：
+// 留存的 /api/v1/objects/:id/access 签名读面）。投影在这里对齐服务端形状与消费侧期望：
 // feed 信封 {moments}→{items}；favorite.list/sticker.pack.list 回 {items}→裸数组；
 // detail 的评论 reply_to→reply_to_comment_id。
 // 留存面（无 content/favorites action，不伪造平行协议）：
 //   - report.create 仍走 G14 工单域 POST /api/reports（content moment.report 显式 NotImplemented）；
-//   - moment.media_url 仍走认证媒体读面 GET /api/media/:id/url。
+//   - moment.media_url 走 #683 统一媒体读面 POST /api/v1/objects/:id/access（签名 URL）。
 // G05 未对齐面（articles/publishers）不在这张表里，归 BLOCKED 显式阻塞。
 // ---------------------------------------------------------------------------
 
@@ -184,12 +184,13 @@ export const CONTENT_ROUTES: readonly WalletRoute[] = [
     project: (data) => needArray(asRecord(data, "items"), "items"),
   },
   {
-    // 留存媒体签名读面（无 content/favorites action）：朋友圈图片 <img src> 依赖。
-    method: "GET",
-    pattern: "/api/media/:id/url",
+    // #683 媒体签名读面统一到 v1 capability：POST /api/v1/objects/:id/access
+    // （旧 GET /api/media/:id/url 已删除）。桥 action momentMediaUrl 内部调 v1 access。
+    method: "POST",
+    pattern: "/api/v1/objects/:id/access",
     action: CONTENT_ACTIONS.momentMediaUrl,
     toParams: (m) => ({ media_id: m.params.id }),
-    // 服务端回 {url, expires_at}；MomentImage 读 reply.url，原样透传。
+    // 服务端回 {object_id, url, expires_at, epoch}；MomentImage 读 reply.url，原样透传。
   },
 ];
 

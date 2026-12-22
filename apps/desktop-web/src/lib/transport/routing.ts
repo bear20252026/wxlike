@@ -36,10 +36,10 @@ export const BLOCKED_WALLET_PREFIXES: readonly string[] = [
   // （服务端 official.* 动作已存在，后续 PR 接线），显式阻塞，不回落旧会话、不伪造成功。
   "/api/articles",
   "/api/publishers",
-  // 文件域二进制面（multipart 上传 / Range 下载）：无 JSON 流式核心提供者，
-  // 显式阻塞（同视频上传口径）。媒体签名 URL（/api/media/:id/url）是内容域
-  // 认证读面，由 CONTENT_ROUTES 精确路由先命中，不受这条粗前缀影响。
-  "/api/media",
+  // 文件域二进制面（v1 会话分片上传 / 签名下载）：web 传输层无 JSON 流式核心
+  // 提供者，显式阻塞（同视频上传口径）。媒体签名 URL（POST /api/v1/objects/:id/access）
+  // 是内容域认证读面，由 CONTENT_ROUTES 精确路由先命中，不受这条粗前缀影响。
+  "/api/v1/uploads",
   // 文件域备份/清理计划：服务端导出包计划与前端清理契约未对齐，显式阻塞。
   "/api/backups",
   // 发现域识图/翻译（multipart + 外部 AI）：无核心提供者，显式阻塞。
@@ -60,8 +60,8 @@ function matchesPattern(bare: string, pattern: string): boolean {
 
 /** 这个已迁移域路径是否有明确归属（路由 or 显式阻塞）。
  *
- * 先查精确路由模板、再查阻塞前缀：媒体签名 URL（`/api/media/:id/url`，内容域
- * 路由）必须先于文件域的 `/api/media` 阻塞前缀命中，否则会被粗前缀误判成阻塞。 */
+ * 先查精确路由模板、再查阻塞前缀：媒体签名 URL（`POST /api/v1/objects/:id/access`，
+ * 内容域路由）必须先于 `/api/v1/uploads` 阻塞前缀命中，否则会被粗前缀误判成阻塞。 */
 export function isRoutedOrBlocked(path: string): boolean {
   const bare = path.split("?")[0] ?? path;
   if (

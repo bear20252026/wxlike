@@ -201,6 +201,25 @@ impl MediaService {
         ids::validate_object_id(object_id)?;
         self.store.open(object_id)
     }
+
+    /// #683 平台账号导出产物：服务端生成、经 platform 单次能力 token 下载的
+    /// 内容寻址字节，复用统一对象根与存储实现。不写 `media_object` 行——导出
+    /// 作业元数据归 platform（`account_jobs`），下载授权由 platform 能力 token 把关。
+    pub fn put_server_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64> {
+        ids::validate_object_id(key)?;
+        self.store.put_bytes(key, bytes)
+    }
+
+    /// 读取平台账号导出产物；不存在返回 `Ok(None)`。
+    pub fn get_server_artifact(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        ids::validate_object_id(key)?;
+        let Some(mut file) = self.store.open(key)? else {
+            return Ok(None);
+        };
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut buf)?;
+        Ok(Some(buf))
+    }
 }
 
 #[cfg(test)]

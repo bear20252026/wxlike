@@ -1,5 +1,11 @@
 # 特性域可达性账（issue #295 · G00 · P1）
 
+> **2026-12 #683 收口**：文中 media 域"与旧 `/api/media` 三路由并存、退役关系未定"
+> 的记录已落地——旧 platform media 四文件与三条 REST 路由删除，媒体 HTTP 面统一到
+> `/api/v1/uploads` + `/api/v1/objects/{id}/access`（wxlike-media，M009）；头像公开读、
+> 账号导出产物、风控图片检查由 server 组合根注入的 `MediaAssetPort` 承接。下文为基线时点
+> 的历史勘察，保留原样。
+
 > 2026-10-28，基线 `1bb72786`。
 >
 > 这份账只回答一个问题：**五个特性域离"跑在 server 里"还差哪几行**。
@@ -157,7 +163,7 @@ server 侧对应路径一条都不存在（`grep -rn '"<路径>' crates/ server/
 | 域 | 还必须先关 |
 |---|---|
 | commerce | G06-01..05（#127/#130/#133/#134/#137）**新写一张"HTTP 层"子任务**（或裁定 G00 例外代写）；与 `crates/platform/src/wallet.rs:53-58` 的重叠结论；PAYMENT 供应商 #130/#133 现为 `BLOCKED_EXTERNAL_OR_NOT_YET_VERIFIED`（`docs/full-platform-delivery/provider-register.csv:2`） |
-| media | G02-01 #103 + G02-02 #108 + G03-03 #121 —— 请求只写 `target: G02` / `target: G02/G03`（`G04-01.yaml:36,40-43`），**具体卡片是按 `SessionVerifier`/`AudiencePort` 的能力推定的，未证实**；OBJECT_STORAGE #117 为 `BLOCKED_EXTERNAL_OR_NOT_YET_VERIFIED`（`provider-register.csv:15`）；`/api/media` 退役口径 |
+| media | G02-01 #103 + G02-02 #108 + G03-03 #121 —— 请求只写 `target: G02` / `target: G02/G03`（`G04-01.yaml:36,40-43`），**具体卡片是按 `SessionVerifier`/`AudiencePort` 的能力推定的，未证实**；OBJECT_STORAGE #117 为 `BLOCKED_EXTERNAL_OR_NOT_YET_VERIFIED`（`provider-register.csv:15`）；旧 platform `/api/media` 三路由已在 #683 删除，媒体 HTTP 面统一到 `/api/v1/uploads` 会话分片 + `/api/v1/objects/{id}/access` 签名下载（见文首 #683 收口注记） |
 | discovery | G07-01 #136 + G07-03 #140（HTTP 层 + 持久化 + `register_commands` 符号）；MAP #140 |
 | miniapps | G08-04 #149 的服务端目录发布方**目前无卡**；宿主命令面归 G11（`G08-04.yaml:43-51`） |
 | security | G02-03 #111（HTTP 层 + 路径冲突裁定）；G02-04 #113、G02-05 #114 |

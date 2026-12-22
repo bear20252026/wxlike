@@ -8835,7 +8835,6 @@ dependencies = [
  "axum",
  "hex",
  "hmac 0.12.1",
- "image",
  "pbkdf2",
  "rand 0.8.8",
  "rusqlite",

@@ -2,42 +2,81 @@
 
 use super::*;
 
-/// 超时/断网：媒体仓写不进去时，作业**不许**是 done。
+/// 超时/断网：媒体资产端口写不进去时，作业**不许**是 done。
 ///
-/// 这是供应商故障注入（DoD 允许 mock 的唯一用途）：真实的 `LocalDirStore`
-/// 被包一层，`put` 永远失败。断言的是库里的状态与下载面，不是响应里的好话。
+/// 这是供应商故障注入（DoD 允许 mock 的唯一用途）：内存健康端口被包一层，
+/// `put_artifact` 永远返回 `Unavailable`。断言的是库里的状态与下载面，不是响应里的好话。
 #[tokio::test]
-async fn export_fails_closed_when_the_media_store_is_unreachable() {
-    use std::sync::Arc;
-    use wxlike_platform::{MediaStore, PlatformError};
+async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use wxlike_platform::{AvatarAsset, MediaAssetError, MediaAssetPort};
 
-    struct Offline {
-        inner: Arc<dyn MediaStore>,
+    /// 内存健康端口：导出产物按 sha256 键存 HashMap（头像校验在本用例不涉及）。
+    #[derive(Default)]
+    struct MemoryAssets {
+        blobs: Mutex<HashMap<String, Vec<u8>>>,
     }
 
-    #[async_trait::async_trait]
-    impl MediaStore for Offline {
-        async fn put(&self, _sha_hex: &str, _bytes: &[u8]) -> wxlike_platform::Result<()> {
-            Err(PlatformError::Io(std::io::Error::other(
-                "media store unreachable",
-            )))
-        }
-        async fn get(
+    impl MediaAssetPort for MemoryAssets {
+        fn verify_object(
             &self,
-            sha_hex: &str,
-            start: u64,
-            end: u64,
-        ) -> wxlike_platform::Result<Option<Vec<u8>>> {
-            self.inner.get(sha_hex, start, end).await
+            _owner: &str,
+            _object_id: &str,
+            _require_image: bool,
+        ) -> Result<AvatarAsset, MediaAssetError> {
+            Err(MediaAssetError::NotFound)
         }
-        async fn size_of(&self, sha_hex: &str) -> wxlike_platform::Result<Option<u64>> {
-            self.inner.size_of(sha_hex).await
+        fn verify_avatar(
+            &self,
+            _owner: &str,
+            _object_id: &str,
+        ) -> Result<AvatarAsset, MediaAssetError> {
+            Err(MediaAssetError::NotFound)
         }
-        async fn put_thumb(&self, sha_hex: &str, png: &[u8]) -> wxlike_platform::Result<()> {
-            self.inner.put_thumb(sha_hex, png).await
+        fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+            self.blobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(key.to_string(), bytes.to_vec());
+            Ok(bytes.len() as u64)
         }
-        async fn get_thumb(&self, sha_hex: &str) -> wxlike_platform::Result<Option<Vec<u8>>> {
-            self.inner.get_thumb(sha_hex).await
+        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+            Ok(self
+                .blobs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(key)
+                .cloned())
+        }
+    }
+
+    /// 故障注入包装：写产物永远失败，读/校验委托给健康端口。
+    struct Offline {
+        inner: Arc<dyn MediaAssetPort>,
+    }
+
+    impl MediaAssetPort for Offline {
+        fn verify_object(
+            &self,
+            owner: &str,
+            object_id: &str,
+            require_image: bool,
+        ) -> Result<AvatarAsset, MediaAssetError> {
+            self.inner.verify_object(owner, object_id, require_image)
+        }
+        fn verify_avatar(
+            &self,
+            owner: &str,
+            object_id: &str,
+        ) -> Result<AvatarAsset, MediaAssetError> {
+            self.inner.verify_avatar(owner, object_id)
+        }
+        fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
+            Err(MediaAssetError::Unavailable)
+        }
+        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+            self.inner.get_artifact(key)
         }
     }
 
@@ -47,8 +86,8 @@ async fn export_fails_closed_when_the_media_store_is_unreachable() {
     let (_, body) = request_export(&app, &at).await;
     let job = body["job_id"].as_str().unwrap().to_string();
 
-    let healthy = st.media_store();
-    st.set_media_store(Arc::new(Offline {
+    let healthy: Arc<dyn MediaAssetPort> = Arc::new(MemoryAssets::default());
+    st.set_media_asset_port(Arc::new(Offline {
         inner: healthy.clone(),
     }));
 
@@ -101,7 +140,7 @@ async fn export_fails_closed_when_the_media_store_is_unreachable() {
     assert_eq!(status, StatusCode::FORBIDDEN, "失败的作业签不出链接");
 
     // 网络恢复：重新申请是一条**新**作业，旧的仍是 failed（不会被悄悄重跑）
-    st.set_media_store(healthy);
+    st.set_media_asset_port(healthy);
     let (_, again) = request_export(&app, &at).await;
     let job2 = again["job_id"].as_str().unwrap().to_string();
     assert_ne!(job2, job, "失败的作业不该被当成在排的那一条");

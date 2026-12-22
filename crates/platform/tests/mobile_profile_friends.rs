@@ -14,11 +14,13 @@
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::StatusCode;
 use common::{app, call, platform, req, signup};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use wxlike_platform::{AvatarAsset, MediaAssetError, MediaAssetPort};
 
 /// 注册并返回 `(user_id, token)`。
 async fn signup_named(app: &axum::Router, name: &str) -> (String, String) {
@@ -171,6 +173,8 @@ async fn public_profile_visibility_matrix() {
 #[tokio::test]
 async fn friends_list_is_enriched_and_never_includes_phone() {
     let state = platform();
+    let media = Arc::new(StubMediaAssets::default());
+    state.set_media_asset_port(media.clone());
     let app = app(state);
     let (alice, at) = signup_named(&app, "alice").await;
     let (bob, bt) = signup_named(&app, "bob").await;
@@ -183,7 +187,7 @@ async fn friends_list_is_enriched_and_never_includes_phone() {
     )
     .await;
     let png = png_bytes(64, 48);
-    let media_id = upload_png(&app, &bt, &png).await;
+    let media_id = upload_png(&media, &bob, &png);
     let (status, avatar_reply) = call(
         &app,
         req(
@@ -350,13 +354,15 @@ async fn add_friend_target_error_codes_are_stable() {
 #[tokio::test]
 async fn avatar_closure_success_owner_type_and_missing() {
     let state = platform();
+    let media = Arc::new(StubMediaAssets::default());
+    state.set_media_asset_port(media.clone());
     let app = app(state);
     let (alice, at) = signup_named(&app, "alice").await;
     let (_bob, bt) = signup_named(&app, "bob").await;
 
-    // 成功：alice 上传 PNG 并设为头像。
+    // 成功：alice 上传 PNG 并设为头像（platform 测试用 stub 端口模拟 v1 上传产物）。
     let png = png_bytes(64, 48);
-    let media_id = upload_png(&app, &at, &png).await;
+    let media_id = upload_png(&media, &alice, &png);
     let (status, profile) = call(
         &app,
         req(
@@ -386,9 +392,9 @@ async fn avatar_closure_success_owner_type_and_missing() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(body["code"], "MEDIA_NOT_OWNER");
 
-    // 非 image 类型：alice 上传一段普通字节（嗅探为 octet-stream）。
+    // 非 image 类型：alice 上传一段普通字节（stub 登记为 octet-stream，端口拒绝）。
     let opaque = b"not an image at all".to_vec();
-    let opaque_id = upload_raw(&app, &at, &opaque, "application/octet-stream").await;
+    let opaque_id = upload_raw(&media, &alice, &opaque, "application/octet-stream");
     let (status, body) = call(
         &app,
         req(
@@ -436,46 +442,68 @@ fn sha_hex(bytes: &[u8]) -> String {
     hex::encode(h.finalize())
 }
 
-fn multipart_file(boundary: &str, sha: &str, file: (&str, &[u8], &str)) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    out.extend_from_slice(b"Content-Disposition: form-data; name=\"sha256\"\r\n\r\n");
-    out.extend_from_slice(sha.as_bytes());
-    out.extend_from_slice(b"\r\n");
-    let (field, bytes, ctype) = file;
-    out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
-    out.extend_from_slice(
-        format!(
-            "Content-Disposition: form-data; name=\"{field}\"; filename=\"blob\"\r\n\
-             Content-Type: {ctype}\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    out.extend_from_slice(bytes);
-    out.extend_from_slice(b"\r\n");
-    out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    out
+/// #683 platform 级测试的媒体资产端口 stub：模拟 `/api/v1/uploads` 完成后的对象，
+/// 记录 `object_id -> (owner, mime)`，让头像端点的属主/类型/存在性校验在不依赖
+/// wxlike-media 与 server 组合根的情况下被覆盖。真实上传→签名下载闭环由
+/// `server/tests/media_mount.rs` 与 media crate 测试承担。
+#[derive(Default)]
+struct StubMediaAssets {
+    objects: Mutex<HashMap<String, (String, String)>>,
 }
 
-async fn upload_raw(app: &axum::Router, token: &str, bytes: &[u8], ctype: &str) -> String {
-    let boundary = "wxlike-mobile-real";
-    let sha = sha_hex(bytes);
-    let body = multipart_file(boundary, &sha, ("file", bytes, ctype));
-    let req = Request::builder()
-        .method("POST")
-        .uri("/api/media")
-        .header(
-            header::CONTENT_TYPE,
-            format!("multipart/form-data; boundary={boundary}"),
-        )
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(body))
-        .unwrap();
-    let (status, json) = call(app, req).await;
-    assert_eq!(status, StatusCode::OK, "upload: {json}");
-    json["media_id"].as_str().unwrap().to_string()
+impl StubMediaAssets {
+    fn register(&self, owner: &str, mime: &str, bytes: &[u8]) -> String {
+        let id = sha_hex(bytes);
+        self.objects
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(id.clone(), (owner.to_string(), mime.to_string()));
+        id
+    }
 }
 
-async fn upload_png(app: &axum::Router, token: &str, png: &[u8]) -> String {
-    upload_raw(app, token, png, "image/png").await
+impl MediaAssetPort for StubMediaAssets {
+    fn verify_object(
+        &self,
+        owner: &str,
+        object_id: &str,
+        require_image: bool,
+    ) -> Result<AvatarAsset, MediaAssetError> {
+        let objects = self.objects.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((obj_owner, mime)) = objects.get(object_id) else {
+            return Err(MediaAssetError::NotFound);
+        };
+        if obj_owner != owner {
+            return Err(MediaAssetError::Forbidden);
+        }
+        if require_image && !mime.starts_with("image/") {
+            return Err(MediaAssetError::BadInput);
+        }
+        Ok(AvatarAsset {
+            object_id: object_id.to_string(),
+            mime: mime.clone(),
+            size: 0,
+        })
+    }
+
+    fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+        self.verify_object(owner, object_id, true)
+    }
+
+    fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        Err(MediaAssetError::Unavailable)
+    }
+
+    fn get_artifact(&self, _key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        Ok(None)
+    }
+}
+
+/// 模拟 v1 上传完成：返回内容寻址对象 id（stub 内登记属主/MIME）。
+fn upload_png(media: &StubMediaAssets, owner: &str, png: &[u8]) -> String {
+    media.register(owner, "image/png", png)
+}
+
+fn upload_raw(media: &StubMediaAssets, owner: &str, bytes: &[u8], ctype: &str) -> String {
+    media.register(owner, ctype, bytes)
 }

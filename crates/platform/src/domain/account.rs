@@ -44,6 +44,7 @@ use crate::Platform;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use wxlike_identity::preferences::{
     self, Job, JobKind, JobStatus, ServerPrefs, EXPORT_SCOPES, SERVER_KEYS,
 };
@@ -348,31 +349,42 @@ impl Platform {
     }
 
     /// 兑换下载令牌并读出产物。第二次兑换 401（单次）。
-    pub async fn take_export_download(&self, raw: &str) -> Result<Vec<u8>> {
+    pub async fn take_export_download(self: &Arc<Self>, raw: &str) -> Result<Vec<u8>> {
         validate_id(raw)?;
         let now = wxlike_core::types::now_ms() as i64;
         let raw = raw.to_string();
         let artifact = self
             .db()
             .with_tx(move |c| account_jobs::redeem_link(c, &raw, now))?;
-        self.read_artifact(&artifact).await
+        // ADR-28：端口取锁 + 文件 IO 是同步阻塞，整段搬到 blocking pool，不占 tokio worker。
+        let this = Arc::clone(self);
+        tokio::task::spawn_blocking(move || this.read_artifact(&artifact))
+            .await
+            .map_err(|err| PlatformError::Internal(format!("blocking export read failed: {err}")))?
     }
 
-    /// 按内容摘要从媒体仓取产物。取不到就是错误——**不返回空文档假装导出成功**。
-    async fn read_artifact(&self, artifact: &str) -> Result<Vec<u8>> {
-        let store = self.media_store();
-        let size = store.size_of(artifact).await?;
-        let Some(size) = size else {
+    /// 按内容摘要从统一 media 管线取产物。取不到就是错误——**不返回空文档假装导出成功**。
+    ///
+    /// #683：旧 `MediaStore`（platform 私有 `data/media` 目录）已删除，产物经
+    /// [`crate::domain::media_port::MediaAssetPort`] 落到 wxlike-media 统一对象根；
+    /// 下载授权仍由单次能力 token（`take_export_download`）把关。
+    fn read_artifact(&self, artifact: &str) -> Result<Vec<u8>> {
+        let port = self
+            .media_asset()
+            .ok_or(PlatformError::Unavailable("export storage not wired"))?;
+        let bytes = port
+            .get_artifact(artifact)
+            .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
+        let Some(bytes) = bytes else {
             return Err(PlatformError::NotFound);
         };
         // 0 字节的产物不可能是合法导出：交出去等于一次成功的空导出。
-        if size == 0 {
+        if bytes.is_empty() {
             return Err(PlatformError::Internal(
                 "export artifact is empty".to_string(),
             ));
         }
-        let bytes = store.get(artifact, 0, size - 1).await?;
-        bytes.ok_or(PlatformError::NotFound)
+        Ok(bytes)
     }
 
     /// M-07：管理端按作业产物摘要取件（导出文档 / 注销清理摘要）。
@@ -384,7 +396,7 @@ impl Platform {
         if artifact.is_empty() {
             return Err(PlatformError::Internal("job artifact missing".to_string()));
         }
-        self.read_artifact(artifact).await
+        self.read_artifact(artifact)
     }
 
     /// 落注销标记并撤销全部会话/刷新链/step-up。返回作业与撤销的会话数。
@@ -429,7 +441,7 @@ impl Platform {
     /// 与 [`crate::spawn_redpacket_sweeper`] 同一模式：服务端起周期任务，测试
     /// 直接调用本函数，于是"排队 → 执行中 → 完成/失败"的推进在测试里是确定的。
     /// 第一条失败即停止，并把那条作业标成 `failed`（用户能看到为什么）。
-    pub async fn run_account_jobs(&self) -> Result<usize> {
+    pub async fn run_account_jobs(self: &Arc<Self>) -> Result<usize> {
         let mut done = 0;
         while done < MAX_JOBS_PER_RUN {
             let now = wxlike_core::types::now_ms() as i64;
@@ -455,27 +467,44 @@ impl Platform {
     ///
     /// 顺序很讲究：先算文档（要拿数据库锁），再 await 写媒体仓，最后重新取锁
     /// 收尾——锁不能跨 `.await`（见 db.rs 模块头）。
-    async fn run_export_job(&self, job: &Job) -> Result<()> {
+    async fn run_export_job(self: &Arc<Self>, job: &Job) -> Result<()> {
         let user_id = job.user_id.clone();
         let bytes = self
             .db()
             .with_tx(move |c| export_document_for(c, &user_id))?;
         let sha = wxlike_core::msgmeta::sha256_hex(&bytes);
-        if let Err(err) = self.media_store().put(&sha, &bytes).await {
+        let size = bytes.len() as i64;
+        // #683：产物经 media 资产端口写入统一对象根（内容寻址 sha256 键）。
+        // ADR-28：端口取锁 + 文件 IO 是同步阻塞，整段搬到 blocking pool。
+        let this = Arc::clone(self);
+        let job_id_for_log = job.id.clone();
+        let sha_for_port = sha.clone();
+        tokio::task::spawn_blocking(move || {
+            this.store_export_artifact(&job_id_for_log, &sha_for_port, &bytes)
+        })
+        .await
+        .map_err(|err| PlatformError::Internal(format!("blocking export write failed: {err}")))??;
+        let now = wxlike_core::types::now_ms() as i64;
+        let job_id = job.id.clone();
+        self.db()
+            .with_tx(move |c| account_jobs::finish(c, &job_id, &sha, size, now))?;
+        Ok(())
+    }
+
+    /// 同步写入导出产物：只在 blocking pool 内调用（ADR-28）。
+    fn store_export_artifact(&self, job_id: &str, sha: &str, bytes: &[u8]) -> Result<()> {
+        let port = self
+            .media_asset()
+            .ok_or(PlatformError::Unavailable("export storage unreachable"))?;
+        if let Err(err) = port.put_artifact(sha, bytes) {
             // 底层 io/sqlite 文本只进服务端日志（它可能带路径），跨请求边界的那句
             // 用固定措辞——用户在作业列表里看得到"为什么没导出来"，
             // 但拿不到服务端文件系统形状。
-            tracing::error!(job = %job.id, error = %err, "export: 媒体仓写入失败");
-            // 媒体仓连不上是**依赖暂时不可用**（503、可重试），不是我们的代码
-            // 出错（500、不重试）。以前借用 `Internal` 表达，客户端于是不重试，
-            // 用户得手动再点一次——而存储恢复后重试本来就能成。
+            tracing::error!(job = %job_id, error = ?err, "export: 媒体资产端口写入失败");
+            // 媒体存储连不上是**依赖暂时不可用**（503、可重试），不是我们的代码
+            // 出错（500、不重试）。
             return Err(PlatformError::Unavailable("export storage unreachable"));
         }
-        let now = wxlike_core::types::now_ms() as i64;
-        let job_id = job.id.clone();
-        let size = bytes.len() as i64;
-        self.db()
-            .with_tx(move |c| account_jobs::finish(c, &job_id, &sha, size, now))?;
         Ok(())
     }
 

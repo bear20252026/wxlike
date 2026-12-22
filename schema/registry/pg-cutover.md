@@ -81,7 +81,9 @@
 - 目录：`composition/data-import/`；入口 `import_all.py`；包内按
   盘点/计划/目标 catalog/CSV 编码/装载/回读摘要/状态续跑/停写窗口分层。
 - 默认同名复制；`wallets` / `ledger` 仍跳过，由 M013 导入器做严格回填。
-  `users` / `sessions` / `media` 按 M011/M012 可写兼容视图写入。
+  `users` / `sessions` 按 M011 可写兼容视图写入；`media` 旧 M012 兼容视图已在 #683
+  退役（媒体统一到 wxlike-media v1，PG 原生 media 轨道与数据导入器的 media catalog
+  映射待 wxlike-media 获得 PG 仓储后补齐）。
 - 复制前先校验目标：缺表、物化视图、源独有列、目标独有 NOT NULL 无默认列、
   类型族不兼容都会拒绝；不允许“先复制再发现丢列”。
 - M023（`schema/proposals/G00/0001_import_control.sql`）新增

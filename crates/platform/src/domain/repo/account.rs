@@ -243,8 +243,19 @@ const MESSAGES_COLS: &[&str] = &[
     "created_at",
 ];
 
-const SQL_MEDIA: &str = "SELECT id, size, content_type, conv_id, public, has_thumb, created_at \
-                         FROM media WHERE uploader = ?1 ORDER BY created_at";
+// #683：旧 platform `media` 表已删除；媒体元数据由 wxlike-media 的
+// `media_object`/`media_ref` 承载（同一 SQLite 文件，`MediaDb::open` 幂等建表）。
+// 导出清单保持既有 7 列形状：conv_id/has_thumb 在新管线无对应单列，诚实置空/0；
+// public 由是否存在 `Audience::Public` 引用推导（`Audience::Public.key()` 即
+// `{"kind":"public"}`）。
+const SQL_MEDIA: &str = "SELECT o.object_id AS id, o.size AS size, o.mime AS content_type, \
+                         '' AS conv_id, \
+                         CASE WHEN EXISTS (SELECT 1 FROM media_ref r \
+                             WHERE r.object_id = o.object_id AND r.deleted_at IS NULL \
+                             AND r.audience = '{\"kind\":\"public\"}') THEN 1 ELSE 0 END AS public, \
+                         0 AS has_thumb, o.created_at AS created_at \
+                         FROM media_object o WHERE o.owner = ?1 AND o.status = 'ready' \
+                         ORDER BY o.created_at";
 const MEDIA_COLS: &[&str] = &[
     "id",
     "size",
@@ -294,6 +305,33 @@ pub(in crate::domain) fn export_media(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<Vec<Value>> {
+    // 媒体运行时表 media_object/media_ref 由 wxlike-media 特性 crate 拥有（SQLite
+    // MediaDb::open 幂等建表）；platform 独立测试与 PG 部署未打开该库时表不存在。
+    // 这里按方言显式探表——StorageConnection 是 SQLite/PG 双方言抽象，prepare 可能
+    // 延迟到执行期才报错，不能用 `prepare().is_err()` 当缺表守卫。缺表时清单诚实返回
+    // 空数组，不把"表缺失"伪装成导出失败；生产 server 起栈必开 MediaDb（media_mount）。
+    // 导出 zip 产物本身经 MediaAssetPort 落到统一 media 对象根（见 domain/account.rs）。
+    let media_table_exists = match conn.dialect() {
+        StorageDialect::Sqlite => conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_object'",
+                params![],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false),
+        StorageDialect::Postgres => conn
+            .query_row(
+                "SELECT 1 FROM information_schema.tables WHERE table_name = 'media_object'",
+                params![],
+                |_| Ok(true),
+            )
+            .optional()?
+            .unwrap_or(false),
+    };
+    if !media_table_exists {
+        return Ok(Vec::new());
+    }
     rows_json(conn, SQL_MEDIA, user_id, MEDIA_COLS)
 }
 
@@ -382,9 +420,8 @@ const PURGE_DELETES_BEFORE_RELATIONS: &[(&str, &str)] = &[
     ),
     ("messages", "DELETE FROM live_viewers WHERE user_id = ?1"),
     ("media", "DELETE FROM content_media_refs WHERE owner = ?1"),
-    // 表里的媒体行删掉就再也取不到；字节本体由媒体域自己的 GC 回收——
-    // 平台的 MediaStore 接口没有 delete，这里不越界造一个。
-    ("media", "DELETE FROM media WHERE uploader = ?1"),
+    // #683：旧 platform `media` 表已删除；媒体对象/引用由 wxlike-media 域按
+    // owner 与逻辑引用自行 GC，平台注销清理不越界删 media_object 字节。
 ];
 
 /// relations 规范表 7 条方向 DELETE 与 relations 标签表 14 条 DELETE 均已下沉到
