@@ -127,7 +127,6 @@ pub(crate) fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> 
         ("app", _) => info_router::<R>,
         ("platform", _) => platform_router::<R>,
         // ---- 第八轮集成：G09/G06/G07/G02 新域前缀（碎片自带 router，纯 JSON 转发）----
-        ("rtc", _) => g09_calls_router::<R>,
         ("commerce", _) => commerce_router::<R>,
         ("qr" | "ocr" | "translate" | "location" | "services" | "card", _) => {
             g07_discover_domain_router::<R>
@@ -358,6 +357,44 @@ pub(crate) fn video_router<R: tauri::Runtime>(
         // 第九轮：live.* 新 id（如 live.watch）兜底委托 G09；video.* 旧播放面仍诚实 unrouted。
         _ => delegate_g09_live_or_unrouted(app, state, core, req),
     }
+}
+
+
+/// 已归档的通话/RTC 控制面（#673 服务端 `/api/calls*`、`/api/recordings` 已退场）。
+///
+/// 保留路由臂只为让 capabilities 的 STUBBED_ACTIONS 与实际路由一致；所有动作都
+/// 如实返回 NOT_IMPLEMENTED，不再向已删除的端点发请求。
+pub(crate) fn g09_calls_router<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    state: &AppState,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    match req.action_id.as_str() {
+        "call.invite" | "call.accept" | "call.reject" | "call.cancel" | "call.end"
+        | "call.session.state" | "call.records.list" | "call.track.mute"
+        | "call.track.switch" | "call.camera" | "call.track.list" | "rtc.device.list"
+        | "rtc.e2ee.status" | "rtc.device.select"
+        | "rtc.turn.credentials" | "rtc.e2ee.key.rotate" | "rtc.recording.request"
+        | "rtc.recording.consent" | "rtc.recording.stop" | "call.live.watch"
+        | "live.watch" | "call.live.leave" | "call.live.stop" => {
+            act_g09_archived(app, state, core, req)
+        }
+        _ => Err(unrouted(req)),
+    }
+}
+
+/// 统一拒绝已归档的 G09 控制面动作。
+pub(crate) fn act_g09_archived<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    _state: &AppState,
+    _core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    Err(BridgeError::NotImpl(format!(
+        "{} 已随服务端 calls-v1 归档退场（#673）",
+        req.action_id
+    )))
 }
 
 /// video_router 同时服务 video/live 两个头；仅 live 头的未命中 id 交给 G09，

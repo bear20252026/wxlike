@@ -76,12 +76,8 @@ const VETTED_SHARED_HANDLERS: &[&str] = &[
     // 上补幂等键（:113-123），成功 Ok(value) 原样返回（:141-143），失败仅按服务端
     // label/status 统一分类（:144-154）；后缀只进 URL path，不回写、不污染兄弟 action 投影。
     "act_commerce_action",
-    // G09 同语义别名："call.live.watch" | "live.watch" 共用 act_g09_live_watch
-    // （domains/calls.inc:535,447-464）。handler 不读 action_id，两条名字走同一组入参
-    // 校验（stream_id/device 必填、require_gesture 可选，calls.inc:39-56）、同一鉴权
-    // authed_json、同一 POST /api/live/{stream_id}/watch 与同一原样返回投影，
-    // 不存在 call_id/live_id 参数形状分叉，故无需拆臂。
-    "act_g09_live_watch",
+    // G09 归档后的统一拒绝处理器：domains/calls.rs 已删除，所有臂都只返回 NotImpl。
+    "act_g09_archived",
 ];
 
 // ---------------------------------------------------------------------------
