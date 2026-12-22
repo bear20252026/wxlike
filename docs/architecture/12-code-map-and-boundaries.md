@@ -69,6 +69,21 @@
 
 - `crates/platform` 约 **64,606 行**（旧 §8 写 61k，仍为最大业务 crate，按 `identity/messaging/social/commerce/content/media` 拆子模块的方向不变）；`crates/ffi` 约 **9,303 行**（只做类型投影与生命周期）。
 
+### 0.2.5 2026-12-22 Phase 5 / Stage 4B（#686）现状复核
+
+> 本节记录 #686 桌面薄化之后的真实布局；§0.2.2 与 §1/§3 中旧的 `win/service/commerce.ts`、`lib/http.ts`、`routes-*.ts`、`ui/src-tauri/src/core_bridge` 描述均为历史快照，以本节为准。
+
+- **Rust 桌面宿主演进为薄壳 + 独立桌面核心 crate**：
+  - `ui/src-tauri/src/**` 共 **2,377 行**，只保留宿主装配 `lib.rs`、`commands.rs`、`win/`（Windows 平台壳）、`win_size.rs`、`callrtc/`（冻结通话 RTC 状态适配）与 `mac(cfg)`；经 `pub use wxlike_desktop_core::{core_bridge, local_kv, translate_local, AppState, CoreState, Http, LocalStore}` 暴露业务面。
+  - 新 crate `ui/desktop-core`（package `wxlike-desktop-core`，位于 `ui/` 独立 Cargo workspace 侧，根 workspace `exclude=["ui"]`）承接原 `ui/src-tauri/src/{app_state,core_bridge,store,store.rs,render.rs,util.rs,translate_local.rs}` 的物理迁移；`build.rs` 拆出 lock-policy codegen（`ui/src-tauri/build.rs` 仅保留 tauri-build + Windows manifest）。`ui/src-tauri/Cargo.toml` 以 path 依赖 `wxlike-desktop-core`，`Cargo.lock` 仅新增该包；SBOM 1453→1454 组件（+`pkg:cargo/wxlike-desktop-core@0.6.0`）。
+  - 死代码/死桥已删除：`ui/src-tauri/src/realtime.rs`、`core_bridge/domains/calls.rs` 不存在；G09 通话/直播旧动作在 `dispatch.rs` 统一由 `act_g09_archived` 返回 `NotImpl`，`contracts/actions/registry.yaml` 中 20 个 G09 动作标为 `stubbed` 并带 `unavailable.call.archived`。
+  - 守卫随迁：`tests/store_orphan_events.rs` 双根扫描 `ui/src-tauri/src` 与 `ui/desktop-core/src`；`tests/catalog_drift.rs` 指向 `../desktop-core/src/core_bridge`；`gen-contract.py`、`check-lock-policy.mjs`、`adr28_async_db_guard.py`、`guard-scope-ledger.json` 与 `ci/jobs/policy/paths.json` 均覆盖 `ui/desktop-core`。**已知 follow-up**：`ui/desktop-core` 尚无独立 `cargo test/clippy --manifest-path ui/desktop-core/Cargo.toml` CI 门（当前只作为 `ui/src-tauri` 依赖编译 lib）。
+- **Web 桌面瘦身**：
+  - 旧 HTTP 传输层物理删除：`apps/desktop-web/src/lib/http.ts` 与 `transport/routes-{calls,content,discovery,files,video}.ts`（以及更早已删的 `routes-wallet.ts`）不存在；`transport/errors.ts` 承接 `ApiError/ApiErrorCode/blockedError/toApiError/staleError`，`transport/types.ts` 承接 `Json/RequestOptions/Transport`，`dispatch.ts` 的 `coreRoutingTransport()` 对无 core / 命中 18 条 `BLOCKED_CORE_PREFIXES` / 其余路径一律 `blocked` 501，零 fetch 回落；`session.ts` 不再注册 fallback transport。
+  - 五个领域服务上移至共享 TS 包 `packages/desktop-service`（`@wxlike/desktop-service`，`src/{commerce,message-domain,cursor,file-chunk,bill-stats}.ts`），app 内通过 `@service/*` 别名消费（`apps/desktop-web/tsconfig.json`、`vite.config.ts`、`vitest.config.ts` 三处一致）；测试仍留 `apps/desktop-web/src/win/service/*.test.ts`。
+  - 传输守卫 `scripts/check-core-transport.mjs` 重写：新增 `DELETED_MODULES` 物理删除检查与 `deleted_transport_import` 规则，共 7 条规则且与 `core-transport.test.ts` 的 `RULE_PROOFS` 一一对应；`DEBT_BASELINE` 仍为 `{}`；六域 action 名单由 `domain-registry.ts` ↔ `core-contract` ↔ Rust 桥三方同源对账（12/10/16/4/6/6），`core-transport.test.ts` 约 842 行（删减的用例对应已物理删除的旧路由表）。
+  - **边界诚实说明**：本阶段以删除旧传输/薄壳化与物理迁移为主；`win/service/*` 业务规则尚未改为 Rust `client-core`/DTO，`bill-stats.ts` 仍未接服务端聚合接口，`LocalStore` 仍保留既有 `messages.db` 命名；这些不属于已完成的边界。
+
 ---
 
 ## 0. 一句话结论
