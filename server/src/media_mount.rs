@@ -17,7 +17,7 @@
 //!    `PlatformOptions::media_signing_key`（由 `WXLIKE_MEDIA_SECRET` 配置），
 //!    传给 `MediaConfig`，全进程唯一一把。
 //!
-//! #683 同时把 platform 域的头像校验 / 账号导出产物经 [`PlatformMediaAssets`]
+//! #683 同时把 platform 域的头像校验 / 账号导出产物经 `PlatformMediaAssets`
 //! 端口接到同一个 `MediaService`（统一对象根与上限），旧 `/api/media` 三条路由与
 //! platform 私有媒体四文件已删除。media 域自带的 `DefaultBodyLimit` 与对象大小
 //! 上限都在 `MediaApp`/`MediaConfig` 内，挂载点不另设常量，避免新旧两套漂移。
@@ -588,7 +588,6 @@ mod tests {
     use axum::http::{header, Request, StatusCode};
     use http_body_util::BodyExt as _;
     use tower::ServiceExt as _;
-    use wxlike_api::SessionResolver as _;
     use wxlike_platform::{AccountSessions as _, Platform, PlatformOptions};
 
     /// PBKDF2 轮数与平台测试一致：单测不该为此跑 10 万轮。

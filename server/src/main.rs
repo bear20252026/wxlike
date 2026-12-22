@@ -30,7 +30,7 @@
 //!
 //! 自检：`wxlike-server --check` 打印解析后的全部配置后退出，不绑定端口。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -55,6 +55,26 @@ fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("data"))
 }
 
+/// 默认对象根解析（#683 收口）：与 `media_mount::object_root` 同口径。
+///
+/// `db_path = Some("/data/wxlike.db")` → `/data/media`；无父目录的相对库名 →
+/// `data/media`；内存库（`None`）→ `<base>/media`。
+fn default_media_dir(db_path: Option<&str>, base: &Path) -> PathBuf {
+    match db_path {
+        Some(path) => {
+            let mut dir = PathBuf::from(path);
+            dir.pop();
+            if dir.as_os_str().is_empty() {
+                PathBuf::from("data")
+            } else {
+                dir
+            }
+            .join("media")
+        }
+        None => base.join("media"),
+    }
+}
+
 fn resolve() -> Config {
     let base = data_dir();
     let db_env = std::env::var("WXLIKE_DB")
@@ -64,24 +84,11 @@ fn resolve() -> Config {
     } else {
         Some(db_env.clone())
     };
-    // 默认对象根与 server 组合根 `media_mount::object_root` 同口径（#683 收口）：
     // WXLIKE_MEDIA_DIR 优先；否则与库文件同级 `media/`（内存库回退数据目录）。
     // 这里只用于启动自检展示与预建目录；真正的对象存储根由 media_mount 解析。
     let media_dir = std::env::var("WXLIKE_MEDIA_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| match db_path.as_deref() {
-            Some(path) => {
-                let mut dir = PathBuf::from(path);
-                dir.pop();
-                if dir.as_os_str().is_empty() {
-                    PathBuf::from("data")
-                } else {
-                    dir
-                }
-                .join("media")
-            }
-            None => base.join("media"),
-        });
+        .unwrap_or_else(|_| default_media_dir(db_path.as_deref(), &base));
     let grace = std::env::var("WXLIKE_SHUTDOWN_GRACE")
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
@@ -383,8 +390,8 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        align_admin_db_to_parent, check_content_backend_policy, embedded_admin_addr,
-        embedded_admin_config, print_check, resolve, Config,
+        align_admin_db_to_parent, check_content_backend_policy, default_media_dir,
+        embedded_admin_addr, embedded_admin_config, print_check, resolve, Config,
     };
 
     /// 本模块测试会读写进程环境变量；同一测试二进制内串行化，避免相互污染。
@@ -524,6 +531,45 @@ mod tests {
         for var in ["WXLIKE_ADMIN_TOKEN", "WXLIKE_DB"] {
             std::env::remove_var(var);
         }
+        drop(gate);
+    }
+
+    #[test]
+    fn default_media_dir_follows_db_parent_and_falls_back_to_data_base() {
+        let base = std::path::PathBuf::from("/var/lib/wxlike");
+        assert_eq!(
+            default_media_dir(Some("/data/sub/wxlike.db"), &base),
+            std::path::PathBuf::from("/data/sub/media")
+        );
+        assert_eq!(
+            default_media_dir(Some("wxlike.db"), &base),
+            std::path::PathBuf::from("data/media")
+        );
+        assert_eq!(
+            default_media_dir(None, &base),
+            std::path::PathBuf::from("/var/lib/wxlike/media")
+        );
+    }
+
+    #[test]
+    fn resolve_media_dir_prefers_env_then_db_parent() {
+        let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::remove_var("WXLIKE_MEDIA_DIR");
+        std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
+        let cfg = resolve();
+        assert_eq!(cfg.media_dir, std::path::PathBuf::from("/data/media"));
+
+        std::env::set_var("WXLIKE_MEDIA_DIR", "/custom/media");
+        let cfg = resolve();
+        assert_eq!(cfg.media_dir, std::path::PathBuf::from("/custom/media"));
+
+        std::env::remove_var("WXLIKE_MEDIA_DIR");
+        std::env::set_var("WXLIKE_DB", ":memory:");
+        let cfg = resolve();
+        assert_eq!(cfg.media_dir, super::data_dir().join("media"));
+
+        std::env::remove_var("WXLIKE_DB");
+        std::env::remove_var("WXLIKE_MEDIA_DIR");
         drop(gate);
     }
 

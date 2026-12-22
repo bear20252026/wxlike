@@ -2,10 +2,10 @@
 """Build a reproducible, NON-PRODUCTION representative SQLite snapshot.
 
 The snapshot shape (the committed ``crates/platform/tests/schema_snapshot.txt``
-catalog inventory, currently 120 tables) is created by
+catalog inventory, currently 119 tables) is created by
 ``wximport.snapshot.build_snapshot_database`` -- the exact same inventory the CI
 census (``pg_data_import_census.sh``) and full-shape import
-(``pg_data_import_full_shape.sh``) use; the planned import count (108 under A1)
+(``pg_data_import_full_shape.sh``) use; the planned import count (107 under A1)
 is derived by ``wximport.plan.build_plan``. Rows are deterministic synthetic
 fixtures seeded by this script; they are NOT a production dump and must not be
 used to claim production cutover acceptance.
