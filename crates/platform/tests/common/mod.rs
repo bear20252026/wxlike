@@ -6,7 +6,8 @@
 //! different subset of it, so unused helpers are expected, not dead code.
 #![allow(dead_code)]
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -16,6 +17,12 @@ use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use wxlike_core::Envelope;
 use wxlike_platform::{AccountFundsGate, Platform, PlatformOptions, PlatformState};
+// #684 3B-2f：关系域 HTTP 编排与服务层已迁到 server relations_mount。
+// 平台集成测试经 dev-dep 复用真实挂载（dev 边不参与生产分层守卫）。
+use wxlike_server::relations_mount::{
+    assemble, FriendRequests, GroupMembership, GroupModeration, RelationsService,
+    RelationsServiceApi, SocialGraph, SocialRelations,
+};
 
 pub fn platform() -> PlatformState {
     let opts = PlatformOptions {
@@ -45,8 +52,319 @@ pub fn inject_zero_funds_gate(st: &PlatformState) {
     st.set_account_funds_gate(Arc::new(ZeroFundsGate));
 }
 
+/// 同一 `PlatformState` 对应的关系挂载（路由 + 服务）。按 `Arc` 指针缓存，
+/// 保证 `app(state)` 发出的 HTTP 请求与测试里直接调用的关系服务（故障注入、
+/// 直接断言）落在同一个 `RelationsService` 实例上（共享群缓存/故障开关）。
+struct RelationMount {
+    router: Router,
+    service: Arc<RelationsService>,
+}
+
+static RELATION_MOUNTS: OnceLock<Mutex<HashMap<usize, RelationMount>>> = OnceLock::new();
+
+fn relation_mount(state: &PlatformState) -> RelationMount {
+    let key = Arc::as_ptr(state) as usize;
+    let map = RELATION_MOUNTS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(mount) = guard.get(&key) {
+        return RelationMount {
+            router: mount.router.clone(),
+            service: mount.service.clone(),
+        };
+    }
+    let (router, service) = assemble(state);
+    let mount = RelationMount { router, service };
+    guard.insert(
+        key,
+        RelationMount {
+            router: mount.router.clone(),
+            service: mount.service.clone(),
+        },
+    );
+    mount
+}
+
+/// 测试专用：取与 [`app`] 同一实例的关系服务（故障注入/直接断言用）。
+pub fn relations_service(state: &PlatformState) -> Arc<RelationsService> {
+    relation_mount(state).service
+}
+
 pub fn app(state: PlatformState) -> Router {
-    Platform::router(state)
+    let mount = relation_mount(&state);
+    // 平台存活路由 + #684 3B-2f 迁入 server 的关系域路由（friends/groups/
+    // groups_admin/relations），保持旧 `Platform::router` 时代的完整 HTTP 面。
+    Platform::router(state).merge(mount.router)
+}
+
+/// 测试适配扩展：#684 3B-2f 后关系域方法从 `Platform` 迁到 server
+/// `RelationsService`。平台集成测试仍按旧调用面 `state.are_friends(...)`、
+/// `state.create_group(...)` 书写；这里委托给与 [`app`] 共享的缓存服务，避免
+/// 逐文件改写数十个调用点，且不重写任何规则（规则仍在 server relations_mount
+/// 与 wxlike-relations crate）。
+pub trait PlatformRelExt {
+    fn rel_service(&self) -> Arc<RelationsService>;
+
+    fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
+    fn friends(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::FriendRow>>;
+    fn send_friend_request(
+        &self,
+        from: &str,
+        to: &str,
+        message: &str,
+    ) -> wxlike_platform::Result<(String, String)>;
+    fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>>;
+    fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
+    fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
+    fn group_qr_joinability(
+        &self,
+        group: &str,
+        user: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::GroupQrJoinability>;
+    fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
+    fn create_group(
+        &self,
+        owner: &str,
+        name: &str,
+        member_ids: &[String],
+    ) -> wxlike_platform::Result<String>;
+    fn fault_inject_group_create(&self, on: bool);
+
+    // ---- 好友申请切片（FriendRequests）----
+    fn accept_request(
+        &self,
+        me: &str,
+        req_id: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow>;
+    fn decline_request(
+        &self,
+        me: &str,
+        req_id: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow>;
+    fn incoming_requests(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>>;
+    fn outgoing_requests(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>>;
+
+    // ---- 好友变更/消息门（SocialRelations）----
+    fn changes(
+        &self,
+        me: &str,
+        since: i64,
+        limit: i64,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::ChangeRow>>;
+    fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64>;
+    fn may_message(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> wxlike_platform::Result<wxlike_relations::port::MessageGate>;
+
+    // ---- 群生命周期/缓存（RelationsServiceApi）----
+    fn add_members(
+        &self,
+        group_id: &str,
+        actor: &str,
+        user_ids: &[String],
+    ) -> wxlike_platform::Result<usize>;
+    fn remove_member(
+        &self,
+        group_id: &str,
+        actor: &str,
+        target: &str,
+    ) -> wxlike_platform::Result<()>;
+    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()>;
+    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>>;
+    fn group_cache_len(&self) -> usize;
+    fn decide_join_request(
+        &self,
+        group: &str,
+        actor: &str,
+        user: &str,
+        approve: bool,
+    ) -> wxlike_platform::Result<()>;
+    fn group_header(
+        &self,
+        group_id: &str,
+    ) -> wxlike_platform::Result<Option<(String, String, String, i64)>>;
+    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool>;
+    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String>;
+}
+
+impl PlatformRelExt for PlatformState {
+    fn rel_service(&self) -> Arc<RelationsService> {
+        relations_service(self)
+    }
+
+    fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().are_friends(a, b)
+    }
+
+    fn friends(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::FriendRow>> {
+        self.rel_service().friends(me)
+    }
+
+    fn send_friend_request(
+        &self,
+        from: &str,
+        to: &str,
+        message: &str,
+    ) -> wxlike_platform::Result<(String, String)> {
+        self.rel_service().send_friend_request(from, to, message)
+    }
+
+    fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>> {
+        self.rel_service().shared_group_ids(a, b)
+    }
+
+    fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().stranger_accepted(a, b)
+    }
+
+    fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().is_muted(group, user)
+    }
+
+    fn group_qr_joinability(
+        &self,
+        group: &str,
+        user: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::GroupQrJoinability> {
+        self.rel_service().group_qr_joinability(group, user)
+    }
+
+    fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().may_join_by_qr(group, user)
+    }
+
+    fn create_group(
+        &self,
+        owner: &str,
+        name: &str,
+        member_ids: &[String],
+    ) -> wxlike_platform::Result<String> {
+        self.rel_service().create_group(owner, name, member_ids)
+    }
+
+    fn fault_inject_group_create(&self, on: bool) {
+        self.rel_service().fault_inject_group_create(on)
+    }
+
+    fn accept_request(
+        &self,
+        me: &str,
+        req_id: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow> {
+        self.rel_service().accept_request(me, req_id)
+    }
+
+    fn decline_request(
+        &self,
+        me: &str,
+        req_id: &str,
+    ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow> {
+        self.rel_service().decline_request(me, req_id)
+    }
+
+    fn incoming_requests(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>> {
+        self.rel_service().incoming_requests(me)
+    }
+
+    fn outgoing_requests(
+        &self,
+        me: &str,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>> {
+        self.rel_service().outgoing_requests(me)
+    }
+
+    fn changes(
+        &self,
+        me: &str,
+        since: i64,
+        limit: i64,
+    ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::ChangeRow>> {
+        self.rel_service().changes(me, since, limit)
+    }
+
+    fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64> {
+        self.rel_service().changes_head(me)
+    }
+
+    fn may_message(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> wxlike_platform::Result<wxlike_relations::port::MessageGate> {
+        self.rel_service().may_message(from, to)
+    }
+
+    fn add_members(
+        &self,
+        group_id: &str,
+        actor: &str,
+        user_ids: &[String],
+    ) -> wxlike_platform::Result<usize> {
+        self.rel_service().add_members(group_id, actor, user_ids)
+    }
+
+    fn remove_member(
+        &self,
+        group_id: &str,
+        actor: &str,
+        target: &str,
+    ) -> wxlike_platform::Result<()> {
+        self.rel_service().remove_member(group_id, actor, target)
+    }
+
+    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {
+        self.rel_service().leave_group(group_id, actor)
+    }
+
+    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>> {
+        self.rel_service().cached_members(group_id)
+    }
+
+    fn group_cache_len(&self) -> usize {
+        self.rel_service().group_cache_len()
+    }
+
+    fn decide_join_request(
+        &self,
+        group: &str,
+        actor: &str,
+        user: &str,
+        approve: bool,
+    ) -> wxlike_platform::Result<()> {
+        self.rel_service()
+            .decide_join_request(group, actor, user, approve)
+    }
+
+    fn group_header(
+        &self,
+        group_id: &str,
+    ) -> wxlike_platform::Result<Option<(String, String, String, i64)>> {
+        self.rel_service().group_header(group_id)
+    }
+
+    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().is_member(group_id, user_id)
+    }
+
+    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String> {
+        self.rel_service().role_of(group_id, user_id)
+    }
 }
 
 pub fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {

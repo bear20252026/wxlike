@@ -26,6 +26,11 @@ wxlike-core = { path = "../../crates/core" }
 # 独立 security workspace 只挂 platform 路由，owner-scoped 回归直接驱动真实收藏 action 栈，
 # 故显式 path 依赖；离线 `--locked` 解析需 CI 联网更新本目录 Cargo.lock（见最终报告）。
 wxlike-content = { path = "../../crates/features/content" }
+# #684 3B-2f：friends/groups/relations 关系路由已从 platform 收敛到 server
+# `relations_mount`。security 越权用例（/api/friends、/api/groups*、blocks 等）
+# 必须打真实关系挂载，故显式依赖 wxlike-server 并在 common::app 里 merge assemble。
+# 本独立 workspace 的 Cargo.lock 需在联网 CI 刷新（离线 `--locked` 可能缺新传递依赖）。
+wxlike-server = { path = "../../server" }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

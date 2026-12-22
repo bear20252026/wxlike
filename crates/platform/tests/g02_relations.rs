@@ -6,13 +6,11 @@
 
 mod common;
 
-use wxlike_platform::SocialRelations;
-
 use axum::http::StatusCode;
 use axum::Router;
 use serde_json::json;
 
-use common::{app, call, platform, req, signup, Recorder};
+use common::{app, call, platform, req, signup, PlatformRelExt, Recorder};
 
 async fn create_group(app: &Router, token: &str, name: &str, members: &[String]) -> String {
     let (status, body) = call(

@@ -139,8 +139,8 @@ fn allow_private_is_narrow() {
 ///
 /// #683 后旧 platform `/api/media/{id}` 路由已删除（媒体面统一到 server 挂载的
 /// `/api/v1/objects/{id}`，id 必须是 64 位 sha256 hex，由 `wxlike-media::ids` 校验）。
-/// 本独立 security workspace 只挂 `Platform::router`，故这些旧路径现在统一落到 404
-/// （路由不存在）；断言它们既不是 200 也不是 500，确保没有遗留的媒体路径逃逸面。
+/// 本独立 security workspace 的 common::app 仅 merge relations（不挂 media 栈），
+/// 故这些旧媒体路径统一落到 404（路由不存在）；断言它们既不是 200 也不是 500，确保没有遗留的媒体路径逃逸面。
 /// 新管线的 id 形状/签名校验由 `crates/features/media` 与 `server/tests/media_mount.rs` 覆盖。
 #[tokio::test]
 async fn media_path_traversal_is_404() {

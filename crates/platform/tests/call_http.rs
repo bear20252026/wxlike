@@ -7,7 +7,7 @@
 mod common;
 
 use axum::Router;
-use common::{app, call, platform, req, signup};
+use common::{app, call, platform, req, signup, PlatformRelExt};
 use serde_json::{json, Value};
 use wxlike_platform::Platform;
 

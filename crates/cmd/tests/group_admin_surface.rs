@@ -37,11 +37,11 @@ const BATCH_IDS: [&str; 4] = [
 
 /// 抽 `groups_admin.rs` 的 `routes()`（含跨行写法，手法同 317 文件）。
 fn admin_routes() -> Vec<(String, String)> {
-    // 薄入口后实现位于 `groups_admin/core.rs`（入口仅 `mod core; pub use core::*`）。
-    let src = workspace_file("crates/platform/src/groups_admin/core.rs");
+    // #684 3B-2f：群管理 HTTP 编排迁入 server relations_mount（原 groups_admin/core.rs）。
+    let src = workspace_file("server/src/relations_mount/http/groups_admin.rs");
     let start = src
-        .find("pub fn routes() -> Router<PlatformState>")
-        .expect("groups_admin 的 routes() 搬了家或改了签名：同步更新本测试");
+        .find("pub fn routes() -> Router<crate::relations_mount::RelationsState>")
+        .expect("relations_mount 的 groups_admin routes() 搬了家或改了签名：同步更新本测试");
     let seg = &src[start..start + 3072];
     let body = &seg[..seg.find("\n}").expect("routes() 找不到函数尾")];
     let mut out = Vec::new();
@@ -203,8 +203,8 @@ fn matcher_has_teeth_and_scope_stays_put() {
 /// `AllMuteBody{on}`。命令面发出的键必须都在里面。
 #[test]
 fn write_bodies_send_only_fields_the_server_accepts() {
-    // 薄入口后实现位于 `groups_admin/core.rs`（入口仅 `mod core; pub use core::*`）。
-    let src = workspace_file("crates/platform/src/groups_admin/core.rs");
+    // #684 3B-2f：请求体结构随群管理 HTTP 层迁入 server relations_mount。
+    let src = workspace_file("server/src/relations_mount/http/groups_admin.rs");
     for (marker, want) in [
         ("struct AnnouncementBody {", vec!["text", "media_id"]),
         ("struct AllMuteBody {", vec!["on"]),

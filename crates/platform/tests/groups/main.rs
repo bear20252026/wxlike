@@ -9,7 +9,7 @@ mod common;
 
 use axum::http::StatusCode;
 
-use common::{app, call, platform, req, signup, Recorder};
+use common::{app, call, platform, req, signup, PlatformRelExt, Recorder};
 
 use serde_json::json;
 

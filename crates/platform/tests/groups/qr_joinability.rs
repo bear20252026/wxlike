@@ -5,7 +5,8 @@
 //! 修改范围，这里只保证群侧权威判定可被复用。
 
 use super::*;
-use wxlike_platform::GroupMembership;
+// #684 3B-2f：GroupMembership 门面 trait 已迁到 server relations_mount；
+// 经根模块 `use common::PlatformRelExt` 提供的扩展方法调用。
 
 #[tokio::test]
 async fn qr_joinability_matrix() {

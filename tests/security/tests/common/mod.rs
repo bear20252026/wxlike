@@ -1,9 +1,9 @@
 //! `tests/security` 的共用夹具。
 //!
-//! 原则：**只搭真实的平台路由**（`Platform::router`），不打桩。多账号用
-//! `signup` 真注册，越权用例就是"用 B 的 token 打 A 的对象"——
-//! 这正是线上会发生的动作。需要控制时间的部分（风控窗口）用引擎的
-//! `now_ms` 入参，不 sleep。
+//! 原则：**只搭真实路由**（`Platform::router` + #684 3B-2f 迁入 server 的
+//! `relations_mount::assemble`），不打桩。多账号用 `signup` 真注册，越权用例
+//! 就是"用 B 的 token 打 A 的对象"——这正是线上会发生的动作。需要控制时间的
+//! 部分（风控窗口）用引擎的 `now_ms` 入参，不 sleep。
 #![allow(dead_code)]
 
 use axum::body::Body;
@@ -29,7 +29,11 @@ pub fn platform() -> PlatformState {
 }
 
 pub fn app(state: PlatformState) -> Router {
-    Platform::router(state)
+    // #684 3B-2f：关系域（friends/groups/groups_admin/relations）已迁到 server
+    // relations_mount；把它 merge 回安全测试栈，保证 /api/friends、/api/groups*、
+    // blocks/陌生人/可见性等越权断言打到真实路由而非 404。
+    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&state);
+    Platform::router(state).merge(relations)
 }
 
 pub fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
