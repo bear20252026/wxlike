@@ -284,7 +284,8 @@ internal fun ImageBubble(b: ChatBubble, repository: CoreRepository?) {
             return@LaunchedEffect
         }
         try {
-            // 真实媒体字节：mediaBlobGet 读 /api/media/{media_id}?thumb=1，不使用灰块占位。
+            // 真实媒体字节：mediaBlobGet 走统一媒体面（先取 v1 access 签名 URL，再
+            // GET /api/v1/objects/{media_id} 下载），不使用灰块占位。
             val bytes = chatRepo.mediaBytes(b.mediaId, thumb = true)
             bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (t: Throwable) {
