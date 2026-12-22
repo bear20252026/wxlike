@@ -63,3 +63,66 @@ pub(in crate::domain) fn delete(
         params![user_id, platform],
     )
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{delete, list, register, token};
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-dev-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        conn.execute(
+            "DELETE FROM devices WHERE user_id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup devices");
+    }
+
+    /// 原生 PG 读写：UPSERT 冲突目标 (user_id, platform)、多平台并存、
+    /// last_seen 排序与删除路径。SQLite 路径由既有单测覆盖，这里只跑 PG。
+    #[test]
+    fn postgres_devices_register_list_upsert_and_delete() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        let user = format!("{PREFIX}u1");
+        assert_eq!(
+            register(&conn, &user, "android", "tok-a", 100).expect("register"),
+            None
+        );
+        assert_eq!(
+            token(&conn, &user, "android").expect("token").as_deref(),
+            Some("tok-a")
+        );
+
+        // 同 (user_id, platform) 重复注册走 ON CONFLICT DO UPDATE，返回旧 token。
+        let old = register(&conn, &user, "android", "tok-b", 200).expect("re-register");
+        assert_eq!(old.as_deref(), Some("tok-a"));
+        assert_eq!(
+            token(&conn, &user, "android").expect("token").as_deref(),
+            Some("tok-b")
+        );
+
+        register(&conn, &user, "ios", "tok-i", 150).expect("register ios");
+        let rows = list(&conn, &user).expect("list");
+        assert_eq!(rows.len(), 2);
+        // ORDER BY last_seen DESC：android(200) 在 ios(150) 前。
+        assert_eq!(rows[0].platform, "android");
+        assert_eq!(rows[0].device_token, "tok-b");
+        assert_eq!(rows[1].platform, "ios");
+
+        assert_eq!(delete(&conn, &user, "ios").expect("delete"), 1);
+        assert!(token(&conn, &user, "ios").expect("token").is_none());
+        assert_eq!(delete(&conn, &user, "ios").expect("delete again"), 0);
+
+        cleanup(&conn);
+    }
+}

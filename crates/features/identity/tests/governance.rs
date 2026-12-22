@@ -424,3 +424,47 @@ fn device_revoke_via_governance_kills_device_sessions() {
     assert!(again.already);
     assert_eq!(again.sessions_revoked, 0);
 }
+
+#[path = "common/pg.rs"]
+mod pg;
+
+/// #684 3B-2b：账户治理封禁/解封的状态闸门在真实 PostgreSQL 上的 parity。
+/// 直接经 `SqlExec` 写治理行，再走 `governance::user_state_with` /
+/// `ensure_user_active_with` 端口读路径，覆盖 PG 上的 SELECT 与状态推导。
+#[test]
+fn postgres_governance_suspend_blocks_and_unsuspend_restores() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-gov");
+        pg::seed_user(exec, &user, 1_000);
+        let uid = wxlike_identity::sqlport::SqlParam::Text(user.clone());
+        exec.exec(
+            "INSERT INTO identity_user_governance(user_id, suspended, disabled, \
+             suspended_until_ms, reason, actor, updated_at) \
+             VALUES(?1, 1, 0, 9999999999999, 'pg-test', 'pg-actor', 1000) \
+             ON CONFLICT (user_id) DO UPDATE SET suspended = 1, disabled = 0, \
+             suspended_until_ms = 9999999999999, updated_at = 1000",
+            &[uid.clone()],
+        )
+        .expect("seed suspended governance row on pg");
+
+        let state = governance::user_state_with(exec, &user, 2_000).expect("state on pg");
+        assert_eq!(state.as_str(), "suspended");
+        assert!(matches!(
+            governance::ensure_user_active_with(exec, &user, 2_000),
+            Err(wxlike_identity::IdError::Forbidden(_))
+        ));
+
+        exec.exec(
+            "UPDATE identity_user_governance SET suspended = 0, suspended_until_ms = NULL, \
+             updated_at = 3000 WHERE user_id = ?1",
+            &[uid],
+        )
+        .expect("unsuspend on pg");
+        let state = governance::user_state_with(exec, &user, 3_000).expect("state after unsuspend");
+        assert_eq!(state.as_str(), "active");
+        governance::ensure_user_active_with(exec, &user, 3_000).expect("active after unsuspend");
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

@@ -229,3 +229,143 @@ pub(in crate::domain) fn shared_group_ids(
     let exec = crate::storage::sql_port::StorageSqlExec(c);
     wxlike_relations::group::common_group_ids_via(&exec, a, b).map_err(Into::into)
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{
+        accepted_request, allow_strangers, blocked, blocked_ids, decide_request, delete_block,
+        insert_block, message_gate, requests_in, requests_out, set_allow_strangers,
+        shared_group_ids, upsert_request,
+    };
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+    use wxlike_relations::port::MessageGate;
+
+    const PREFIX: &str = "pgtest-rel-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        for sql in [
+            "DELETE FROM group_members WHERE group_id LIKE ?1",
+            "DELETE FROM group_meta WHERE group_id LIKE ?1",
+            "DELETE FROM groups WHERE id LIKE ?1",
+            "DELETE FROM blocks WHERE user_id LIKE ?1 OR blocked_id LIKE ?1",
+            "DELETE FROM message_requests WHERE from_uid LIKE ?1 OR to_uid LIKE ?1",
+            "DELETE FROM user_settings WHERE user_id LIKE ?1",
+            "DELETE FROM friends WHERE user_id LIKE ?1 OR friend_id LIKE ?1",
+        ] {
+            conn.execute(sql, params![format!("{PREFIX}%")])
+                .expect("cleanup relations");
+        }
+    }
+
+    /// 原生 PG 读写：拉黑方向语义、陌生人请求 UPSERT/收件箱/决定/accepted、
+    /// 陌生人开关、消息闸门（自己/好友/拉黑/陌生人）与共同群查询。
+    #[test]
+    fn postgres_relations_blocks_stranger_gate_and_shared_groups() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        // 拉黑方向敏感：a 拉黑 b，blocked(b, a)=true，反向 false。
+        let a = format!("{PREFIX}a");
+        let b = format!("{PREFIX}b");
+        let c = format!("{PREFIX}c");
+        insert_block(&conn, &a, &b, 100).expect("block");
+        assert!(blocked_ids(&conn, &a).expect("ids").contains(&b));
+        assert!(blocked(&conn, &b, &a).expect("blocked b by a"));
+        assert!(!blocked(&conn, &a, &b).expect("reverse not blocked"));
+        assert_eq!(delete_block(&conn, &a, &b).expect("unblock"), 1);
+        assert!(blocked_ids(&conn, &a).expect("ids empty").is_empty());
+        assert_eq!(delete_block(&conn, &a, &b).expect("unblock again"), 0);
+
+        // 陌生人请求：同 from→to pending 重复 UPSERT 覆盖文本。
+        let req_id = format!("{PREFIX}req1");
+        upsert_request(&conn, &req_id, &a, &b, "hi", 100).expect("upsert req");
+        let incoming = requests_in(&conn, &b).expect("incoming");
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].text, "hi");
+        assert_eq!(incoming[0].status, "pending");
+        assert_eq!(requests_out(&conn, &a).expect("outgoing").len(), 1);
+        upsert_request(&conn, &req_id, &a, &b, "hi2", 200).expect("upsert req2");
+        assert_eq!(requests_in(&conn, &b).expect("incoming2")[0].text, "hi2");
+
+        // 决定仅命中 pending；accepted 后直发许可为真，重复决定 0 行。
+        assert_eq!(
+            decide_request(&conn, &b, &req_id, "accepted").expect("decide"),
+            1
+        );
+        assert!(accepted_request(&conn, &a, &b).expect("accepted"));
+        assert_eq!(
+            decide_request(&conn, &b, &req_id, "accepted").expect("decide again"),
+            0
+        );
+
+        // 陌生人开关：无行 None → false 落 0 → true 落 1。
+        let setting_user = format!("{PREFIX}set");
+        assert_eq!(allow_strangers(&conn, &setting_user).expect("none"), None);
+        set_allow_strangers(&conn, &setting_user, false).expect("set false");
+        assert_eq!(allow_strangers(&conn, &setting_user).expect("0"), Some(0));
+        set_allow_strangers(&conn, &setting_user, true).expect("set true");
+        assert_eq!(allow_strangers(&conn, &setting_user).expect("1"), Some(1));
+
+        // 消息闸门：自己放行；无关系为陌生人请求；双向好友放行；拉黑优先拒绝。
+        assert!(matches!(
+            message_gate(&conn, &a, &a).expect("self gate"),
+            MessageGate::Allowed
+        ));
+        assert!(matches!(
+            message_gate(&conn, &a, &c).expect("stranger gate"),
+            MessageGate::StrangerRequest
+        ));
+        crate::domain::repo::friends::ensure_friend(&conn, &a, &b, "manual", 100)
+            .expect("friend a->b");
+        crate::domain::repo::friends::ensure_friend(&conn, &b, &a, "manual", 100)
+            .expect("friend b->a");
+        assert!(matches!(
+            message_gate(&conn, &a, &b).expect("friend gate"),
+            MessageGate::Allowed
+        ));
+        insert_block(&conn, &a, &c, 100).expect("block c");
+        assert!(matches!(
+            message_gate(&conn, &a, &c).expect("blocked gate"),
+            MessageGate::Blocked
+        ));
+
+        // 共同群：a/b 同在未解散群 g；c 非成员拿不到。
+        let g = format!("{PREFIX}g1");
+        conn.execute(
+            "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![g, "PG 关系群", &a, 1_i64],
+        )
+        .expect("seed group");
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+             VALUES(?1, ?2, 'member', '', ?3)",
+            params![g, &a, 1_i64],
+        )
+        .expect("seed member a");
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+             VALUES(?1, ?2, 'member', '', ?3)",
+            params![g, &b, 2_i64],
+        )
+        .expect("seed member b");
+        conn.execute(
+            "INSERT INTO group_meta(group_id, visibility, dissolved_at) VALUES(?1, 'public', NULL)",
+            params![g],
+        )
+        .expect("seed group_meta");
+        let shared = shared_group_ids(&conn, &a, &b).expect("shared");
+        assert!(shared.contains(&g));
+        assert!(shared_group_ids(&conn, &a, &c)
+            .expect("shared none")
+            .is_empty());
+
+        cleanup(&conn);
+    }
+}

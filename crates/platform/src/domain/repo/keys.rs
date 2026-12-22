@@ -119,3 +119,69 @@ pub(in crate::domain) fn update_otks(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{bundle_row, claim_bundle_row, identity_for, update_otks, upsert_bundle};
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-key-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        conn.execute(
+            "DELETE FROM prekey_bundles WHERE user_id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup prekey_bundles");
+    }
+
+    /// 原生 PG 读写：prekey_bundles UPSERT 覆盖、事务内 `FOR UPDATE` 认领、
+    /// OTK 回写与缺失用户返回 None。
+    #[test]
+    fn postgres_keys_bundle_upsert_claim_for_update_and_otk_update() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        let user = format!("{PREFIX}u1");
+        upsert_bundle(&conn, &user, "id-1", "sign-1", "sig-1", "otks-1", 100).expect("upsert");
+        assert_eq!(
+            identity_for(&conn, &user).expect("id"),
+            Some("id-1".to_string())
+        );
+        let row = bundle_row(&conn, &user).expect("row").expect("some");
+        assert_eq!(row.identity, "id-1");
+        assert_eq!(row.otks, "otks-1");
+
+        // 重签：ON CONFLICT(user_id) DO UPDATE 覆盖全部字段。
+        upsert_bundle(&conn, &user, "id-2", "sign-2", "sig-2", "otks-2", 200).expect("upsert2");
+        assert_eq!(
+            identity_for(&conn, &user).expect("id2"),
+            Some("id-2".to_string())
+        );
+
+        // 认领必须在事务内：PG 分支走 SELECT ... FOR UPDATE。
+        let claimed = db
+            .with_tx(|c| claim_bundle_row(c, &user))
+            .expect("claim tx")
+            .expect("claimed row");
+        assert_eq!(claimed.identity, "id-2");
+
+        update_otks(&conn, &user, "otks-3", 300).expect("update otks");
+        let row2 = bundle_row(&conn, &user).expect("row2").expect("some");
+        assert_eq!(row2.otks, "otks-3");
+
+        let missing = db
+            .with_tx(|c| claim_bundle_row(c, "pgtest-key-missing"))
+            .expect("claim missing");
+        assert!(missing.is_none());
+
+        cleanup(&conn);
+    }
+}

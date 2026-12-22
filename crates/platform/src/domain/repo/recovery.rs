@@ -139,3 +139,118 @@ pub(in crate::domain) fn recovery_used_at(
     )
     .optional()
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{
+        captcha_row, consume_captcha, delete_sessions, insert_captcha, mark_recovery_used,
+        recovery_row, recovery_used_at, update_password, upsert_recovery_code,
+    };
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-rec-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        conn.execute(
+            "DELETE FROM identity_session_token WHERE user_id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup sessions");
+        conn.execute(
+            "DELETE FROM recovery_codes WHERE user_id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup recovery_codes");
+        conn.execute(
+            "DELETE FROM captcha WHERE id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup captcha");
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id LIKE ?1",
+            params![format!("{PREFIX}%")],
+        )
+        .expect("cleanup identity_user");
+    }
+
+    /// 原生 PG 读写：验证码原子消费、恢复码 UPSERT/占用/重签、
+    /// users 视图 UPDATE 触发器与 sessions 视图 DELETE 触发器。
+    #[test]
+    fn postgres_recovery_captcha_code_password_and_sessions() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        // 验证码：首次消费成功，第二次因 used=1 失败。
+        let cid = format!("{PREFIX}cap1");
+        insert_captcha(&conn, &cid, "hash", 100, 200).expect("insert captcha");
+        assert_eq!(
+            captcha_row(&conn, &cid).expect("row").expect("some").used,
+            0
+        );
+        assert!(consume_captcha(&conn, &cid).expect("consume"));
+        assert!(!consume_captcha(&conn, &cid).expect("consume again"));
+        assert_eq!(
+            captcha_row(&conn, &cid).expect("row").expect("some").used,
+            1
+        );
+
+        // 恢复码：UPSERT 写入、原子占用、重签清空 used_at。
+        let user = format!("{PREFIX}u1");
+        upsert_recovery_code(&conn, &user, "code-hash-1", 100).expect("upsert");
+        let row = recovery_row(&conn, &user).expect("row").expect("some");
+        assert_eq!(row.code_hash, "code-hash-1");
+        assert_eq!(row.used_at, None);
+        assert!(mark_recovery_used(&conn, &user, 200).expect("mark"));
+        assert_eq!(recovery_used_at(&conn, &user).expect("q"), Some(Some(200)));
+        assert!(!mark_recovery_used(&conn, &user, 300).expect("mark again"));
+        upsert_recovery_code(&conn, &user, "code-hash-2", 300).expect("re-upsert");
+        let row2 = recovery_row(&conn, &user).expect("row2").expect("some");
+        assert_eq!(row2.code_hash, "code-hash-2");
+        assert_eq!(row2.used_at, None);
+        assert_eq!(recovery_used_at(&conn, &user).expect("q2"), Some(None));
+
+        // users 是 PG 视图：UPDATE 经 INSTEAD OF 触发器落到 identity_user。
+        conn.execute(
+            "INSERT INTO identity_user(user_id, name, pw_hash, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![user, "pgtest-rec", "phc-old", 1_i64],
+        )
+        .expect("seed user");
+        update_password(&conn, &user, "phc-new").expect("update password");
+        let (pw_hash, algo, rounds): (String, String, i64) = conn
+            .query_row(
+                "SELECT pw_hash, pw_algo, pw_rounds FROM users WHERE id = ?1",
+                params![user],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("read users view");
+        assert_eq!(pw_hash, "phc-new");
+        assert_eq!(algo, "argon2id");
+        assert_eq!(rounds, 0);
+
+        // sessions 是 PG 视图：DELETE 经 INSTEAD OF 触发器删 identity_session_token。
+        conn.execute(
+            "INSERT INTO identity_session_token(token, user_id, created_at, expires_at) \
+             VALUES(?1, ?2, ?3, ?4)",
+            params![format!("{PREFIX}tok1"), &user, 1_i64, 200_i64],
+        )
+        .expect("seed session");
+        delete_sessions(&conn, &user).expect("delete sessions");
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM identity_session_token WHERE user_id = ?1",
+                params![user],
+                |r| r.get(0),
+            )
+            .expect("count sessions");
+        assert_eq!(remaining, 0);
+
+        cleanup(&conn);
+    }
+}

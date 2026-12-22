@@ -4,7 +4,6 @@
 //! **备注与星标不参与任何权限判定**——把好友备注改成"老板"不会因此得到任何
 //! 权限，星标也不会让对方更容易收到消息。
 
-use wxlike_relations::port::RelationsPort as _;
 use wxlike_relations::{friend, group, port, prefs, RelError};
 
 mod common;
@@ -238,14 +237,13 @@ fn prefs_never_grant_or_change_permissions() {
     .unwrap()
     .id;
 
-    let port = port::SqlRelations { conn: &conn };
-    let before = port.may_message("u1", "u2").unwrap();
+    let before = port::message_gate_via(&conn, "u1", "u2").unwrap();
 
     // 备注写"老板"、星标、标签——都不改任何闸门。
     prefs::set_remark(&conn, "u1", "u2", "老板").unwrap();
     prefs::set_star(&conn, "u1", "u2", true).unwrap();
     prefs::set_tags(&conn, "u1", "u2", &["VIP".into()]).unwrap();
-    assert_eq!(port.may_message("u1", "u2").unwrap(), before);
+    assert_eq!(port::message_gate_via(&conn, "u1", "u2").unwrap(), before);
     assert_eq!(
         group::role_of(&conn, &gid, "u2").unwrap(),
         Some(group::Role::Member),
@@ -255,7 +253,7 @@ fn prefs_never_grant_or_change_permissions() {
     // 反过来：被拉黑之后，再怎么改偏好也进不来。
     friend::block(&conn, "u2", "u1", 3_100).unwrap();
     assert!(matches!(
-        port.may_message("u1", "u2"),
+        port::message_gate_via(&conn, "u1", "u2"),
         Ok(port::MessageGate::Blocked)
     ));
     assert!(
@@ -332,35 +330,34 @@ fn tag_replace_is_atomic_and_private() {
 #[test]
 fn message_gate_covers_every_relation_shape() {
     let conn = db();
-    let port = port::SqlRelations { conn: &conn };
 
     // 自己发给自己 = 多端同步，恒允许。
     assert_eq!(
-        port.may_message("u1", "u1").unwrap(),
+        port::message_gate_via(&conn, "u1", "u1").unwrap(),
         port::MessageGate::Allowed
     );
     // 陌生人 = 请求箱，不建会话。
     assert_eq!(
-        port.may_message("u1", "u9").unwrap(),
+        port::message_gate_via(&conn, "u1", "u9").unwrap(),
         port::MessageGate::StrangerRequest
     );
     befriend(&conn, "u1", "u2");
     assert_eq!(
-        port.may_message("u1", "u2").unwrap(),
+        port::message_gate_via(&conn, "u1", "u2").unwrap(),
         port::MessageGate::Allowed
     );
     // 单向拉黑就够，且两个方向都拒。
     friend::block(&conn, "u2", "u1", 4_000).unwrap();
     assert_eq!(
-        port.may_message("u1", "u2").unwrap(),
+        port::message_gate_via(&conn, "u1", "u2").unwrap(),
         port::MessageGate::Blocked
     );
     assert_eq!(
-        port.may_message("u2", "u1").unwrap(),
+        port::message_gate_via(&conn, "u2", "u1").unwrap(),
         port::MessageGate::Blocked
     );
     // 被拉黑的一方问"我们是不是共同群"——闸门不给任何额外线索。
-    assert!(port.is_blocked("u2", "u1").unwrap());
-    assert!(!port.is_blocked("u1", "u2").unwrap());
-    assert!(!port.are_friends("u1", "u2").unwrap());
+    assert!(friend::is_blocked(&conn, "u2", "u1").unwrap());
+    assert!(!friend::is_blocked(&conn, "u1", "u2").unwrap());
+    assert!(!friend::are_friends(&conn, "u1", "u2").unwrap());
 }

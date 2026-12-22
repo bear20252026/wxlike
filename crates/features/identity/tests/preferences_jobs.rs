@@ -332,3 +332,28 @@ fn patch_and_read_survive_a_head_seq_failure() {
         "关掉的开关不能被读成开"
     );
 }
+
+#[path = "common/pg.rs"]
+mod pg;
+
+/// #684 3B-2b：偏好导出作业在真实 PostgreSQL 上的状态机 parity（排队→取消），
+/// 并经 `job_with` 读回 `kind`，覆盖 PG 上的作业行读写与枚举解析。
+#[test]
+fn postgres_preferences_job_lifecycle_and_kind_roundtrip() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-jobs");
+        pg::seed_user(exec, &user, 1_000);
+        let job = preferences::request_export_with(exec, &user, 1_100).expect("export job on pg");
+        assert!(matches!(job.status, JobStatus::Queued));
+        let fetched = preferences::job_with(exec, &job.id)
+            .expect("job row")
+            .expect("job exists");
+        assert_eq!(fetched.kind, JobKind::Export);
+        let cancelled =
+            preferences::cancel_with(exec, &job.id, &user, 1_200).expect("cancel on pg");
+        assert!(matches!(cancelled.status, JobStatus::Cancelled));
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

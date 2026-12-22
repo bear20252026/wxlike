@@ -369,3 +369,123 @@ mod members_page_sql_tests {
         assert!(members_page_sql(false, false).contains("LIMIT ?2"));
     }
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{
+        delete_member, group_exists, group_header, groups_of_user, has_member, idempotent_response,
+        insert_group, insert_member, lock_group_row, mark_dissolved, member_count, members,
+        members_page, meta_of, remember_idempotent, rename_group, role_of, set_member_role,
+        set_visibility, summary,
+    };
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-grp-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        for sql in [
+            "DELETE FROM idempotency WHERE user_id LIKE ?1",
+            "DELETE FROM group_members WHERE group_id LIKE ?1",
+            "DELETE FROM group_meta WHERE group_id LIKE ?1",
+            "DELETE FROM groups WHERE id LIKE ?1",
+        ] {
+            conn.execute(sql, params![format!("{PREFIX}%")])
+                .expect("cleanup groups");
+        }
+    }
+
+    /// 原生 PG 读写：幂等回执复合主键 DO NOTHING、建群/成员/计数/角色/汇总、
+    /// 键集分页、事务内 FOR UPDATE 锁群、改名/可见性/解散与踢人。
+    #[test]
+    fn postgres_groups_idempotency_members_page_summary_and_lock() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        let owner = format!("{PREFIX}o");
+        let u2 = format!("{PREFIX}u2");
+        let g = format!("{PREFIX}g1");
+
+        // 幂等：同 (user_id,key) 重复写入 DO NOTHING，首条回执保留。
+        remember_idempotent(&conn, &owner, "key1", "hash1", r#"{"ok":true}"#, 100)
+            .expect("remember");
+        let resp = idempotent_response(&conn, &owner, "key1")
+            .expect("read")
+            .expect("some");
+        assert_eq!(resp.0, r#"{"ok":true}"#);
+        assert_eq!(resp.1, "hash1");
+        remember_idempotent(&conn, &owner, "key1", "hash2", r#"{"ok":false}"#, 200)
+            .expect("remember dup");
+        let resp2 = idempotent_response(&conn, &owner, "key1")
+            .expect("read2")
+            .expect("some");
+        assert_eq!(resp2.0, r#"{"ok":true}"#);
+        assert_eq!(resp2.1, "hash1");
+
+        // 建群 + 两名成员。
+        insert_group(&conn, &g, "PG 群", &owner, 100).expect("create group");
+        assert!(group_exists(&conn, &g).expect("exists"));
+        let header = group_header(&conn, &g).expect("header").expect("some");
+        assert_eq!(header.0, g);
+        assert_eq!(header.1, "PG 群");
+        assert_eq!(header.2, owner);
+        insert_member(&conn, &g, &owner, "owner", 100).expect("member owner");
+        insert_member(&conn, &g, &u2, "member", 200).expect("member u2");
+        assert_eq!(member_count(&conn, &g).expect("count"), 2);
+        assert!(has_member(&conn, &g, &u2).expect("has u2"));
+        assert_eq!(
+            role_of(&conn, &g, &owner).expect("role").as_deref(),
+            Some("owner")
+        );
+        assert_eq!(members(&conn, &g).expect("members").len(), 2);
+        assert!(groups_of_user(&conn, &owner).expect("groups").contains(&g));
+
+        let sum = summary(&conn, &owner).expect("summary");
+        assert_eq!(sum.len(), 1);
+        assert_eq!(sum[0].id, g);
+        assert_eq!(sum[0].member_count, 2);
+        assert_eq!(sum[0].my_role, "owner");
+
+        // 键集分页：首页 1 人（owner, joined_at=100），游标后第二页为 u2。
+        let page1 = members_page(&conn, &g, None, 1).expect("page1");
+        assert_eq!(page1.len(), 1);
+        assert_eq!(page1[0].user_id, owner);
+        let after = page1[0].user_id.clone();
+        let page2 = members_page(&conn, &g, Some(after.as_str()), 10).expect("page2");
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].user_id, u2);
+
+        // 事务内锁群行（PG FOR UPDATE 分支）。
+        db.with_tx(|c| lock_group_row(c, &g)).expect("lock tx");
+
+        // 角色任免、改名、可见性 UPSERT、解散软删、踢人。
+        set_member_role(&conn, &g, &u2, "admin").expect("set role");
+        assert_eq!(
+            role_of(&conn, &g, &u2).expect("role u2").as_deref(),
+            Some("admin")
+        );
+        rename_group(&conn, &g, "PG 群改名").expect("rename");
+        assert_eq!(
+            group_header(&conn, &g).expect("header2").expect("some").1,
+            "PG 群改名"
+        );
+        set_visibility(&conn, &g, "private").expect("visibility");
+        let meta = meta_of(&conn, &g).expect("meta").expect("some");
+        assert_eq!(meta.0, "private");
+        assert_eq!(meta.1, None);
+        mark_dissolved(&conn, &g, 300, &owner).expect("dissolve");
+        let meta2 = meta_of(&conn, &g).expect("meta2").expect("some");
+        assert_eq!(meta2.0, "private");
+        assert_eq!(meta2.1, Some(300));
+        assert_eq!(delete_member(&conn, &g, &u2).expect("delete member"), 1);
+        assert_eq!(member_count(&conn, &g).expect("count after"), 1);
+
+        cleanup(&conn);
+    }
+}
