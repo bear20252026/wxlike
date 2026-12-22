@@ -40,6 +40,8 @@ mod cache;
 mod client;
 mod core_handle;
 mod error;
+// 进程级唯一共享 Tokio runtime（issue #685）：私有模块，不进入 UniFFI 导出面。
+mod runtime;
 mod types;
 
 pub use cache::Cache;

@@ -9,8 +9,9 @@
 //!
 //! # 异步边界（重要）
 //!
-//! UniFFI 导出的是**同步阻塞**方法（与本 crate 既有 `WxlikeClient` 一致，FFI 层没有
-//! 依赖 tokio runtime）。底层 `HunyuanProvider::translate_blocking` 是阻塞 IO，因此
+//! UniFFI 导出的是**同步阻塞**方法（与本 crate 既有 `WxlikeClient` 一致；翻译路径本身
+//! 不经过 tokio runtime，crate 内的进程级共享 runtime 只服务 CoreHandle/outbox 与实时连接）。
+//! 底层 `HunyuanProvider::translate_blocking` 是阻塞 IO，因此
 //! **Kotlin 必须在 `Dispatchers.IO`（或后台线程）调用**，禁止在 Android 主线程调用，
 //! 否则会阻塞 UI。Kotlin 薄封装见
 //! `apps/mobile-android/app/src/main/java/com/wxlike/mobile/data/TranslationDirectClient.kt`。

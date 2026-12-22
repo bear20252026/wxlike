@@ -187,7 +187,7 @@ FFI 层把每个值放入内存 `MemSecrets`（`Mutex<HashMap<String, Vec<u8>>>`
 ## 6. outbox 运行期方法（`CoreHandle` 导出）
 
 `CoreHandle` 复用 client-core 的 outbox 存储（`data_dir/client.db` 的 `outbox` 表），
-壳不必自己排队列。四个方法均为同步 FFI 调用（内部在专用 tokio runtime 上 `block_on`）：
+壳不必自己排队列。四个方法均为同步 FFI 调用（内部在进程级共享 tokio runtime 上 `block_on`）：
 
 | Kotlin | Swift | 返回 | 语义 |
 |---|---|---|---|

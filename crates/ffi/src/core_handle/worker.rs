@@ -1,23 +1,18 @@
 use super::*;
 
-/// 工作线程的 tokio 运行时（current_thread：整个 FFI 通道是单消费者）。
-pub(super) fn worker_runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|err| format!("tokio 运行时创建失败：{err}"))
-}
-
 /// 单条任务的 panic 边界：坏了这一条，不坏整个通道——panic 转成 failed
 /// 结果，下一条照常服务。
+///
+/// `handle` 是进程级共享 runtime 的句柄（issue #685）；worker 是普通
+/// `std::thread`，不在 tokio 上下文内，`Handle::block_on` 可安全阻塞驱动。
 pub(super) fn dispatch_guarded(
-    runtime: &tokio::runtime::Runtime,
+    handle: &tokio::runtime::Handle,
     core: &NativeCore,
     request: ActionRequest,
 ) -> wxlike_types::ActionResult {
     let action_id = request.action_id.clone();
     catch_unwind(AssertUnwindSafe(move || {
-        runtime.block_on(core.dispatch(request))
+        handle.block_on(core.dispatch(request))
     }))
     .unwrap_or_else(|panic| {
         let detail = panic
@@ -35,11 +30,10 @@ pub(super) fn dispatch_guarded(
 
 /// 空闲节拍：驱动一轮补发（有界频率，空闲时每 [`PUMP_INTERVAL_MS`] 一次）。
 ///
-/// 原生侧的 `NativeCore::start_pump` 依赖常驻 tokio 运行时，而这里的
-/// runtime 只在 `block_on` 期间有进展——所以泵改由工作循环按节拍驱动，
-/// 语义等价：worker 活着，待发消息就有人管。
+/// 泵由工作循环按节拍经共享 runtime 句柄 `block_on` 驱动，语义等价：
+/// worker 活着，待发消息就有人管；共享 runtime 进程级常驻，不随本线程退出。
 pub(super) fn idle_pump(
-    runtime: &tokio::runtime::Runtime,
+    handle: &tokio::runtime::Handle,
     core: &NativeCore,
     last_pump: &mut std::time::Instant,
 ) {
@@ -47,7 +41,7 @@ pub(super) fn idle_pump(
         return;
     }
     *last_pump = std::time::Instant::now();
-    let _ = runtime.block_on(core.pump_now(PUMP_BATCH));
+    let _ = handle.block_on(core.pump_now(PUMP_BATCH));
 }
 
 /// 已取消的任务：把"已取消"回给调用方（否则 UI 会一直等），再清掉记录。
@@ -86,9 +80,12 @@ pub(super) fn emit(shared: &Shared, text: String) {
 /// * **取消记录用完即清**：完成的 request_id 从 `cancelled` 里移除，
 ///   否则 HashSet 随会话寿命无限增长。
 pub(super) fn run_worker(shared: Arc<Shared>, core: Arc<NativeCore>) {
-    let runtime = match worker_runtime() {
-        Ok(runtime) => runtime,
-        Err(message) => {
+    // 共享 runtime 初始化失败（理论上仅在线程创建失败时发生）：保留 fatal 帧
+    // 边界与 worker 退出通知，与旧 worker_runtime 自建失败时的行为一致。
+    let handle = match crate::runtime::handle() {
+        Ok(handle) => handle,
+        Err(err) => {
+            let message = err.to_string();
             emit(
                 &shared,
                 serde_json::to_string(&FatalFrame {
@@ -120,14 +117,14 @@ pub(super) fn run_worker(shared: Arc<Shared>, core: Arc<NativeCore>) {
             jobs.pop_front()
         };
         let Some(job) = job else {
-            idle_pump(&runtime, &core, &mut last_pump);
+            idle_pump(&handle, &core, &mut last_pump);
             continue;
         };
         if shared.is_cancelled(&job.request_id) {
             reject_cancelled(&shared, &job.request_id);
             continue;
         }
-        let outcome = dispatch_guarded(&runtime, &core, job.request);
+        let outcome = dispatch_guarded(&handle, &core, job.request);
         if shared.is_cancelled(&job.request_id) {
             // 已经取消：结果丢弃，但把"已取消"回给调用方
             reject_cancelled(&shared, &job.request_id);

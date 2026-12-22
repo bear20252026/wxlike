@@ -86,8 +86,6 @@ pub struct CoreHandle {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     /// 共享核心：worker 线程与 FFI 同步方法（token/outbox）都用它。
     core: Arc<NativeCore>,
-    /// 供 outbox 等异步 FFI 方法在壳调用线程上 `block_on` 的多线程运行时。
-    runtime: tokio::runtime::Runtime,
 }
 
 /// 把 panic 转成可返回的错误。
@@ -103,7 +101,7 @@ fn guard<T>(work: impl FnOnce() -> Result<T, WxlikeError>) -> Result<T, WxlikeEr
 }
 
 impl CoreHandle {
-    fn new(shared: Arc<Shared>, core: Arc<NativeCore>, runtime: tokio::runtime::Runtime) -> Self {
+    fn new(shared: Arc<Shared>, core: Arc<NativeCore>) -> Self {
         let worker_shared = shared.clone();
         let worker_core = core.clone();
         let handle = std::thread::Builder::new()
@@ -114,12 +112,11 @@ impl CoreHandle {
             shared,
             worker: Mutex::new(handle),
             core,
-            runtime,
         }
     }
 
-    /// 两个构造器共用的装配：解析 config、建运行时、打开 NativeCore（文件或
-    /// 内存密钥后端）、起 worker。
+    /// 两个构造器共用的装配：解析 config、打开 NativeCore（文件或内存密钥后端）、
+    /// 起 worker。异步打开经进程级共享 runtime 驱动（issue #685）。
     fn build_core_handle(
         config_json: &str,
         secrets: Option<Arc<dyn Secrets>>,
@@ -132,20 +129,15 @@ impl CoreHandle {
         let data_dir = config["data_dir"]
             .as_str()
             .ok_or_else(|| WxlikeError::invalid("缺少 data_dir"))?;
-        // 多线程运行时：既用于 open 时 block_on，也供 outbox 等异步 FFI 方法
-        // 在壳调用线程上 block_on（Runtime 是 Send + Sync）。
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .worker_threads(2)
-            .build()
-            .map_err(|err| WxlikeError::unexpected(format!("运行时创建失败：{err}")))?;
+        // 进程级唯一共享 Tokio runtime：open 与 outbox_* 都在壳调用线程上经
+        // `crate::runtime::block_on` 驱动；runtime 不随本句柄释放而关闭。
         let native_config = NativeConfig::new(base_url, data_dir);
         let core = match secrets {
-            Some(secrets) => runtime
-                .block_on(NativeCore::open_with_secrets(native_config, secrets))
-                .map_err(|err| WxlikeError::unexpected(err.to_string()))?,
-            None => runtime
-                .block_on(NativeCore::open(native_config))
+            Some(secrets) => {
+                crate::runtime::block_on(NativeCore::open_with_secrets(native_config, secrets))?
+                    .map_err(|err| WxlikeError::unexpected(err.to_string()))?
+            }
+            None => crate::runtime::block_on(NativeCore::open(native_config))?
                 .map_err(|err| WxlikeError::unexpected(err.to_string()))?,
         };
         let core = Arc::new(core);
@@ -160,7 +152,7 @@ impl CoreHandle {
             worker_exited: Mutex::new(false),
             worker_exit_signal: Condvar::new(),
         });
-        Ok(Arc::new(Self::new(shared, core, runtime)))
+        Ok(Arc::new(Self::new(shared, core)))
     }
 }
 
@@ -389,9 +381,7 @@ impl CoreHandle {
             if self.shared.closed.load(Ordering::SeqCst) {
                 return Err(WxlikeError::disposed());
             }
-            let records = self
-                .runtime
-                .block_on(self.core.outbox_status())
+            let records = crate::runtime::block_on(self.core.outbox_status())?
                 .map_err(|err| WxlikeError::unexpected(err.to_string()))?;
             serde_json::to_string(&records)
                 .map_err(|err| WxlikeError::unexpected(format!("outbox 序列化失败：{err}")))
@@ -410,9 +400,7 @@ impl CoreHandle {
                 return Err(WxlikeError::disposed());
             }
             let limit = limit.clamp(1, 200);
-            let report = self
-                .runtime
-                .block_on(self.core.outbox_flush(limit))
+            let report = crate::runtime::block_on(self.core.outbox_flush(limit))?
                 .map_err(|err| WxlikeError::unexpected(err.to_string()))?;
             Ok(json!({
                 "attempted": report.attempted,
@@ -435,8 +423,7 @@ impl CoreHandle {
             if self.shared.closed.load(Ordering::SeqCst) {
                 return Err(WxlikeError::disposed());
             }
-            self.runtime
-                .block_on(self.core.outbox_retry(&task_id))
+            crate::runtime::block_on(self.core.outbox_retry(&task_id))?
                 .map_err(|err| WxlikeError::unexpected(err.to_string()))
         })
     }
@@ -452,8 +439,7 @@ impl CoreHandle {
             if self.shared.closed.load(Ordering::SeqCst) {
                 return Err(WxlikeError::disposed());
             }
-            self.runtime
-                .block_on(self.core.outbox_drop(&task_id))
+            crate::runtime::block_on(self.core.outbox_drop(&task_id))?
                 .map_err(|err| WxlikeError::unexpected(err.to_string()))
         })
     }
