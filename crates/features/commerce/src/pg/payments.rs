@@ -69,7 +69,7 @@ impl PgBackend {
     /// 读取支付意图（下单方或收款方可见）。
     pub(crate) fn pay_intent(
         &self,
-        commerce: &Commerce,
+        _commerce: &Commerce,
         viewer: &str,
         intent_id: &str,
     ) -> Result<PaymentIntent> {
@@ -709,7 +709,11 @@ fn pg_pay_status_gate(
     }
 }
 
-fn pg_mark_intent_failed_conn(conn: &mut PgConnection, intent_id: &str, now: i64) -> Result<()> {
+async fn pg_mark_intent_failed_conn(
+    conn: &mut PgConnection,
+    intent_id: &str,
+    now: i64,
+) -> Result<()> {
     sqlx::query(
         "UPDATE commerce_payment_intents
          SET status = 'failed', updated_at = $1, version = version + 1

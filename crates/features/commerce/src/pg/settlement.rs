@@ -12,7 +12,7 @@ use wxlike_ledger::Money;
 
 use crate::payments::{IntentDirection, IntentStatus, PaymentTicket};
 use crate::ports::{
-    Entropy, ProviderError, ProviderPayoutStatus, ProviderStatementRow, StatementKind,
+    map_provider, Entropy, ProviderError, ProviderPayoutStatus, ProviderStatementRow, StatementKind,
 };
 use crate::settlement::{
     ReconciliationException, ReconciliationReport, Refund, RefundStatus, Topup, TopupStatus,
@@ -1395,7 +1395,9 @@ async fn collect_statement_pg(
     kind: StatementKind,
     rows: &mut Vec<LocalStatementRowPg>,
 ) -> Result<()> {
-    let fetched = sqlx::query(sql).fetch_all(&mut *conn).await?;
+    let fetched = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+        .fetch_all(&mut *conn)
+        .await?;
     for row in &fetched {
         let currency: String = row.get(3);
         rows.push(LocalStatementRowPg {
