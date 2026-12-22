@@ -671,8 +671,8 @@ fn build_transfer_pg(row: &sqlx::postgres::PgRow) -> Result<Transfer> {
         payee_id: row.get(2),
         amount: Money::from_minor(
             row.get::<i64, _>(3),
-            Currency::parse(&row.get::<String, _>(4)),
-        )?,
+            Currency::parse(&row.get::<String, _>(4))?,
+        ),
         memo: row.get(5),
         status: TransferStatus::parse(&status)?,
         expires_at: row.get(7),
@@ -1026,8 +1026,8 @@ fn build_redpacket_pg(row: &sqlx::postgres::PgRow) -> Result<RedPacket> {
         conversation_id: row.get(2),
         total: Money::from_minor(
             row.get::<i64, _>(3),
-            Currency::parse(&row.get::<String, _>(5)),
-        )?,
+            Currency::parse(&row.get::<String, _>(5))?,
+        ),
         count: count as u32,
         status: RedPacketStatus::parse(&status)?,
         memo: row.get(7),
