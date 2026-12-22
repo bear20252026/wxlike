@@ -38,7 +38,7 @@ use crate::http::App;
 use crate::rbac::Role;
 use crate::read::now_ms;
 use crate::store::Store;
-use rusqlite::OptionalExtension as _;
+use wxlike_sqlstore::OptionalExtension as _;
 
 /// 步进验证窗口默认长度。15 分钟：够做完一次处置，又不至于让"验过码"变成
 /// 一整天的通行证。
@@ -659,7 +659,7 @@ impl StepUp {
              VALUES (?1, ?2, ?3, 'totp') \
              ON CONFLICT(account_id) DO UPDATE SET session_key = excluded.session_key, \
              verified_at_ms = excluded.verified_at_ms, method = excluded.method",
-            rusqlite::params![actor, session_key, now],
+            wxlike_sqlstore::params![actor, session_key, now],
         )?;
         Ok(StepUpState {
             actor: actor.to_string(),
@@ -755,7 +755,7 @@ impl StepUp {
             .query_row(
                 "SELECT verified_at_ms, method FROM g14_stepup \
                  WHERE account_id = ?1 AND session_key = ?2",
-                rusqlite::params![actor, session_key],
+                wxlike_sqlstore::params![actor, session_key],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?;
@@ -936,7 +936,7 @@ mod tests {
             .lock()
             .execute(
                 "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES ('ops', ?1)",
-                rusqlite::params![now_ms() - 2_000],
+                wxlike_sqlstore::params![now_ms() - 2_000],
             )
             .unwrap();
         let err = step.require("ops", action).unwrap_err();
@@ -948,7 +948,7 @@ mod tests {
             .lock()
             .execute(
                 "UPDATE g14_stepup SET verified_at_ms = ?1 WHERE account_id = 'ops'",
-                rusqlite::params![now_ms()],
+                wxlike_sqlstore::params![now_ms()],
             )
             .unwrap();
         assert!(step.require("ops", action).is_ok());
@@ -977,7 +977,7 @@ mod tests {
             .execute(
                 "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
                  VALUES ('ops', 'sid-A', ?1, 'totp')",
-                rusqlite::params![now_ms()],
+                wxlike_sqlstore::params![now_ms()],
             )
             .unwrap();
 

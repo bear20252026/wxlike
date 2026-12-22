@@ -43,7 +43,6 @@ services:
       # `docker compose exec server curl http://127.0.0.1:8090/health` 访问。
       # 令牌必填：缺失时嵌入式 admin 配置解析 fail-fast（与旧独立 adminx 同一纪律）。
       WXLIKE_ADMIN_HTTP: "127.0.0.1:8090"
-      WXLIKE_ADMIN_DB: /data/adminx.db
       WXLIKE_ADMIN_TOKEN: "${WXLIKE_ADMIN_TOKEN:-dev-admin-token}"
       WXLIKE_ADMIN_PLATFORM_TOKEN: "${WXLIKE_ADMIN_PLATFORM_TOKEN:-dev-admin-token}"
     ports:

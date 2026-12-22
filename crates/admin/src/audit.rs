@@ -15,9 +15,9 @@
 //! 3. **`reason` 必填**。处置结论要能说清依据（合同 §3.14）。空理由直接拒，
 //!    不留"事后补理由"的窗口。
 
-use rusqlite::{params, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use wxlike_sqlstore::{params, Row};
 
 use crate::error::{AdminError, Result};
 use crate::read::{now_ms, page_limit, Bind, Clause, Paged};
@@ -26,7 +26,7 @@ use crate::store::Store;
 const INSERT_AUDIT: &str = concat!(
     "INSERT INTO g14_audit (at_ms, actor, role, action, object_kind, object_id, reason, ",
     "before_digest, after_digest, trace, outcome, detail, prev_hash, hash) ",
-    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) RETURNING id",
 );
 
 /// 审计 `reason` 的上限。比留痕 detail 短：理由是一句话，不是报告。
@@ -389,9 +389,9 @@ impl AuditLog {
 
     fn note_write_failure(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &wxlike_sqlstore::Connection,
         context: &str,
-        err: &rusqlite::Error,
+        err: &wxlike_sqlstore::Error,
     ) {
         let seen = self.store.note_audit_write_failure(conn);
         tracing::error!(failures = seen, %err, context, "审计留痕写入失败：这次动作将无法追责");
@@ -436,7 +436,7 @@ impl AuditLog {
             )
             .unwrap_or_else(|_| String::new());
         let hash = entry_hash(&prev, at_ms, &draft, &before, &after, &detail_text);
-        if let Err(err) = conn.execute(
+        let inserted_id: i64 = match conn.query_row(
             INSERT_AUDIT,
             params![
                 at_ms,
@@ -454,18 +454,15 @@ impl AuditLog {
                 prev,
                 hash
             ],
+            |r| r.get(0),
         ) {
-            self.note_write_failure(&conn, "audit.append", &err);
-            return Err(err.into());
-        }
-        Ok(draft.into_entry(
-            conn.last_insert_rowid(),
-            at_ms,
-            before,
-            after,
-            detail,
-            (prev, hash),
-        ))
+            Ok(id) => id,
+            Err(err) => {
+                self.note_write_failure(&conn, "audit.append", &err);
+                return Err(err.into());
+            }
+        };
+        Ok(draft.into_entry(inserted_id, at_ms, before, after, detail, (prev, hash)))
     }
 
     pub fn query(&self, f: &Filter) -> Result<Paged<Entry>> {
@@ -573,7 +570,7 @@ fn validate(draft: &Draft) -> Result<()> {
     Ok(())
 }
 
-fn row_to_entry(row: &Row<'_>) -> rusqlite::Result<Entry> {
+fn row_to_entry(row: &Row) -> std::result::Result<Entry, wxlike_sqlstore::Error> {
     let detail_text: String = row.get("detail")?;
     Ok(Entry {
         id: row.get(0)?,

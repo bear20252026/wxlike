@@ -49,6 +49,7 @@ pub(crate) mod port;
 pub(crate) mod sql_port;
 
 pub(crate) use port::{params, OptionalExt, StorageRow};
+pub use port::{Param, Params, ToParam};
 #[path = "db/schema.rs"]
 mod schema;
 

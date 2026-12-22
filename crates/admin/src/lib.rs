@@ -40,7 +40,7 @@
 //! # fn main() -> anyhow::Result<()> {
 //! let cfg = wxlike_admin::Config {
 //!     platform_db: std::path::PathBuf::from("/var/lib/wxlike/wxlike.db"),
-//!     accounts_db: std::path::PathBuf::from("/var/lib/wxlike/adminx.db"),
+//!     accounts_db: std::path::PathBuf::from("/var/lib/wxlike/admin.db"), // 仅 SQLite 测试夹具；生产 PG 用共享池
 //!     token: "从环境来的长随机串".into(),
 //!     platform_token: "从环境来的长随机串".into(),
 //!     platform_url: "http://127.0.0.1:8099".into(),

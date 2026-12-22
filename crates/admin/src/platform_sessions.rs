@@ -20,7 +20,7 @@
 //! scoped 方法把 audience 不符与无效都归为 `Unauthorized`）；本适配器不自行拼
 //! `sessions` 表 INSERT 去绕过平台领域逻辑。
 
-use rusqlite::params;
+use wxlike_platform::storage::{Param, Params};
 use wxlike_platform::{token_digest, AccountSessions, Platform, SessionDevice, SessionPair};
 
 use crate::error::AdminError;
@@ -101,30 +101,29 @@ impl AdminSessionIssuer for Platform {
 
     fn refresh_chain(&self, refresh_token: &str) -> Result<Option<RefreshChainInfo>, AdminError> {
         // 只读 SELECT；表缺失/令牌未知/摘要不匹配都按"查无此链"处理（fail closed）。
-        let conn = self
-            .db()
-            .lock()
-            .map_err(|e| AdminError::upstream(502, format!("平台库锁失败: {e}")))?;
+        // 走平台存储端口：SQLite 测试与 PG 主进程共用同一 SQL，不另开连接。
         let digest = token_digest(refresh_token);
-        let row = conn.query_row(
-            "SELECT audience, sid, user_id, used_at, revoked_at, expires_at \
-             FROM identity_refresh WHERE token_hash = ?1",
-            params![digest],
-            |r| {
-                Ok(RefreshChainInfo {
-                    audience: r.get(0)?,
-                    sid: r.get(1)?,
-                    user_id: r.get(2)?,
-                    used: r.get::<_, Option<i64>>(3)?.is_some(),
-                    revoked: r.get::<_, Option<i64>>(4)?.is_some(),
-                    expired: r.get::<_, i64>(5)? <= now_ms(),
-                })
-            },
-        );
+        let row = self.db().with_tx(|conn| {
+            conn.query_row(
+                "SELECT audience, sid, user_id, used_at, revoked_at, expires_at \
+                 FROM identity_refresh WHERE token_hash = ?1",
+                Params::new(vec![Param::Text(digest)]),
+                |r| {
+                    Ok(RefreshChainInfo {
+                        audience: r.get(0)?,
+                        sid: r.get(1)?,
+                        user_id: r.get(2)?,
+                        used: r.get::<_, Option<i64>>(3)?.is_some(),
+                        revoked: r.get::<_, Option<i64>>(4)?.is_some(),
+                        expired: r.get::<_, i64>(5)? <= now_ms(),
+                    })
+                },
+            )
+        });
         match row {
             Ok(info) => Ok(Some(info)),
             // 无此摘要：未知 refresh，调用方回 401 REFRESH_INVALID。
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(wxlike_platform::PlatformError::NotFound) => Ok(None),
             // 表结构缺失/库未迁移等：认证面同样按未知处理，避免把平台内部错误暴露成 500。
             Err(e) => {
                 tracing::warn!(error = %e, "读取 refresh 链失败，按未知链处理");
@@ -137,32 +136,28 @@ impl AdminSessionIssuer for Platform {
         if sid.is_empty() {
             return Ok(0);
         }
-        let mut conn = self
-            .db()
-            .lock()
-            .map_err(|e| AdminError::upstream(502, format!("平台库锁失败: {e}")))?;
-        let tx = conn
-            .transaction()
-            .map_err(|e| AdminError::upstream(502, format!("开启平台吊销事务失败: {e}")))?;
         let now = now_ms();
-        // 1) refresh 链：幂等置位 revoked_at（已吊销的行不再更新）。
-        let n_refresh = tx
-            .execute(
-                "UPDATE identity_refresh SET revoked_at = ?1 \
-                 WHERE sid = ?2 AND revoked_at IS NULL",
-                params![now, sid],
-            )
-            .map_err(|e| AdminError::upstream(502, format!("吊销 refresh 链失败: {e}")))?;
-        // 2) access 会话：与平台 repo `revoke_by_sid` 同语句，删除同 sid 的 access 行，
-        //    使后续同 sid 的 access token 立即失效。
-        let n_access = tx
-            .execute(
-                "DELETE FROM sessions WHERE user_id = ?1 AND sid = ?2",
-                params![user_id, sid],
-            )
-            .map_err(|e| AdminError::upstream(502, format!("吊销 access 会话失败: {e}")))?;
-        tx.commit()
-            .map_err(|e| AdminError::upstream(502, format!("提交平台吊销事务失败: {e}")))?;
+        let (n_refresh, n_access) = self
+            .db()
+            .with_tx(|conn| {
+                // 1) refresh 链：幂等置位 revoked_at（已吊销的行不再更新）。
+                let n_refresh = conn.execute(
+                    "UPDATE identity_refresh SET revoked_at = ?1 \
+                     WHERE sid = ?2 AND revoked_at IS NULL",
+                    Params::new(vec![Param::Int(now), Param::Text(sid.to_string())]),
+                )?;
+                // 2) access 会话：与平台 repo `revoke_by_sid` 同语句，删除同 sid 的 access 行，
+                //    使后续同 sid 的 access token 立即失效。
+                let n_access = conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ?1 AND sid = ?2",
+                    Params::new(vec![
+                        Param::Text(user_id.to_string()),
+                        Param::Text(sid.to_string()),
+                    ]),
+                )?;
+                Ok((n_refresh, n_access))
+            })
+            .map_err(|e| AdminError::upstream(502, format!("吊销平台会话失败: {e}")))?;
         Ok((n_refresh + n_access) as u64)
     }
 }

@@ -514,26 +514,26 @@ impl PublishingService {
         let conn = self.store.lock();
         let sql = "SELECT id, app_id, version, state, signed_by, published_by, signature, \
                    created_at, updated_at FROM g14_mini_release";
-        let (sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match app_id {
+        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match app_id {
             Some(id) => (
                 "SELECT id, app_id, version, state, signed_by, published_by, signature, \
                  created_at, updated_at FROM g14_mini_release WHERE app_id = ?1 ORDER BY created_at DESC",
-                vec![Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>],
+                vec![Box::new(id.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
             ),
             None => (sql, Vec::new()),
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args), row_to_release)?
+            .query_map(wxlike_sqlstore::params_from_iter(args), row_to_release)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
     fn release_by_idem(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &wxlike_sqlstore::Connection,
         idem: &str,
-    ) -> std::result::Result<Release, rusqlite::Error> {
+    ) -> std::result::Result<Release, wxlike_sqlstore::Error> {
         conn.query_row(
             "SELECT id, app_id, version, state, signed_by, published_by, signature, created_at, \
              updated_at FROM g14_mini_release WHERE idem = ?1",
@@ -544,10 +544,10 @@ impl PublishingService {
 
     fn release_by_version(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &wxlike_sqlstore::Connection,
         app_id: &str,
         version: &str,
-    ) -> std::result::Result<Release, rusqlite::Error> {
+    ) -> std::result::Result<Release, wxlike_sqlstore::Error> {
         conn.query_row(
             "SELECT id, app_id, version, state, signed_by, published_by, signature, created_at, \
              updated_at FROM g14_mini_release WHERE app_id = ?1 AND version = ?2",

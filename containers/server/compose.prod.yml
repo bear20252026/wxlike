@@ -41,7 +41,6 @@ services:
       # #683：嵌入式 admin 只在容器内回环监听（compose 层强制，env_file 无法覆盖），
       # 不发布 8090；admin 令牌/平台会话令牌/master key 由 wxlike.env 注入。
       WXLIKE_ADMIN_HTTP: "127.0.0.1:8090"
-      WXLIKE_ADMIN_DB: /data/adminx.db
     ports:
       - "8099:8099"
       - "9443:9443/udp"

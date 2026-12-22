@@ -52,7 +52,6 @@ class ComposeInvariantTest(unittest.TestCase):
         server = compose["services"]["server"]
         env = server.get("environment", {})
         self.assertEqual(env.get("WXLIKE_ADMIN_HTTP"), "127.0.0.1:8090")
-        self.assertEqual(env.get("WXLIKE_ADMIN_DB"), "/data/adminx.db")
         # 8090 不得作为主机端口发布（嵌入式监听器只在容器回环内可达）。
         published = [p for p in server.get("ports", []) if "8090" in str(p)]
         self.assertEqual(published, [], f"admin 回环端口不得发布到主机: {published}")

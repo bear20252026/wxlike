@@ -740,7 +740,7 @@ impl StorageConnection<'_> {
         }
     }
 
-    pub(crate) fn execute(&self, sql: &str, params: Params) -> Result<usize> {
+    pub fn execute(&self, sql: &str, params: Params) -> Result<usize> {
         match self.ops() {
             PortConn::Sqlite(c) => c
                 .execute(sql, rusqlite::params_from_iter(params.as_slice().iter()))
@@ -765,7 +765,7 @@ impl StorageConnection<'_> {
         }
     }
 
-    pub(crate) fn query_row<T, F>(&self, sql: &str, params: Params, map: F) -> Result<T>
+    pub fn query_row<T, F>(&self, sql: &str, params: Params, map: F) -> Result<T>
     where
         F: FnOnce(&StorageRow<'_>) -> Result<T>,
     {
@@ -806,7 +806,7 @@ impl StorageConnection<'_> {
         }
     }
 
-    pub(crate) fn prepare(&self, sql: &str) -> Result<StorageStatement<'_>> {
+    pub fn prepare(&self, sql: &str) -> Result<StorageStatement<'_>> {
         Ok(StorageStatement {
             conn: self.ops(),
             sql: sql.to_string(),

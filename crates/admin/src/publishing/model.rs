@@ -1,6 +1,6 @@
 use async_trait::async_trait;
-use rusqlite::Row;
 use serde::{Deserialize, Serialize};
+use wxlike_sqlstore::Row;
 
 use crate::error::{AdminError, Result};
 use crate::upstream::{self, Upstream};
@@ -373,7 +373,7 @@ pub(super) const ITEM_COLS: &str =
     "id, kind, subject_id, version, rule_version, state, submitted_by, \
      decided_by, reason, created_at, decided_at";
 
-pub(super) fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Item> {
+pub(super) fn row_to_item(row: &Row) -> std::result::Result<Item, wxlike_sqlstore::Error> {
     Ok(Item {
         id: row.get(0)?,
         kind: row.get(1)?,

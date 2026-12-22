@@ -177,11 +177,12 @@ impl AccountStore {
             "DELETE FROM admin_sessions WHERE account_id = ?1",
             params![account_id],
         )?;
-        let has_stepup: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'g14_stepup'",
-            [],
-            |r| r.get(0),
-        )?;
+        let exists_sql = if tx.is_postgres() {
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'admin' AND table_name = 'g14_stepup'"
+        } else {
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'g14_stepup'"
+        };
+        let has_stepup: i64 = tx.query_row(exists_sql, [], |r| r.get(0))?;
         if has_stepup > 0 {
             tx.execute(
                 "DELETE FROM g14_stepup WHERE account_id = ?1",

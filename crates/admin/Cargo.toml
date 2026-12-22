@@ -1,3 +1,7 @@
+[features]
+default = ["sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+
 [package]
 name = "wxlike-admin"
 version.workspace = true
@@ -23,12 +27,12 @@ wxlike-cmd = { path = "../cmd" }
 wxlike-types = { path = "../types" }
 # G00-04 PG repository：commerce 端口 trait 在 wxlike-persistence；PG 驱动与 platform 同版本。
 wxlike-persistence = { path = "../persistence" }
+wxlike-sqlstore = { path = "../sqlstore", default-features = false }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 tokio = { workspace = true }
 axum = { version = "0.8" }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rusqlite = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 # G14 审计哈希链与域端口：都在 workspace 已有依赖里选，不引入新的第三方代码。
@@ -52,6 +56,7 @@ http = "1"
 dirs = "6"
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 # 测试里要**生成**当前动态码（平台只在库里验码，不导出造码函数）。

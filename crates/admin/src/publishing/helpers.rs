@@ -1,10 +1,10 @@
-use rusqlite::Row;
+use wxlike_sqlstore::Row;
 
 use crate::error::{AdminError, Result};
 
 use super::*;
 
-pub(super) fn row_to_release(row: &Row<'_>) -> rusqlite::Result<Release> {
+pub(super) fn row_to_release(row: &Row) -> std::result::Result<Release, wxlike_sqlstore::Error> {
     let signature: Option<String> = row.get(6)?;
     Ok(Release {
         id: row.get(0)?,
@@ -21,7 +21,9 @@ pub(super) fn row_to_release(row: &Row<'_>) -> rusqlite::Result<Release> {
     })
 }
 
-pub(super) fn row_to_service(row: &Row<'_>) -> rusqlite::Result<ServiceConfig> {
+pub(super) fn row_to_service(
+    row: &Row,
+) -> std::result::Result<ServiceConfig, wxlike_sqlstore::Error> {
     let regions: String = row.get(3)?;
     let key_ref: String = row.get(5)?;
     Ok(ServiceConfig {

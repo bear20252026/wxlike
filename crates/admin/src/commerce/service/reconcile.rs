@@ -34,22 +34,22 @@ impl CommerceService {
 
     pub fn diffs(&self, batch: Option<&str>) -> Result<Vec<ReconDiff>> {
         let conn = self.store.lock();
-        let (sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match batch {
+        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match batch {
             Some(b) => (
                 "SELECT id, batch, external_no, internal_no, kind, amount_delta_cents, state, note, \
                  resolved_by, resolved_at FROM g14_recon_diff WHERE batch = ?1 ORDER BY external_no",
-                vec![Box::new(b.to_string()) as Box<dyn rusqlite::ToSql>],
+                vec![Box::new(b.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
             ),
             None => (
                 "SELECT id, batch, external_no, internal_no, kind, amount_delta_cents, state, note, \
                  resolved_by, resolved_at FROM g14_recon_diff ORDER BY batch, external_no",
-                Vec::<Box<dyn rusqlite::ToSql>>::new(),
+                Vec::<Box<dyn wxlike_sqlstore::ToSql>>::new(),
             ),
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
             .query_map(
-                rusqlite::params_from_iter(args),
+                wxlike_sqlstore::params_from_iter(args),
                 crate::commerce::sqlite_repo::map_recon,
             )?
             .collect::<std::result::Result<Vec<_>, _>>()?;
