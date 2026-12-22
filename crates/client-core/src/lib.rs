@@ -29,6 +29,11 @@
 
 pub mod cache_cipher;
 pub mod cancel;
+// #685：Feature-gated E2EE / 秘密聊天纯策略内核（身份钉扎、群重放水位、
+// secret_state/TTL 策略）。默认关闭；启用 `e2ee` feature 后才编译，
+// 不引入任何新原生依赖，wasm32 可编译。
+#[cfg(feature = "e2ee")]
+pub mod e2ee;
 pub mod outbox_kernel;
 pub mod ports;
 pub mod refresh_kernel;

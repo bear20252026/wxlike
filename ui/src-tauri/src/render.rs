@@ -136,9 +136,8 @@ fn inbound_sender_device(payload: &serde_json::Value) -> Result<String, String> 
     let Some(raw) = payload.get("sender_device").and_then(|v| v.as_str()) else {
         return Err("缺少发送方设备标识，无法定位复合会话键（fail-closed）".to_string());
     };
-    wxlike_core::e2ee::validate_device_id(raw).map_err(|err| {
-        format!("发送方设备标识非法，已拒绝解密（fail-closed）：{err}")
-    })?;
+    wxlike_core::e2ee::validate_device_id(raw)
+        .map_err(|err| format!("发送方设备标识非法，已拒绝解密（fail-closed）：{err}"))?;
     Ok(raw.to_string())
 }
 
@@ -210,15 +209,12 @@ pub(crate) fn decode_outbox_task(
 }
 
 /// 消失消息判定：`ttl_ms == 0` 表示不消失。
+///
+/// #685：纯判定委托 `wxlike_client_core::e2ee::is_message_expired`（与
+/// secret_state/TTL 策略同一出处）；这里只负责从 JSON 载荷取 `sent_at_ms`。
 pub(crate) fn expired(sent_at_ms: Option<&serde_json::Value>, ttl_ms: u64, now: u64) -> bool {
-    if ttl_ms == 0 {
-        return false;
-    }
-    match sent_at_ms.and_then(serde_json::Value::as_u64) {
-        // 时间戳缺失时**不隐藏**：宁可多显示一条，也不要凭空吞掉历史
-        None => false,
-        Some(sent) => sent.saturating_add(ttl_ms) <= now,
-    }
+    let sent_at_ms = sent_at_ms.and_then(serde_json::Value::as_u64);
+    wxlike_client_core::e2ee::is_message_expired(now, sent_at_ms, ttl_ms)
 }
 
 /// Minimal percent-encoder for one query value (the search box can carry

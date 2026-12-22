@@ -1,51 +1,14 @@
 //! 秘密会话：开关/配置/状态、会话级缓存与 TTL 判定。
+//!
+//! #685：严格解析、configure 决策与 TTL 过期策略统一委托
+//! `wxlike_client_core::e2ee` 共享纯策略内核（`parse_secret_state` /
+//! `configure_decision` / `is_message_expired` / `select_purge_ttls`）；
+//! 本模块只保留 HTTP 调用、内存/本地库缓存与错误包装等副作用，不再保留
+//! 第二份漂移的解析/决策逻辑。
+
+use wxlike_client_core::e2ee::{configure_decision, parse_secret_state};
 
 use super::*;
-
-/// 严格解析服务端秘密会话状态响应：`enabled` 必须存在且为 bool，
-/// `ttl_ms` 必须存在且为非负整数（u64；负数/浮点/字符串/布尔一律拒绝）。
-///
-/// 任一缺失或类型不符都返回 `Err`：调用方不得据此写内存/持久缓存，
-/// 也不得把"未知"当成"非秘密"放行明文（issue #653 问题3）。
-fn parse_secret_state_fields(
-    state: &serde_json::Value,
-    conv_id: &str,
-) -> Result<(bool, u64), String> {
-    let enabled = state
-        .get("enabled")
-        .and_then(serde_json::Value::as_bool)
-        .ok_or_else(|| format!("秘密会话状态响应缺少合法 enabled(bool) 字段：{conv_id}"))?;
-    let ttl_ms = state
-        .get("ttl_ms")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| format!("秘密会话状态响应缺少合法 ttl_ms(u64) 字段：{conv_id}"))?;
-    Ok((enabled, ttl_ms))
-}
-
-/// `secret_configure` 响应的纯应用决策：严格解析服务端确认的开关/TTL，
-/// 并算出是否需要触发本地过期清理。解析失败返回 `Err`——调用方在 `Err` 时
-/// 绝不能写缓存或 purge（issue #653 项4）。
-///
-/// `enabled=false, ttl_ms=0` 是服务端明确的「关闭/未配置」状态，属于合法响应，
-/// 与读取/解析失败严格区分：前者正常缓存，后者必须 fail-closed。
-#[derive(Debug)]
-struct SecretConfigureApply {
-    enabled: bool,
-    ttl_ms: u64,
-    purge: bool,
-}
-
-fn secret_configure_apply_decision(
-    state: &serde_json::Value,
-    conv_id: &str,
-) -> Result<SecretConfigureApply, String> {
-    let (enabled, ttl_ms) = parse_secret_state_fields(state, conv_id)?;
-    Ok(SecretConfigureApply {
-        enabled,
-        ttl_ms,
-        purge: enabled && ttl_ms > 0,
-    })
-}
 
 impl AppState {
     /// Enables the local Olm account and publishes its pre-key bundle to the
@@ -121,7 +84,8 @@ impl AppState {
         conv_id: &str,
         state: &serde_json::Value,
     ) -> Result<(), String> {
-        let decision = secret_configure_apply_decision(state, conv_id)?;
+        // #685：决策（严格解析 + cache/purge）来自共享内核；Err 时不写缓存、不 purge。
+        let decision = configure_decision(state, conv_id).map_err(|e| e.to_string())?;
         self.cache_secret_conv(conv_id, decision.enabled, decision.ttl_ms);
         if decision.purge {
             self.purge_expired_local();
@@ -137,8 +101,9 @@ impl AppState {
         // 严格完整校验字段类型/存在性后才允许写缓存：畸形/缺失/类型错误一律
         // fail-closed（返回 Err，绝不落内存/持久缓存），避免单次坏响应把 #643 的
         // fail-closed 变成持久化 fail-open（静默降级明文）（issue #653 问题3）。
-        let (enabled, ttl_ms) = parse_secret_state_fields(&state, conv_id)?;
-        self.cache_secret_conv(conv_id, enabled, ttl_ms);
+        // #685：解析规则统一走 client-core 共享内核，UI 不再保留第二份实现。
+        let parsed = parse_secret_state(&state, conv_id).map_err(|e| e.to_string())?;
+        self.cache_secret_conv(conv_id, parsed.enabled, parsed.ttl_ms);
         Ok(state)
     }
 
@@ -210,79 +175,11 @@ impl AppState {
 
 #[cfg(test)]
 mod issue653_secret_state_validation {
-    use super::{parse_secret_state_fields, secret_configure_apply_decision, AppState};
+    // #685：纯解析/决策测试已迁移到 `wxlike-client-core::e2ee::secret_state`
+    // （与 UI 共用同一份内核）；这里只保留 AppState 副作用接线的集成测试。
+    use super::AppState;
     use serde_json::json;
     use std::sync::PoisonError;
-
-    #[test]
-    fn valid_response_parses_both_fields() {
-        let (enabled, ttl) =
-            parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": 30000}), "c1").unwrap();
-        assert!(enabled);
-        assert_eq!(ttl, 30000);
-
-        let (enabled, ttl) =
-            parse_secret_state_fields(&json!({"enabled": false, "ttl_ms": 0}), "c2").unwrap();
-        assert!(!enabled);
-        assert_eq!(ttl, 0);
-    }
-
-    #[test]
-    fn malformed_response_is_rejected_without_silent_defaults() {
-        // 缺 enabled
-        assert!(parse_secret_state_fields(&json!({"ttl_ms": 1000}), "c").is_err());
-        // enabled 类型错误（字符串）
-        assert!(
-            parse_secret_state_fields(&json!({"enabled": "true", "ttl_ms": 1000}), "c").is_err()
-        );
-        // 缺 ttl_ms
-        assert!(parse_secret_state_fields(&json!({"enabled": true}), "c").is_err());
-        // ttl_ms 负数 / 浮点 / 字符串 / 布尔都不是合法 u64
-        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": -1}), "c").is_err());
-        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": 1.5}), "c").is_err());
-        assert!(
-            parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": "1000"}), "c").is_err()
-        );
-        assert!(parse_secret_state_fields(&json!({"enabled": true, "ttl_ms": true}), "c").is_err());
-        // 空对象 / null 同样拒绝，绝不落缓存。
-        assert!(parse_secret_state_fields(&json!({}), "c").is_err());
-        assert!(parse_secret_state_fields(&json!(null), "c").is_err());
-    }
-
-    /// 项4：secret_configure 响应的纯决策——合法开启/关闭（含 false/0 明确未配置）
-    /// 给出正确的缓存与 purge 决策；畸形/缺字段/类型错误一律 Err。
-    #[test]
-    fn configure_decision_accepts_valid_states_and_rejects_malformed() {
-        let on = secret_configure_apply_decision(&json!({"enabled": true, "ttl_ms": 30000}), "c1")
-            .unwrap();
-        assert!(on.enabled);
-        assert_eq!(on.ttl_ms, 30000);
-        assert!(on.purge, "enabled + ttl>0 应触发过期清理");
-
-        // 服务端明确关闭/未配置：false + 0 是合法状态，不是读取/解析失败。
-        let off =
-            secret_configure_apply_decision(&json!({"enabled": false, "ttl_ms": 0}), "c2").unwrap();
-        assert!(!off.enabled);
-        assert_eq!(off.ttl_ms, 0);
-        assert!(!off.purge);
-
-        for bad in [
-            json!({"enabled": "true", "ttl_ms": 1000}),
-            json!({"enabled": true}),
-            json!({"enabled": true, "ttl_ms": -1}),
-            json!({"enabled": true, "ttl_ms": 1.5}),
-            json!({"enabled": true, "ttl_ms": "1000"}),
-            json!({"enabled": true, "ttl_ms": true}),
-            json!({"ttl_ms": 1000}),
-            json!({}),
-            json!(null),
-        ] {
-            assert!(
-                secret_configure_apply_decision(&bad, "c-bad").is_err(),
-                "malformed configure response must be rejected: {bad}"
-            );
-        }
-    }
 
     /// 项4：实际 AppState 应用路径——坏响应返回 Err 且绝不写缓存/purge；
     /// 合法响应（含明确关闭 false/0）才写 secret_convs/secret_ttls。

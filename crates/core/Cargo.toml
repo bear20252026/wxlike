@@ -10,6 +10,9 @@ wxlike-limits = { path = "../limits" }
 wxlike-types = { path = "../types" }
 # 线协议信封/帧的唯一实现（#685 起与 client-web 共享；core 保留 re-export 路径）
 wxlike-wire = { path = "../wire" }
+# #685：E2EE 纯策略内核（peer 身份钉扎 / Megolm 重放水位 / secret_state 策略）。
+# 仅启用 e2ee feature；该 feature 不引入新原生依赖，core 的 Olm/Megolm 加解密仍在本 crate。
+wxlike-client-core = { path = "../client-core", features = ["e2ee"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 bincode = { workspace = true }

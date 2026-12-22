@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use vodozemac::olm::{Message, OlmMessage, PreKeyMessage, Session, SessionConfig};
 
+use wxlike_client_core::e2ee::{IdentityPinError, PeerIdentityPin};
+
 use super::bundle::{parse_pub, PreKeyBundle};
 use super::{Crypto, CryptoError, Result, Sealed, PENDING_WINDOW, SEEN_WINDOW};
 
@@ -39,7 +41,10 @@ pub(super) struct DmState {
     /// 钉扎的对端 Curve25519 身份钥（入站 pre-key 携带）。首次建立会话时记录，
     /// 之后新 pre-key 的身份钥必须一致；不一致即换钥/MITM，fail-closed 拒绝，
     /// 绝不无条件覆盖已有会话（issue #634 P1-5）。
-    pub(super) peer_identity: Option<String>,
+    ///
+    /// #685：状态机与严格校验委托 `wxlike-client-core::e2ee::PeerIdentityPin`，
+    /// 快照线格式仍为 `Option<String>`（见 `DmSnapshot`）。
+    pub(super) peer_identity: PeerIdentityPin,
     /// ratchet key (b64) -> highest chain index successfully delivered.
     pub(super) chain_pos: HashMap<String, u64>,
     /// Ahead-of-turn messages, keyed by (ratchet key, chain index).
@@ -55,7 +60,7 @@ impl DmState {
     pub(super) fn new(session: Session) -> Self {
         Self {
             session,
-            peer_identity: None,
+            peer_identity: PeerIdentityPin::new(),
             chain_pos: HashMap::new(),
             parked: BTreeMap::new(),
             recovered: Vec::new(),
@@ -140,7 +145,11 @@ impl Crypto {
             // #653 问题 5【HIGH】：创建会话即钉扎已验证的对方身份。旧实现留
             // `peer_identity: None`，后续入站 pre_key 的钉扎检查被跳过，中继
             // 可注入另一身份的 pre_key 绕过钉扎。此后入站身份不一致必须拒绝。
-            state.peer_identity = Some(identity_b64);
+            // #685：pin 状态机委托共享 `PeerIdentityPin`（严格相等、fail-closed）。
+            state
+                .peer_identity
+                .pin(&identity_b64)
+                .map_err(|e| CryptoError::BadKey(e.to_string()))?;
             self.dm.insert(map_key.to_string(), state);
         }
 
@@ -229,14 +238,17 @@ impl Crypto {
 
         // 身份钉扎（issue #634 P1-5）：新 pre-key 携带的对端 Curve25519 身份钥
         // 必须与既有会话记录的一致。不一致说明目录被换钥/中间人，fail-closed
-        // 拒绝，绝不无条件覆盖已有 DmState。
+        // 拒绝，绝不无条件覆盖已有 DmState。#685：严格相等校验委托共享内核
+        // `PeerIdentityPin::verify`；未钉扎（旧快照）时放行，由下方建会话时首 pin。
         let incoming_identity = pre_key.identity_key().to_base64();
         if let Some(state) = self.dm.get(peer_user_id) {
-            if let Some(pinned) = state.peer_identity.as_deref() {
-                if pinned != incoming_identity {
-                    return Err(CryptoError::UnverifiedBundle);
-                }
-            }
+            state
+                .peer_identity
+                .verify(&incoming_identity)
+                .map_err(|e| match e {
+                    IdentityPinError::Mismatch => CryptoError::UnverifiedBundle,
+                    IdentityPinError::InvalidKey(_) => CryptoError::Malformed,
+                })?;
         }
 
         // A repeated pre-key from a libolm-style peer: if we already hold the
@@ -261,8 +273,11 @@ impl Crypto {
         let rk = pre_key.message().ratchet_key().to_base64();
         let idx = pre_key.message().chain_index();
         let mut state = DmState::new(result.session);
-        // 记录本次入站会话的对端身份钥，供后续 pre-key 比对。
-        state.peer_identity = Some(incoming_identity);
+        // 记录本次入站会话的对端身份钥，供后续 pre-key 比对（共享内核 pin）。
+        state
+            .peer_identity
+            .pin(&incoming_identity)
+            .map_err(|e| CryptoError::BadKey(e.to_string()))?;
         // Anything parked for the previous session can never decrypt now.
         state.chain_pos.insert(rk, idx);
         if !state.mark_seen(&sealed.body) {
