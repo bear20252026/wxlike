@@ -236,6 +236,23 @@ pub struct PlatformCaps {
     pub clipboard: bool,
 }
 
+/// 桌面端一次扫码登录的本地活动会话（#684 Stage 3B-2，`/api/qr/login` PKCE 流）。
+///
+/// * `qr_id`：服务端票据 id（与 `ticket` 同值），进 URL 与 `qr.state` 事件；
+/// * `verifier`：桌面本地生成的 PKCE code_verifier（43 字符 base64url），bind/poll/
+///   exchange 凭它证明持有票据；**敏感能力凭据**，绝不序列化进事件/返回值；
+/// * `qr_content`：服务端下发的统一扫码串（`wxlike://login?qr_id=...&secret=...`），
+///   仅用于 create 返回与 `qr.state` 事件投影；
+/// * `expires_at_ms` / `poll_interval_ms`：服务端给的过期时刻（epoch ms）与轮询间隔。
+#[derive(Clone, Debug)]
+pub struct QrActiveSession {
+    pub qr_id: String,
+    pub verifier: String,
+    pub qr_content: String,
+    pub expires_at_ms: i64,
+    pub poll_interval_ms: u64,
+}
+
 /// 桥自身的状态（与 AppState 分开管理：只放会话投影、锁、上传摘要、事件日志）。
 pub struct CoreState {
     /// 当前会话投影的账号部分（user_id/name/avatar）。
@@ -250,7 +267,14 @@ pub struct CoreState {
     pub events: Mutex<EventJournal>,
     /// QR 登录轮询的代次：新一次 create/取消会抬版本，旧线程自灭。
     pub qr_poll_generation: AtomicU64,
-    pub qr_active: Mutex<Option<String>>,
+    /// 当前桌面扫码登录会话（qr_id + 本地 PKCE verifier）。
+    ///
+    /// #684 Stage 3B-2：旧实现只存票据 id；新 `/api/qr/login` 契约要求桌面端
+    /// 本地生成并保存 PKCE `verifier`（bind/poll/exchange 都凭它），故升级为
+    /// [`QrActiveSession`]。verifier 是兑换会话的能力凭据，**只存进程内存**，
+    /// 不进 `qr.state` 事件、不进 action 返回值；新 create/cancel/switch_account
+    /// 会清空。重启后旧票本就过期（服务端 TTL 120s），需重新 create。
+    pub qr_active: Mutex<Option<QrActiveSession>>,
     /// 平台能力运行时探测缓存（Mutex：同步探测先写，后台 keyring 探测完成后回填
     /// secrets_os_backed；capabilities 只读这份缓存）。
     pub platform_caps: Mutex<PlatformCaps>,
@@ -333,7 +357,7 @@ impl CoreState {
             epoch: new_epoch(),
             events: Mutex::new(EventJournal::default()),
             qr_poll_generation: AtomicU64::new(0),
-            qr_active: Mutex::new(None),
+            qr_active: Mutex::new(None::<QrActiveSession>),
             platform_caps: Mutex::new(PlatformCaps::default()),
             caps_probed: AtomicBool::new(false),
             persist_health: AtomicBool::new(true),

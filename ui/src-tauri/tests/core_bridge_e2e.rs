@@ -377,58 +377,103 @@ async fn qr_login_flow_against_real_server() {
     app.manage(CoreState::new());
     let handle = app.handle();
 
-    // 桌面侧：注册 + 登录，然后发 QR 票据。
-    let state = handle.state::<AppState>();
-    state.register("qr_desk", "pw").unwrap();
-    // `State` 只是借用，不实现 Drop：用完即止，这里没有东西要"释放"。
-    let _ = state;
-    let create = serde_json::to_value(call(
-        handle,
-        "identity.qr_login.create",
-        serde_json::json!({}),
-    ))
-    .unwrap();
-    if error_code(&create) == "NOT_IMPLEMENTED" {
-        // G14 的 /api/qr/tickets 尚未挂载：如实报告，不算通过也不算失败。
-        eprintln!("SKIP: 服务端未挂载 /api/qr/tickets（等待 G14 集成）");
-        std::env::remove_var("WXLIKE_DATA_DIR");
-        return;
-    }
-    let ticket = create["data"]["challenge_id"].as_str().unwrap().to_string();
-    assert_eq!(create["data"]["state"], "CREATED");
+    // 桌面侧（未登录的扫码端）：create 走新契约 POST /api/qr/login，桥内部完成
+    // 建票 → 本地生成 PKCE verifier → bind → 后台轮询，全程走统一扫码登录契约。
+    let create = call(handle, "identity.qr_login.create", serde_json::json!({}));
+    let data = data_ok(&create);
+    let ticket = data["challenge_id"]
+        .as_str()
+        .expect("create 必须返回 challenge_id")
+        .to_string();
+    assert_eq!(
+        data["state"], "pending",
+        "新契约初始态为小写 pending：{create}"
+    );
+    let qr_content = data["qr_content"]
+        .as_str()
+        .expect("create 必须返回 qr_content");
+    assert!(
+        qr_content.starts_with("wxlike://login?"),
+        "qr_content 必须是统一扫码串：{qr_content}"
+    );
+    assert!(
+        data["expires_at_ms"].as_i64().unwrap_or(0) > 0,
+        "expires_at_ms 必须是 epoch 毫秒：{create}"
+    );
+    let secret = parse_qr_secret(qr_content);
 
-    // 手机侧（另一个真客户端）：扫码 + 批准。
+    // 手机侧（另一个真客户端）：注册 → 扫码 → 批准。
     let phone = AppState::new(&http);
     let reply = phone.register("qr_phone", "pw").unwrap();
+    let phone_user_id = reply["user_id"]
+        .as_str()
+        .expect("注册响应必须带 user_id")
+        .to_string();
     phone.set_auth_token(reply["token"].as_str().unwrap_or_default());
-    // 票据 secret 由桌面 QR 载荷携带；测试直接向服务端拿。
-    let detail = handle
-        .state::<AppState>()
-        .raw_json("GET", &format!("/api/qr/tickets/{ticket}"), None)
+    phone
+        .raw_json(
+            "POST",
+            "/api/qr/login/scan",
+            Some(&serde_json::json!({ "secret": secret })),
+        )
         .unwrap();
-    let secret = detail["secret"].as_str().map(str::to_string);
-    if let Some(secret) = secret {
-        phone
-            .raw_json(
-                "POST",
-                &format!("/api/qr/tickets/{ticket}/scan"),
-                Some(&serde_json::json!({"secret": secret})),
-            )
-            .unwrap();
-        phone
-            .raw_json("POST", &format!("/api/qr/tickets/{ticket}/approve"), None)
-            .unwrap();
-        // 桌面侧轮询线程会把状态推进到 APPROVED；这里直接查服务端确证。
-        let polled = handle
-            .state::<AppState>()
-            .raw_json("GET", &format!("/api/qr/tickets/{ticket}"), None)
-            .unwrap();
-        assert_eq!(
-            polled["state"], "APPROVED",
-            "扫码+批准后票据应为 APPROVED: {polled}"
-        );
+    phone
+        .raw_json(
+            "POST",
+            &format!("/api/qr/login/{ticket}/approve"),
+            Some(&serde_json::json!({})),
+        )
+        .unwrap();
+
+    // 桌面桥后台轮询看到 approved 后会凭 verifier exchange 并 open_session。
+    // 先等桌面 /api/me 真的变成 qr_phone（兑换会话落地的硬证据，不是假成功），
+    // 再等 CoreState 投影落成 authenticated。
+    let desk = handle.state::<AppState>();
+    let mut landed = false;
+    for _ in 0..80 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let me_matches = desk
+            .me()
+            .map(|me| me["user_id"].as_str() == Some(phone_user_id.as_str()))
+            .unwrap_or(false);
+        if !me_matches {
+            continue;
+        }
+        for _ in 0..20 {
+            let projection = call(handle, "identity.session.projection", serde_json::json!({}));
+            let phase = projection["data"]["phase"].as_str().unwrap_or("");
+            let uid = projection["data"]["account"]["user_id"]
+                .as_str()
+                .unwrap_or("");
+            if phase == "authenticated" && uid == phone_user_id {
+                landed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if landed {
+            break;
+        }
     }
+    assert!(
+        landed,
+        "桌面桥必须在手机批准后完成 exchange + open_session（/api/me 与投影均为 qr_phone）"
+    );
+
     std::env::remove_var("WXLIKE_DATA_DIR");
+}
+
+/// 从 `wxlike://login?qr_id=...&secret=...` 解析一次性 secret（测试夹具用）。
+fn parse_qr_secret(qr_content: &str) -> String {
+    let query = qr_content.split_once('?').map(|(_, q)| q).unwrap_or("");
+    for pair in query.split('&') {
+        if let Some(value) = pair.strip_prefix("secret=") {
+            if !value.is_empty() {
+                return value.to_string();
+            }
+        }
+    }
+    panic!("qr_content 缺少 secret 参数：{qr_content}");
 }
 
 /// 测试支持：probe 本地 kv（登录凭据持久化的直接证据）。
