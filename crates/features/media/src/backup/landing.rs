@@ -2,7 +2,7 @@
 
 use super::*;
 
-use rusqlite::params;
+use wxlike_sqlstore::params;
 
 use crate::access::{add_ref_conn, object_by_id_conn, remove_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -17,7 +17,7 @@ use crate::model::{Audience, Purpose, RefType};
 /// this same backup* is revived — otherwise re-importing after a rollback
 /// would publish a `ready` cursor over soft-deleted garbage.
 pub(super) fn restored_object_conn(
-    c: &rusqlite::Connection,
+    c: &wxlike_sqlstore::Connection,
     user_id: &str,
     backup_id: &str,
     entry: &BackupEntry,
@@ -74,7 +74,7 @@ pub(super) fn restored_object_conn(
 /// advanced but whose bytes may have survived a crash (checked unclaimed here,
 /// freed after commit) and how many file rows were removed.
 pub(super) fn undo_landed_entries(
-    tx: &rusqlite::Connection,
+    tx: &wxlike_sqlstore::Connection,
     user_id: &str,
     backup_id: &str,
 ) -> Result<(Vec<String>, Vec<String>, u32)> {
@@ -116,7 +116,7 @@ pub(super) fn undo_landed_entries(
 /// (a dedup hit, another user's object, a still-live ref or share) is left
 /// alone. Decided inside the write transaction, next to the cursor reset.
 fn unclaimed_uncursored_entries(
-    tx: &rusqlite::Connection,
+    tx: &wxlike_sqlstore::Connection,
     backup_id: &str,
     now: i64,
 ) -> Result<Vec<String>> {
@@ -140,7 +140,7 @@ fn unclaimed_uncursored_entries(
 /// Nothing — not this restore, not the rest of the library — owns this content
 /// address: no `media_object` row (live or soft-deleted), no retention ref, no
 /// file row, no unexpired share.
-fn object_is_unclaimed(c: &rusqlite::Connection, object_id: &str, now: i64) -> Result<bool> {
+fn object_is_unclaimed(c: &wxlike_sqlstore::Connection, object_id: &str, now: i64) -> Result<bool> {
     if object_by_id_conn(c, object_id)?.is_some() {
         return Ok(false);
     }

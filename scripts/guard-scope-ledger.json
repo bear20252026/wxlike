@@ -44,13 +44,6 @@
       "note": "G00-04 第二轮新增 PG 仓储（sqlx async）后生产依赖同时含 tokio+rusqlite；纳入 SCAN_ROOTS 与 ENFORCED 判据防 async 持锁退化。"
     },
     {
-      "crate": "wxlike-media",
-      "manifest": "crates/features/media/Cargo.toml",
-      "src": "crates/features/media/src",
-      "status": "covered",
-      "note": "#639：已纳入 SCAN_ROOTS（crates/features 递归）并从 SKIP_DIR_PARTS 移除 /features/media/，按 ADR-28 语义扫描 async 持同步连接锁/裸阻塞调用；当前扫描 0 违规，新增违规须修复或显式 TODO(ADR-28) 豁免，不得静默跳过。"
-    },
-    {
       "crate": "wxlike-message",
       "manifest": "crates/message/Cargo.toml",
       "src": "crates/message/src",

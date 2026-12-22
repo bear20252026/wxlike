@@ -33,6 +33,7 @@
 #   PG-MESSAGE-TESTS:    binaries=(...) passed=N failed=M ignored=K
 #   PG-FAVORITES-TESTS:  binaries=(...) passed=N failed=M ignored=K
 #   PG-CONTENT-TESTS:    binaries=(...) passed=N failed=M ignored=K
+#   PG-MEDIA-TESTS:      binaries=(...) passed=N failed=M ignored=K
 #
 # 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
 # 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
@@ -55,8 +56,9 @@ SERVER_LOG_FILE=""
 MESSAGE_LOG_FILE=""
 FAVORITES_LOG_FILE=""
 CONTENT_LOG_FILE=""
+MEDIA_LOG_FILE=""
 BIN_TMP_DIRS=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -293,5 +295,27 @@ CONTENT_LOG_FILE="$(mktemp -t pg-content-tests.XXXXXX.log)"
 run_test_segment "PG-CONTENT-TESTS" "wxlike-content" "postgres_" \
   "${CONTENT_LOG_FILE}" "${CONTENT_BINS[@]}"
 echo "PG-CONTENT-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 5) wxlike-media 原生 PG 元数据（#683 Stage 3A）：
+#    自动发现 crates/features/media/tests/postgres_*.rs；缺 WXLIKE_TEST_PG_URL 时
+#    测试内部 early-return，CI 已注入并迁移，run_test_segment 要求 executed>0。
+# ---------------------------------------------------------------------------
+MEDIA_BINS=()
+for test_file in crates/features/media/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    MEDIA_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#MEDIA_BINS[@]}" -eq 0 ]]; then
+  echo "PG-MEDIA-TESTS: FAILURE no crates/features/media/tests/postgres_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+MEDIA_LOG_FILE="$(mktemp -t pg-media-tests.XXXXXX.log)"
+run_test_segment "PG-MEDIA-TESTS" "wxlike-media" "postgres_" \
+  "${MEDIA_LOG_FILE}" "${MEDIA_BINS[@]}"
+echo "PG-MEDIA-TESTS: OK"
 
 exit 0

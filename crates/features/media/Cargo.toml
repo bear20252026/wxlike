@@ -1,3 +1,7 @@
+[features]
+default = ["sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+
 [package]
 name = "wxlike-media"
 version.workspace = true
@@ -10,12 +14,12 @@ wxlike-core = { path = "../../core" }
 wxlike-api = { path = "../../api" }
 # 默认页/搜索条数的唯一出处（见 `crates/limits` 的 "放什么、不放什么"）
 wxlike-limits = { path = "../../limits" }
+wxlike-sqlstore = { path = "../../sqlstore", default-features = false }
 axum = { version = "0.8", features = ["macros"] }
 tokio = { workspace = true }
 tokio-util = { version = "0.7", features = ["io"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rusqlite = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 rand = { workspace = true }
@@ -27,6 +31,7 @@ tracing = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tempfile = "3"

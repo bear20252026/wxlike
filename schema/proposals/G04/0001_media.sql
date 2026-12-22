@@ -1,7 +1,7 @@
--- G04 media domain proposal. 编号由 G00 赋予：**M009**（`schema/registry/migrations.json:20`，
--- next_id 已推进到 M010）。DDL 只有一份，就在这里；执行点是 `MediaDb::open`
--- （`CREATE TABLE IF NOT EXISTS`，幂等可重入），由 server 组合根在平台同一个 SQLite
--- 文件上调用（`server/src/media_mount.rs::assemble`，issue #295）。
+-- G04 media domain proposal. 编号由 G00 赋予：**M009**（`schema/registry/migrations.json:20`）。
+-- 本文件保留为 SQLite 测试/fixture schema（`MediaDb::open`，仅 dev/test 使用，幂等可重入）；
+-- 生产 PostgreSQL 真值 DDL 自 #683 Stage 3A 起在根迁移轨道
+-- `migrations/0003_media_native.sql`（`media` schema，无 public 兼容视图）。
 -- Rollback compatibility: every table is created with IF NOT EXISTS and no
 -- data backfill is required, so dropping this migration is equivalent to
 -- dropping the media_* tables; existing messaging/content tables are not

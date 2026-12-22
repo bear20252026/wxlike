@@ -10,7 +10,7 @@ pub type Result<T> = std::result::Result<T, MediaError>;
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("database failure")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[from] wxlike_sqlstore::Error),
     #[error("filesystem failure")]
     Io(#[from] std::io::Error),
     #[error("codec failure")]
