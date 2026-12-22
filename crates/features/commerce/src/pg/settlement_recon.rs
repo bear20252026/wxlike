@@ -5,7 +5,7 @@
 use sqlx::Row;
 use wxlike_ledger::Money;
 
-use crate::ports::{map_provider, ProviderStatementRow, StatementKind};
+use crate::ports::{map_provider, Entropy, ProviderStatementRow, StatementKind};
 use crate::settlement::{ReconciliationException, ReconciliationReport};
 use crate::store;
 use crate::Commerce;
@@ -144,9 +144,7 @@ impl PgBackend {
             .rows_affected();
             if changed != 1 {
                 // 并发 resolve 只能有一个赢家；落败方回滚刚写入的分录。
-                return Err(CommerceError::Conflict(
-                    "exception already resolved".into(),
-                ));
+                return Err(CommerceError::Conflict("exception already resolved".into()));
             }
             let updated = load_exception_pg(&mut tx, exception_id)
                 .await?

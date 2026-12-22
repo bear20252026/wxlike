@@ -943,12 +943,11 @@ async fn expire_redpacket_locked_pg(
 ) -> Result<()> {
     // 锁 packet 行并与 claim 共用同一把锁：拿到锁后重新确认 active，
     // 再读取未领份额并退款，避免并发 claim 双付。
-    let status: Option<String> = sqlx::query_scalar(
-        "SELECT status FROM commerce_redpackets WHERE id = $1 FOR UPDATE",
-    )
-    .bind(&packet.id)
-    .fetch_optional(&mut *conn)
-    .await?;
+    let status: Option<String> =
+        sqlx::query_scalar("SELECT status FROM commerce_redpackets WHERE id = $1 FOR UPDATE")
+            .bind(&packet.id)
+            .fetch_optional(&mut *conn)
+            .await?;
     if status.as_deref() != Some("active") {
         return Ok(());
     }
