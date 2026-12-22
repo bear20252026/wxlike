@@ -82,14 +82,22 @@ impl PgBackend {
             pool,
             runtime: Arc::new(runtime),
         };
-        this.block_on(async { sqlx::query("SELECT 1").execute(&this.pool).await })?;
+        this.block_on(async {
+            sqlx::query("SELECT 1").execute(&this.pool).await?;
+            Ok(())
+        })?;
         Ok(this)
     }
 
-    pub(crate) fn block_on<F>(&self, future: F) -> F::Output
+    /// 在专属 runtime 上驱动一个 commerce 结果 future。
+    ///
+    /// 返回类型固定为 `Result<T, CommerceError>`：这样各域 `self.block_on(async {
+    /// ... ? ... Ok(x) })` 里的 `?` 有唯一目标错误类型（`CommerceError`），
+    /// 避免 async block 错误类型推断歧义；sqlx/ledger 错误经 `From` 自动归类。
+    pub(crate) fn block_on<F, T>(&self, future: F) -> Result<T>
     where
-        F: Future + Send,
-        F::Output: Send,
+        F: Future<Output = Result<T>> + Send,
+        T: Send,
     {
         block_on_dedicated(&self.runtime, future)
     }
