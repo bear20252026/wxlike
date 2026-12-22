@@ -212,16 +212,16 @@ impl Commerce {
         let digest = entitlement_issue_digest(issuer, owner, kind.as_str(), &payload_json);
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_issue(
+            return pg.entitlement_issue(crate::pg::EntitlementIssueCtx {
                 issuer,
                 owner,
                 kind,
-                &payload_json,
+                payload_json: &payload_json,
                 business_key,
                 now,
-                &digest,
-                self.entropy(),
-            );
+                digest: &digest,
+                entropy: self.entropy(),
+            });
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -87,16 +87,18 @@ impl Commerce {
         let last4 = input.pan[input.pan.len() - 4..].to_string();
         if let Some(pg) = &self.pg {
             return pg.card_issue(
-                owner,
                 input,
-                now,
-                &digest,
-                &legacy_digest,
-                &scoped_key,
-                &token,
-                &last4,
-                self.provider_name(),
-                self.entropy(),
+                crate::pg::CardIssueCtx {
+                    owner,
+                    now,
+                    digest: &digest,
+                    legacy_digest: &legacy_digest,
+                    scoped_key: &scoped_key,
+                    token: &token,
+                    last4: &last4,
+                    provider: self.provider_name(),
+                    entropy: self.entropy(),
+                },
             );
         }
         let mut guard = self.lock();
