@@ -10,7 +10,7 @@ import uniffi.wxlike_ffi.FfiCallSession
  * 通话信令网关的 FFI 薄适配（issue #685：下线 Android 重复 HTTP 胶水）。
  *
  * 旧实现 `AndroidHttpCallSignalingGateway` 在 Kotlin 侧用 HttpURLConnection 重放
- * `/api/call/*` 并内部自造 401 刷新重试；现统一为：
+ * `/api/call/…` 并内部自造 401 刷新重试；现统一为：
  *  1. 传输/鉴权/错误分类全部走 Rust FFI（[WxlikeCore.callInvite] 等，`self.http()` 自动带
  *     当前 access token，`classify` 保留 HTTP 状态/服务端 error code）；
  *  2. 401 由 [SessionExecutor.withSessionRetry] 捕获 [CoreFailure.Unauthorized] →
