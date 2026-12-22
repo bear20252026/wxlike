@@ -436,3 +436,45 @@ fn logout_all_revokes_every_session() {
     )
     .is_err());
 }
+
+#[path = "../../tests/common/pg.rs"]
+mod pg;
+
+/// #684 3B-2b：会话签发/鉴权/登出在真实 PostgreSQL 上的 parity（env-gated）。
+/// 与上方 SQLite 用例走同一个 `session::*_with` 端口，仅后端换成 PG。
+#[test]
+fn postgres_session_open_authenticate_logout() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-sess");
+        let dev = format!("{user}-dev");
+        pg::seed_user(exec, &user, 1_000);
+        crate::device::register_with(
+            exec,
+            &user,
+            &dev,
+            &crate::device::Registration {
+                platform: "desktop".into(),
+                label: "pg".into(),
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("register device on pg");
+        let grant = open_default_with(exec, &user, &dev, Audience::User, "127.0.0.1", 1_000)
+            .expect("open session on pg");
+        assert_eq!(grant.audience, Audience::User);
+        let ctx = authenticate_with(exec, &grant.access_token, Audience::User, 1_100)
+            .expect("authenticate on pg");
+        assert_eq!(ctx.user_id, user);
+        assert_eq!(ctx.sid, grant.sid);
+        let out = logout_with(exec, &user, &grant.sid, 1_200).expect("logout on pg");
+        assert_eq!(out.refresh_revoked, 1);
+        assert!(matches!(
+            authenticate_with(exec, &grant.access_token, Audience::User, 1_300),
+            Err(IdError::Unauthorized(_))
+        ));
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

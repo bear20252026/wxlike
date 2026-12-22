@@ -14,3 +14,10 @@ sha2 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 hmac = "0.12"
+
+# #684 3B-2b：identity 测试的 PostgreSQL parity 复用 platform 的同步 `Db` 门面与
+# `StorageSqlExec` 适配器（`WXLIKE_TEST_PG_URL` env-gated）。仅测试目标使用；
+# platform 正常依赖 identity，identity 再以 dev-dependency 反向依赖 platform，
+# 形成仅测试期存在的 dev 环（Cargo 允许 dev-dependency 反向环，正常构建不受影响）。
+[dev-dependencies]
+wxlike-platform = { path = "../../platform" }

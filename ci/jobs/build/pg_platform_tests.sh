@@ -13,7 +13,11 @@
 #   5. wxlike-ledger 原生 PG 测试（#684 3B-1d）：自动发现
 #      crates/ledger/tests/pg_*/main.rs 全部测试二进制，filter `pg_ledger_`；
 #   6. wxlike-commerce PG 集成测试（#684 3B-1d）：自动发现
-#      crates/features/commerce/tests/postgres_commerce_*.rs，filter `postgres_`。
+#      crates/features/commerce/tests/postgres_commerce_*.rs，filter `postgres_`；
+#   7. wxlike-identity PG 测试（#684 3B-2b）：--lib 跑 src/**/tests.rs 内联
+#      postgres_ 族；集成测试自动发现 crates/features/identity/tests/*.rs 与
+#      tests/*/main.rs（含 qr_challenge_consent 子目录拆分出的 *.rs 子模块）中
+#      声明 postgres_ 测试函数的二进制，逐个 filter `postgres_` 运行并聚合。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -40,6 +44,8 @@
 #   PG-MEDIA-TESTS:      binaries=(...) passed=N failed=M ignored=K
 #   PG-LEDGER-TESTS:     binaries=(...) passed=N failed=M ignored=K
 #   PG-COMMERCE-TESTS:   binaries=(...) passed=N failed=M ignored=K
+#   PG-IDENTITY-LIB-TESTS: passed=N failed=M ignored=K
+#   PG-IDENTITY-TESTS:   binaries=(...) passed=N failed=M ignored=K
 #
 # 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
 # 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
@@ -63,8 +69,10 @@ MESSAGE_LOG_FILE=""
 FAVORITES_LOG_FILE=""
 CONTENT_LOG_FILE=""
 MEDIA_LOG_FILE=""
+IDENTITY_LIB_LOG_FILE=""
+IDENTITY_LOG_FILE=""
 BIN_TMP_DIRS=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}" "${IDENTITY_LIB_LOG_FILE:-}" "${IDENTITY_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -381,5 +389,88 @@ COMMERCE_LOG_FILE="$(mktemp -t pg-commerce-tests.XXXXXX.log)"
 run_test_segment "PG-COMMERCE-TESTS" "wxlike-commerce" "postgres_" \
   "${COMMERCE_LOG_FILE}" "${COMMERCE_BINS[@]}"
 echo "PG-COMMERCE-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 7) wxlike-identity --lib（#684 3B-2b）：内联在 src/**/tests.rs 的 postgres_ 族。
+#    与 platform --lib 段同一反作弊：至少一条 test result、executed>0、failed=0、
+#    cargo 退出码非零即失败；env-gated 用例在 CI 已注入并迁移的 PG 上必须真实执行。
+# ---------------------------------------------------------------------------
+echo "PG-IDENTITY-LIB-TESTS: running cargo test -p wxlike-identity --lib on ${MASKED_URL}"
+
+set +e
+cargo test --locked -p wxlike-identity --lib \
+  -- postgres_ --test-threads=1 \
+  >"${IDENTITY_LIB_LOG_FILE}" 2>&1
+IDENTITY_LIB_CARGO_RC=$?
+set -e
+
+cat "${IDENTITY_LIB_LOG_FILE}"
+
+read -r I_PASSED I_FAILED I_IGNORED I_RESULT_LINES <<<"$(aggregate_result_lines "${IDENTITY_LIB_LOG_FILE}")"
+I_TOTAL=$((I_PASSED + I_FAILED + I_IGNORED))
+I_EXECUTED=$((I_PASSED + I_FAILED))
+
+echo "PG-IDENTITY-LIB-TESTS: passed=${I_PASSED} failed=${I_FAILED} ignored=${I_IGNORED} result_lines=${I_RESULT_LINES}"
+
+if [[ "${I_TOTAL}" -eq 0 ]]; then
+  echo "PG-IDENTITY-LIB-TESTS: FAILURE no tests matched the postgres_ filter (0 selected)" >&2
+  exit 1
+fi
+
+if [[ "${I_FAILED}" -ne 0 || "${IDENTITY_LIB_CARGO_RC}" -ne 0 ]]; then
+  echo "PG-IDENTITY-LIB-TESTS: FAILURE cargo exit=${IDENTITY_LIB_CARGO_RC}, failed=${I_FAILED}" >&2
+  exit 1
+fi
+
+if [[ "${I_EXECUTED}" -eq 0 ]]; then
+  echo "PG-IDENTITY-LIB-TESTS: FAILURE 0 tests executed against PostgreSQL (all ignored/skipped)" >&2
+  exit 1
+fi
+
+echo "PG-IDENTITY-LIB-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 8) wxlike-identity 集成测试（#684 3B-2b）：自动发现声明了 postgres_ 测试函数的
+#    测试二进制，不硬编码白名单：
+#      * 顶层 crates/features/identity/tests/*.rs（corrupt/governance/concurrency/
+#        preferences_jobs/session_device_lifecycle 等）；
+#      * 子目录 tests/<dir>/main.rs（当前为 qr_challenge_consent）；其 3 个 postgres_
+#        用例拆分在 tests/qr_challenge_consent/*.rs 子模块里，随 main.rs 二进制一起编译，
+#        因此发现时扫描该目录下全部 *.rs（main.rs + 子模块）。
+#    只跑 filter postgres_；0 选中 / 0 执行 / failed>0 / cargo 非零均判失败。
+# ---------------------------------------------------------------------------
+IDENTITY_BINS=()
+for test_file in crates/features/identity/tests/*.rs; do
+  if [[ ! -e "${test_file}" ]]; then
+    continue
+  fi
+  if grep -qE '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+postgres_[A-Za-z0-9_]+[[:space:]]*\(' \
+    "${test_file}"; then
+    IDENTITY_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+for main_file in crates/features/identity/tests/*/main.rs; do
+  if [[ ! -e "${main_file}" ]]; then
+    continue
+  fi
+  identity_bin_dir="$(dirname "${main_file}")"
+  identity_bin_name="$(basename "${identity_bin_dir}")"
+  # 扫描该二进制目录下全部 .rs（main.rs 与其 mod 子模块），覆盖拆分文件中的 postgres_ 用例。
+  if grep -qE '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(async[[:space:]]+)?fn[[:space:]]+postgres_[A-Za-z0-9_]+[[:space:]]*\(' \
+    "${identity_bin_dir}"/*.rs; then
+    IDENTITY_BINS+=("${identity_bin_name}")
+  fi
+done
+
+if [[ "${#IDENTITY_BINS[@]}" -eq 0 ]]; then
+  echo "PG-IDENTITY-TESTS: FAILURE no crates/features/identity/tests test binary declares a postgres_ test fn" >&2
+  exit 1
+fi
+
+IDENTITY_LOG_FILE="$(mktemp -t pg-identity-tests.XXXXXX.log)"
+run_test_segment "PG-IDENTITY-TESTS" "wxlike-identity" "postgres_" \
+  "${IDENTITY_LOG_FILE}" "${IDENTITY_BINS[@]}"
+echo "PG-IDENTITY-TESTS: OK"
 
 exit 0

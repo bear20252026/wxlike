@@ -273,3 +273,105 @@ pub(in crate::domain) fn changes_head(c: &StorageConnection<'_>, me: &str) -> Re
     )?;
     Ok(seq)
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{
+        accept_request, changes, changes_head, ensure_friend, friends, incoming_requests,
+        insert_request, log, request_by_pair,
+    };
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-fr-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        for sql in [
+            "DELETE FROM contact_log WHERE user_id LIKE ?1",
+            "DELETE FROM friends WHERE user_id LIKE ?1 OR friend_id LIKE ?1",
+            "DELETE FROM friend_requests WHERE from_uid LIKE ?1 OR to_uid LIKE ?1",
+            "DELETE FROM identity_user WHERE user_id LIKE ?1",
+        ] {
+            conn.execute(sql, params![format!("{PREFIX}%")])
+                .expect("cleanup friends");
+        }
+    }
+
+    /// 原生 PG 读写：contact_log 游标增量、friends 列表 JOIN identity_user 投影、
+    /// 星标/标签/分组局部更新，以及好友申请按对查询/收件箱/接受。
+    #[test]
+    fn postgres_friends_changes_list_meta_and_request_flow() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        let me = format!("{PREFIX}me");
+        let pal = format!("{PREFIX}pal");
+
+        // 通讯录变更日志：全局 IDENTITY seq，按用户过滤 + 游标增量。
+        log(&conn, &me, &pal, "friend.add", 100).expect("log add");
+        log(&conn, &me, "pgtest-fr-x", "friend.remove", 200).expect("log remove");
+        let head = changes_head(&conn, &me).expect("head");
+        assert!(head > 0);
+        let all = changes(&conn, &me, 0, 10).expect("changes");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].subject_id, pal);
+        let since = changes(&conn, &me, all[0].seq, 10).expect("changes since");
+        assert_eq!(since.len(), 1);
+        assert_eq!(since[0].kind, "friend.remove");
+
+        // 好友列表：PG 分支 JOIN identity_user 取昵称等资料列。
+        conn.execute(
+            "INSERT INTO identity_user(user_id, name, pw_hash, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![pal, "PG 好友", "phc", 1_i64],
+        )
+        .expect("seed pal");
+        ensure_friend(&conn, &me, &pal, "manual", 100).expect("ensure friend");
+        let list = friends(&conn, &me).expect("friends");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].friend_id, pal);
+        assert_eq!(list[0].nickname, "PG 好友");
+        assert!(!list[0].starred);
+        assert_eq!(list[0].tags, serde_json::json!([]));
+
+        // 局部元数据更新（COALESCE 保留未传字段）：星标/标签/分组。
+        crate::domain::repo::relations::patch_friend_meta(
+            &conn,
+            &me,
+            &pal,
+            Some(1),
+            Some(r#"["vip"]"#.to_string()),
+            Some("同事".to_string()),
+        )
+        .expect("patch meta");
+        let list2 = friends(&conn, &me).expect("friends2");
+        assert_eq!(list2.len(), 1);
+        assert!(list2[0].starred);
+        assert_eq!(list2[0].friend_group, "同事");
+        assert_eq!(list2[0].tags, serde_json::json!(["vip"]));
+
+        // 好友申请：按对查 pending、收件箱、条件接受。
+        let req_id = format!("{PREFIX}req1");
+        insert_request(&conn, &req_id, &me, &pal, "hi", 300).expect("insert request");
+        let pair = request_by_pair(&conn, &me, &pal)
+            .expect("pair")
+            .expect("some");
+        assert_eq!(pair.0, req_id);
+        assert_eq!(pair.1, "pending");
+        let incoming = incoming_requests(&conn, &pal).expect("incoming");
+        assert_eq!(incoming.len(), 1);
+        assert_eq!(incoming[0].message, "hi");
+        assert!(accept_request(&conn, &req_id).expect("accept"));
+        let pair_after = request_by_pair(&conn, &me, &pal)
+            .expect("pair after")
+            .expect("some");
+        assert_eq!(pair_after.1, "accepted");
+
+        cleanup(&conn);
+    }
+}

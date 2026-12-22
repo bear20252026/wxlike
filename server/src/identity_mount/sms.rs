@@ -420,8 +420,15 @@ pub(super) async fn keys_rotate(
     let pg_pool = s.platform.db().postgres_pool();
 
     let result = if let Some(pool) = pg_pool {
-        device_keys_pg::rotate_pg(&pool, &actor, &req.device_id, &req.bundle, &req.reason, now)
-            .await
+        device_keys_pg::rotate_pg(
+            pool.pool(),
+            &actor,
+            &req.device_id,
+            &req.bundle,
+            &req.reason,
+            now,
+        )
+        .await
     } else {
         let platform = s.platform.clone();
         let actor = actor.clone();

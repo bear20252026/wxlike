@@ -368,7 +368,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "b933a93832114fe91ecbc33b68ef0eff989c5718611b32ca7be51b3756483a6a",
+      "local_sha256": "c61f3624a891f53a5f00997491464a5b64a9525fd94a45cb302d7e3cca25adec",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-acs.md",
       "used_by": "权限位模型 Acs 与全部预设/推导；friend.rs、group.rs、platform 侧的可见性判定都走它"
     },
@@ -401,7 +401,7 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "d79d56dfa555c2584151d43e7c1f4a5b5dc2628160387e3f0ddd8735ae48e832",
+      "local_sha256": "cac441c487085bf83f733a3f318d05a0da298a1de0e75e61ef9a4f0a81500fc1",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-schema.md",
       "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）"
     },

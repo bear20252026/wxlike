@@ -303,3 +303,138 @@ pub(in crate::domain) fn group_mentions_for_user(
         })
         .collect())
 }
+
+#[cfg(test)]
+mod pg_tests {
+    use super::{
+        all_muted, announcement, cas_join_request_status, delete_member_mute,
+        group_mentions_for_user, insert_group_mention, insert_invite,
+        insert_join_request_pending_if_absent, invite, join_approval, join_requests,
+        lock_join_request_status, mute_until, set_all_muted, set_join_approval,
+        upsert_announcement, upsert_member_mute,
+    };
+    use crate::storage::{params, StorageConnection, StorageProfile};
+    use crate::Db;
+
+    const PREFIX: &str = "pgtest-adm-";
+
+    fn pg_db() -> Option<Db> {
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
+    }
+
+    fn cleanup(conn: &StorageConnection<'_>) {
+        for sql in [
+            "DELETE FROM group_mentions WHERE group_id LIKE ?1",
+            "DELETE FROM group_invites WHERE group_id LIKE ?1",
+            "DELETE FROM group_mutes WHERE group_id LIKE ?1",
+            "DELETE FROM group_announcement WHERE group_id LIKE ?1",
+            "DELETE FROM group_join_requests WHERE group_id LIKE ?1",
+            "DELETE FROM group_members WHERE group_id LIKE ?1",
+            "DELETE FROM group_meta WHERE group_id LIKE ?1",
+            "DELETE FROM groups WHERE id LIKE ?1",
+        ] {
+            conn.execute(sql, params![format!("{PREFIX}%")])
+                .expect("cleanup groups_admin");
+        }
+    }
+
+    /// 原生 PG 读写：公告 UPSERT、单人禁言/全员禁言、入群审批开关、
+    /// 申请幂等插入 + 事务内 FOR UPDATE 锁与 CAS 状态翻转、邀请 token、@提及幂等。
+    #[test]
+    fn postgres_groups_admin_announcement_mute_approval_invite_requests_mentions() {
+        let Some(db) = pg_db() else { return };
+        let conn = db.acquire();
+        cleanup(&conn);
+
+        let g = format!("{PREFIX}g1");
+        let u = format!("{PREFIX}u1");
+        let u2 = format!("{PREFIX}u2");
+        conn.execute(
+            "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![g, "PG 管理群", &u, 1_i64],
+        )
+        .expect("seed group");
+
+        // 公告：首次写入与重复 UPSERT 覆盖。
+        upsert_announcement(&conn, &g, "公告", "media-1", "admin", 100).expect("announce");
+        let a = announcement(&conn, &g)
+            .expect("announcement")
+            .expect("some");
+        assert_eq!(a.text, "公告");
+        assert_eq!(a.media_id, "media-1");
+        assert_eq!(a.pinned_by, "admin");
+        upsert_announcement(&conn, &g, "公告2", "media-2", "admin", 200).expect("announce2");
+        let a2 = announcement(&conn, &g)
+            .expect("announcement2")
+            .expect("some");
+        assert_eq!(a2.text, "公告2");
+        assert_eq!(a2.media_id, "media-2");
+
+        // 单人禁言：UPSERT 写入、读取、删除幂等。
+        upsert_member_mute(&conn, &g, &u, 500).expect("mute");
+        assert_eq!(mute_until(&conn, &g, &u).expect("until"), Some(500));
+        assert!(delete_member_mute(&conn, &g, &u).expect("delete mute"));
+        assert!(!delete_member_mute(&conn, &g, &u).expect("delete mute again"));
+
+        // 全员禁言开关落 groups.all_muted。
+        assert!(!all_muted(&conn, &g).expect("all muted initial"));
+        set_all_muted(&conn, &g, true).expect("all mute on");
+        assert!(all_muted(&conn, &g).expect("all muted on"));
+        set_all_muted(&conn, &g, false).expect("all mute off");
+        assert!(!all_muted(&conn, &g).expect("all muted off"));
+
+        // 入群审批开关落 groups.approval。
+        assert_eq!(join_approval(&conn, &g).expect("approval initial"), 0);
+        set_join_approval(&conn, &g, true).expect("approval on");
+        assert_eq!(join_approval(&conn, &g).expect("approval on"), 1);
+
+        // 申请：幂等插入、pending 列表、事务内锁行 + CAS 翻 approved。
+        assert_eq!(
+            insert_join_request_pending_if_absent(&conn, &g, &u, 100).expect("insert req"),
+            1
+        );
+        assert_eq!(
+            insert_join_request_pending_if_absent(&conn, &g, &u, 100).expect("dup req"),
+            0
+        );
+        let reqs = join_requests(&conn, &g).expect("requests");
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].user_id, u);
+        db.with_tx(|c| {
+            let status = lock_join_request_status(c, &g, &u)?.expect("pending row");
+            assert_eq!(status, "pending");
+            let changed = cas_join_request_status(c, &g, &u, "pending", "approved")?;
+            assert_eq!(changed, 1);
+            Ok(())
+        })
+        .expect("tx cas");
+        assert!(join_requests(&conn, &g)
+            .expect("requests after approve")
+            .is_empty());
+
+        // 邀请 token。
+        insert_invite(&conn, "pgtest-adm-tok-1", &g, "admin", 999).expect("invite");
+        let inv = invite(&conn, "pgtest-adm-tok-1")
+            .expect("invite read")
+            .expect("some");
+        assert_eq!(inv.group_id, g);
+        assert_eq!(inv.expires_at, 999);
+
+        // @提及：同消息同被提及者幂等，增量读取。
+        assert_eq!(
+            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100).expect("mention"),
+            1
+        );
+        assert_eq!(
+            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100).expect("dup mention"),
+            0
+        );
+        let mentions = group_mentions_for_user(&conn, &g, &u2, 0, 10).expect("mentions");
+        assert_eq!(mentions.len(), 1);
+        assert_eq!(mentions[0].message_id, "msg-1");
+        assert_eq!(mentions[0].sender_id, "sender");
+
+        cleanup(&conn);
+    }
+}

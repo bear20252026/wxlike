@@ -142,10 +142,14 @@ pub(in crate::domain) fn display_name(
 
 #[cfg(test)]
 mod pg_tests {
-    use super::{consume, creator_and_verifier, locate_ticket_by_secret, ticket_row};
+    use super::{
+        check_qr_state, consume, creator_and_verifier, display_name, locate_ticket_by_secret,
+        scan_hint, ticket_row,
+    };
     use crate::storage::params;
     use crate::storage::StorageProfile;
     use crate::Db;
+    use axum::http::StatusCode;
 
     #[test]
     fn postgres_qr_ticket_roundtrip_and_consume() {
@@ -161,12 +165,7 @@ mod pg_tests {
         conn.execute(
             "INSERT INTO identity_qr(id, secret_hash, state, expires_at, created_at) \
              VALUES(?1, ?2, 'pending', ?3, ?4)",
-            params![
-                id,
-                wxlike_identity::digest(secret),
-                10_000_i64,
-                1_i64
-            ],
+            params![id, wxlike_identity::digest(secret), 10_000_i64, 1_i64],
         )
         .expect("insert qr");
         conn.execute(
@@ -186,5 +185,96 @@ mod pg_tests {
         assert!(device.is_empty());
         assert!(label.is_empty());
         assert_eq!(consume(&conn, id, 5).expect("consume"), 0);
+    }
+
+    /// 原生 PG 读写：scan_hint 经 users 视图 JOIN 带出昵称、display_name、
+    /// approved 票据抢占式消费成功，以及到期票据落 expired 并返回 410。
+    #[test]
+    fn postgres_qr_scan_hint_display_name_consume_and_expire() {
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return;
+        };
+        let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
+        let conn = db.acquire();
+        let user = "pg-qr-user-2";
+        conn.execute(
+            "DELETE FROM identity_qr WHERE id LIKE 'pg-qr-2%'",
+            params![],
+        )
+        .expect("clean qr");
+        conn.execute(
+            "DELETE FROM qr_ticket_creator WHERE ticket_id LIKE 'pg-qr-2%'",
+            params![],
+        )
+        .expect("clean creator");
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id = ?1",
+            params![user],
+        )
+        .expect("clean user");
+        conn.execute(
+            "INSERT INTO identity_user(user_id, name, pw_hash, created_at) VALUES(?1, ?2, ?3, ?4)",
+            params![user, "PG 扫码人", "phc", 1_i64],
+        )
+        .expect("seed user");
+
+        let id = "pg-qr-2";
+        conn.execute(
+            "INSERT INTO identity_qr(id, secret_hash, state, expires_at, created_at, scanned_by, scanned_at) \
+             VALUES(?1, ?2, 'scanned', ?3, ?4, ?5, ?6)",
+            params![
+                id,
+                wxlike_identity::digest("secret-2"),
+                10_000_i64,
+                1_i64,
+                user,
+                2_i64
+            ],
+        )
+        .expect("insert scanned qr");
+
+        let hint = scan_hint(&conn, id).expect("scan_hint");
+        assert_eq!(hint.as_deref(), Some("PG 扫码人"));
+        assert_eq!(
+            display_name(&conn, user).expect("display_name").as_deref(),
+            Some("PG 扫码人")
+        );
+
+        conn.execute(
+            "UPDATE identity_qr SET state = 'approved' WHERE id = ?1",
+            params![id],
+        )
+        .expect("approve");
+        assert_eq!(consume(&conn, id, 5).expect("consume"), 1);
+        assert_eq!(ticket_row(&conn, id).expect("row").0, "consumed");
+        assert_eq!(consume(&conn, id, 6).expect("consume again"), 0);
+
+        // 到期闸门：expires_at <= now 且仍在活跃态 → 落 expired 并返回 GONE。
+        let expired_id = "pg-qr-2-exp";
+        conn.execute(
+            "INSERT INTO identity_qr(id, secret_hash, state, expires_at, created_at) \
+             VALUES(?1, ?2, 'pending', ?3, ?4)",
+            params![
+                expired_id,
+                wxlike_identity::digest("secret-3"),
+                100_i64,
+                1_i64
+            ],
+        )
+        .expect("insert expired qr");
+        let err = check_qr_state(&conn, expired_id, "pending", 100, 200).expect_err("expired");
+        assert_eq!(err.status(), StatusCode::GONE);
+        assert_eq!(ticket_row(&conn, expired_id).expect("row").0, "expired");
+
+        conn.execute(
+            "DELETE FROM identity_qr WHERE id LIKE 'pg-qr-2%'",
+            params![],
+        )
+        .expect("clean qr end");
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id = ?1",
+            params![user],
+        )
+        .expect("clean user end");
     }
 }

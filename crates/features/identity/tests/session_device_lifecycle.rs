@@ -562,3 +562,44 @@ fn session_list_is_scoped_and_reports_last_seen() {
         5_100
     );
 }
+
+#[path = "common/pg.rs"]
+mod pg;
+
+/// #684 3B-2b：设备移除即失效其会话与刷新链在真实 PostgreSQL 上的 parity。
+/// 注册设备→开会话→鉴权通过→移除设备→同一 access token 必须被拒。
+#[test]
+fn postgres_device_revoke_kills_session() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-dev");
+        let dev = format!("{user}-dev");
+        pg::seed_user(exec, &user, 1_000);
+        device::register_with(
+            exec,
+            &user,
+            &dev,
+            &device::Registration {
+                platform: "desktop".into(),
+                label: "pg".into(),
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("register device on pg");
+        let grant =
+            session::open_default_with(exec, &user, &dev, Audience::User, "127.0.0.1", 1_000)
+                .expect("open session on pg");
+        let ctx = session::authenticate_with(exec, &grant.access_token, Audience::User, 1_100)
+            .expect("auth before revoke on pg");
+        assert_eq!(ctx.user_id, user);
+        let revoked = device::revoke_with(exec, &user, &dev, 1_200).expect("revoke device on pg");
+        assert!(revoked.sessions >= 1, "移除设备应撤销至少一条会话");
+        assert!(matches!(
+            session::authenticate_with(exec, &grant.access_token, Audience::User, 1_300),
+            Err(IdError::Unauthorized(_))
+        ));
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}
