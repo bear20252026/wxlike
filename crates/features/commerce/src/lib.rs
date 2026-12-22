@@ -119,11 +119,10 @@ impl Commerce {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
-        let conn = self
-            .conn
-            .as_ref()
-            .expect("commerce SQLite backend is not configured");
-        conn.lock().unwrap_or_else(PoisonError::into_inner)
+        match self.conn.as_ref() {
+            Some(conn) => conn.lock().unwrap_or_else(PoisonError::into_inner),
+            None => panic!("commerce SQLite backend is not configured"),
+        }
     }
 
     pub(crate) fn now(&self) -> i64 {
