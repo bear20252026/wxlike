@@ -1,10 +1,11 @@
-//! 群改名路由 ↔ 授权矩阵一致性回归（Task 3 / 交付 A）。
+//! 关系域挂载路由 ↔ 授权矩阵一致性回归（#684 3B-2f）。
 //!
 //! 全局「源码路由 ↔ authz-matrix.json ↔ 测试用例」双向核对由
 //! `tools/source-audit` 的 `authz check` 承担（CI `security` workflow）。
-//! 本测试在 `cargo test` 侧锁定本 PR 所属的 `crates/platform/src/groups.rs`
-//! 路由面：任何一条 `.route(...)` 没在矩阵登记（路由有、矩阵无）立即失败，
-//! 不依赖 Python 工具链，也不把其他模块的存量缺口误算进本 PR。
+//! 本测试在 `cargo test` 侧锁定迁入 `server/src/relations_mount/http/` 的
+//! friends/groups/groups_admin/relations 四个路由面：任何一条 `.route(...)`
+//! 没在矩阵登记（路由有、矩阵无）立即失败，不依赖 Python 工具链，也不把其他
+//! 模块的存量缺口误算进本切片。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -124,35 +125,48 @@ fn matrix_keys(matrix: &Value) -> HashSet<(String, String)> {
         .collect()
 }
 
+/// #684 3B-2f：关系域四个 HTTP 挂载文件与其在 authz-matrix 中的 module 路径。
+/// 迁移后源码与矩阵 module 统一指向 `server/src/relations_mount/http/`。
+const RELATIONS_MOUNT_MODULES: &[&str] = &[
+    "server/src/relations_mount/http/friends.rs",
+    "server/src/relations_mount/http/groups.rs",
+    "server/src/relations_mount/http/groups_admin.rs",
+    "server/src/relations_mount/http/relations.rs",
+];
+
 #[test]
-fn groups_rs_routes_are_registered_in_authz_matrix() {
+fn relations_mount_routes_are_registered_in_authz_matrix() {
     let root = repo_root();
-    let src = std::fs::read_to_string(root.join("crates/platform/src/groups.rs"))
-        .expect("groups.rs 可读");
-    let source = parse_routes(&src);
-    assert!(!source.is_empty(), "解析器必须能看到 groups.rs 的路由");
     let matrix = load_matrix(&root);
     let registered = matrix_keys(&matrix);
+    let routes = matrix["routes"].as_array().expect("routes 是数组");
 
-    // 路由有、矩阵无 → 失败（本 PR 所属模块的硬不变量）。
-    for (method, path) in &source {
-        assert!(
-            registered.contains(&(method.clone(), path.clone())),
-            "groups.rs 路由 {method} {path} 未登记 authz-matrix.json"
-        );
-    }
+    for module in RELATIONS_MOUNT_MODULES {
+        let src = std::fs::read_to_string(root.join(module))
+            .unwrap_or_else(|e| panic!("{module} 可读: {e}"));
+        let source = parse_routes(&src);
+        assert!(!source.is_empty(), "解析器必须能看到 {module} 的路由");
 
-    // 反向：矩阵里 module=groups.rs 的条目必须仍对应源码路由，防止矩阵过期。
-    for row in matrix["routes"].as_array().expect("routes") {
-        if row["module"].as_str() == Some("crates/platform/src/groups.rs") {
-            let key = (
-                row["method"].as_str().expect("method").to_string(),
-                row["path"].as_str().expect("path").to_string(),
-            );
+        // 路由有、矩阵无 → 失败（关系域挂载的硬不变量）。
+        for (method, path) in &source {
             assert!(
-                source.contains(&key),
-                "矩阵条目 {key:?} 在 groups.rs 源码中已不存在（矩阵过期）"
+                registered.contains(&(method.clone(), path.clone())),
+                "{module} 路由 {method} {path} 未登记 authz-matrix.json"
             );
+        }
+
+        // 反向：矩阵里 module=本文件的条目必须仍对应源码路由，防止矩阵过期。
+        for row in routes {
+            if row["module"].as_str() == Some(*module) {
+                let key = (
+                    row["method"].as_str().expect("method").to_string(),
+                    row["path"].as_str().expect("path").to_string(),
+                );
+                assert!(
+                    source.contains(&key),
+                    "矩阵条目 {key:?} 在 {module} 源码中已不存在（矩阵过期）"
+                );
+            }
         }
     }
 }
@@ -169,7 +183,7 @@ fn group_rename_put_row_is_registered_with_manager_scope() {
         .expect("PUT /api/groups/{group_id} 必须登记到授权矩阵");
 
     assert_eq!(row["handler"], "rename_group");
-    assert_eq!(row["module"], "crates/platform/src/groups.rs");
+    assert_eq!(row["module"], "server/src/relations_mount/http/groups.rs");
     assert_eq!(row["auth"], "user", "群改名必须登录");
     assert_eq!(row["object"], "group");
     // 域层仅 owner/admin 可改，矩阵用既有 manager 词表表达 owner+admin。

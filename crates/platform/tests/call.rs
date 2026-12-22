@@ -4,6 +4,9 @@
 //! 的 force-mute）、踢人禁入、锁门、录制、移交主持、最后一人离开结束房间、
 //! 出口码率分配接口。
 
+mod common;
+
+use common::PlatformRelExt;
 use wxlike_platform::{CallInspector, Platform, RealtimeCalls};
 use wxlike_rtc::room::Track;
 
@@ -18,7 +21,9 @@ struct Fixture {
 
 /// alice 建群，bob/carol 是成员，dave 是群外用户。
 fn fixture() -> Fixture {
-    let p = Platform::in_memory().unwrap();
+    // #684 3B-2f：建群编排迁到 server RelationsService；这里先拿到共享句柄，
+    // 经 `PlatformRelExt::create_group` 委托真实挂载（与 HTTP 栈同一规则）。
+    let p = Platform::in_memory().unwrap().shared();
     let alice = p.register("alice", "pw").unwrap();
     let bob = p.register("bob", "pw").unwrap();
     let carol = p.register("carol", "pw").unwrap();
@@ -27,7 +32,7 @@ fn fixture() -> Fixture {
         .create_group(&alice, "通话群", &[bob.clone(), carol.clone()])
         .unwrap();
     Fixture {
-        p: p.shared(),
+        p,
         alice,
         bob,
         carol,

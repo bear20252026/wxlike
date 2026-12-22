@@ -13,7 +13,7 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use crate::common::{app, call, platform, req, signup};
+use crate::common::{app, call, platform, req, signup, PlatformRelExt};
 use axum::http::StatusCode;
 use rusqlite::OptionalExtension as _;
 use serde_json::Value;

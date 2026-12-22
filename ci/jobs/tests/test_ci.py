@@ -141,9 +141,20 @@ class PathSelectionTest(unittest.TestCase):
         self.assertTrue(result["small_change"])
         self.assertEqual(result["changed_lines"], 120)
         # A3：packages 是反向依赖闭包——media 被 server 依赖，server 一并进入。
+        # #684 3B-2f：platform/net/admin 集成测试经 dev-dep 复用 server 关系挂载；
+        # selector 有意把 dev 边纳入反向图，闭包经 server 反向扩展到这些测试
+        # crate，再经其正常反向依赖扩散到 push/rtc（与下方 net/wire 闭包同口径）。
         self.assertEqual(
             result["packages"],
-            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/features/media/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "server/Cargo.toml",
+            ],
         )
         self.assertFalse(result["full"])
         self.assertFalse(result["workspace_full"])
@@ -173,10 +184,19 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["tier"], "quick")
         self.assertEqual(result["platforms"], ["ubuntu-latest"])
         self.assertTrue(result["small_change"])
-        # A3：12 个 media 源文件仍映射到 media 包，闭包追加反向依赖 server。
+        # A3：12 个 media 源文件仍映射到 media 包，闭包追加反向依赖 server；
+        # #684 3B-2f 后 dev 测试边使闭包同样扩展到 platform/net/admin/push/rtc。
         self.assertEqual(
             result["packages"],
-            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/features/media/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "server/Cargo.toml",
+            ],
         )
 
     def test_quick_fast_lane_does_not_apply_to_push_or_dispatch(self):
@@ -363,24 +383,59 @@ class PathSelectionTest(unittest.TestCase):
         self.assertFalse(result["full"])
         self.assertTrue(result["targets"]["rust"])
         self.assertFalse(result["targets"]["ui"])
-        self.assertEqual(result["packages"], ["server/Cargo.toml"])
+        # #684 3B-2f：platform/net/admin 测试经 dev-dep 依赖 server，server 的
+        # 反向闭包（含 dev 边）扩展到这些 crate 及其正常反向依赖 push/rtc；
+        # targets 仍只选 rust（不触发 ui）。
+        self.assertEqual(
+            result["packages"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "server/Cargo.toml",
+            ],
+        )
         self.assertFalse(result["workspace_full"])
 
     def test_leaf_crate_change_includes_reverse_dependency_closure(self):
         # A3：quick 档 packages 不再只含直接改动包，而是「直接包 + 所有传递
         # 反向依赖者」闭包。media 被 server 依赖，故 server/Cargo.toml 进入。
+        # #684 3B-2f 后 platform/net/admin 测试经 dev-dep 复用 server 关系挂载，
+        # dev 边被 selector 纳入，闭包经 server 反向扩展到这些测试 crate 及
+        # 其正常反向依赖 push/rtc（与 net/wire 闭包同口径）。
         result = select_targets.classify(
             ["crates/features/media/src/lib.rs"], self.policy
         )
         self.assertFalse(result["full"])
         self.assertEqual(
             result["packages"],
-            ["crates/features/media/Cargo.toml", "server/Cargo.toml"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/features/media/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "server/Cargo.toml",
+            ],
         )
         self.assertFalse(result["workspace_full"])
-        # 顶层二进制 server 没有反向依赖者，闭包只有它自己。
+        # server 作为顶层二进制，其反向依赖者来自测试 dev-dep（platform/net/admin）
+        # 及它们的正常反向依赖（push/rtc）；闭包不再只有 server 自己。
         server = select_targets.classify(["server/src/main.rs"], self.policy)
-        self.assertEqual(server["packages"], ["server/Cargo.toml"])
+        self.assertEqual(
+            server["packages"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "server/Cargo.toml",
+            ],
+        )
 
     def test_workspace_manifest_forces_workspace_tests(self):
         result = select_targets.classify(["Cargo.lock"], self.policy)
@@ -1779,34 +1834,42 @@ async fn bad_tx(&self) -> Result<()> {
         self.assertNotEqual(red.returncode, 0)
         self.assertIn("已无违规", red.stderr)
 
+    # 规则 3 的同步方法种子只从 crates/platform/src（/platform/src/）收集；
+    # #684 3B-2f 后关系域 HTTP 强制文件迁到 server relations_mount，故夹具拆成
+    # 两份：platform 侧持锁 impl 作种子，server 侧强制 handler 接受规则 3 检查。
+    SEED_SYNC_LOAD = (
+        "impl Platform {\n    pub fn load(&self, id: &str) -> Result<String> {\n"
+        "        let c = self.db().lock();\n        Ok(String::new())\n    }\n}\n"
+    )
+
+    def _enforced_relations_handler(self, root: Path, handler: str) -> Path:
+        # 规则 3 只对 ENFORCED_FILES 生效，fixture 的相对路径必须落在名单里。
+        target = root / "server" / "src" / "relations_mount" / "http" / "friends.rs"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(handler, encoding="utf-8")
+        return target
+
     def test_sync_call_in_async_handler_needs_offload(self):
         # 本卡样板文件里，handler 直接调同步查库方法 = 违规；包进 offload = 通过。
-        bare = (
-            "impl Platform {\n    pub fn load(&self, id: &str) -> Result<String> {\n"
-            "        let c = self.db().lock();\n        Ok(String::new())\n    }\n}\n"
+        bare_handler = (
             "async fn h(platform: &PlatformState) -> Result<()> {\n"
             "    platform.load(\"u1\")?;\n    Ok(())\n}\n"
         )
-        root = self._fixture(bare)
-        # 规则 3 只对 ENFORCED_FILES 生效，fixture 的名字必须落在名单里
-        moved = root / "crates" / "platform" / "src" / "friends.rs"
-        (root / "crates" / "platform" / "src" / "demo.rs").rename(moved)
+        root = self._fixture(self.SEED_SYNC_LOAD)
+        self._enforced_relations_handler(root, bare_handler)
         red = self._run(root)
         self.assertNotEqual(red.returncode, 0, "同步查库调用没被规则 3 抓到")
         self.assertIn("offload", red.stderr)
 
     def test_offload_api_is_recognized_as_blocking_entry(self):
         # offload_api 是 offload 的 ApiError 版本；群管理读/二维码登录都用它。
-        wrapped = (
-            "impl Platform {\n    pub fn load(&self, id: &str) -> Result<String> {\n"
-            "        let c = self.db().lock();\n        Ok(String::new())\n    }\n}\n"
+        wrapped_handler = (
             "async fn h(platform: &PlatformState) -> Result<()> {\n"
             "    let id = \"u1\".to_string();\n"
             "    offload_api(&platform, move |p| p.load(&id)).await?;\n    Ok(())\n}\n"
         )
-        root = self._fixture(wrapped)
-        moved = root / "crates" / "platform" / "src" / "friends.rs"
-        (root / "crates" / "platform" / "src" / "demo.rs").rename(moved)
+        root = self._fixture(self.SEED_SYNC_LOAD)
+        self._enforced_relations_handler(root, wrapped_handler)
         green = self._run(root)
         self.assertEqual(green.returncode, 0, green.stderr)
 

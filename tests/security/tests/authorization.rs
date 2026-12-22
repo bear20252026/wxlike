@@ -267,13 +267,13 @@ async fn admin_surface_requires_admin_token() {
 // 挂载的 `/api/v1/*`（`wxlike-media`）。属主可读 / 外人 403 / 匿名 401 / 签名能力
 // 例外的权威回归位于 `crates/features/media`（access 授权）与
 // `server/tests/media_mount.rs`（匿名、错 token、有效会话、签名 URL 篡改与外人）。
-// 本 workspace 只挂 `Platform::router`，无法挂载 media 栈，故移除该死路由用例（不 ignore）。
+// 本 workspace 的 common::app 仅 merge relations 挂载（不挂 media 栈），故移除该死路由用例（不 ignore）。
 
 /// AUTHZ-009：收藏是属主私有的（跨用户按 id 直取必须 404/403，不能返回内容）。
 ///
 /// #682 PR2.4 B4：旧 platform `POST/GET /api/favorites` 路由已删除（收藏域迁到
 /// `/api/v1/favorites/actions/*`，由 server 挂载层 `favorites_mount` 经 `UserSession`
-/// 提取器鉴权）。本独立 security workspace 只挂 `Platform::router`，故这里直接驱动
+/// 提取器鉴权）。本独立 security workspace 的 HTTP 栈不挂 favorites action 面，故这里直接驱动
 /// **真实收藏域 action 栈**（`wxlike_content::favorites::dispatch` + `Favorites` 服务
 /// + 属主过滤），保留“属主可读 / 跨用户拒绝”的等价断言；不删测、不 ignore。
 /// HTTP 层匿名 401 由 server crate 的 `favorites_mount` 会话测试覆盖。
@@ -347,7 +347,7 @@ impl ObjectAuthority for AllowAllObjects {
 // balance_and_statement_are_self_scoped_reads` 打真实 Stack 的
 // `POST /api/v1/commerce/actions/balance.get`，actor 只来自会话令牌、不信请求体
 // 自报（见 commerce_actions.rs 头部不变量与 balance.get 自域断言）。本 security
-// 夹具只挂 `Platform::router`（不挂载 commerce 动作面），故不在此重复旧路由用例。
+// common::app 仅 merge relations（不挂载 commerce 动作面），故不在此重复旧路由用例。
 
 /// AUTHZ-011：写命令重复提交必须幂等（同 Idempotency-Key 不产生第二个群）。
 #[tokio::test]

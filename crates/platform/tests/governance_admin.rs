@@ -38,7 +38,12 @@ fn file_platform() -> (Router, String) {
         ..Default::default()
     };
     let platform = Platform::open_with(Some(&path), opts).unwrap().shared();
-    (Platform::router(platform), path)
+    // #684 3B-2f：POST /api/groups 等关系路由已迁到 server relations_mount，裸
+    // Platform::router 不再承载；这里 merge 真实挂载以保留群治理用例的建群前置。
+    // /api/admin/identity/groups/* 治理镜像路由仍在 platform identity_admin，merge 后并存。
+    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&platform);
+    let router = Platform::router(platform).merge(relations);
+    (router, path)
 }
 
 /// sidecar 连接：与平台主库同文件（治理端口外的第三条连接，仅测试用）。

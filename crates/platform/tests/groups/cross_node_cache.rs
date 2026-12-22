@@ -10,7 +10,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use wxlike_platform::{Platform, PlatformOptions};
+use crate::common::PlatformRelExt;
+use wxlike_platform::{Platform, PlatformOptions, PlatformState};
 
 fn temp_db_path(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -25,7 +26,7 @@ fn temp_db_path(tag: &str) -> PathBuf {
     dir.join("platform.db")
 }
 
-fn open_node(path: &std::path::Path) -> Platform {
+fn open_node(path: &std::path::Path) -> PlatformState {
     Platform::open_with(
         Some(path.to_str().unwrap()),
         PlatformOptions {
@@ -34,6 +35,7 @@ fn open_node(path: &std::path::Path) -> Platform {
         },
     )
     .expect("open second node on the same SQLite file")
+    .shared()
 }
 
 #[test]

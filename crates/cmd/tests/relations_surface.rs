@@ -48,15 +48,15 @@ const FRIEND_IDS: [&str; 6] = [
 
 // ---------------------------------------------------------------- 路由表
 
-/// `crates/platform/src/friends.rs` 的 `routes()` → `[(方法, 路径模式)]`。
+/// `server/src/relations_mount/http/friends.rs` 的 `routes()` → `[(方法, 路径模式)]`。
 ///
 /// 形状变了（不再是 `.route("路径", 动词(handler))`）就 panic：
 /// 宁可这里红，也不要"抽到空清单 → 什么都不比对 → 常绿"。
 fn platform_friend_routes() -> Vec<(String, String)> {
-    let src = workspace_file("crates/platform/src/friends.rs");
+    let src = workspace_file("server/src/relations_mount/http/friends.rs");
     let start = src
-        .find("pub fn routes() -> Router<PlatformState>")
-        .expect("platform 的 friends routes() 搬了家或改了签名：同步更新本测试");
+        .find("pub fn routes() -> Router<crate::relations_mount::RelationsState>")
+        .expect("relations_mount 的 friends routes() 搬了家或改了签名：同步更新本测试");
     let seg = &src[start..start + 2048];
     let body = &seg[..seg.find("\n}").expect("routes() 找不到函数尾")];
     let mut out = Vec::new();
@@ -244,9 +244,9 @@ fn the_route_matcher_rejects_paths_that_do_not_exist() {
 
 // ---------------------------------------------------------------- 请求体字段
 
-/// 服务端 `RequestBody` 的字段名（`crates/platform/src/friends.rs:38-43`）。
+/// 服务端 `RequestBody` 的字段名（`server/src/relations_mount/http/friends.rs`）。
 fn request_body_fields() -> Vec<String> {
-    let src = workspace_file("crates/platform/src/friends.rs");
+    let src = workspace_file("server/src/relations_mount/http/friends.rs");
     let start = src
         .find("pub struct RequestBody {")
         .expect("platform 的 RequestBody 改了名：同步更新本测试");

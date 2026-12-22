@@ -237,7 +237,7 @@ async fn history_denies_outsiders() {
 
     // a group mallory was never added to behaves the same
     let group = stack
-        .platform
+        .relations
         .create_group(&alice, "g", std::slice::from_ref(&bob))
         .unwrap();
     send_text(&alice_c, &group, vec![bob.clone()], "group secret").await;
