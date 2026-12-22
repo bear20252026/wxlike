@@ -1,17 +1,13 @@
 /**
- * 核心会话生命周期与账号本地状态清理（B3 从 core-transport.ts 拆出，issue #527）。
+ * 核心会话生命周期与账号本地状态清理（B3 从 core-transport.ts 拆出，issue #527；
+ * #686 旧 HTTP 传输层清理：移除 setFallbackTransport 依赖，存储清理助手从已删除的
+ * lib/http.ts 迁入本模块，行为保持不变）。
  *
- * 可变状态/代次台账在 ./state；本模块负责装配按域路由的 transport、会话切换副作用
- * （清遗留 localStorage 会话）以及账号本地状态（localStorage/sessionStorage/核心 IndexedDB）清理。
+ * 可变状态/代次台账在 ./state；本模块负责会话切换副作用（清遗留 localStorage 会话）
+ * 以及账号本地状态（localStorage/sessionStorage/核心 IndexedDB）清理。
  */
-import {
-  clearAccountLocalStorage,
-  clearLegacySession,
-  setFallbackTransport,
-} from "../http";
 import { clearBrowserSecretCache } from "../../shell/platform/web-platform";
 import type { CoreHandle } from "../../shell/core-contract";
-import { coreRoutingTransport } from "./dispatch";
 import {
   advanceSessionGeneration,
   clearSessionCore,
@@ -19,27 +15,61 @@ import {
   setSessionCore,
 } from "./state";
 
-/** 装上 Rust 核心：把默认出口换成"按域路由"。返回装好后的代次。 */
+const KEY_BASE = "wxlike-server";
+const KEY_TOKEN = "wxlike-web-token";
+const KEY_USER = "wxlike-web-user";
+
+/** 旧 Web 会话键（#294 切换账号时必须清掉，否则新账号读到旧 token/user）。 */
+const LEGACY_SESSION_KEYS: readonly string[] = [KEY_TOKEN, KEY_USER, KEY_BASE];
+
+/** 账号级本地缓存前缀（设备指纹、缓存、草稿等）；切换账号时整前缀清除。 */
+const ACCOUNT_LOCAL_PREFIXES = ["wxlike.", "wxlike-web-", "wxlike-server"] as const;
+
+/**
+ * 会话切换/账号切换/退出时必须调用的清理：把旧用户留下的 bearer、base 与身份
+ * 一次性抹掉。返回实际删掉的键名；无 localStorage（jsdom 之外）返回空数组。
+ */
+function clearLegacySession(): string[] {
+  if (typeof localStorage === "undefined") return [];
+  const removed: string[] = [];
+  for (const key of LEGACY_SESSION_KEYS) {
+    if (localStorage.getItem(key) !== null) removed.push(key);
+    localStorage.removeItem(key);
+  }
+  return removed;
+}
+
+/** 同步清 localStorage 的账号键（wxlike.* / wxlike-web-* / wxlike-server），返回被删键。 */
+function clearAccountLocalStorage(): string[] {
+  if (typeof localStorage === "undefined") return [];
+  const removed: string[] = [];
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (!key) continue;
+    if (!ACCOUNT_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix))) continue;
+    removed.push(key);
+    localStorage.removeItem(key);
+  }
+  return removed;
+}
+
+/** 装上 Rust 核心会话。#686 起不再向旧 HTTP 层注册 fallback transport。返回装好后的代次。 */
 export function installCoreSession(core: CoreHandle): number {
   setSessionCore(core);
-  setFallbackTransport(coreRoutingTransport());
   return session.generation;
 }
 
-/** 卸载（宿主没了/测试收尾）：默认出口退回遗留 fetch。 */
+/** 卸载（宿主没了/测试收尾）：清空核心句柄；不回落旧 HTTP。 */
 export function uninstallCoreSession(): void {
   clearSessionCore();
-  setFallbackTransport(null);
 }
 
 /**
  * 服务器切换 / 账号切换 / 退出登录时必须走这里。三件事一次做完，返回值让断言有得比：
  *
- * * `generation += 1`：旧代次在途请求落地时**一律丢弃**（`staleError`），所以
- *   上一个用户的转账/领红包结果不会写进新会话的界面；
- * * `pending` 台账清空、`dropped` 计数增加 —— 用例断言"切换前挂着的这条确实被算了"；
- * * `clearLegacySession()` 抹掉 localStorage 里残留的 bearer/base/身份（分裂会话的
- *   另一半来源），返回实际删掉的键名，断言得以落在"真的删了哪几个键"。
+ * * `generation += 1`：旧代次在途请求落地时**一律丢弃**（`staleError`）；
+ * * `pending` 台账清空、`dropped` 计数增加；
+ * * `clearLegacySession()` 抹掉 localStorage 里残留的 bearer/base/身份，返回实际删掉的键名。
  */
 export function resetCoreSession(reason: string): {
   generation: number;

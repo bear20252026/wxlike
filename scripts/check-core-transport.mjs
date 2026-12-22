@@ -1,44 +1,22 @@
 #!/usr/bin/env node
 /**
- * #294（G10）静态守卫：生产业务模块里"绕过 Core 直接 fetch"与"从 localStorage 读
- * 会话（bearer/base/身份）"必须被逐条抓到。
+ * #294（G10）/#686（旧传输层清理）静态守卫：
  *
- * ## 为什么它不是"永远为真"的一条规则
- *
- * 卡面第 5 条要的是"接了就会红"。这里用**允许名单只放已迁移的域**表达：
- *
- * * `state: "core"` 的域（现在只有钱包，provider = #293 @ 71cc90c5）——它的生产模块
- *   里出现任何一条 bearer/base/fetch 用法都是**立即红**，没有额度、没有豁免。
- *   把钱包改回"从 localStorage 取 token"，红就在这条（规则 (d)）。
- * * `state: "blocked"` 的域（内容/视频/通话/文件/小程序/发现）——它们**现在就是违例**，
- *   所以本脚本把它们当作**有额度、可下降、不可上升**的债台账逐条计数：文件集合与
- *   条数都必须与 `DEBT_BASELINE` 完全一致，多一条红，少一条也红（少了一条要先把基线
- *   降下来，口径同 `scripts/quality-gate.py`：闸门只会单向收紧）。
- * * 名单本身也要对得上现实：登记为 blocked 的域如果实际已经没有任何遗留用法
- *   （= 其实迁走了），或者被谎报成 core 却没有桥的 action 兜着 —— 都红。
- *   **这一条就是"把允许名单写成包含全部七域"会变红的地方。**
- *
- * ## 四份名单必须同源（漂移即红）
- *
- * `lib/domain-registry.ts`（域状态） ∩ `lib/http.ts` 的 `CORE_ONLY_PREFIXES`（遗留出口
- * 的拒绝面） ∩ `lib/core-transport.ts` 薄壳 + `lib/transport/*.ts` 的 `WALLET_ROUTES`/
- * `BLOCKED_WALLET_PREFIXES`（路由与显式阻塞；B3 起拆分到 transport 目录，守卫合并读取）
- * ∩ `shell/core-contract.ts` 的 `ACTIONS.wallet*`（id 只此一份） ∩
- * `ui/src-tauri/src/core_bridge.rs` 的 `wallet_router`（桥真实注册的臂）。
- * 少一条、多一条、写错名字，全部红 —— "UI 声称接了但桥没有那条 action"正是
- * "页面能点 = 完成"这种假绿的形状。
+ * 1. 生产业务模块里"绕过 Core 直接 fetch"、"重新引入已删除的 lib/http.ts 或
+ *    transport/routes-*.ts"、"从 localStorage 读会话（bearer/base/身份）"必须被逐条抓到；
+ * 2. 旧传输层文件（http.ts、routes-{calls,content,discovery,files,video,wallet}.ts）
+ *    必须保持物理删除，禁止回流；
+ * 3. 域名单同源：`lib/domain-registry.ts` 的 actions ∩ `shell/core-contract.ts`
+ *    的 ACTIONS ∩ `ui/src-tauri/src/core_bridge/` 的桥子路由，漂移即红；
+ * 4. 已迁移 core 域零遗留 HTTP 用法；blocked 域必须名实相符；core 域必须记录 providerSha。
  *
  * ## 规则引擎可注入
  *
  * `runChecks(overrides)` 把"读到的源码"当成输入，默认从磁盘读；用例可以只替换其中
- * 一个文件的内容来证明规则**真的可达**（注入证明），而不去改仓库里的文件——改文件会
- * 被并行用例读到半态，那种"绿"不作数。
+ * 一个文件的内容来证明规则**真的可达**（注入证明），而不去改仓库里的文件。
  *
  * `--json` 会把 `rules`（规则名清单）一起吐出来，用例据此逐条喂人造违例并断言它报红，
- * 同时断言"规则清单里的每一条都有对应的注入用例"——以后往 `RULES` 里加一条却忘了配
- * 用例，测试就红，而不是多一条永远没人打得到的死规则。第一版就是这么漏的：真实写法
- * `const tok = token();`（files/video 里就有）不在任何 pattern 里，于是"钱包改回读
- * 独立 bearer"那条注入证明根本打不红，补成了 `legacy_bearer_call`。
+ * 同时断言"规则清单里的每一条都有对应的注入用例"。
  *
  * 用法：
  *   node scripts/check-core-transport.mjs                 # 人读输出
@@ -57,22 +35,24 @@ const WEB_REL = "apps/desktop-web/src";
 export const RULES = {
   direct_fetch: {
     pattern: /\bfetch\s*\(/,
-    why: "绕过公共 transport 直接 fetch（打包宿主里必被 CSP 拦，且不经认证核心会话）",
+    why: "绕过核心会话直接 fetch（打包宿主里必被 CSP 拦，且不经认证核心会话）",
+  },
+  deleted_transport_import: {
+    pattern:
+      /from\s*["'][^"']*(?:lib\/http|transport\/routes-(?:calls|content|discovery|files|video|wallet))[^"']*["']/,
+    why: "旧传输层模块（lib/http.ts、transport/routes-*.ts）已在 #686 删除；禁止重新引入旧 HTTP 出口",
   },
   legacy_transport: {
     pattern: /\brequest\s*(<[^>]*>)?\s*\(/,
-    why: "仍经公共 transport 的遗留 HTTP 出口发请求——默认那一份的 base/token 来自独立 localStorage",
+    why: "仍经遗留公共 transport 的 request() 发请求——旧出口已删除，应改用 win/service typed client",
   },
   legacy_token: {
     pattern: /\.token\(\)|localStorage\.getItem\(\s*"[^"]*(?:token|bearer)[^"]*"|authorization:\s*[`"']Bearer|\bsaveSession\(|\bsetBaseUrl\(/,
     why: "从独立 localStorage 会话里取 bearer（#294 要删的就是这条依赖）",
   },
-  // 这一条是被注入证明逼出来的：仓库里真实的取 bearer 写法就是 `const tok = token();`
-  // （`features/files/api.ts:47/94/122`、`features/video/api.ts:65`），上一版只认
-  // `.token()`（动态导入那一种），所以"钱包改回读独立 bearer"这条注入根本打不红。
   legacy_bearer_call: {
     pattern: /\btoken\s*\(\s*\)/,
-    why: "直接调用 lib/http 的 token() 取独立 localStorage 里的 bearer",
+    why: "直接调用旧 lib/http 的 token() 取独立 localStorage 里的 bearer",
   },
   legacy_base: {
     pattern: /\bbaseUrl\(\)|localStorage\.getItem\(\s*"wxlike-server/,
@@ -84,22 +64,28 @@ export const RULES = {
   },
 };
 
-/** 已经整体走 CoreHandle 的域（不属于 #294 这七格）：一条遗留用法都不许有。 */
+/** 已经整体走 CoreHandle 的 shell 域：一条遗留用法都不许有。 */
 export const SHELL_CORE_DIRS = new Set(["auth", "chat", "contacts", "search", "settings"]);
-/** 唯一被许可的遗留出口本体（`fetchTransport` 就在里面）。 */
-export const LEGACY_EGRESS = "lib/http.ts";
+
+/** #686 已物理删除的旧传输层文件；守卫显式禁止它们回流（含 #684 已删的 wallet 路由）。 */
+export const DELETED_MODULES = [
+  "apps/desktop-web/src/lib/http.ts",
+  "apps/desktop-web/src/lib/transport/routes-calls.ts",
+  "apps/desktop-web/src/lib/transport/routes-content.ts",
+  "apps/desktop-web/src/lib/transport/routes-discovery.ts",
+  "apps/desktop-web/src/lib/transport/routes-files.ts",
+  "apps/desktop-web/src/lib/transport/routes-video.ts",
+  "apps/desktop-web/src/lib/transport/routes-wallet.ts",
+];
 
 /**
- * 债台账：六个未迁移域的现存违例，实测于 `--emit-baseline`。
+ * 债台账：未迁移域的现存违例，实测于 `--emit-baseline`。
  * 每个域的 provider 落地后，删掉对应条目并把域改成 core；条数变少要同时把这里降下来。
- * （`legacy_bearer_call` 是补出来的规则：台账因此比 71cc90c5 多 5 条裸 `token()`。
- * 数字变长只可能是"看得更清"，闸门本身仍然只许降不许升。）
  */
 export const DEBT_BASELINE = {};
 
 const CONFIG_SOURCES = [
   "apps/desktop-web/src/lib/domain-registry.ts",
-  "apps/desktop-web/src/lib/http.ts",
   "apps/desktop-web/src/lib/core-transport.ts",
   "apps/desktop-web/src/shell/core-contract.ts",
   "ui/src-tauri/src/core_bridge.rs",
@@ -111,9 +97,8 @@ function normalize(text) {
 
 /**
  * core_bridge 源码装配（Batch B1 起目录模块化）：
- * 入口 `core_bridge/mod.rs` + 递归收集 `core_bridge/` 下全部 `.rs`/`.inc`
- * （B1→B4 过渡期可能同时存在；B4 后只剩 `.rs`）。虚拟 key 仍保留为
- * `ui/src-tauri/src/core_bridge.rs`，以兼容既有 override 注入与断言文案。
+ * 入口 `core_bridge/mod.rs` + 递归收集 `core_bridge/` 下全部 `.rs`/`.inc`。
+ * 虚拟 key 仍保留为 `ui/src-tauri/src/core_bridge.rs`，以兼容既有 override 注入与断言文案。
  */
 function readBridgeSource() {
   const dir = path.join(ROOT, "ui/desktop-core/src/core_bridge");
@@ -185,7 +170,21 @@ function* walkFiles(dir, prefix = "") {
 // 从源码里取回名单（不在脚本里维护第二份常量）
 // ---------------------------------------------------------------------------
 
-function parseDomainRegistry(text, problems) {
+/** 解析 domain-registry.ts 里的 action 常量数组（ACTIONS.x 或字面量）。 */
+function parseActionConstants(text, contract) {
+  const map = new Map();
+  for (const m of text.matchAll(/const\s+(\w+)\s*=\s*\[([\s\S]*?)\]\s*as const/g)) {
+    const actions = [];
+    for (const item of m[2].matchAll(/"([^"]+)"|ACTIONS\.(\w+)/g)) {
+      if (item[1]) actions.push(item[1]);
+      else if (item[2]) actions.push(contract[item[2]] ?? `#unresolved:ACTIONS.${item[2]}`);
+    }
+    map.set(m[1], actions);
+  }
+  return map;
+}
+
+function parseDomainRegistry(text, problems, actionConstants) {
   if (!text) {
     problems.push("缺少 domain-registry.ts：本守卫的域名单来源断了");
     return [];
@@ -195,13 +194,13 @@ function parseDomainRegistry(text, problems) {
     problems.push("domain-registry.ts 里找不到 DOMAIN_REGISTRY 数组：无法核对域状态");
     return [];
   }
-  // providerSha 允许写成常量引用（`providerSha: WALLET_PROVIDER_SHA`），这里解析回字面量，
-  // 免得"记录 SHA"这件事因为写法是常量就被守卫当成没记录。
+  // providerSha 允许写成常量引用（`providerSha: WALLET_PROVIDER_SHA`），这里解析回字面量。
   const constants = new Map(
     [...text.matchAll(/const\s+(\w+)\s*(?::\s*string\s*)?=\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]),
   );
   const entries = [];
-  for (const match of block[0].matchAll(/\{\s*id:\s*"([^"]+)"[\s\S]*?\}/g)) {
+  // 条目以两空格缩进的 `},` 收尾，避免被 reason 模板字符串里的 `}` 提前截断。
+  for (const match of block[0].matchAll(/\{\s*id:\s*"([^"]+)"[\s\S]*?\n\s*\},/g)) {
     const raw = match[0];
     const featureDir = raw.match(/featureDir:\s*"([^"]+)"/)?.[1] ?? null;
     const state = raw.match(/state:\s*"([^"]+)"/)?.[1] ?? null;
@@ -212,24 +211,26 @@ function parseDomainRegistry(text, problems) {
         : shaToken.startsWith('"')
           ? shaToken.slice(1, -1)
           : constants.get(shaToken) ?? `?unresolved:${shaToken}`;
+    const actionsToken = raw.match(/actions:\s*([A-Za-z_]\w*)/)?.[1] ?? null;
+    const actions = actionsToken ? (actionConstants.get(actionsToken) ?? []) : [];
     if (!featureDir || !state) {
       problems.push(`DOMAIN_REGISTRY 有条目缺 featureDir/state：${match[1]}`);
       continue;
     }
-    entries.push({ id: match[1], featureDir, state, providerSha });
+    entries.push({ id: match[1], featureDir, state, providerSha, actions });
   }
   if (entries.length === 0) problems.push("DOMAIN_REGISTRY 解析出 0 个域：规则会空转，故 fail-closed");
   return entries;
 }
 
-function parseArrayConstant(text, name, label, problems) {
+function parseStringArray(text, name, label, problems) {
   if (!text) {
     problems.push(`${label}：文件缺失，读不到 ${name}`);
     return [];
   }
   const block = text.match(new RegExp(`(?:export )?const ${name}[^=]*=\\s*\\[([\\s\\S]*?)\\];`));
   if (!block) {
-    problems.push(`${label} 里找不到 ${name}：这条拒绝面/名单消失了`);
+    problems.push(`${label} 里找不到 ${name}：这条显式阻塞名单消失了`);
     return [];
   }
   return [...block[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
@@ -249,128 +250,62 @@ function parseContractActions(text, problems) {
 }
 
 /**
- * 已迁移域的同源对账配置。每个域有自己的路由表/别名块/桥子路由/action 前缀。
- * `label`/`routerLabel` 用于问题文案——钱包的文案必须与历史注入证明逐字一致。
+ * 已迁移域的同源对账配置。#686 后 UI 侧 action 名单来自 domain-registry.ts 的
+ * actions 常量（旧 routes-* 路由表已删）；这里仍与契约 ACTIONS、桥子路由三份对账。
  */
-// #684 Stage 3B-1c：资金域旧 wallet.* 路由/桥动作已退场，统一到 commerce.*
-// 动作面（win/service/commerce.ts 直连 commerce_router，不经本传输路由表），
-// 故这里不再有 wallet 对账域；其余六域（calls/video/moments/files/discover/mini）
-// 仍按 路由表 ↔ 契约 ACTIONS ↔ 桥子路由 三份同源强校验。
 const MIGRATED_DOMAINS = [
   {
     id: "calls",
-    routesConst: "CALL_ROUTES",
-    aliasConst: "CALL_ACTIONS",
     actionPrefix: "call.",
     routerName: "call_router",
-    routeLabel: "core-transport 的 CALL_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 CALL_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.call*",
     bridgeLabel: "core_bridge.rs 的 call_router",
   },
   {
     id: "video",
-    routesConst: "VIDEO_ROUTES",
-    aliasConst: "VIDEO_ACTIONS",
-    // 视频域一个 router 挂两类 action（video.* 与 live.*）。
     actionPrefixes: ["video.", "live."],
     routerName: "video_router",
-    routeLabel: "core-transport 的 VIDEO_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 VIDEO_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.video*/live*",
     bridgeLabel: "core_bridge.rs 的 video_router",
-    // 播放面按服务端设计匿名（issue #7）：不算"必须经核心"的路径。
-    anonymous: true,
   },
   {
     id: "moments",
-    routesConst: "CONTENT_ROUTES",
-    aliasConst: "CONTENT_ACTIONS",
-    // 内容域一个 router 挂四类 action（moment/favorite/report/sticker）。
     actionPrefixes: ["moment.", "favorite.", "report.", "sticker."],
     routerName: "content_router",
-    routeLabel: "core-transport 的 CONTENT_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 CONTENT_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.moment*/favorite*/report*/sticker*",
     bridgeLabel: "core_bridge.rs 的 content_router",
   },
   {
     id: "files",
-    routesConst: "FILES_ROUTES",
-    aliasConst: "FILES_ACTIONS",
     actionPrefix: "file.",
     routerName: "files_router",
-    routeLabel: "core-transport 的 FILES_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 FILES_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.file*",
     bridgeLabel: "core_bridge.rs 的 files_router",
   },
   {
     id: "discover",
-    routesConst: "DISCOVER_ROUTES",
-    aliasConst: "DISCOVER_ACTIONS",
     actionPrefix: "discover.",
     routerName: "discover_router",
-    routeLabel: "core-transport 的 DISCOVER_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 DISCOVER_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.discover*",
     bridgeLabel: "core_bridge.rs 的 discover_router",
   },
   {
     id: "mini",
-    routesConst: "MINI_ROUTES",
-    aliasConst: "MINI_ACTIONS",
     actionPrefix: "mini.",
     routerName: "mini_router",
-    routeLabel: "core-transport 的 MINI_ROUTES",
+    registryLabel: "DOMAIN_REGISTRY 的 MINI_ACTIONS",
     contractLabel: "core-contract 的 ACTIONS.mini*",
     bridgeLabel: "core_bridge.rs 的 mini_router",
   },
 ];
 
-/** 与 `lib/http.ts` 的 ANONYMOUS_PLAYBACK 同口径：只豁免播放面，控制面不在其中。 */
-const ANONYMOUS_PLAYBACK_RE = [
-  /^\/api\/video\/[^/]+\/play\.mp4$/,
-  /^\/api\/video\/[^/]+\/playlist\.m3u8$/,
-  /^\/api\/video\/[^/]+\/thumb\.png$/,
-  /^\/api\/video\/[^/]+\/[^/]+\.(ts|m4s)$/,
-];
-function isAnonymousPlayback(p) {
-  return ANONYMOUS_PLAYBACK_RE.some((re) => re.test(p));
-}
 function domainPrefixes(cfg) {
   return cfg.actionPrefixes ?? [cfg.actionPrefix];
-}
-
-function parseRoutes(text, aliasMap, contract, problems, domain) {
-  const { routesConst, aliasConst } = domain;
-  if (!text) {
-    problems.push("core-transport.ts 缺失：已迁移域没有路由");
-    return [];
-  }
-  const block = text.match(new RegExp(`export const ${routesConst}[\\s\\S]*?\\n\\];`));
-  if (!block) {
-    problems.push(`core-transport.ts 里找不到 ${routesConst}：已迁移域没有路由，只能回落到旧 HTTP`);
-    return [];
-  }
-  const routes = [];
-  const armRe = new RegExp(`method:\\s*"(GET|POST|DELETE|PUT|PATCH)",\\s*pattern:\\s*"([^"]+)",\\s*action:\\s*${aliasConst}\\.(\\w+)`, "g");
-  for (const match of block[0].matchAll(armRe)) {
-    const aliasKey = aliasMap[match[3]];
-    routes.push({
-      method: match[1],
-      pattern: match[2],
-      action: aliasKey ? (contract[aliasKey] ?? `#unresolved:ACTIONS.${aliasKey}`) : `?unresolved:${aliasConst}.${match[3]}`,
-    });
-  }
-  if (routes.length === 0) problems.push(`${routesConst} 解析出 0 条路由：规则会空转，故 fail-closed`);
-  return routes;
-}
-
-function parseAliasMap(text, problems, domain) {
-  const { aliasConst } = domain;
-  if (!text) return {};
-  const aliasBlock = text.match(new RegExp(`const ${aliasConst}\\s*=\\s*\\{([\\s\\S]*?)\\}\\s*as const`));
-  if (!aliasBlock) {
-    problems.push(`core-transport.ts 的 ${aliasConst} 别名块不见了：action id 疑似在本文件又抄了一份`);
-    return {};
-  }
-  return Object.fromEntries([...aliasBlock[1].matchAll(/(\w+):\s*ACTIONS\.(\w+)/g)].map((m) => [m[1], m[2]]));
 }
 
 function parseBridgeArms(text, problems, domain) {
@@ -403,15 +338,19 @@ function scan(sources) {
     const file = rel.slice(`${WEB_REL}/`.length);
     const top = file.split("/")[0];
     const dir = top === "features" ? `features/${file.split("/")[1]}` : file;
-    const httpImports = [...text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"[^"]*lib\/http"/g)].map((m) => m[1]);
-    const dynamicHttpImport = /import\(\s*"[^"]*lib\/http"\s*\)/.test(text);
-    const imports = (symbol) => httpImports.some((clause) => new RegExp(`\\b${symbol}\\b`).test(clause));
+    // 遗留会话/transport 规则只在确实从已删除的旧模块引了符号时才启用，
+    // 避免把无关的 `request()`（如 Notification 权限）误判成旧出口。
+    const legacyImports = [
+      ...text.matchAll(
+        /import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"[^"]*(?:lib\/http|transport\/routes-)[^"]*"/g,
+      ),
+    ].map((m) => m[1]);
+    const dynamicLegacyImport = /import\(\s*"[^"]*(?:lib\/http|transport\/routes-)[^"]*"\s*\)/.test(text);
+    const imports = (symbol) => legacyImports.some((clause) => new RegExp(`\\b${symbol}\\b`).test(clause));
     const gate = {
-      // `request(` / `userId(` / `token()` 这种词在界面里太常见（Notification 权限也叫 request）。
-      // 只有**确实从 lib/http 引了这些符号**的文件才算碰了遗留 transport/遗留身份。
-      legacy_transport: imports("request") || dynamicHttpImport,
+      legacy_transport: imports("request") || dynamicLegacyImport,
       legacy_user: imports("userIdSafe") || imports("userId"),
-      legacy_bearer_call: imports("token") || dynamicHttpImport,
+      legacy_bearer_call: imports("token") || dynamicLegacyImport,
     };
     text.split("\n").forEach((line, index) => {
       const trimmed = line.trim();
@@ -436,104 +375,69 @@ function scan(sources) {
   return { found, byDir, byDomain };
 }
 
-function apiLiteralsFor(sources, featureDir) {
-  const out = new Set();
-  for (const [rel, text] of sources) {
-    if (!rel.startsWith(`${WEB_REL}/features/${featureDir}/`)) continue;
-    if (/\.test\.(ts|tsx)$/.test(rel)) continue;
-    // 逐行扫描，跳过注释行（// 与块注释续行 *／首行 /*）：注释里举例的路径
-    // （如 `/api/moments*`）不是真实出口，不该算进覆盖判定。
-    for (const line of text.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) continue;
-      for (const m of line.matchAll(/["'`](\/api\/[^"'`\r\n]*)/g)) {
-        out.add(m[1].split("?")[0].replace(/\$\{[^}]*\}/g, "x"));
-      }
-    }
-  }
-  return [...out].sort();
-}
-
 /**
  * 全部判定。`overrides` 用仓库根相对路径覆盖单个文件内容（注入证明用），
  * 其余仍从磁盘读——所以被注入的那条规则红，别的规则照旧，不会整片失效。
  */
 export function runChecks(overrides = {}) {
   const sources = readDefaultSources();
-  for (const [rel, text] of Object.entries(overrides)) sources.set(rel.startsWith(`${WEB_REL}/`) || rel.startsWith("apps/") || rel.startsWith("ui/") ? rel : `${WEB_REL}/${rel}`, normalize(text));
+  for (const [rel, text] of Object.entries(overrides)) {
+    sources.set(
+      rel.startsWith(`${WEB_REL}/`) || rel.startsWith("apps/") || rel.startsWith("ui/")
+        ? rel
+        : `${WEB_REL}/${rel}`,
+      normalize(text),
+    );
+  }
 
   const problems = [];
   const notes = [];
-  const domains = parseDomainRegistry(sources.get("apps/desktop-web/src/lib/domain-registry.ts") ?? "", problems);
-  const coreOnlyPrefixes = parseArrayConstant(
-    sources.get("apps/desktop-web/src/lib/http.ts") ?? "",
-    "CORE_ONLY_PREFIXES",
-    "http.ts",
-    problems,
-  );
+  const registryText = sources.get("apps/desktop-web/src/lib/domain-registry.ts") ?? "";
   const contract = parseContractActions(sources.get("apps/desktop-web/src/shell/core-contract.ts") ?? "", problems);
-  // B3（issue #527）：路由表 / action 别名块 / BLOCKED 前缀已从 core-transport.ts
-  // 拆到 lib/transport/*.ts；守卫把壳文件与 transport 目录合并成一份虚拟源码再解析，
-  // 四份名单同源对账在拆分后保持不变。override 注入同样作用于这些 key（sources 已被覆盖）。
+  const actionConstants = parseActionConstants(registryText, contract);
+  const domains = parseDomainRegistry(registryText, problems, actionConstants);
+  const bridgeText = sources.get("ui/src-tauri/src/core_bridge.rs") ?? "";
+  // 显式阻塞名单保留在精简后的 transport/routing.ts；守卫合并读取 transport 目录。
   let transportText = sources.get("apps/desktop-web/src/lib/core-transport.ts") ?? "";
   for (const [rel, text] of sources) {
     if (rel.startsWith("apps/desktop-web/src/lib/transport/") && rel.endsWith(".ts")) {
       transportText += `\n${text}`;
     }
   }
-  const bridgeText = sources.get("ui/src-tauri/src/core_bridge.rs") ?? "";
-  const blockedCorePrefixes = parseArrayConstant(transportText, "BLOCKED_CORE_PREFIXES", "core-transport.ts", problems);
-  // 按域解析四份名单（路由表 / 契约 ACTIONS / 桥子路由）。
-  const perDomain = MIGRATED_DOMAINS.map((cfg) => {
-    const aliasMap = parseAliasMap(transportText, problems, cfg);
-    const routes = parseRoutes(transportText, aliasMap, contract, problems, cfg);
+  const blockedCorePrefixes = parseStringArray(transportText, "BLOCKED_CORE_PREFIXES", "transport/routing.ts", problems);
+
+  // 三份名单同源：domain-registry actions ↔ 契约 ACTIONS ↔ 桥子路由。
+  const registryParity = MIGRATED_DOMAINS.map((cfg) => {
+    const domain = domains.find((d) => d.id === cfg.id);
+    const registryActions = [...new Set(domain?.actions ?? [])].sort();
     const prefixes = domainPrefixes(cfg);
-    const contractActions = Object.values(contract).filter((id) => prefixes.some((p) => id.startsWith(p)));
-    const bridgeArms = parseBridgeArms(bridgeText, problems, cfg);
-    return { cfg, routes, contractActions, bridgeArms };
+    const contractActions = Object.values(contract)
+      .filter((id) => prefixes.some((p) => id.startsWith(p)))
+      .sort();
+    const bridgeArms = [...new Set(parseBridgeArms(bridgeText, problems, cfg))].sort();
+    return { cfg, registryActions, contractActions, bridgeArms };
   });
-  const calls = perDomain.find((d) => d.cfg.id === "calls");
-  const video = perDomain.find((d) => d.cfg.id === "video");
-  const content = perDomain.find((d) => d.cfg.id === "moments");
-  const files = perDomain.find((d) => d.cfg.id === "files");
-  const discover = perDomain.find((d) => d.cfg.id === "discover");
-  const mini = perDomain.find((d) => d.cfg.id === "mini");
-  const allRoutes = perDomain.flatMap((d) => d.routes);
+
   const { found, byDir, byDomain } = scan(sources);
 
-  // 与 lib/http.ts 的 prefixMatches 同口径：`:x` 段通配，模板末尾可再带子段。
-  const coveredBy = (p, prefixes) =>
-    prefixes.some((prefix) => {
-      const parts = p.split("/").filter(Boolean);
-      const template = prefix.split("/").filter(Boolean);
-      if (parts.length < template.length) return false;
-      return template.every((token, i) => token.startsWith(":") || token === parts[i]);
-    });
-  const cfgFor = (id) => MIGRATED_DOMAINS.find((c) => c.id === id);
-  const domainPrefixesCovered = (domain) => {
-    const anon = cfgFor(domain.id)?.anonymous === true;
-    const literals = apiLiteralsFor(sources, domain.featureDir).filter((p) => !(anon && isAnonymousPlayback(p)));
-    return literals.length === 0 || literals.every((p) => coveredBy(p, coreOnlyPrefixes));
-  };
-
-  /** (a) 遗留出口只许一份：src/lib 里除 http.ts 之外谁都不许直接 fetch。 */
+  /** (a) 旧 HTTP 出口零回流：生产代码禁止直接 fetch、禁止重新引入已删模块；文件必须保持删除。 */
   {
-    const offenders = [...byDir.keys()].filter(
-      // lib/core-transport.ts 与其拆分后的 lib/transport/ 目录是受控传输层本体
-      // （只经 fetchTransport/核心 dispatch，不直接 fetch），豁免"唯一遗留出口"检查。
-      (dir) =>
-        !dir.startsWith("features/") &&
-        dir !== LEGACY_EGRESS &&
-        dir !== "lib/core-transport.ts" &&
-        !dir.startsWith("lib/transport/"),
-    );
-    const extraFetches = offenders.flatMap((dir) => (byDir.get(dir) ?? []).filter((h) => h.rule === "direct_fetch"));
-    if (extraFetches.length > 0) {
-      problems.push(`遗留出口必须只有一份：${extraFetches.map((h) => `${h.path}:${h.line}`).join(", ")} 也在直接 fetch`);
+    const fetchHits = found.filter((h) => h.rule === "direct_fetch");
+    if (fetchHits.length > 0) {
+      problems.push(
+        `生产代码禁止直接 fetch（旧 HTTP 出口已删除）：${fetchHits.map((h) => `${h.path}:${h.line}`).join(", ")}`,
+      );
     }
-    const egressHits = byDir.get(LEGACY_EGRESS) ?? [];
-    if (!egressHits.some((h) => h.rule === "direct_fetch")) {
-      problems.push("http.ts 里已经找不到 fetchTransport 的 fetch：遗留出口被摘掉了？那就不该再有域标成 blocked");
+    const reimportHits = found.filter((h) => h.rule === "deleted_transport_import");
+    if (reimportHits.length > 0) {
+      problems.push(
+        `禁止重新引入已删除的旧传输模块：${reimportHits.map((h) => `${h.path}:${h.line}`).join(", ")}`,
+      );
+    }
+    for (const rel of DELETED_MODULES) {
+      if (fs.existsSync(path.join(ROOT, rel))) {
+        problems.push(`旧传输层文件必须保持删除（#686）：${rel}`);
+      }
     }
   }
 
@@ -555,27 +459,19 @@ export function runChecks(overrides = {}) {
     }
   }
 
-  /** (d) 已迁移域零额度。 */
+  /** (d) 已迁移 core 域零额度（含 legacy_transport，旧 request() 也不许回流）。 */
   const coreDomains = domains.filter((d) => d.state === "core");
   const blockedDomains = domains.filter((d) => d.state === "blocked");
   for (const domain of coreDomains) {
     const hits = { ...(byDomain.get(domain.featureDir) ?? {}) };
-    const tolerated = hits.legacy_transport ?? 0;
-    delete hits.legacy_transport;
     if (Object.keys(hits).length > 0) {
       problems.push(
         `已迁移域 features/${domain.featureDir}（${domain.id}，provider ${domain.providerSha ?? "?"}）里仍有遗留会话用法：` +
           Object.entries(hits).map(([rule, n]) => `${rule}×${n}`).join(", "),
       );
       for (const hit of byDir.get(`features/${domain.featureDir}`) ?? []) {
-        if (hit.rule === "legacy_transport") continue;
         problems.push(`  ↳ ${hit.path}:${hit.line} ${hit.rule}｜${RULES[hit.rule].why}`);
       }
-    }
-    if (tolerated > 0 && !domainPrefixesCovered(domain)) {
-      problems.push(
-        `已迁移域 features/${domain.featureDir} 还调用公共 request() ${tolerated} 次，但它部分 /api 路径不在 CORE_ONLY_PREFIXES 的拒绝面里（= 会回落到遗留 fetch + localStorage 会话）`,
-      );
     }
   }
 
@@ -596,7 +492,7 @@ export function runChecks(overrides = {}) {
     }
   }
 
-  /** (g) 四份名单同源（逐域对账；钱包文案与历史注入证明逐字一致）。 */
+  /** (g) 三份名单同源（registry actions ↔ 契约 ACTIONS ↔ 桥子路由）。 */
   {
     const cmp = (label, a, b, bLabel) => {
       const missing = b.filter((x) => !a.includes(x));
@@ -605,41 +501,13 @@ export function runChecks(overrides = {}) {
         problems.push(`${label} 与 ${bLabel} 不一致：只在 ${label} 有 = [${extra.join(", ")}]；只在 ${bLabel} 有 = [${missing.join(", ")}]`);
       }
     };
-    for (const { cfg, routes: dRoutes, contractActions: dContract, bridgeArms: dArms } of perDomain) {
-      const routeActions = [...new Set(dRoutes.map((r) => r.action))].sort();
-      const contractSorted = [...new Set(dContract)].sort();
-      const bridgeSorted = [...new Set(dArms)].sort();
-      cmp(cfg.routeLabel, routeActions, contractSorted, cfg.contractLabel);
-      cmp(cfg.contractLabel, contractSorted, bridgeSorted, cfg.bridgeLabel);
-      const unresolved = dRoutes.filter((r) => r.action.includes("unresolved"));
+    for (const { cfg, registryActions, contractActions, bridgeArms } of registryParity) {
+      cmp(cfg.registryLabel, registryActions, contractActions, cfg.contractLabel);
+      cmp(cfg.contractLabel, contractActions, bridgeArms, cfg.bridgeLabel);
+      const unresolved = registryActions.filter((a) => a.includes("unresolved"));
       if (unresolved.length > 0) {
-        problems.push(`${cfg.routesConst} 有 action 解析不出 id：${unresolved.map((r) => `${r.method} ${r.pattern} -> ${r.action}`).join(", ")}`);
+        problems.push(`${cfg.registryLabel} 有 action 解析不出 id：${unresolved.join(", ")}`);
       }
-    }
-  }
-
-  /** (h) 已迁移域每条路径都要有归属：路由 or 显式阻塞。 */
-  {
-    for (const domain of coreDomains) {
-      const anon = cfgFor(domain.id)?.anonymous === true;
-      const uncovered = apiLiteralsFor(sources, domain.featureDir).filter(
-        (p) => !(anon && isAnonymousPlayback(p)) && !coveredBy(p, coreOnlyPrefixes),
-      );
-      if (uncovered.length > 0) {
-        problems.push(
-          `已迁移域 features/${domain.featureDir} 用了这些路径，而 CORE_ONLY_PREFIXES 没拒绝它们（= 还能回落到旧 localStorage 会话）：${uncovered.join(", ")}`,
-        );
-      }
-    }
-    const orphans = coreOnlyPrefixes.filter(
-      (prefix) =>
-        !allRoutes.some((r) => r.pattern === prefix || r.pattern.startsWith(`${prefix}/`)) &&
-        !blockedCorePrefixes.some((p) => prefix === p || prefix.startsWith(`${p}/`) || p.startsWith(prefix)),
-    );
-    if (orphans.length > 0) {
-      problems.push(
-        `CORE_ONLY_PREFIXES 里有前缀既没被已迁移域路由、也没登记进 BLOCKED_CORE_PREFIXES（归属不清就别说这个域迁完了）：${orphans.join(", ")}`,
-      );
     }
   }
 
@@ -666,37 +534,16 @@ export function runChecks(overrides = {}) {
   }
   const total = Object.values(ledger).reduce((sum, d) => sum + Object.values(d.counts).reduce((s, n) => s + n, 0), 0);
   notes.push(`现存违例：${total} 条，分布在 ${Object.keys(DEBT_BASELINE).length} 个未迁移域（已迁移域额度 0）`);
-  notes.push(`资金域出口归属：commerce.* 经 win/service/commerce.ts → commerce_router 动作面（旧 wallet.* 路由已删）；显式阻塞前缀 ${blockedCorePrefixes.length} 条 / 遗留拒绝面 ${coreOnlyPrefixes.length} 条`);
-  notes.push(`通话出口归属：路由 ${calls.routes.length} 条（call.* 全部经认证桥）`);
-  notes.push(`视频出口归属：控制面路由 ${video.routes.length} 条（video.*/live.*）/ 播放面匿名 / 上传显式阻塞`);
-  notes.push(`内容出口归属：控制面路由 ${content.routes.length} 条（moment/favorite/report/sticker）/ G05 未对齐面显式阻塞`);
-  notes.push(`文件出口归属：控制面路由 ${files.routes.length} 条（file.* 打到 G04）/ 二进制上传下载与备份计划显式阻塞`);
-  notes.push(`发现出口归属：控制面路由 ${discover.routes.length} 条（discover.* 打到 G07）/ 识图翻译显式阻塞`);
-  notes.push(`小程序出口归属：控制面路由 ${mini.routes.length} 条（mini.* 打到 G08）/ install 与包体下载显式阻塞`);
+  notes.push(`旧 HTTP 传输层（lib/http.ts + routes-* 六表）保持删除；显式阻塞前缀 ${blockedCorePrefixes.length} 条，通用出口一律 blocked/501`);
+  for (const { cfg, registryActions } of registryParity) {
+    notes.push(`${cfg.id} 出口归属：registry actions ${registryActions.length} 条 ↔ 契约 ↔ ${cfg.routerName} 三份同源`);
+  }
 
   return {
     problems,
     notes,
     domains,
-    callRoutes: calls.routes,
-    callBridgeArms: calls.bridgeArms,
-    callContractActions: calls.contractActions,
-    videoRoutes: video.routes,
-    videoBridgeArms: video.bridgeArms,
-    videoContractActions: video.contractActions,
-    contentRoutes: content.routes,
-    contentBridgeArms: content.bridgeArms,
-    contentContractActions: content.contractActions,
-    filesRoutes: files.routes,
-    filesBridgeArms: files.bridgeArms,
-    filesContractActions: files.contractActions,
-    discoverRoutes: discover.routes,
-    discoverBridgeArms: discover.bridgeArms,
-    discoverContractActions: discover.contractActions,
-    miniRoutes: mini.routes,
-    miniBridgeArms: mini.bridgeArms,
-    miniContractActions: mini.contractActions,
-    coreOnlyPrefixes,
+    registryParity,
     blockedCorePrefixes,
     violations: found,
     ledger,
@@ -706,10 +553,7 @@ export function runChecks(overrides = {}) {
 
 /**
  * `WXLIKE_CORE_TRANSPORT_OVERRIDES=<json>`：`{"相对路径": "该文件的新内容"}`。
- *
- * 只用于让**用例**能注入一份改过的源码来证明规则可达（注入红），不落盘、不改仓库
- * 文件——改真文件会被并行用例读到半态，那种绿不作数。它只能往 `runChecks` 里加
- * 内容，没有任何"关掉某条规则"的开关；CI 从不设这个变量，默认全部按磁盘现状判。
+ * 只用于让**用例**能注入一份改过的源码来证明规则可达（注入红），不落盘、不改仓库文件。
  */
 function readOverridesFromEnv() {
   const file = process.env.WXLIKE_CORE_TRANSPORT_OVERRIDES;
@@ -736,25 +580,12 @@ function main() {
   const payload = {
     rules: Object.keys(RULES),
     domains: result.domains.map((d) => ({ ...d, violations: result.ledger[d.featureDir]?.counts ?? {} })),
-    callRoutes: result.callRoutes,
-    callBridgeArms: result.callBridgeArms,
-    callContractActions: result.callContractActions,
-    videoRoutes: result.videoRoutes,
-    videoBridgeArms: result.videoBridgeArms,
-    videoContractActions: result.videoContractActions,
-    contentRoutes: result.contentRoutes,
-    contentBridgeArms: result.contentBridgeArms,
-    contentContractActions: result.contentContractActions,
-    filesRoutes: result.filesRoutes,
-    filesBridgeArms: result.filesBridgeArms,
-    filesContractActions: result.filesContractActions,
-    discoverRoutes: result.discoverRoutes,
-    discoverBridgeArms: result.discoverBridgeArms,
-    discoverContractActions: result.discoverContractActions,
-    miniRoutes: result.miniRoutes,
-    miniBridgeArms: result.miniBridgeArms,
-    miniContractActions: result.miniContractActions,
-    coreOnlyPrefixes: result.coreOnlyPrefixes,
+    registryParity: result.registryParity.map(({ cfg, registryActions, contractActions, bridgeArms }) => ({
+      id: cfg.id,
+      registryActions,
+      contractActions,
+      bridgeArms,
+    })),
     blockedCorePrefixes: result.blockedCorePrefixes,
     violations: result.violations,
     ledger: result.ledger,
@@ -777,7 +608,7 @@ function main() {
   }
   const core = result.domains.filter((d) => d.state === "core").map((d) => d.id);
   console.log(
-    `OK: 已迁移域（${core.join("/") || "无"}）零遗留 HTTP；未迁移域债台账未增长；四份 action 名单同源`,
+    `OK: 已迁移域（${core.join("/") || "无"}）零遗留 HTTP；旧 HTTP 出口保持删除；action 名单三份同源`,
   );
 }
 
