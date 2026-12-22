@@ -8461,7 +8461,6 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "rand 0.8.8",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8477,6 +8476,7 @@ dependencies = [
  "wxlike-persistence",
  "wxlike-platform",
  "wxlike-report",
+ "wxlike-sqlstore",
  "wxlike-types",
 ]
 

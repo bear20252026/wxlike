@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rusqlite::params;
+use wxlike_sqlstore::params;
 
 use crate::audit::{AuditLog, Draft, Outcome};
 use crate::auth::{self, Action, Resource, StepUp};
@@ -39,7 +39,7 @@ enum PublishPrep {
 }
 
 /// 同一个幂等键重放：返回已存在的那条。
-fn find_by_idem(conn: &rusqlite::Connection, idem: &str) -> Option<Item> {
+fn find_by_idem(conn: &wxlike_sqlstore::Connection, idem: &str) -> Option<Item> {
     conn.query_row(
         &format!("SELECT {ITEM_COLS} FROM g14_review_item WHERE idem = ?1"),
         [idem],
@@ -67,7 +67,12 @@ fn new_item(sub: &Submission, rule: &str, subject_id: String, actor: &str, now: 
     }
 }
 
-fn insert_item(conn: &rusqlite::Connection, item: &Item, idem: &str, now: i64) -> Result<()> {
+fn insert_item(
+    conn: &wxlike_sqlstore::Connection,
+    item: &Item,
+    idem: &str,
+    now: i64,
+) -> Result<()> {
     conn.execute(
         "INSERT INTO g14_review_item (id, kind, subject_id, version, rule_version, state, \
          submitted_by, decided_by, reason, created_at, decided_at, idem) \
@@ -103,7 +108,7 @@ fn draft_release(app_id: String, version: String, now: i64) -> Release {
 }
 
 fn insert_release(
-    conn: &rusqlite::Connection,
+    conn: &wxlike_sqlstore::Connection,
     release: &Release,
     idem: &str,
     now: i64,

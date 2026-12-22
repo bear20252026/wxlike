@@ -215,21 +215,21 @@ impl CommerceService {
 
     pub fn cards(&self, merchant_id: Option<&str>) -> Result<Vec<Card>> {
         let conn = self.store.lock();
-        let (sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match merchant_id {
+        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match merchant_id {
             Some(id) => (
                 "SELECT id, merchant_id, title, face_value_cents, state, issued_at FROM g14_card \
                  WHERE merchant_id = ?1 ORDER BY issued_at DESC",
-                vec![Box::new(id.to_string()) as Box<dyn rusqlite::ToSql>],
+                vec![Box::new(id.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
             ),
             None => (
                 "SELECT id, merchant_id, title, face_value_cents, state, issued_at FROM g14_card \
                  ORDER BY issued_at DESC",
-                Vec::<Box<dyn rusqlite::ToSql>>::new(),
+                Vec::<Box<dyn wxlike_sqlstore::ToSql>>::new(),
             ),
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args), |r| {
+            .query_map(wxlike_sqlstore::params_from_iter(args), |r| {
                 Ok(Card {
                     id: r.get(0)?,
                     merchant_id: r.get(1)?,

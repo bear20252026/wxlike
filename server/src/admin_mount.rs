@@ -59,7 +59,20 @@ pub fn config_from_env(addr: SocketAddr, platform_db: &std::path::Path) -> anyho
     let mut cfg = Config::from_env()?;
     cfg.bind = addr.to_string();
     cfg.platform_db = platform_db.to_path_buf();
+    align_accounts_db_to_platform(&mut cfg);
     Ok(cfg)
+}
+
+/// SQLite 回退 profile 下把 admin 夹具库放到平台数据卷（`WXLIKE_DB` 同目录）。
+///
+/// 只读根文件系统容器没有可写的用户主目录，默认 `dirs::data_dir()` 下建库会
+/// 启动失败；`/data` 卷才是唯一可写目录。PG profile 不使用该路径（走共享池）。
+pub fn align_accounts_db_to_platform(cfg: &mut Config) {
+    if let Some(parent) = cfg.platform_db.parent() {
+        if !parent.as_os_str().is_empty() {
+            cfg.accounts_db = parent.join("admin.db");
+        }
+    }
 }
 
 /// 用显式配置启动嵌入式 admin（供组合根与测试使用）。

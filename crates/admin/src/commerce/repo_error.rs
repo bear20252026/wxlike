@@ -11,7 +11,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum CommerceRepoError {
     #[error("sqlite storage failure: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[from] wxlike_sqlstore::Error),
     #[error("postgres storage failure: {0}")]
     Pg(#[from] sqlx::Error),
     /// 业务规则拒绝（余额/容量/状态/校验等），消息可直接用于测试断言。

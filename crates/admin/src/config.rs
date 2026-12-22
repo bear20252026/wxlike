@@ -33,7 +33,8 @@ pub fn data_dir() -> PathBuf {
 pub struct Config {
     /// 平台库（**只读**打开）。
     pub platform_db: PathBuf,
-    /// adminx 自己的账号 / 会话 / 留痕库（唯一允许 adminx 写的文件）。
+    /// SQLite 夹具库路径（仅测试/开发 fallback）。生产嵌入式 admin 复用
+    /// 主进程共享 PgPool，读写落在独立 `admin` schema，不使用该文件。
     pub accounts_db: PathBuf,
     /// 读面令牌：`Authorization: Bearer <token>`。
     pub token: String,
@@ -72,7 +73,7 @@ pub struct Config {
     /// 签发 admin audience 平台会话时使用的平台 `users.id`（`WXLIKE_ADMIN_PLATFORM_USER_ID`）。
     ///
     /// 平台 `issue_admin_session_pair` 内部要求该用户在平台库 `users` 表中存在且未删除
-    /// （`active_exists`）。adminx 账号在自己的 `adminx.db`，与平台用户不是同一张表，
+    /// （`active_exists`）。admin 账号在自己的 `admin` schema，与平台用户不是同一张表，
     /// 因此部署时必须显式指定一个已由同版本 server 建好的平台用户作为 adminx 会话归属。
     /// 缺省 `None` 时 HTTP 登录回退到 adminx 本地会话令牌（响应带 `platform:false`，
     /// 不伪装成平台会话）；配置了平台句柄但缺该 id 时登录明确 503，不伪造签发。
@@ -170,9 +171,7 @@ impl Config {
         if platform_db_env == ":memory:" {
             return Err(ConfigError::InMemoryPlatformDb);
         }
-        let accounts_db = value(get, "WXLIKE_ADMIN_DB")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| base.join("adminx.db"));
+        let accounts_db = base.join("admin.db");
         let platform_token =
             value(get, "WXLIKE_ADMIN_PLATFORM_TOKEN").unwrap_or_else(|| token.clone());
         Ok(Self {
@@ -299,7 +298,7 @@ mod tests {
 
     #[test]
     fn missing_token_refuses_to_start() {
-        let err = resolve(&[("WXLIKE_ADMIN_DB", "/tmp/none.db")]).unwrap_err();
+        let err = resolve(&[("WXLIKE_DB", "/tmp/none/wxlike.db")]).unwrap_err();
         assert!(matches!(err, ConfigError::MissingToken), "{err}");
         // 消息里必须带"怎么修"，否则运维只能去翻代码
         assert!(err.to_string().contains("rand -hex"));
@@ -364,14 +363,9 @@ mod tests {
         assert_eq!(cfg.session_ttl_ms, DEFAULT_SESSION_TTL_MS);
         // 未设 WXLIKE_DB 时落在平台数据目录，与 wxlike-server 同一个文件
         assert_eq!(cfg.platform_db, PathBuf::from("/data/wxlike/wxlike.db"));
-        // 账号库是 adminx 自己的文件，与平台库同目录但不同名
-        assert_eq!(cfg.accounts_db, PathBuf::from("/data/wxlike/adminx.db"));
-        let relocated = resolve(&[
-            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
-            ("WXLIKE_ADMIN_DB", "/srv/adminx.db"),
-        ])
-        .unwrap();
-        assert_eq!(relocated.accounts_db, PathBuf::from("/srv/adminx.db"));
+        // 夹具库路径仅用于 SQLite 测试 fallback；生产 PG 运行时不读它
+        assert_eq!(cfg.accounts_db, PathBuf::from("/data/wxlike/admin.db"));
+        assert_eq!(cfg.platform_admin_user_id, None);
         // 轮换后台令牌不该被迫轮换平台令牌
         assert_eq!(cfg.platform_token, "t0ken");
         let split = resolve(&[

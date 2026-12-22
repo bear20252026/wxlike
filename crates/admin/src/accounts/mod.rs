@@ -5,7 +5,7 @@
 //!   迁移"），adminx 无权也不该去 `ALTER` 它；
 //! * 后台账号是**运维面**的身份，与平台用户是两套凭据。把它们塞进 `users`
 //!   表会让"运营账号"变成一个能登录 IM 的普通用户，那是权限泄露；
-//! * 备份边界清楚：`adminx.db` 里只有账号与留痕，平台库里只有业务数据。
+//! * 备份边界清楚：独立 `admin` schema（生产 PG）/测试夹具 SQLite 里只有账号与留痕，平台库里只有业务数据。
 //!
 //! 凭据原语不重写：argon2id 与 TOTP 都调 `wxlike-platform` 的公开函数——
 //! 参数与容差只该有一份真相。
@@ -13,9 +13,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::{params, Connection, Row};
 use serde::Serialize;
 use wxlike_report::Action;
+use wxlike_sqlstore::{params, Connection, Row};
 
 use crate::error::{AdminError, Result};
 use crate::rbac::Role;
@@ -110,7 +110,7 @@ struct AccountRow {
 }
 
 impl AccountRow {
-    fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+    fn from_row(r: &Row) -> std::result::Result<Self, wxlike_sqlstore::Error> {
         Ok(Self {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -306,6 +306,39 @@ impl AccountStore {
         Self::open_with_secrets(path, secrets)
     }
 
+    /// PostgreSQL 运行时：复用主进程共享 PgPool，search_path 固定 `admin`。
+    /// 表由根迁移 `migrations/0002_admin_native.sql` 建好；跳过 SQLite schema/pragma。
+    pub fn open_pg(pool: wxlike_sqlstore::PostgresPool) -> Result<Self> {
+        let secrets = SecretBox::load_required()?;
+        let conn = Connection::from_postgres_pool(pool, Some("admin"))?;
+        Self::validate_totp_at_rest(&conn, &secrets)?;
+        let store = Self {
+            inner: Arc::new(Mutex::new(conn)),
+            secrets: Arc::new(secrets),
+            throttle: Arc::new(crate::throttle::LoginThrottle::new()),
+        };
+        store.migrate_legacy_at_rest()?;
+        Ok(store)
+    }
+
+    fn validate_totp_at_rest(conn: &Connection, secrets: &SecretBox) -> Result<()> {
+        let mut stmt = conn.prepare(
+            "SELECT totp_secret FROM admin_accounts
+             WHERE totp_secret IS NOT NULL AND totp_secret LIKE 'v1:%'",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let encrypted: Vec<String> = rows.collect::<std::result::Result<_, _>>()?;
+        for sealed in encrypted {
+            if let Err(err) = secrets.open_totp(&sealed) {
+                tracing::error!(
+                    "管理员 TOTP 密文无法用当前 master key 解密；请恢复正确的 key 文件/环境变量"
+                );
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
     fn open_with_secrets(path: &Path, secrets: SecretBox) -> Result<Self> {
         crate::ensure_parent(path)?;
         let conn = Connection::open(path)?;
@@ -318,22 +351,7 @@ impl AccountStore {
         // H-13：启动时就把所有已加密 TOTP 解一遍。key 丢失/拿错/密文损坏
         // 必须在这里失败，而不是等管理员登录到一半再 500；也避免“换了新
         // key 还照常启动”把旧 seed 永久锁死却不自知。
-        let encrypted: Vec<String> = {
-            let mut stmt = conn.prepare(
-                "SELECT totp_secret FROM admin_accounts
-                 WHERE totp_secret IS NOT NULL AND totp_secret LIKE 'v1:%'",
-            )?;
-            let rows = stmt.query_map([], |row| row.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
-        for sealed in encrypted {
-            if let Err(err) = secrets.open_totp(&sealed) {
-                tracing::error!(
-                    "管理员 TOTP 密文无法用当前 master key 解密；请恢复正确的 key 文件/环境变量"
-                );
-                return Err(err);
-            }
-        }
+        Self::validate_totp_at_rest(&conn, &secrets)?;
         let store = Self {
             inner: Arc::new(Mutex::new(conn)),
             secrets: Arc::new(secrets),
@@ -346,7 +364,7 @@ impl AccountStore {
     /// 旧库兼容：明文 TOTP 加密后写回；旧原始会话令牌直接丢弃（哈希无法从
     /// 原始串反推，保留它们只会让升级后的校验永远失败）。迁移是幂等的。
     fn migrate_legacy_at_rest(&self) -> Result<()> {
-        let mut c = self.lock();
+        let c = self.lock();
         let tx = c.transaction()?;
         let deleted = tx.execute(
             "DELETE FROM admin_sessions WHERE token NOT LIKE 'hmac-sha256:%'",
@@ -369,7 +387,7 @@ impl AccountStore {
             )?;
         }
         tx.commit()?;
-        if deleted > 0 || migrated {
+        if (deleted > 0 || migrated) && !c.is_postgres() {
             // 旧 raw bearer/明文 seed 已经不在表里；再把 WAL 里可能残留的旧页
             // 截断，迁移后的库不带着可读的旧值继续跑。
             c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;

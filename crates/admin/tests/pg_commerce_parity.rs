@@ -15,13 +15,13 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
 use wxlike_admin::commerce::{CommerceRepoError, PgCommerceRepo, SqliteCommerceRepo};
 use wxlike_admin::store::{UP_SQL, UP_SQL_V2, UP_SQL_V3, UP_SQL_V4};
 use wxlike_persistence::{
     CommerceCardRow, CommerceJournalEntryRow, CommerceJournalLine, CommerceMerchantRow,
     CommerceOrderRow, CommerceReconDiffRow, CommerceRefundRow, CommerceRepo,
 };
+use wxlike_sqlstore::Connection;
 
 const NOW: i64 = 1_700_000_000_000;
 

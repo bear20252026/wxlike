@@ -12,7 +12,7 @@ use axum::Json;
 #[derive(Debug, thiserror::Error)]
 pub enum AdminError {
     #[error("database failure")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[from] wxlike_sqlstore::Error),
     #[error("filesystem failure")]
     Io(#[from] std::io::Error),
     #[error("encoding failure")]
@@ -215,7 +215,7 @@ impl From<wxlike_platform::PlatformError> for AdminError {
     fn from(e: wxlike_platform::PlatformError) -> Self {
         use wxlike_platform::PlatformError as P;
         match e {
-            P::Sqlite(r) => Self::Sqlite(r),
+            P::Sqlite(r) => Self::Sqlite(wxlike_sqlstore::Error::Sqlite(r.to_string())),
             P::Io(i) => Self::Io(i),
             P::Codec(c) => Self::Codec(c),
             other => Self::BadInput(other.to_string()),
@@ -282,9 +282,8 @@ mod tests {
 
     #[tokio::test]
     async fn internal_failures_never_quote_the_underlying_text() {
-        let db = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(1),
-            Some(r#"near "UPDATE": syntax error at adminx.db"#.into()),
+        let db = wxlike_sqlstore::Error::Sqlite(
+            r#"near "UPDATE": syntax error at internal storage"#.into(),
         );
         let (status, body) = render(AdminError::Sqlite(db)).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);

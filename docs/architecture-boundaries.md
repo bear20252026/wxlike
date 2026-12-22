@@ -171,7 +171,7 @@
 - 配置（`crates/admin/src/config.rs`，全走环境变量）：`WXLIKE_ADMIN_TOKEN`（**必填**读面令牌，
   缺失 server 启动 fail-fast）、`WXLIKE_ADMIN_HTTP`（嵌入式正式监听变量，强制回环）、
   旧 `WXLIKE_ADMIN_BIND`（仅兼容解析，同样强制回环，不得改 `0.0.0.0`）、
-  `WXLIKE_ADMIN_DB`（admin 自有账号库，compose 设 `/data/adminx.db`）、
+  admin 独立 PG `admin` schema（根迁移 `migrations/0002_admin_native.sql`，复用共享 PgPool）、
   `WXLIKE_ADMIN_PLATFORM_TOKEN`、`WXLIKE_PLATFORM_URL`（默认 `http://127.0.0.1:8099`）。
   嵌入式下平台库句柄由组合根对齐到 server 的持久 `WXLIKE_DB`，admin PG schema 在
   `migrations/0002_admin_native.sql`。

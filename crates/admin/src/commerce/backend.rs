@@ -25,7 +25,7 @@ pub enum CommerceBackend<'a> {
 }
 
 impl<'a> CommerceBackend<'a> {
-    pub fn sqlite(conn: &'a rusqlite::Connection) -> Self {
+    pub fn sqlite(conn: &'a wxlike_sqlstore::Connection) -> Self {
         Self::Sqlite(SqliteCommerceRepo::new(conn))
     }
 
@@ -40,8 +40,11 @@ impl<'a> CommerceBackend<'a> {
     /// * `PostgresTx` → 受控错误（见模块文档）。
     pub fn from_storage(conn: &'a StorageConnection<'a>) -> Result<Self, CommerceRepoError> {
         match conn {
-            StorageConnection::Sqlite(guard) => Ok(Self::Sqlite(SqliteCommerceRepo::new(guard))),
-            StorageConnection::SqliteTx(c) => Ok(Self::Sqlite(SqliteCommerceRepo::new(c))),
+            StorageConnection::Sqlite(_) | StorageConnection::SqliteTx(_) => {
+                Err(CommerceRepoError::business(
+                    "admin 运行时为 PostgreSQL；SQLite storage 连接不经此入口",
+                ))
+            }
             StorageConnection::Postgres(pool) => Ok(Self::Postgres(PgCommerceRepo::from_platform_pool(pool)?)),
             StorageConnection::PostgresTx { .. } => Err(CommerceRepoError::business(
                 "PostgresTx 事务句柄不被 commerce 池式仓储支持；请使用 StorageConnection::Postgres 池句柄",

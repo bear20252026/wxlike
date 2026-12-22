@@ -6,7 +6,7 @@
 //! [`Store`]，迁移是一条带版本号的链（`migrations/0001…0003`），回滚也按反序走。
 //!
 //! 这个 store 与 [`crate::accounts::AccountStore`] 指向**同一个文件**
-//! （`WXLIKE_ADMIN_DB`），但各自持有连接、各管自己的表：账号/会话/留痕是 D3 的
+//! （生产 PG 复用共享 PgPool 的 `admin` schema；测试走同一 SQLite 夹具），但各自持有连接、各管自己的表：账号/会话/留痕是 D3 的
 //! 既有契约，G14 只在旁边加 `g14_*` 表，不做任何 `ALTER`。
 //!
 //! 一条硬约束写在 SQL 里而不是只写在文档里：`g14_audit` 与 `g14_journal`
@@ -16,7 +16,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rusqlite::Connection;
+use wxlike_sqlstore::Connection;
 
 use crate::error::Result;
 
@@ -98,7 +98,23 @@ impl Store {
         Self::prepare(conn)
     }
 
-    /// 内存库：只给测试用。生产配置里 `WXLIKE_ADMIN_DB=:memory:` 是允许的，
+    /// PostgreSQL 运行时：复用进程共享 PgPool，连接固定到独立 `admin` schema。
+    /// 表结构由根迁移 `migrations/0002_admin_native.sql` 建好，不再跑 SQLite
+    /// pragma/迁移链。
+    pub fn open_pg(pool: wxlike_sqlstore::PostgresPool) -> Result<Self> {
+        let conn = Connection::from_postgres_pool(pool, Some("admin"))?;
+        let persisted_failures: i64 = conn.query_row(
+            "SELECT failures FROM g14_audit_failures WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+            audit_write_failures: Arc::new(AtomicU64::new(persisted_failures.max(0) as u64)),
+        })
+    }
+
+    /// 内存库：只给测试用。
     /// 因为 adminx 自己就是这份库的唯一进程；平台库才禁止内存（见 config.rs）。
     pub fn open_memory() -> Result<Self> {
         Self::prepare(Connection::open_in_memory()?)
@@ -175,7 +191,7 @@ impl Store {
         let seen = self.audit_write_failures.fetch_add(1, Ordering::Relaxed) + 1;
         if let Err(err) = conn.execute(
             "UPDATE g14_audit_failures SET failures = ?1, last_at_ms = ?2 WHERE id = 1",
-            rusqlite::params![seen as i64, wxlike_core::types::now_ms() as i64],
+            wxlike_sqlstore::params![seen as i64, wxlike_core::types::now_ms() as i64],
         ) {
             tracing::error!(%err, failures = seen, "留痕失败次数没能持久化（内存计数仍然有效）");
         }
@@ -188,9 +204,11 @@ impl Store {
     }
 
     pub fn user_version(&self) -> Result<i64> {
-        Ok(self
-            .lock()
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        let conn = self.lock();
+        if conn.is_postgres() {
+            return Ok(SCHEMA_VERSION);
+        }
+        Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
     /// 执行回滚脚本。**会丢数据**，只给测试与人工回滚用（生产先快照）。
@@ -206,9 +224,12 @@ impl Store {
     /// 库里的表名快照。给 `/health/summary` 与迁移用例核对"该建的都建了"。
     pub fn tables(&self) -> Result<Vec<String>> {
         let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'g14_%' ORDER BY name",
-        )?;
+        let sql = if conn.is_postgres() {
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'admin' AND tablename LIKE 'g14_%' ORDER BY tablename"
+        } else {
+            "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'g14_%' ORDER BY name"
+        };
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }

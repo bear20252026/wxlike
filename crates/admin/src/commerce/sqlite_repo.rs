@@ -7,11 +7,11 @@
 //! 该仓储是**增量**数据访问层：既有 `CommerceService` 仍走 `Store` + `helpers`，
 //! 本文件不改动它们，因此既有 admin 测试零回归。
 
-use rusqlite::{Connection, OptionalExtension};
 use wxlike_persistence::{
     CommerceCardRow, CommerceJournalEntryRow, CommerceJournalLine, CommerceMerchantRow,
     CommerceOrderRow, CommerceReconDiffRow, CommerceRefundRow, CommerceRepo,
 };
+use wxlike_sqlstore::{Connection, OptionalExtension};
 
 use super::repo_error::CommerceRepoError;
 use super::rules::{card_already_redeemed, card_order_mismatch, validate_journal_lines};
@@ -27,7 +27,9 @@ impl<'a> SqliteCommerceRepo<'a> {
     }
 }
 
-fn map_merchant(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceMerchantRow> {
+fn map_merchant(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceMerchantRow, wxlike_sqlstore::Error> {
     Ok(CommerceMerchantRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -37,7 +39,9 @@ fn map_merchant(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceMerchantRow> 
     })
 }
 
-fn map_order(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceOrderRow> {
+fn map_order(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceOrderRow, wxlike_sqlstore::Error> {
     Ok(CommerceOrderRow {
         id: r.get(0)?,
         merchant_id: r.get(1)?,
@@ -50,7 +54,9 @@ fn map_order(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceOrderRow> {
     })
 }
 
-fn map_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceCardRow> {
+fn map_card(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceCardRow, wxlike_sqlstore::Error> {
     Ok(CommerceCardRow {
         id: r.get(0)?,
         merchant_id: r.get(1)?,
@@ -61,7 +67,9 @@ fn map_card(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceCardRow> {
     })
 }
 
-fn map_refund(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceRefundRow> {
+fn map_refund(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceRefundRow, wxlike_sqlstore::Error> {
     Ok(CommerceRefundRow {
         id: r.get(0)?,
         order_id: r.get(1)?,
@@ -77,7 +85,9 @@ fn map_refund(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceRefundRow> {
     })
 }
 
-fn map_journal(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceJournalEntryRow> {
+fn map_journal(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceJournalEntryRow, wxlike_sqlstore::Error> {
     Ok(CommerceJournalEntryRow {
         id: r.get(0)?,
         entry_no: r.get(1)?,
@@ -92,7 +102,9 @@ fn map_journal(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceJournalEntryRo
     })
 }
 
-pub(super) fn map_recon(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceReconDiffRow> {
+pub(super) fn map_recon(
+    r: &wxlike_sqlstore::Row,
+) -> std::result::Result<CommerceReconDiffRow, wxlike_sqlstore::Error> {
     Ok(CommerceReconDiffRow {
         id: r.get(0)?,
         batch: r.get(1)?,
@@ -110,7 +122,7 @@ pub(super) fn map_recon(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommerceRecon
 const REFUND_CAPACITY_STATES: &str = "('pending','partially_approved','processing','approved')";
 
 fn capacity_used_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     order_id: &str,
 ) -> Result<i64, CommerceRepoError> {
     let used: i64 = tx.query_row(
@@ -125,7 +137,7 @@ fn capacity_used_tx(
 }
 
 fn refund_by_idem_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     idem: &str,
 ) -> Result<Option<CommerceRefundRow>, CommerceRepoError> {
     let row = tx
@@ -143,12 +155,12 @@ fn refund_by_idem_tx(
 const INSERT_REFUND_SQL: &str = "INSERT INTO g14_refund (id, order_id, amount_cents, state, reason, requested_by, approved_by, second_approver, idem, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)";
 
 fn insert_refund_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     r: &CommerceRefundRow,
 ) -> Result<(), CommerceRepoError> {
     tx.execute(
         INSERT_REFUND_SQL,
-        rusqlite::params![
+        wxlike_sqlstore::params![
             r.id,
             r.order_id,
             r.amount_cents,
@@ -166,7 +178,7 @@ fn insert_refund_tx(
 }
 
 fn redeem_card_tx(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     card_id: &str,
     order_id: &str,
     redeem_id: &str,
@@ -181,7 +193,7 @@ fn redeem_card_tx(
 }
 
 fn load_active_redeem_card(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     card_id: &str,
 ) -> Result<(String, i64), CommerceRepoError> {
     let card = tx
@@ -205,7 +217,7 @@ fn load_active_redeem_card(
 }
 
 fn ensure_redeem_order_merchant(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     order_id: &str,
     card_merchant: &str,
 ) -> Result<(), CommerceRepoError> {
@@ -224,14 +236,14 @@ fn ensure_redeem_order_merchant(
 }
 
 fn ensure_card_not_redeemed(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     card_id: &str,
     order_id: &str,
 ) -> Result<(), CommerceRepoError> {
     let already = tx
         .query_row(
             "SELECT 1 FROM g14_card_redeem WHERE card_id = ?1 AND order_id = ?2",
-            rusqlite::params![card_id, order_id],
+            wxlike_sqlstore::params![card_id, order_id],
             |_| Ok(()),
         )
         .optional()?;
@@ -242,7 +254,7 @@ fn ensure_card_not_redeemed(
 }
 
 fn insert_card_redeem(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     redeem_id: &str,
     card_id: &str,
     order_id: &str,
@@ -252,13 +264,13 @@ fn insert_card_redeem(
     tx.execute(
         "INSERT INTO g14_card_redeem(id, card_id, order_id, amount_cents, at_ms)
          VALUES (?1,?2,?3,?4,?5)",
-        rusqlite::params![redeem_id, card_id, order_id, face_cents, at_ms],
+        wxlike_sqlstore::params![redeem_id, card_id, order_id, face_cents, at_ms],
     )?;
     Ok(())
 }
 
 fn mark_card_redeemed(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &wxlike_sqlstore::Transaction<'_>,
     card_id: &str,
 ) -> Result<(), CommerceRepoError> {
     let affected = tx.execute(
@@ -280,7 +292,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
         self.conn.execute(
             "INSERT INTO g14_merchant(id, name, state, payout_masked, created_at)
              VALUES (?1,?2,?3,?4,?5)",
-            rusqlite::params![m.id, m.name, m.state, m.payout_masked, m.created_at],
+            wxlike_sqlstore::params![m.id, m.name, m.state, m.payout_masked, m.created_at],
         )?;
         Ok(())
     }
@@ -290,14 +302,14 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
             .conn
             .prepare("SELECT id, name, state, payout_masked, created_at FROM g14_merchant ORDER BY created_at, id")?;
         let rows = stmt.query_map([], map_merchant)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn insert_order(&self, o: &CommerceOrderRow) -> Result<(), Self::Error> {
         self.conn.execute(
             "INSERT INTO g14_order(id, merchant_id, internal_no, external_no, amount_cents, currency, state, created_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            rusqlite::params![
+            wxlike_sqlstore::params![
                 o.id, o.merchant_id, o.internal_no, o.external_no, o.amount_cents,
                 o.currency, o.state, o.created_at
             ],
@@ -328,7 +340,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
             "SELECT id, merchant_id, internal_no, external_no, amount_cents, currency, state, created_at
              FROM g14_order WHERE 1=1",
         );
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+        let mut params: Vec<Box<dyn wxlike_sqlstore::ToSql>> = Vec::new();
         if let Some(m) = merchant_id {
             sql.push_str(" AND merchant_id = ?");
             params.push(Box::new(m.to_string()));
@@ -341,15 +353,15 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
         params.push(Box::new(limit));
         params.push(Box::new(offset));
         let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(rusqlite::params_from_iter(params.iter()), map_order)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        let rows = stmt.query_map(wxlike_sqlstore::params_from_iter(params.iter()), map_order)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn insert_card(&self, c: &CommerceCardRow) -> Result<(), Self::Error> {
         self.conn.execute(
             "INSERT INTO g14_card(id, merchant_id, title, face_value_cents, state, issued_at)
              VALUES (?1,?2,?3,?4,?5,?6)",
-            rusqlite::params![
+            wxlike_sqlstore::params![
                 c.id,
                 c.merchant_id,
                 c.title,
@@ -388,7 +400,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
             Some(m) => stmt.query_map([m], map_card)?,
             None => stmt.query_map([], map_card)?,
         };
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn redeem_card(
@@ -431,7 +443,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
     fn insert_refund(&self, refund: &CommerceRefundRow) -> Result<(), Self::Error> {
         self.conn.execute(
             INSERT_REFUND_SQL,
-            rusqlite::params![
+            wxlike_sqlstore::params![
                 refund.id,
                 refund.order_id,
                 refund.amount_cents,
@@ -502,7 +514,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
              FROM g14_refund ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map([], map_refund)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn insert_journal(
@@ -535,7 +547,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
                 "INSERT INTO g14_journal
                     (id, entry_no, line_no, account, direction, amount_cents, memo, source, created_by, created_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                rusqlite::params![
+                wxlike_sqlstore::params![
                     id, entry_no, line_no, line.account, line.direction, line.amount_cents,
                     memo, source, created_by, now_ms
                 ],
@@ -547,7 +559,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
                  FROM g14_journal WHERE entry_no = ?1 ORDER BY line_no",
             )?;
             let rows = stmt.query_map([entry_no], map_journal)?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
+            rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?
         };
         tx.commit()?;
         Ok(out)
@@ -559,7 +571,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
              FROM g14_journal ORDER BY created_at, entry_no, line_no",
         )?;
         let rows = stmt.query_map([], map_journal)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn import_recon_diff(&self, d: &CommerceReconDiffRow) -> Result<bool, Self::Error> {
@@ -568,7 +580,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
                 (id, batch, external_no, internal_no, kind, amount_delta_cents, state, note,
                  resolved_by, resolved_at)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            rusqlite::params![
+            wxlike_sqlstore::params![
                 d.id,
                 d.batch,
                 d.external_no,
@@ -602,7 +614,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
             Some(b) => stmt.query_map([b], map_recon)?,
             None => stmt.query_map([], map_recon)?,
         };
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        Ok(rows.collect::<std::result::Result<Vec<_>, wxlike_sqlstore::Error>>()?)
     }
 
     fn get_recon_diff(&self, id: &str) -> Result<Option<CommerceReconDiffRow>, Self::Error> {
@@ -641,7 +653,7 @@ impl CommerceRepo for SqliteCommerceRepo<'_> {
         let affected = tx.execute(
             "UPDATE g14_recon_diff SET state = 'resolved', note = ?1, resolved_by = ?2, resolved_at = ?3
              WHERE id = ?4 AND state = 'open'",
-            rusqlite::params![note, actor, now_ms, id],
+            wxlike_sqlstore::params![note, actor, now_ms, id],
         )?;
         if affected != 1 {
             return Err(CommerceRepoError::conflict(

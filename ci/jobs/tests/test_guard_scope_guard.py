@@ -148,13 +148,18 @@ class RealRepoScopeTest(unittest.TestCase):
         problems = GUARD.check(ROOT)
         self.assertEqual(problems, [], "真仓库的扫描范围台账与事实不符")
 
-    def test_ledger_covers_admin_after_n1(self):
-        # N1 的结构性修复必须留痕：admin 在台账里且是 covered。
+    def test_admin_remains_in_adr28_scope_after_sqlstore_migration(self):
+        # N1 的结构性修复必须留痕：admin 改用 wxlike-sqlstore 后生产依赖不再含
+        # rusqlite，guard-scope 台账不再登记它；但 ADR-28 的扫描与强制范围必须继续
+        # 覆盖 crates/admin/src，不能借机把 admin 移出异步持锁守卫。
         ledger = json.loads(
             (ROOT / "scripts" / "guard-scope-ledger.json").read_text(encoding="utf-8")
         )
-        admin = next(e for e in ledger["crates"] if e["crate"] == "wxlike-admin")
-        self.assertEqual(admin["status"], "covered")
+        names = [e["crate"] for e in ledger["crates"]]
+        self.assertNotIn("wxlike-admin", names)
+        adr28 = load("adr28_async_db_guard", ROOT / "scripts" / "adr28_async_db_guard.py")
+        self.assertIn("crates/admin/src", adr28.SCAN_ROOTS)
+        self.assertIn("crates/admin/src", adr28.ENFORCED_ROOTS)
 
 
 if __name__ == "__main__":

@@ -38,12 +38,12 @@
 ```
 运维浏览器/隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
                                      ├── 共享 PlatformState（平台库/连接与内存态）
-                                     ├── adminx.db（账号 / 会话 / g14_* 运营域表；WXLIKE_ADMIN_DB）
+                                     └── PG `admin` schema（账号 / 会话 / g14_* 运营域表，复用共享 PgPool）
                                      └── 写操作经共享平台句柄 / x-admin-token ──> server 平台管理面
 公网 router 0.0.0.0:8099 不含 admin 路由；8090 不发布到主机/公网（#683 起）。
 ```
 
-1. **不写平台库**。G14 只在自己的 `adminx.db` 里建 `g14_*` 表（`0001` 迁移，
+1. **不写平台 public schema**。G14 只在独立 PG `admin` schema 里建 `g14_*` 表（`migrations/0002_admin_native.sql`，
    `PRAGMA user_version = 1`），平台库仍以只读方式打开。所有会改线上状态的动作
    走域侧端口（`identity::PlatformPort` / `publishing::ContentPort` /
    `commerce::MoneyPort`），由平台进程执行——绕过它改库会留下"后台改了、服务没改"。
@@ -57,7 +57,7 @@
 `containers/admin/Dockerfile` 构建 `wxlike-admin` 并在 compose 定义 `adminx` 服务；
 **#683 PR2 已删除该独立镜像/服务**，admin 现嵌入 `wxlike-server` 进程（PR1 #702）：
 `WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`，强制回环、不并入公网 router）由 server
-组合根单独监听，复用共享 `PlatformState`；`WXLIKE_ADMIN_DB=/data/adminx.db`、
+组合根单独监听，复用共享 `PlatformState` 与唯一 `PgPool`；
 `WXLIKE_ADMIN_TOKEN`、`WXLIKE_ADMIN_PLATFORM_TOKEN` 归并到 server 服务与
 `deploy/production/wxlike.env.example`，compose 不发布 8090。admin PG schema 见
 `migrations/0002_admin_native.sql`。`WXLIKE_ADMIN_PLATFORM_TOKEN` 必须是 identity 域签发的
@@ -153,7 +153,7 @@
   单测 `rollback_removes_only_its_own_tables` 验证"只删自己、既有表还在、可再次升级"。
 - 生产回滚步骤（写进 PR 说明）：① 停 `wxlike-server`（嵌入式 admin 随进程停写；单写者，
   WAL 下换 schema 会与在途事务冲突）
-  ② `sqlite3 adminx.db "VACUUM INTO 'adminx-<ts>.bak'"` 归档（含审计链，删表即销毁证据）
+  ② 对 PG `admin` schema 做逻辑备份归档（含审计链，删表即销毁证据）
   ③ 跑 down 脚本 ④ 回退二进制。
 
 ---
@@ -185,7 +185,7 @@ cargo test -p wxlike-admin --test g14_05_jobs
 cargo test -p wxlike-admin --test d1_read_only --test d2_audit_reports --test d3_rbac_mfa
 ```
 
-CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_ADMIN_DB` / `WXLIKE_PLATFORM_URL`
+CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL`
 沿用 D1/D2/D3 的那一套。新增角色可用
 `wxlike-admin account add --name fin --role finance`。
 

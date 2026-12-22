@@ -4,9 +4,8 @@
 //!   出现一次；摘要 key 由 master key 经 HKDF 做域分离派生。
 //! * TOTP seed 必须能被校验逻辑还原，因此用 XChaCha20-Poly1305 信封加密。
 //!   master key 不进 SQLite：优先读 `WXLIKE_ADMIN_MASTER_KEY`（32 字节 hex），
-//!   否则读 `adminx.db.master.key`（可用 `WXLIKE_ADMIN_MASTER_KEY_FILE` 覆盖
-//!   路径）。文件不存在时首启生成 0600 文件；显式配置的文件缺失则失败，不静默
-//!   换一把新 key。
+//!   否则读 `WXLIKE_ADMIN_MASTER_KEY_FILE`（仅测试夹具的 SQLite 打开路径会在
+//!   文件缺失时首启生成 0600 文件；PG 运行时要求显式 key 或 key file，缺失即失败）。
 //!
 //! 密文布局：`v1:<hex(nonce(24) || ciphertext)>`。前缀同时用于识别本模块生成
 //! 的值；没有前缀的旧 TOTP seed 会在打开账号库时迁移。
@@ -85,6 +84,25 @@ impl SecretBox {
         Self::from_key_file(&key_path)
     }
 
+    /// PG 运行时：master key 必须显式提供（env 32-byte hex 或 0600 文件），
+    /// 不再从已消亡的 `adminx.db` 旁边自动生成。
+    pub(crate) fn load_required() -> Result<Self> {
+        if let Some(raw) = std::env::var(ENV_KEY).ok().filter(|v| !v.trim().is_empty()) {
+            return Self::new(parse_hex_key(raw.trim())?);
+        }
+        let Some(key_path) = std::env::var_os(ENV_KEY_FILE).map(PathBuf::from) else {
+            tracing::error!(
+                "缺少 WXLIKE_ADMIN_MASTER_KEY / WXLIKE_ADMIN_MASTER_KEY_FILE：PG 管理面拒绝生成隐式密钥"
+            );
+            return Err(AdminError::SecretProtection);
+        };
+        if !key_path.exists() {
+            tracing::error!(path = %key_path.display(), "管理员 master key 文件不存在");
+            return Err(AdminError::SecretProtection);
+        }
+        Self::from_key_file(&key_path)
+    }
+
     fn from_key_file(path: &Path) -> Result<Self> {
         verify_private_permissions(path)?;
         let raw = std::fs::read_to_string(path)?;
@@ -126,7 +144,7 @@ fn default_key_path(db_path: &Path) -> PathBuf {
     let name = db_path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("adminx.db");
+        .unwrap_or("admin.db");
     db_path.with_file_name(format!("{name}.master.key"))
 }
 

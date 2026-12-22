@@ -34,7 +34,7 @@ pub struct UserRow {
 }
 
 impl UserRow {
-    pub(super) fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn from_row(r: &Row) -> std::result::Result<Self, wxlike_sqlstore::Error> {
         Ok(Self {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -58,7 +58,7 @@ pub struct GroupRow {
 }
 
 impl GroupRow {
-    pub(super) fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn from_row(r: &Row) -> std::result::Result<Self, wxlike_sqlstore::Error> {
         Ok(Self {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -82,7 +82,7 @@ pub struct AuditRow {
 }
 
 impl AuditRow {
-    pub(super) fn from_row(r: &Row<'_>) -> rusqlite::Result<Self> {
+    pub(super) fn from_row(r: &Row) -> std::result::Result<Self, wxlike_sqlstore::Error> {
         Ok(Self {
             id: r.get(0)?,
             at_ms: r.get(1)?,
@@ -117,7 +117,9 @@ pub struct TicketRow {
 }
 
 /// `reports` 一行的读取形状：列序与 `TicketColumns` 对齐，解释交给 report crate。
-pub(super) fn ticket_load_from_row(r: &Row<'_>) -> rusqlite::Result<TicketRecord> {
+pub(super) fn ticket_load_from_row(
+    r: &Row,
+) -> std::result::Result<TicketRecord, wxlike_sqlstore::Error> {
     wxlike_core::row_tuple!(r; 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, wxlike_report::LAST_TICKET_COLUMN)
         .map(TicketRecord::from)
 }

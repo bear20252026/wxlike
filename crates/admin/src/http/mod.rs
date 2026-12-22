@@ -114,6 +114,20 @@ impl App {
         cfg: &Config,
         platform: wxlike_platform::PlatformState,
     ) -> Result<Arc<Self>> {
+        // #683 PG 运行时：admin 复用主进程唯一的 PgPool，读写落在独立 `admin`
+        // schema（根迁移 0002），读面走同一池的只读连接查 public schema。
+        // 不再另开 SQLite adminx.db 文件；SQLite 分支仅保留给既有单测/夹具。
+        if let Some(pool) = platform.postgres_pool() {
+            let pool = (*pool).clone();
+            let read = PlatformRead::from_pool(pool.clone())?;
+            let accounts = AccountStore::open_pg(pool.clone())?;
+            let store = Store::open_pg(pool)?;
+            let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
+            let g14 = G14::with_http(store.clone(), upstream.clone());
+            let app = Self::build(read, accounts, store, g14, upstream, cfg.clone());
+            app.attach_session_issuer(platform);
+            return Ok(app);
+        }
         let app = Self::open_local(cfg)?;
         app.attach_session_issuer(platform);
         Ok(app)

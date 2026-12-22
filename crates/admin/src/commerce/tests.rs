@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rusqlite::params;
+use wxlike_sqlstore::params;
 
 use crate::error::AdminError;
 use crate::rbac::Role;

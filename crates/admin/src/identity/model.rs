@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use rusqlite::Row;
 use serde::{Deserialize, Serialize};
+use wxlike_sqlstore::Row;
 
 use crate::audit::AuditLog;
 use crate::auth::StepUp;
@@ -639,7 +639,7 @@ pub(super) const CASE_COLS: &str =
     "id, kind, subject_kind, subject_id, state, reporter, assignee, reason, \
      decision_reason, appeal_of, created_at, updated_at";
 
-pub(super) fn row_to_case(row: &Row<'_>) -> rusqlite::Result<Case> {
+pub(super) fn row_to_case(row: &Row) -> std::result::Result<Case, wxlike_sqlstore::Error> {
     Ok(Case {
         id: row.get(0)?,
         kind: row.get(1)?,

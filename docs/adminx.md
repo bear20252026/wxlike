@@ -99,9 +99,8 @@ wxlike-admin account totp-confirm --name ops --code 123456
 |---|---|---|---|
 | `WXLIKE_ADMIN_TOKEN` | **是** | — | 读面令牌。缺失或全空白 → **拒绝启动**（`d1_read_only.rs::binary_refuses_to_start_without_the_admin_token` 用真子进程验退出码） |
 | `WXLIKE_DB` | 嵌入式由 server 对齐 | server 的 `WXLIKE_DB` | 平台库路径。嵌入式 admin 复用 server 已打开的 `PlatformState`，组合根把 `platform_db` 对齐到 server 的持久库文件；`":memory:"` 内存库无法承载嵌入式 admin，启动即拒绝 |
-| `WXLIKE_ADMIN_DB` | 否 | `<数据目录>/wxlike/adminx.db` | admin 自己的账号/会话/留痕库（compose 显式设为 `/data/adminx.db`）；嵌入式下与平台库同目录、不同文件 |
 | `WXLIKE_ADMIN_MASTER_KEY` | 否（生产必须显式） | — | H-13：32 字节 hex master key，加密 TOTP seed、派生会话摘要 key。生产应由 secret manager 注入；缺省会退回同目录 key 文件 |
-| `WXLIKE_ADMIN_MASTER_KEY_FILE` | 否 | `<adminx.db>.master.key` | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
+| `WXLIKE_ADMIN_MASTER_KEY_FILE` | PG 运行时必填（与 KEY 二选一） | 无 | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
 | `WXLIKE_ADMIN_HTTP` | 否 | `127.0.0.1:8090` | **#683 嵌入式正式变量**：server 进程内 admin 独立回环监听。只接受 `127.0.0.1`/`[::1]`，非回环（`0.0.0.0`、`[::]`、局域网/公网 IP）启动即拒绝；`off`/`disabled`/`0` 仅本地开发可关闭管理面 |
 | `WXLIKE_ADMIN_BIND` | 否（兼容旧变量） | `127.0.0.1:8090` | 旧独立进程时期的监听变量，现仅作兼容解析（`WXLIKE_ADMIN_HTTP` 优先）；同样经回环硬校验，**不再支持改成 `0.0.0.0` 对外**。新部署一律用 `WXLIKE_ADMIN_HTTP` |
 | `WXLIKE_PLATFORM_URL` | 否 | `http://127.0.0.1:8099` | 写操作转发目标 |
@@ -163,7 +162,7 @@ docker compose up -d --build server
 ```
 
 `containers/server/compose.prod.yml` 的 server 服务在 `environment:` 层强制
-`WXLIKE_ADMIN_HTTP=127.0.0.1:8090` 与 `WXLIKE_ADMIN_DB=/data/adminx.db`（优先级高于
+`WXLIKE_ADMIN_HTTP=127.0.0.1:8090`；admin 表位于共享 PG 的独立 `admin` schema（`migrations/0002_admin_native.sql`），无独立 SQLite 账号库（优先级高于
 env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样把 admin 环境变量
 归并到 server 服务。完整变量模板见 `deploy/production/wxlike.env.example`。
 
@@ -173,7 +172,6 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 |---|---|---|
 | `WXLIKE_ADMIN_TOKEN` | **是** | admin 读面令牌（兼 server `/metrics` 的 `x-admin-token`）。缺失或全空白 → server 启动 fail-fast |
 | `WXLIKE_ADMIN_HTTP` | 否（默认回环） | 嵌入式 admin 监听，默认 `127.0.0.1:8090`；非回环地址启动即拒绝；`off` 仅本地开发关闭 |
-| `WXLIKE_ADMIN_DB` | 部署建议显式 | admin 自己的账号/会话/留痕库，compose 设为 `/data/adminx.db` |
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（身份治理）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401，不能复用 `WXLIKE_ADMIN_TOKEN` |
 | `WXLIKE_ADMIN_MASTER_KEY` | **是（生产）** | H-13：32 字节 hex master key；缺失时退回同目录 key 文件，生产不应依赖该默认 |
 
@@ -183,7 +181,7 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
    单独 `axum::serve`，`validate_loopback` 拒绝一切非回环地址；它**不** merge 进公网
    `build_app` router，也不占 `WXLIKE_HTTP` 端口。嵌入式复用 server 组合根已打开的
    `PlatformState`（同一库/连接与内存态），admin 仍只读平台库、只写自己的
-   `adminx.db`。容器内 8090 仅回环可达，主机/浏览器访问走 SSH 隧道、堡垒机或同命名空间
+   独立 `admin` schema（共享 PgPool）。容器内 8090 仅回环可达，主机/浏览器访问走 SSH 隧道、堡垒机或同命名空间
    反代；**不要**把 8090 映射到 `0.0.0.0`。旧 `WXLIKE_ADMIN_BIND` 仅兼容解析且同样强制回环。
 2. **平台令牌不是读面令牌**。`WXLIKE_ADMIN_PLATFORM_TOKEN` 是 admin 写操作使用的
    `x-admin-token`；平台侧治理端点要的是 identity 域签发的 Admin audience 会话

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use rusqlite::Row;
 use serde::{Deserialize, Serialize};
+use wxlike_sqlstore::Row;
 
 use crate::audit::AuditLog;
 use crate::error::Result;
@@ -146,7 +146,7 @@ pub(super) const JOB_COLS: &str =
     "id, kind, ref_id, state, attempts, retry_of, payload, last_error, \
      created_at, updated_at, finished_at";
 
-pub(super) fn row_to_job(row: &Row<'_>) -> rusqlite::Result<Job> {
+pub(super) fn row_to_job(row: &Row) -> std::result::Result<Job, wxlike_sqlstore::Error> {
     let payload: String = row.get(6)?;
     Ok(Job {
         id: row.get(0)?,

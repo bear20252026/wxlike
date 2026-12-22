@@ -1,6 +1,6 @@
-use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use wxlike_sqlstore::{params, OptionalExtension, Row};
 
 use crate::audit::{AuditLog, Draft, Outcome};
 use crate::auth::{self, Action, Resource};
@@ -490,22 +490,22 @@ impl PrivacyService {
 
     pub fn list(&self, user_id: Option<&str>) -> Result<Vec<PrivacyRequest>> {
         let conn = self.store.lock();
-        let (sql, args): (String, Vec<Box<dyn rusqlite::ToSql>>) = match user_id {
+        let (sql, args): (String, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match user_id {
             Some(u) => (
                 format!(
                     "SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.user_id = ?1 \
                      ORDER BY r.requested_at DESC"
                 ),
-                vec![Box::new(u.to_string()) as Box<dyn rusqlite::ToSql>],
+                vec![Box::new(u.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
             ),
             None => (
                 format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} ORDER BY r.requested_at DESC"),
-                Vec::<Box<dyn rusqlite::ToSql>>::new(),
+                Vec::<Box<dyn wxlike_sqlstore::ToSql>>::new(),
             ),
         };
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args), row_to_privacy)?
+            .query_map(wxlike_sqlstore::params_from_iter(args), row_to_privacy)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -519,10 +519,10 @@ impl PrivacyService {
         offset: i64,
     ) -> Result<crate::read::Paged<PrivacyRequest>> {
         let conn = self.store.lock();
-        let (where_sql, mut args): (String, Vec<Box<dyn rusqlite::ToSql>>) = match user_id {
+        let (where_sql, mut args): (String, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match user_id {
             Some(u) => (
                 " WHERE r.user_id = ?1".to_string(),
-                vec![Box::new(u.to_string()) as Box<dyn rusqlite::ToSql>],
+                vec![Box::new(u.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
             ),
             None => (String::new(), Vec::new()),
         };
@@ -530,9 +530,11 @@ impl PrivacyService {
         // 总数只数请求主表（证据表是 1:1 LEFT JOIN，不参与计数，避免重复行）。
         let total: i64 = {
             let count_sql = format!("SELECT COUNT(*) FROM g14_privacy_request r{where_sql}");
-            conn.query_row(&count_sql, rusqlite::params_from_iter(args.iter()), |r| {
-                r.get(0)
-            })?
+            conn.query_row(
+                &count_sql,
+                wxlike_sqlstore::params_from_iter(args.iter()),
+                |r| r.get(0),
+            )?
         };
 
         let limit_idx = args.len() + 1;
@@ -545,7 +547,7 @@ impl PrivacyService {
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(rusqlite::params_from_iter(args), row_to_privacy)?
+            .query_map(wxlike_sqlstore::params_from_iter(args), row_to_privacy)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(crate::read::Paged {
             total,
@@ -558,7 +560,7 @@ impl PrivacyService {
 
 /// 写票据行（不含证据）。抽成自由函数是为了能整段进 `Store::blocking`。
 fn insert_privacy_row(
-    c: &mut rusqlite::Connection,
+    c: &mut wxlike_sqlstore::Connection,
     request: &PrivacyRequest,
     token: &str,
 ) -> Result<()> {
@@ -582,7 +584,11 @@ fn insert_privacy_row(
 }
 
 /// 域侧回执落到证据行。`kind` 用域侧回答的（回执是权威），不用本地猜的。
-fn attach_domain_job(c: &mut rusqlite::Connection, id: &str, job: &DomainPrivacyJob) -> Result<()> {
+fn attach_domain_job(
+    c: &mut wxlike_sqlstore::Connection,
+    id: &str,
+    job: &DomainPrivacyJob,
+) -> Result<()> {
     c.execute(
         "INSERT INTO g14_privacy_evidence (request_id, domain_job_id, domain_kind, domain_state) \
          VALUES (?1, ?2, ?3, ?4) \
@@ -593,7 +599,7 @@ fn attach_domain_job(c: &mut rusqlite::Connection, id: &str, job: &DomainPrivacy
     Ok(())
 }
 
-fn load_privacy(conn: &rusqlite::Connection, id: &str) -> Result<Option<PrivacyRequest>> {
+fn load_privacy(conn: &wxlike_sqlstore::Connection, id: &str) -> Result<Option<PrivacyRequest>> {
     Ok(conn
         .query_row(
             &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),
@@ -603,7 +609,7 @@ fn load_privacy(conn: &rusqlite::Connection, id: &str) -> Result<Option<PrivacyR
         .optional()?)
 }
 
-fn row_to_privacy(row: &Row<'_>) -> rusqlite::Result<PrivacyRequest> {
+fn row_to_privacy(row: &Row) -> std::result::Result<PrivacyRequest, wxlike_sqlstore::Error> {
     Ok(PrivacyRequest {
         id: row.get(0)?,
         user_id: row.get(1)?,
