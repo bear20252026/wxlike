@@ -168,6 +168,33 @@ fn postgres_external_tx_inline_commit_and_rollback() {
             Some(100_000)
         );
 
+        // 解冻 + 重复解冻幂等（覆盖 release_hold_on 的 held→released 与
+        // released 幂等两条路径，且不误回滚外层事务）。
+        let rel_digest = request_digest_hex(&["hold", "ext-alice", "CNY", "1000"]);
+        pg_tx::hold(
+            &mut tx,
+            "ext-hold-rel",
+            "ext-alice",
+            1_000,
+            "CNY",
+            NOW,
+            &rel_digest,
+        )
+        .await
+        .expect("hold for release");
+        pg_tx::release_hold(&mut tx, "ext-hold-rel", NOW)
+            .await
+            .expect("release hold");
+        pg_tx::release_hold(&mut tx, "ext-hold-rel", NOW)
+            .await
+            .expect("release hold idempotent");
+        assert_eq!(
+            pg_tx::locked_minor(&mut tx, "ext-alice")
+                .await
+                .expect("locked after release"),
+            Some(100_000)
+        );
+
         // 捕获：ext-alice 借记 100,000，ext-rev 贷记 100,000。
         let cap = post_req(
             "ext-cap-1",
