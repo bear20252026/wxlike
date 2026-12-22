@@ -10,6 +10,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
+# #684 3B-2a：设备密钥轮换的原生 async PG 仓储（device_keys_pg）。
+# 与 wxlike-commerce 同一 sqlx 0.9 / runtime-tokio / rustls / postgres 特性组合；
+# 池由 server 经 wxlike-platform 的 PgStorage 注入，本 crate 不自建 runtime。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 sha2 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }

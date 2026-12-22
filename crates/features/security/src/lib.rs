@@ -13,6 +13,10 @@
 //! + Argon2id），本 crate 不引入第二套密码学。
 
 pub mod device_keys;
+/// #684 3B-2a：设备密钥轮换的原生 async PostgreSQL 仓储（sqlx::PgPool 直接
+/// await，事务内 `FOR UPDATE` + epoch CAS）。SQLite 路径仍走 [`device_keys`]
+/// 的同步 rusqlite 实现，由 server 经既有阻塞框架绑定执行。
+pub mod device_keys_pg;
 pub mod privacy;
 pub mod secrets;
 
@@ -40,6 +44,10 @@ pub enum SecError {
     Crypto(#[from] wxlike_core::e2ee::CryptoError),
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
+    /// 原生 async PG 仓储（[`device_keys_pg`]）的 sqlx 错误。与 [`SecError::Db`]
+    /// 分开：前者是 rusqlite 同步驱动，后者是 sqlx 异步驱动；HTTP 层统一映射 500。
+    #[error("postgres database error: {0}")]
+    Pg(#[from] sqlx::Error),
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
