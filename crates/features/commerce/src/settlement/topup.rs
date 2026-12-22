@@ -26,6 +26,9 @@ impl Commerce {
         store::validate_id("actor", actor)?;
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
+        if let Some(pg) = &self.pg {
+            return pg.topup_create(self, actor, amount, business_key);
+        }
         let intent_key = format!("topup:{business_key}");
         let (intent, ticket) =
             self.create_payment_intent(IntentDirection::Topup, actor, actor, amount, &intent_key)?;
@@ -75,6 +78,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
         store::validate_id("actor", actor)?;
+        if let Some(pg) = &self.pg {
+            return pg.topup_get(actor, topup_id);
+        }
         let conn = self.lock();
         let topup = load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)?;
         if topup.actor_id != actor {
@@ -89,6 +95,9 @@ impl Commerce {
     /// 不存在、无权查看或存储失败。
     pub fn confirm_topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
         store::validate_id("actor", actor)?;
+        if let Some(pg) = &self.pg {
+            return pg.topup_confirm(self, actor, topup_id);
+        }
         let topup = {
             let conn = self.lock();
             load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)?
