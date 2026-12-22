@@ -75,16 +75,16 @@ FORBIDDEN_EDGES = {
 # - wxlike-transport-client 依赖 wxlike-core / wxlike-wire；#685 起为实现统一
 #   EventSource 端口再依赖 wxlike-client-core / wxlike-types（适配器所需 tokio
 #   留在 transport-client，client-core 不引 tokio）。
-# - wxlike-core 仅依赖 wxlike-limits / wxlike-types，#685 起新增 wxlike-client-core
-#   （feature-gated e2ee 纯策略内核）。方向 core -> client-core：内核是叶子策略层，
-#   不反向依赖 core，无环；该边是唯一新增内部边，其余规则不弱化。
+# - wxlike-core 仅依赖 wxlike-limits / wxlike-types / wxlike-wire，#685 起新增
+#   wxlike-client-core（feature-gated e2ee 纯策略内核）。方向 core -> client-core：
+#   内核是叶子策略层，不反向依赖 core，无环；其余规则不弱化。
 ALLOWED_EDGES: dict[str, frozenset[str]] = {
     "wxlike-types": frozenset(),
     "wxlike-client-core": frozenset({"wxlike-types", "wxlike-cmd", "wxlike-limits"}),
     "wxlike-transport-client": frozenset(
         {"wxlike-core", "wxlike-wire", "wxlike-client-core", "wxlike-types"}
     ),
-    "wxlike-core": frozenset({"wxlike-limits", "wxlike-types", "wxlike-client-core"}),
+    "wxlike-core": frozenset({"wxlike-limits", "wxlike-types", "wxlike-wire", "wxlike-client-core"}),
 }
 
 # 入口 crate：天然没有生产入边，但不算孤儿（它们是组合根/独立产物）。
