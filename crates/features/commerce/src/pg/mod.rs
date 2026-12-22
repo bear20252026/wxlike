@@ -11,6 +11,12 @@
 //! 资金写入与 `wxlike-ledger::pg_tx` 共用同一个 `sqlx::Transaction`，保证
 //! commerce_* 业务表与 ledger_* 分录原子提交/回滚。
 
+mod cards_entitlements;
+mod orders;
+mod payments;
+mod settlement;
+mod transfers_redpackets;
+
 use std::future::Future;
 use std::sync::Arc;
 
@@ -80,7 +86,7 @@ impl PgBackend {
         Ok(this)
     }
 
-    fn block_on<F>(&self, future: F) -> F::Output
+    pub(crate) fn block_on<F>(&self, future: F) -> F::Output
     where
         F: Future + Send,
         F::Output: Send,
@@ -226,7 +232,7 @@ impl PgBackend {
 }
 
 /// 幂等建钱包（与 SQLite `store::ensure_wallet` 同参数）。
-async fn ensure_wallet(
+pub(crate) async fn ensure_wallet(
     conn: &mut PgConnection,
     owner: &str,
     currency: Currency,
