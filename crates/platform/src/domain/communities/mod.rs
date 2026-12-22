@@ -54,7 +54,7 @@ pub const MEDIA_TYPES: [&str; 5] = [
 
 /// 客户端能在频道里主动发的类型 = `text` + [`MEDIA_TYPES`]。
 ///
-/// 白名单而不是黑名单：`system` / `msg.forward` / `wallet.redpacket` 这些卡片
+/// 白名单而不是黑名单：`system` / `msg.forward` 这些卡片
 /// 由服务端逻辑落库，放开端点等于让人**伪造成系统口吻**发消息。
 pub const CLIENT_SENDABLE: [&str; 6] = [
     "text",

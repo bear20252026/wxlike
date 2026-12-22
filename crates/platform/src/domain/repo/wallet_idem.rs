@@ -1,10 +1,10 @@
-//! **仓储层**（`wallet_idem`，历史模块名）：事务内幂等占位的**唯一 SQL 实现**，
-//! `wallet_idem` 与通用 `idempotency` 两张表共用（表名由调用方传入）。
+//! **仓储层**（`wallet_idem`，历史模块名保留）：事务内幂等占位的**唯一 SQL 实现**，
+//! 通用 `idempotency` 表使用（表名由调用方传入）。
 //!
 //! 占位生命周期（`in_progress` → `done` / 租约过期接管 / 过期清理）的状态
 //! 分类在 [`crate::domain::idem`]；本文件只做语句。表名只来自编译期常量
-//! （`IDEM_TABLE_WALLET` / `IDEM_TABLE_GENERIC`），由本 crate 传入，用户输入
-//! 一律走 `params!` 绑定，不拼进 SQL。
+//! （`IDEM_TABLE_GENERIC`），由本 crate 传入，用户输入一律走 `params!` 绑定，
+//! 不拼进 SQL。
 
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};

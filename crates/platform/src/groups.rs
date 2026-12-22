@@ -76,7 +76,7 @@ async fn create_group(
     let mut members_for_hash = body.member_ids.clone();
     members_for_hash.sort();
     let hash =
-        crate::domain::wallet::request_hash(&[&actor, &body.name, &members_for_hash.join(",")]);
+        crate::domain::idem::request_hash(&[&actor, &body.name, &members_for_hash.join(",")]);
     let name = body.name.clone();
     let member_ids = body.member_ids.clone();
     // 幂等占位 → 建群+成员 → 回执在域层同一事务内完成（S-04）；
@@ -132,7 +132,7 @@ async fn add_members(
     // 参数指纹：群 id + 排序后的被加成员集合。
     let mut users_for_hash = body.user_ids.clone();
     users_for_hash.sort();
-    let hash = crate::domain::wallet::request_hash(&[&actor, &group_id, &users_for_hash.join(",")]);
+    let hash = crate::domain::idem::request_hash(&[&actor, &group_id, &users_for_hash.join(",")]);
     let replay_key = idem.clone();
     let replay_actor = actor.clone();
     let replay_hash = hash.clone();

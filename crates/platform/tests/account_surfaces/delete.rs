@@ -1,6 +1,40 @@
 //! delete：由 account_surfaces.rs 机械拆分而来的测试子模块（只搬代码，未改断言）。
 
+use std::sync::{Arc, Mutex};
+
 use super::*;
+use wxlike_platform::AccountFundsGate;
+
+/// 测试用资金闸：用内部 Mutex 模拟 commerce/ledger 的可用/锁定读数，
+/// 可在"余额非零被拒 → 结清后重试成功"之间切换（#684 注销资金闸迁移）。
+struct FakeFundsGate {
+    available: Mutex<i64>,
+    locked: Mutex<i64>,
+}
+
+impl FakeFundsGate {
+    fn new(available: i64, locked: i64) -> Arc<Self> {
+        Arc::new(Self {
+            available: Mutex::new(available),
+            locked: Mutex::new(locked),
+        })
+    }
+
+    fn set(&self, available: i64, locked: i64) {
+        *self.available.lock().unwrap() = available;
+        *self.locked.lock().unwrap() = locked;
+    }
+}
+
+impl AccountFundsGate for FakeFundsGate {
+    fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+        Ok(*self.available.lock().unwrap())
+    }
+
+    fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+        Ok(*self.locked.lock().unwrap())
+    }
+}
 
 #[tokio::test]
 async fn delete_refuses_without_confirm_or_step_up_and_changes_nothing() {
@@ -224,6 +258,9 @@ async fn delete_revokes_sessions_and_closes_the_account() {
 #[tokio::test]
 async fn delete_purge_makes_the_data_unreachable_for_everyone() {
     let st = platform();
+    // #684：真实装配的注销资金闸默认 fail-closed；本用例验证非钱包域清理，
+    // 显式注入零余额闸表示钱包已结清。
+    inject_zero_funds_gate(&st);
     let app = app(st.clone());
     let (alice, at, _) = login(&app, "judy", "dev-j").await;
     let (bob, bt, _) = login(&app, "kate", "dev-k").await;
@@ -380,6 +417,10 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
 #[tokio::test]
 async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
     let st = platform();
+    // #684：注销资金闸走唯一账本端口；测试用可切换的 FakeFundsGate 模拟
+    // commerce/ledger 读数（初始可用 700，模拟未结清余额）。
+    let gate = FakeFundsGate::new(700, 0);
+    st.set_account_funds_gate(gate.clone());
     let app = app(st.clone());
     let (alice, at, _) = login(&app, "liam", "dev-l").await;
     put_prefs(&app, &at, json!({"patch": {"notify.dm": "off"}})).await;
@@ -403,7 +444,7 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
         1,
         "注销前播种的朋友圈必须真实存在"
     );
-    st.fund(&alice, 700, "leftover").unwrap();
+    // 资金闸初始可用余额 700（见上方 FakeFundsGate），模拟未结清钱包。
 
     let (_, body) = request_delete(&app, &at).await;
     let job = body["job"]["job_id"].as_str().unwrap().to_string();
@@ -442,15 +483,8 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
         1
     );
 
-    // 余额清零 → 重试通道排出一条**新**作业（旧的已经 failed，不会被再领走）
-    st.db()
-        .lock()
-        .expect("db lock")
-        .execute(
-            "UPDATE wallets SET balance = 0 WHERE user_id = ?1",
-            params![alice],
-        )
-        .unwrap();
+    // 资金结清（可用/锁定均归零）→ 重试通道排出一条**新**作业（旧的已经 failed，不会被再领走）
+    gate.set(0, 0);
     let (retry, revoked) = st.schedule_deletion(&alice).unwrap();
     assert_ne!(retry.id, job, "重试要排一条新作业");
     assert_eq!(revoked, 0, "重试不该再撤一遍会话");

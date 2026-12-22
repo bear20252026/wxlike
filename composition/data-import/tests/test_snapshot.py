@@ -66,15 +66,20 @@ class SnapshotDatabaseTest(unittest.TestCase):
             )
         )
         # 快照是全库 SQLite 结构清单（catalog inventory），不是 PG 导入计划表。
-        # 当前基线 119 张表 / 762 列（已含 call_session、group_mentions、
+        # 当前基线 115 张表 / 730 列（#684 删除旧 wallets/ledger/redpackets/
+        # reconcile_runs 4 张表；已含 call_session、group_mentions、
         # identity_sms_resend_cooldown 与 users.gender/region/phone）。导入计划数由
-        # build_plan 另算：119 - 1 引擎账本(schema_migrations) - 10 DEFAULT_SKIP -
-        # 1 运行期表 (call_session) = 107（A1），见 tests/test_plan.py。
-        self.assertEqual(len(tables), 119)
-        self.assertEqual(sum(len(table.columns) for table in tables), 762)
+        # build_plan 另算：115 - 1 引擎账本(schema_migrations) - 8 现存 DEFAULT_SKIP -
+        # 1 运行期表 (call_session) = 105（A1），见 tests/test_plan.py。
+        self.assertEqual(len(tables), 115)
+        self.assertEqual(sum(len(table.columns) for table in tables), 730)
         names = {table.name for table in tables}
         self.assertIn("identity_session_token", names)
-        self.assertIn("wallets", names)
+        self.assertNotIn("wallets", names)
+        self.assertNotIn("ledger", names)
+        self.assertNotIn("redpackets", names)
+        self.assertNotIn("reconcile_runs", names)
+        self.assertIn("wallet_idem", names)
         self.assertIn("schema_migrations", names)
         # A1 裁决涉及的两张新表必须仍在快照里（防快照回退/误删）。
         self.assertIn("call_session", names)

@@ -227,7 +227,7 @@ SQL
 echo "G00-04 data import smoke: OK"
 
 # The baseline workflow only calls this script. Keep the newer gates here too,
-# so M024, the snapshot census (A1: 107 planned tables) and the empty full-shape
+# so M024, the snapshot census (A1: 105 planned tables) and the empty full-shape
 # import cannot rot while the workflow wiring is being reviewed.
 echo "G00-04 extended import checks: M024 + census + full shape"
 for _ in 1 2; do

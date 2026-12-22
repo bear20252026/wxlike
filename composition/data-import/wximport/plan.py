@@ -23,8 +23,8 @@ from .sqlite_source import (
 # copy; the PG catalog check later decides whether the target is a table or a
 # writable compatibility view.
 DEFAULT_SKIP = {
-    "wallets": "M013 derives ledger_accounts from immutable ledger entries",
-    "ledger": "M013 replays ledger entries into journals, never copies rows",
+    # #684：旧 platform `wallets`/`ledger` 两张 SQLite 表已删除（资金唯一账本
+    # 归 commerce 侧车，3B-1d 再定义其 PG 导入）；这里不再列未知表 skip。
     # M017 moved the sid sidecar to `identity_session_meta` and copied the old
     # rows into it. The legacy SQLite table is kept for compatibility, but
     # copying both would write the same PostgreSQL table twice and make the

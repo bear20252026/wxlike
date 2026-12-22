@@ -121,6 +121,16 @@ impl Platform {
         BackendUsersRepo::new(&c)?.find_id_by_name(name, true, None)
     }
 
+    /// 只读判断用户是否存在（不区分注销状态）。
+    ///
+    /// #684 3B-1b：dev 水龙头切到 commerce 沙箱注资后，`sandbox_credit` 会为
+    /// 任意合法 owner 自动建钱包；入账前必须先确认平台用户存在，否则未知
+    /// `user_id` 会被凭空注成余额（ops_gating 要求未知用户 422）。
+    pub fn user_exists(&self, user_id: &str) -> Result<bool> {
+        let c = self.db().acquire();
+        users_repo::user_exists(&c, user_id)
+    }
+
     /// Creates the user row. All SQL for one logical operation runs under a
     /// single connection guard, so existence-check + insert cannot interleave
     /// with another registrant.

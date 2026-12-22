@@ -41,7 +41,6 @@ crate::domain::repo_modules! {
     perms,
     qr_login,
     read,
-    reconcile,
     recovery,
     relations,
     report,
@@ -52,6 +51,5 @@ crate::domain::repo_modules! {
     trust,
     users,
     video_refs,
-    wallet,
     wallet_idem,
 }

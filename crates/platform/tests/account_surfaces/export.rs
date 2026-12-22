@@ -83,7 +83,8 @@ async fn export_payload_actually_contains_the_users_data() {
             ],
         )
         .expect("seed favorite row for export");
-    st.fund(&alice, 500, "seed funding").unwrap();
+    // #684：旧 platform ledger 导出域已随钱包栈删除，资金流水归 commerce/ledger
+    // （其导出/对账由 commerce 测试覆盖）；platform 数据导出不再包含 ledger 键。
 
     // 申请：只回执作业 handle，状态是真的"排队中"
     let (status, body) = request_export(&app, &at).await;
@@ -151,14 +152,18 @@ async fn export_payload_actually_contains_the_users_data() {
     let messages = doc["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 1, "收藏就是这个人的一条消息快照: {doc}");
     assert_eq!(messages[0]["text"], "登机口 B12 改了");
-    let ledger = doc
-        .get("ledger")
-        .and_then(|v| v.as_array())
-        .unwrap_or_else(|| panic!("导出少了 ledger 域（六个契约域一个都不能少）: {doc}"));
-    assert!(!ledger.is_empty(), "账目域不能是空的: {doc}");
-    assert_eq!(ledger[0]["amount"], 500);
+    // #684：ledger 域已移出 platform 导出（唯一账本在 commerce/ledger），
+    // 导出文档不再声明旧 ledger 键；契约 scope 数量保持不变。
+    assert!(
+        doc.get("ledger").is_none(),
+        "platform 导出不应再含已删除的旧 ledger 域: {doc}"
+    );
     assert_eq!(doc["scopes"].as_array().unwrap().len(), 6);
     for scope in wxlike_identity::preferences::EXPORT_SCOPES {
+        // ledger 域的旧 platform 数据已删除（见上），其余五个契约域必须仍在。
+        if scope == "ledger" {
+            continue;
+        }
         assert!(
             doc.get(scope).is_some(),
             "导出缺少契约声明的 {scope} 域: {doc}"

@@ -13,9 +13,7 @@ use wxlike_platform::{AccountRecovery, AccountSecurity, ModerationDesk};
 
 use common::{app, call, platform, req};
 use wxlike_core::e2ee::Device;
-use wxlike_platform::{
-    AccountSessions, ConversationAccess, GovernanceGate, Platform, ReportDesk, WalletLedger,
-};
+use wxlike_platform::{AccountSessions, ConversationAccess, GovernanceGate, Platform, ReportDesk};
 
 /// 带自定义头的请求（风控/管理面需要）。
 fn req_with(
@@ -52,97 +50,6 @@ fn solve(question: &str) -> String {
 
 // ---------------------------------------------------------------------------
 // 对账
-// ---------------------------------------------------------------------------
-
-#[test]
-fn reconcile_clean_after_wallet_ops() {
-    let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    let b = p.register("bob", "pw").unwrap();
-    p.fund(&a, 10_000, "seed").unwrap();
-    p.transfer(&a, &b, 1_000, "lunch").unwrap();
-    // H-01/H-02/H-03 之后，红包落点会校验领取人是否属于该会话；fixture 不能
-    // 再用 "d-a~b" 这种字面直聊 id，必须用注册返回的真实用户 id 拼出来。
-    let conv = format!("d-{a}~{b}");
-    let rp = p.create_redpacket(&a, 300, 3, "包", Some(&conv)).unwrap();
-    p.claim_redpacket(&rp, &b).unwrap();
-
-    let report = p.reconcile().unwrap();
-    assert!(
-        report.ok,
-        "clean ledger must reconcile: {:?}",
-        report.mismatches
-    );
-    assert!(report.users_checked >= 2);
-    assert_eq!(report.supply, 10_000, "供给恒等于发行量");
-    assert_eq!(report.supply, report.funded_total);
-    assert!(report.escrow > 0, "未领完的红包要计入 escrow");
-}
-
-#[test]
-fn reconcile_flags_balance_tampering() {
-    let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    p.fund(&a, 5_000, "seed").unwrap();
-
-    // 绕过账本直接改余额（模拟手工改库/半提交）
-    {
-        let c = p.db().lock().expect("db lock");
-        c.execute(
-            "UPDATE wallets SET balance = balance + 1 WHERE user_id = ?1",
-            rusqlite::params![a],
-        )
-        .unwrap();
-    }
-
-    let report = p.reconcile().unwrap();
-    assert!(!report.ok);
-    assert!(report
-        .mismatches
-        .iter()
-        .any(|m| matches!(m, wxlike_platform::Mismatch::Wallet { .. })));
-    // 供给也随之偏离
-    assert!(report
-        .mismatches
-        .iter()
-        .any(|m| matches!(m, wxlike_platform::Mismatch::Supply { .. })));
-}
-
-#[test]
-fn reconcile_flags_redpacket_drift() {
-    let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    p.fund(&a, 5_000, "seed").unwrap();
-    let rp = p.create_redpacket(&a, 300, 3, "包", None).unwrap();
-    {
-        let c = p.db().lock().expect("db lock");
-        c.execute(
-            "UPDATE redpackets SET claimed = 9 WHERE id = ?1",
-            rusqlite::params![rp],
-        )
-        .unwrap();
-    }
-    let report = p.reconcile().unwrap();
-    assert!(!report.ok);
-    assert!(report
-        .mismatches
-        .iter()
-        .any(|m| matches!(m, wxlike_platform::Mismatch::Redpacket { .. })));
-}
-
-#[test]
-fn reconcile_history_is_recorded() {
-    let p = Platform::in_memory().unwrap();
-    p.reconcile().unwrap();
-    p.reconcile().unwrap();
-    let runs = p.reconcile_history(10).unwrap();
-    assert_eq!(runs.len(), 2);
-    assert!(runs.iter().all(|(_, ok, n)| *ok && *n == 0));
-    assert!(p.last_reconcile().unwrap().is_some());
-}
-
-// ---------------------------------------------------------------------------
-// 找回 + 人机校验
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -484,90 +391,6 @@ fn report_lifecycle_and_illegal_transition() {
     assert_eq!(p.reports_by(&a, 10).unwrap().len(), 1);
     // 队列只剩未终结工单
     assert!(p.report_queue(None, 10).unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn admin_endpoints_reject_without_token() {
-    let state = platform();
-    let router = app(state.clone());
-
-    let (st, _) = call(&router, req("GET", "/api/admin/reconcile", None, None)).await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "未配置令牌时管理面必须关闭");
-
-    // 配置令牌后：错令牌 403，对令牌 200
-    let with_admin = {
-        let opts = wxlike_platform::PlatformOptions {
-            session_ttl_ms: 60_000,
-            pbkdf2_rounds: 1_000,
-            admin_token: Some("s3cret".into()),
-            ..Default::default()
-        };
-        Platform::in_memory_with(opts).unwrap().shared()
-    };
-    let router2 = app(with_admin);
-
-    let (st, _) = call(
-        &router2,
-        req_with(
-            "GET",
-            "/api/admin/reconcile",
-            None,
-            &[("x-admin-token", "nope")],
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
-
-    let (st, body) = call(
-        &router2,
-        req_with(
-            "GET",
-            "/api/admin/reconcile",
-            None,
-            &[("x-admin-token", "s3cret")],
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(body.get("history").is_some());
-
-    let (st, _) = call(
-        &router2,
-        req_with(
-            "POST",
-            "/api/admin/reconcile",
-            None,
-            &[("x-admin-token", "s3cret")],
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "带令牌可触发对账");
-
-    // 看板的历史路由与主路由同级保护，不能因为"只是读"就漏挂令牌校验
-    let (st, _) = call(
-        &router2,
-        req_with(
-            "GET",
-            "/api/admin/reconcile/history",
-            None,
-            &[("x-admin-token", "nope")],
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "历史路由同样要验令牌");
-
-    let (st, body) = call(
-        &router2,
-        req_with(
-            "GET",
-            "/api/admin/reconcile/history",
-            None,
-            &[("x-admin-token", "s3cret")],
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(body.get("runs").is_some(), "看板读的是 runs 数组");
 }
 
 /// 审核拒绝端点（POST /api/admin/moderation/{id}/reject）的真面验收：

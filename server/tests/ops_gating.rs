@@ -163,6 +163,14 @@ async fn metrics_endpoints_and_presence_are_gated() {
     );
     assert_eq!(status, 204, "faucet happy path: {body}");
 
+    // 真实入账证据：faucet 走 commerce 沙箱复式账本，5 分落到该用户 CNY 钱包，
+    // 而不是旧 platform 钱包的内存/旧表读数。
+    let balance = stack3
+        .commerce
+        .wallet_balance(&faucet_id, wxlike_commerce::Currency::CNY)
+        .expect("commerce wallet balance after faucet");
+    assert_eq!(balance.total_minor, 5, "faucet must credit commerce ledger");
+
     stack3.shutdown(Duration::from_secs(2)).await;
 
     // ---- 场景 4：开了 DEV_FAUCET 但没配 admin token → 水龙头仍然关着 ----

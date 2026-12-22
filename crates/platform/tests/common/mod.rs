@@ -6,7 +6,6 @@
 //! different subset of it, so unused helpers are expected, not dead code.
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
@@ -16,7 +15,7 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use wxlike_core::Envelope;
-use wxlike_platform::{Platform, PlatformOptions, PlatformState};
+use wxlike_platform::{AccountFundsGate, Platform, PlatformOptions, PlatformState};
 
 pub fn platform() -> PlatformState {
     let opts = PlatformOptions {
@@ -27,42 +26,34 @@ pub fn platform() -> PlatformState {
     Platform::in_memory_with(opts).unwrap().shared()
 }
 
+/// 零余额资金闸：账户注销在真实装配中必须注入 commerce 读数；平台集成测试
+/// 不装配 commerce 时，用它明确表示“钱包已结清”，避免默认 fail-closed 闸挡住
+/// 仅验证非钱包域行为的注销 worker 测试。
+pub struct ZeroFundsGate;
+
+impl AccountFundsGate for ZeroFundsGate {
+    fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+        Ok(0)
+    }
+
+    fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+        Ok(0)
+    }
+}
+
+pub fn inject_zero_funds_gate(st: &PlatformState) {
+    st.set_account_funds_gate(Arc::new(ZeroFundsGate));
+}
+
 pub fn app(state: PlatformState) -> Router {
     Platform::router(state)
 }
 
 pub fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    req_inner(method, path, body, token, true)
-}
-
-/// 不给 `POST /api/wallet/transfer` 自动补幂等键：专门用来断言服务端拒绝无键转账。
-pub fn req_without_idem(
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-    token: Option<&str>,
-) -> Request<Body> {
-    req_inner(method, path, body, token, false)
-}
-
-fn req_inner(
-    method: &str,
-    path: &str,
-    body: Option<Value>,
-    token: Option<&str>,
-    auto_idem: bool,
-) -> Request<Body> {
-    static NEXT_IDEM: AtomicU64 = AtomicU64::new(1);
     let mut b = Request::builder()
         .method(method)
         .uri(path)
         .header(header::CONTENT_TYPE, "application/json");
-    if auto_idem && method == "POST" && path == "/api/wallet/transfer" {
-        b = b.header(
-            "Idempotency-Key",
-            format!("test-{}", NEXT_IDEM.fetch_add(1, Ordering::Relaxed)),
-        );
-    }
     if let Some(t) = token {
         b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }

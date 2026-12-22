@@ -24,7 +24,6 @@
 use crate::error::Result;
 use crate::Platform;
 
-mod commerce;
 mod governance;
 mod identity;
 mod messaging;
@@ -33,7 +32,6 @@ mod security;
 mod social;
 mod status;
 
-pub use commerce::WalletLedger;
 pub use governance::{AdminAccess, AuditTrail, ModerationDesk, ReportDesk};
 pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevice, SessionPair};
 pub use messaging::{MailboxRead, MessagingPrefs};

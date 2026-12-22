@@ -232,6 +232,8 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
 #[tokio::test]
 async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done() {
     let st = platform();
+    // #684：本用例验证管理端注销 worker 的终态与清点摘要，显式注入零余额闸表示钱包已结清。
+    common::inject_zero_funds_gate(&st);
     let app = app(st.clone());
     let (bob, bob_token) = signup(&app, "bobdel").await;
     let (ops, _) = signup(&app, "opsadmin2").await;

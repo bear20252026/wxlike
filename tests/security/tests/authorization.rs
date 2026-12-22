@@ -30,7 +30,9 @@ async fn unauth_private_surfaces_are_401() {
         "/api/me",
         "/api/friends",
         "/api/groups/mine",
-        "/api/wallet/balance",
+        // #684：旧 `/api/wallet/balance` 已随 platform 钱包栈删除；唯一账本
+        // commerce 的 `balance.get` 动作由 server 组合根挂载并在
+        // server/tests/commerce_actions.rs 覆盖匿名 401 与会话自域读取。
         "/api/sessions",
         "/api/notification-rules",
     ] {
@@ -347,39 +349,12 @@ impl ObjectAuthority for AllowAllObjects {
     }
 }
 
-/// AUTHZ-010：余额只属于会话本人——客户端塞 `user_id` 参数不能换人。
-#[tokio::test]
-async fn wallet_balance_ignores_injected_user_id() {
-    let app = app(platform());
-    let (_a_id, a_tok) = signup(&app, "money-a").await;
-    let (b_id, b_tok) = signup(&app, "money-b").await;
-
-    let (status, own) = call(&app, req("GET", "/api/wallet/balance", None, Some(&a_tok))).await;
-    assert_eq!(status, StatusCode::OK, "balance: {own}");
-
-    let (status, injected) = call(
-        &app,
-        req(
-            "GET",
-            &format!("/api/wallet/balance?user_id={b_id}&owner={b_id}"),
-            None,
-            Some(&a_tok),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "带多余参数不应报错：{injected}");
-    assert_eq!(
-        injected, own,
-        "塞 user_id 换到了别人的余额：{injected} != {own}"
-    );
-
-    // 反向确认 B 的余额与 A 不同（否则上面的相等可能是"都是 0"的巧合）
-    let (_status, b_own) = call(&app, req("GET", "/api/wallet/balance", None, Some(&b_tok))).await;
-    assert_eq!(
-        b_own, own,
-        "两个新账号初始余额都应为 0；若不等，本用例的对比失去意义"
-    );
-}
+// AUTHZ-010（余额只属于会话本人、客户端塞 user_id 不能换人）已随旧 platform
+// `/api/wallet` 栈删除迁移到唯一账本：`server/tests/commerce_actions.rs::
+// balance_and_statement_are_self_scoped_reads` 打真实 Stack 的
+// `POST /api/v1/commerce/actions/balance.get`，actor 只来自会话令牌、不信请求体
+// 自报（见 commerce_actions.rs 头部不变量与 balance.get 自域断言）。本 security
+// 夹具只挂 `Platform::router`（不挂载 commerce 动作面），故不在此重复旧路由用例。
 
 /// AUTHZ-011：写命令重复提交必须幂等（同 Idempotency-Key 不产生第二个群）。
 #[tokio::test]

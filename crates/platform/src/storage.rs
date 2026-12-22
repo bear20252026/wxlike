@@ -1064,7 +1064,7 @@ mod tests {
     fn required_pg_objects_cover_every_snapshot_table() {
         let objects = required_pg_objects();
         assert!(objects.len() >= 100, "快照表数异常：{}", objects.len());
-        for required in ["users", "sessions", "conversation_event", "wallets"] {
+        for required in ["users", "sessions", "conversation_event", "identity_job"] {
             assert!(
                 objects.contains(&required.to_string()),
                 "快照缺少关键对象 {required}"
@@ -1102,8 +1102,13 @@ mod tests {
     #[test]
     fn required_pg_columns_cover_every_snapshot_column() {
         let columns = required_pg_columns();
-        assert!(columns.len() >= 700, "快照列数异常：{}", columns.len());
-        for required in ["users.id", "conversation_event.conv_id", "wallets.balance"] {
+        // #684 删除旧 wallets/ledger/redpackets/reconcile_runs 后快照 730→691 列。
+        assert!(columns.len() >= 690, "快照列数异常：{}", columns.len());
+        for required in [
+            "users.id",
+            "conversation_event.conv_id",
+            "identity_job.status",
+        ] {
             assert!(
                 columns.contains(&required.to_string()),
                 "快照缺少关键列 {required}"

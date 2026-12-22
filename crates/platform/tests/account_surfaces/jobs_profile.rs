@@ -71,6 +71,8 @@ async fn jobs_are_listed_for_the_owner_only() {
 #[tokio::test]
 async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     let st = platform();
+    // #684：本用例验证注销作业的匿名化，显式注入零余额闸表示钱包已结清。
+    inject_zero_funds_gate(&st);
     let app = app(st.clone());
     let (uid, at, _) = login(&app, "rosa", "dev-r").await;
 

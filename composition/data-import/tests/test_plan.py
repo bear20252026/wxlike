@@ -18,10 +18,8 @@ from wximport.sqlite_source import source_table
 
 ROOT = Path(__file__).resolve().parents[3]
 
-# A1 精确 skipped 集合：10 张既有 DEFAULT_SKIP + call_session 运行期状态表。
+# A1 精确 skipped 集合：8 张现存既有 DEFAULT_SKIP + call_session 运行期状态表。
 EXPECTED_A1_SKIPPED = {
-    "wallets",
-    "ledger",
     "identity_session_token",
     "local_history_cursor",
     "local_history_message",
@@ -166,10 +164,10 @@ class A1ImportListTest(unittest.TestCase):
         self.assertIn("group_mentions", DERIVED_PROJECTION_TABLES)
         self.assertTrue(DERIVED_PROJECTION_TABLES["group_mentions"].strip())
 
-    def test_exact_skipped_set_and_final_count_107(self) -> None:
+    def test_exact_skipped_set_and_final_count_105(self) -> None:
         skipped = {name for name, _ in self.plan.skipped}
         self.assertEqual(skipped, EXPECTED_A1_SKIPPED)
-        self.assertEqual(len(self.plan.tables), 107)
+        self.assertEqual(len(self.plan.tables), 105)
         self.assertTrue(all(reason.strip() for _, reason in self.plan.skipped))
 
     def test_manifest_tables_still_exist_in_the_committed_snapshot(self) -> None:

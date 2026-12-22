@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # G00-04 S4 full-schema census: build an empty SQLite database from the reviewed
-# schema snapshot (full SQLite catalog inventory, currently 119 tables), then
+# schema snapshot (full SQLite catalog inventory, currently 115 tables), then
 # prove every planned source table has a writable PostgreSQL target shape. The
 # import plan count is derived by wximport.plan.build_plan (snapshot minus the
 # engine ledger minus explicit, reason-bearing skips); the exact skipped set is
@@ -23,17 +23,15 @@ import sys
 
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 assert payload["ok"], payload["failures"]
-# A1 真实导入数：119 快照表 - 1 引擎账本(schema_migrations) - 10 既有 skip
-# - 1 服务端运行期表(call_session) = 107（#683 退役旧 SQLite media 表后 120→119）。
-assert payload["tables"] == 107, payload["tables"]
-assert payload["verified"] == 107, payload["verified"]
+# A1 真实导入数：115 快照表 - 1 引擎账本(schema_migrations) - 8 既有 skip
+# - 1 服务端运行期表(call_session) = 105（#684 删除旧 wallet/reconcile 4 张表后 119→115）。
+assert payload["tables"] == 105, payload["tables"]
+assert payload["verified"] == 105, payload["verified"]
 assert len(payload["failures"]) == 0
 
 # skipped 必须是精确集合（不是"非空"）：10 张既有 skip + call_session。
 skipped = {s["table"]: s["reason"] for s in payload["skipped"]}
 expected_skipped = {
-    "wallets",
-    "ledger",
     "identity_session_token",
     "local_history_cursor",
     "local_history_message",
@@ -60,5 +58,5 @@ assert non_import["call_session"]["reason"].strip()
 assert "group_mentions" not in skipped, "A1 keeps group_mentions in the import plan"
 assert "group_mentions" in payload["planned_tables"], "group_mentions must be planned"
 
-print("G00-04 full-schema census: OK (107 planned/verified, 11 exact skips)")
+print("G00-04 full-schema census: OK (105 planned/verified, 9 exact skips)")
 PY
