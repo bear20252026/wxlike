@@ -5,19 +5,21 @@
 //! 内分文件），路由独立注册。禁言的**发送侧拦截**由 hub 接线复用
 //! `Platform::is_muted`（P3-8）；此处先落存储面与 HTTP 面。
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::groups_admin`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::groups_admin`]。
 
-use crate::error::{PlatformError, Result};
-use crate::validate;
-use crate::Platform;
+use crate::relations_mount::RelationsService;
+
 use serde::{Deserialize, Serialize};
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
+use wxlike_platform::Platform;
 
-use super::super::groups::{GroupCacheEntry, ROLE_ADMIN, ROLE_OWNER};
-use super::super::repo::groups::{
+use crate::relations_mount::domain::groups::{GroupCacheEntry, ROLE_ADMIN, ROLE_OWNER};
+use crate::relations_mount::repo::groups::{
     group_members_version as repo_group_members_version, has_member, lock_group_row,
     members as repo_members, meta_of, role_of as repo_role_of,
 };
-use super::super::repo::groups_admin::{
+use crate::relations_mount::repo::groups_admin::{
     all_muted, announcement, cas_join_request_status, delete_member_mute, group_mentions_for_user,
     insert_group_mention, insert_invite, insert_join_request_pending_if_absent,
     insert_member_direct, invite, join_approval, join_requests, lock_join_request_status,
@@ -63,7 +65,7 @@ fn invite_expires_at(now_ms: i64, ttl_ms: u64) -> i64 {
 /// 全部校验与写入（含群行锁与上限计数）；缓存失效等提交后副作用由调用方负责。
 /// 供 `join_by_token` 与 `decide_join_request` 的单事务批准路径复用（#635 P1-5、#652）。
 fn add_member_direct_on(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<()> {
@@ -71,14 +73,21 @@ fn add_member_direct_on(
     // 锁内完成，并发邀请/审批直入不会在 READ COMMITTED 下突破成员上限（#652 HIGH 6）。
     // 锁 helper 同时完成群存在性判断，群缺失直接 NotFound。
     lock_group_row(c, group)?;
-    if member_count(c, group)? as usize >= crate::domain::groups::MAX_GROUP_MEMBERS {
+    if member_count(c, group)? as usize >= crate::relations_mount::domain::groups::MAX_GROUP_MEMBERS
+    {
         return Err(PlatformError::BadInput("group member limit exceeded"));
     }
     if !user_exists(c, user)? {
         return Err(PlatformError::NotFound);
     }
     let now = wxlike_core::types::now_ms() as i64;
-    insert_member_direct(c, group, user, crate::domain::groups::ROLE_MEMBER, now)?;
+    insert_member_direct(
+        c,
+        group,
+        user,
+        crate::relations_mount::domain::groups::ROLE_MEMBER,
+        now,
+    )?;
     Ok(())
 }
 
@@ -93,7 +102,7 @@ enum DecideOutcome {
 /// 审批分支（事务内，已持群行锁与申请行锁）：approved 幂等并确保成员行存在；
 /// pending/rejected 先写成员再 CAS 翻 approved，影响行必须为 1。
 fn decide_approve_in_tx(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
     status: &str,
@@ -123,7 +132,7 @@ fn decide_approve_in_tx(
 
 /// 驳回分支（事务内）：rejected 幂等；approved 明确 409（须先移除成员）；pending CAS→rejected。
 fn decide_reject_in_tx(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
     status: &str,
@@ -150,7 +159,7 @@ fn decide_reject_in_tx(
 
 /// 审批/拒绝事务主体：锁群行 → 事务内权限 → 锁申请行 → 分派 approve/reject。
 fn decide_join_request_in_tx(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     actor: &str,
     user: &str,
@@ -176,7 +185,7 @@ fn decide_join_request_in_tx(
 
 /// token 入群：申请行已存在时按当前状态分支（rejected 永不回退、pending 幂等、approved 补建）。
 fn join_by_token_resolve_status(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
     status: &str,
@@ -198,7 +207,7 @@ fn join_by_token_resolve_status(
 
 /// token 入群：无申请行时按审批开关直入或插入 pending；并发插入败者回读当前状态分支。
 fn join_by_token_create_or_pending(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<&'static str> {
@@ -231,7 +240,7 @@ fn join_by_token_create_or_pending(
 
 /// token 入群事务主体：锁群行 → 成员/解散复查 → 锁申请行 → 已有状态分支或新建 pending。
 fn join_by_token_in_tx(
-    c: &crate::storage::StorageConnection<'_>,
+    c: &wxlike_platform::storage::StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<&'static str> {
@@ -252,7 +261,7 @@ fn join_by_token_in_tx(
     join_by_token_create_or_pending(c, group, user)
 }
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     pub(crate) fn set_announcement(
         &self,
         group: &str,
@@ -376,7 +385,7 @@ impl Platform {
     ) -> Result<GroupInvite> {
         let group = validate::id(group)?;
         self.assert_manager(group, actor)?;
-        let token = crate::auth::random_hex(16);
+        let token = wxlike_platform::auth::random_hex(16);
         let expires = invite_expires_at(wxlike_core::types::now_ms() as i64, ttl_ms);
         insert_invite(&self.db().acquire(), &token, group, actor, expires)?;
         Ok(GroupInvite {
@@ -528,7 +537,7 @@ impl Platform {
                 Ok(members)
             })
             .await?;
-        let mut env = crate::system_envelope(&group, actor, members.clone(), "");
+        let mut env = wxlike_platform::system_envelope(&group, actor, members.clone(), "");
         env.body = wxlike_core::MsgBody::Custom {
             kind: "mention".into(),
             payload: serde_json::json!({ "text": text, "all": true, "user_ids": members }),
@@ -638,11 +647,11 @@ fn validate_message_id(s: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::invite_expires_at;
-    use crate::error::PlatformError;
-    use crate::storage::params;
-    use crate::storage::sql_port::StorageSqlExec;
-    use crate::Platform;
     use std::sync::{Arc, Barrier, Mutex};
+    use wxlike_platform::error::PlatformError;
+    use wxlike_platform::storage::params;
+    use wxlike_platform::storage::sql_port::StorageSqlExec;
+    use wxlike_platform::Platform;
     use wxlike_relations::account_purge::purge_account_relations_via;
 
     /// 本地 `cargo test --lib` 多线程并行时，多个 postgres_ 用例共用进程级
@@ -679,8 +688,8 @@ mod tests {
         // set_var 必须在锁内；guard 随返回的 PgTestEnv 活到测试函数末尾。
         std::env::set_var("WXLIKE_STORAGE", "postgres");
         std::env::set_var("WXLIKE_PG_URL", &url);
-        let platform =
-            Platform::open_with(None, crate::PlatformOptions::default()).expect("open PG platform");
+        let platform = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+            .expect("open PG platform");
         Some(PgTestEnv {
             platform,
             _guard: guard,
@@ -704,7 +713,7 @@ mod tests {
     #[test]
     fn postgres_652_decide_approve_reject_serialized() {
         let Some(p) = open_pg() else { return };
-        let suffix = crate::auth::random_hex(8);
+        let suffix = wxlike_platform::auth::random_hex(8);
         let owner = p
             .register(&format!("pg652o_{suffix}"), "pw")
             .expect("register owner");
@@ -733,7 +742,7 @@ mod tests {
             let cand = cand.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                     .expect("open worker PG platform");
                 worker.decide_join_request(&gid, &owner, &cand, approve)
             }));
@@ -798,7 +807,7 @@ mod tests {
     #[test]
     fn postgres_652_account_purge_shared_groups_no_deadlock() {
         let Some(p) = open_pg() else { return };
-        let suffix = crate::auth::random_hex(8);
+        let suffix = wxlike_platform::auth::random_hex(8);
         let ua = p
             .register(&format!("pg652a_{suffix}"), "pw")
             .expect("register ua");
@@ -825,7 +834,7 @@ mod tests {
             let barrier = barrier.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                     .expect("open worker PG platform");
                 worker.db().with_tx(|c| {
                     purge_account_relations_via(&StorageSqlExec(c), &uid)

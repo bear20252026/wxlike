@@ -42,6 +42,9 @@ futures-util = "0.3"
 wxlike-transport-client = { path = "../transport-client", features = ["insecure-lab"] }
 # WP-02/A2 integration test drives the platform HTTP API against a live hub.
 wxlike-platform = { path = "../platform" }
+# #684 3B-2f：关系路由迁到 server relations_mount；net 事件集成测试经 dev-dep
+# 挂真实关系路由与 RelationsService（dev 边不参与生产分层守卫）。
+wxlike-server = { path = "../../server" }
 # G02-09 端到端：经 identity 域签发 Admin audience 操作者会话，才能打管理端点。
 wxlike-identity = { path = "../features/identity" }
 axum = { version = "0.8", features = ["macros", "multipart"] }

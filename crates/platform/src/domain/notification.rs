@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use super::repo::notification as notification_repo;
 
+/// 会话免打扰级别白名单（#684 3B-2f：原定义在已迁出的 `domain::relations`，
+/// 唯一消费方是本通知偏好校验，故随通知域保留为单一来源）。
+pub const MUTE_LEVELS: [&str; 3] = ["all", "mention", "none"];
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct NotificationRule {
     pub conv_id: String,
@@ -29,10 +33,7 @@ impl Platform {
         keywords: &[String],
     ) -> Result<()> {
         let (user, conv) = (validate::id(user)?, validate::conv(conv)?);
-        if crate::domain::relations::MUTE_LEVELS
-            .iter()
-            .all(|l| *l != level)
-        {
+        if MUTE_LEVELS.iter().all(|l| *l != level) {
             return Err(PlatformError::BadInput("level must be all|mention|none"));
         }
         if keywords.len() > 32 {

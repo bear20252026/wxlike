@@ -28,16 +28,14 @@ crate::domain::repo_modules! {
     call,
     call_signaling,
     communities,
-    friends,
+    // #684 3B-2f：friends/groups/groups_admin/relations 仓储随域迁入 server
+    // `relations_mount::repo`，platform 不再保留对应 repo 模块。
     governance,
-    groups,
-    groups_admin,
     inbox,
     live,
     notification,
     perms,
     read,
-    relations,
     report,
     secret,
     security,

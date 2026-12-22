@@ -43,9 +43,9 @@ use sha2::Digest as _;
 use wxlike_api::{SessionResolver, UserSession};
 use wxlike_media::http::MediaApp;
 use wxlike_media::{AudiencePort, MediaConfig, MediaError, MediaService};
+// #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
 use wxlike_platform::{
-    AvatarAsset, ConversationAccess, GroupMembership, MediaAssetError, MediaAssetPort,
-    PlatformState,
+    AvatarAsset, ConversationAccess, MediaAssetError, MediaAssetPort, PlatformState,
 };
 
 use crate::mount_common::{err_response, parse_json};
@@ -74,11 +74,13 @@ impl AudiencePort for PlatformAudience {
     }
 
     fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
-        self.0.is_member(group_id, user_id).unwrap_or(false)
+        self.0
+            .rel_is_group_member(group_id, user_id)
+            .unwrap_or(false)
     }
 
     fn visible_groups(&self, user_id: &str) -> Vec<String> {
-        self.0.groups_of_user(user_id).unwrap_or_default()
+        self.0.rel_groups_of_user(user_id).unwrap_or_default()
     }
     // `visible_conversations` 故意留 trait 默认（空集）：直聊成员关系没有按用户
     // 索引，只能全表扫 `store.list_conversations()`（server 侧已有

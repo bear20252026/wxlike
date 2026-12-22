@@ -48,7 +48,8 @@ pub(crate) mod pg_upsert;
 pub(crate) mod port;
 pub(crate) mod sql_port;
 
-pub(crate) use port::{params, OptionalExt, StorageRow};
+// #684 3B-2f：`params!` 与存储行扩展供 server 关系挂载仓储复用，提升为 `pub`。
+pub use port::{params, OptionalExt, StorageRow};
 pub use port::{Param, Params, ToParam};
 #[path = "db/schema.rs"]
 mod schema;

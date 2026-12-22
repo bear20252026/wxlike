@@ -1,17 +1,19 @@
 //! 建群命令面（S-04）：单事务 `idem_claim` → 写群+成员 → 幂等回执。
 //!
-//! 从 [`super::groups`] 拆出，避免 `groups.rs` 同时承载读模型、成员管理与
+//! 从 [`crate::relations_mount::domain::groups`] 拆出，避免 `groups.rs` 同时承载读模型、成员管理与
 //! 建群事务而越过单文件增长线。建群的幂等状态机复用
-//! [`super::idem`]（钱包 `wallet_idem` 与通用 `idempotency` 的单一实现），
+//! [`wxlike_platform::domain::idem`]（钱包 `wallet_idem` 与通用 `idempotency` 的单一实现），
 //! 不在本模块另写第二套占位/分类。
 
-use crate::error::{PlatformError, Result};
-use crate::validate;
-use crate::Platform;
+use crate::relations_mount::RelationsService;
 
-use super::groups::{MAX_GROUP_MEMBERS, ROLE_MEMBER, ROLE_OWNER};
-use super::idem::{idem_complete, idem_guard, IdemCtx, IDEM_TABLE_GENERIC};
-use super::repo::groups::{insert_group, insert_member, user_exists};
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
+use wxlike_platform::Platform;
+
+use crate::relations_mount::domain::groups::{MAX_GROUP_MEMBERS, ROLE_MEMBER, ROLE_OWNER};
+use crate::relations_mount::repo::groups::{insert_group, insert_member, user_exists};
+use wxlike_platform::domain::idem::{idem_complete, idem_guard, IdemCtx, IDEM_TABLE_GENERIC};
 
 /// 建群幂等结果：`Done` 携带新群 id、群主显示名与首次响应；`Replay` 原样
 /// 回放首次响应（不再建群、不再发通知）。
@@ -33,7 +35,7 @@ struct PreparedGroup {
     now: i64,
 }
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     /// 建群入参的纯校验（事务前完成，无效请求不占事务）。
     fn prepare_group_create(
         owner: &str,
@@ -42,7 +44,7 @@ impl Platform {
     ) -> Result<PreparedGroup> {
         let name = validate::name(name)?;
         let owner = validate::id(owner)?.to_string();
-        let id = crate::auth::random_hex(8);
+        let id = wxlike_platform::auth::random_hex(8);
         let now = wxlike_core::types::now_ms() as i64;
 
         // de-duplicate requested members, keep caller order for the log
@@ -67,7 +69,7 @@ impl Platform {
 
     /// 事务内写群行 + 群主/成员行；调用方负责 `with_tx` 边界。
     fn insert_group_rows(
-        port: &crate::storage::StorageConnection<'_>,
+        port: &wxlike_platform::storage::StorageConnection<'_>,
         prep: &PreparedGroup,
     ) -> Result<()> {
         for m in &prep.requested {

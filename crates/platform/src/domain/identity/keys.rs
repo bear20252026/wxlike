@@ -117,10 +117,11 @@ impl Platform {
         if caller == target {
             return Ok(true);
         }
-        if self.is_blocked(caller, target)? || self.is_blocked(target, caller)? {
+        // #684 3B-2f：好友/拉黑事实经关系事实端口（server RelationsService 注入）。
+        if self.rel_is_blocked(caller, target)? || self.rel_is_blocked(target, caller)? {
             return Ok(false);
         }
-        if self.are_friends(caller, target)? {
+        if self.rel_are_friends(caller, target)? {
             return Ok(true);
         }
         let c = self.db().acquire();

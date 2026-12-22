@@ -37,9 +37,9 @@ pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevi
 pub use messaging::{MailboxRead, MessagingPrefs};
 pub use realtime::{CallInspector, LiveOps, RealtimeCalls};
 pub use security::{AccountSecurity, ConversationAccess, GovernanceGate};
-pub use social::{
-    CommunityOps, FriendRequests, GroupMembership, GroupModeration, SocialGraph, SocialRelations,
-};
+// #684 3B-2f：FriendRequests/GroupMembership/GroupModeration/SocialGraph/
+// SocialRelations 已迁至 server `relations_mount::facade`；此处仅保留社区/频道门面。
+pub use social::CommunityOps;
 pub use status::StatusOps;
 
 /// 媒体转码引用查询（MediaOps）。

@@ -21,14 +21,16 @@
 //! therefore writes the caller's row, and the roster returned by
 //! `GET /api/groups/{id}` shows each member's own chosen nickname.
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::groups`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::groups`]。
 
-use crate::error::{PlatformError, Result};
-use crate::validate;
-use crate::Platform;
+use crate::relations_mount::RelationsService;
+
 use serde::Serialize;
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
+use wxlike_platform::Platform;
 
-use super::super::repo::groups::{
+use crate::relations_mount::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
     group_header as repo_group_header, group_members_version as repo_group_members_version,
     groups_of_user as repo_groups_of_user, has_member, idempotent_response, insert_member,
@@ -40,7 +42,7 @@ use super::super::repo::groups::{
 };
 
 // 建群命令面（单事务幂等）拆在 `groups_create`；handler 仍从 `domain::groups` 取类型。
-pub(crate) use super::super::groups_create::GroupCreateOutcome;
+pub(crate) use crate::relations_mount::domain::groups_create::GroupCreateOutcome;
 
 /// Task book A4: adding more members than this is refused.
 pub const MAX_GROUP_MEMBERS: usize = 1_000;
@@ -90,7 +92,7 @@ pub struct GroupSummary {
     pub my_role: String,
 }
 
-impl Platform {
+impl crate::relations_mount::RelationsService {
     /// 幂等重放：同一个 `(user_id, key)` 已经执行过就返回**当时**的结果。
     ///
     /// 为什么放在平台层而不是命令层：重试可能来自 CLI、MCP、UI 任意一个入口，
@@ -241,7 +243,7 @@ impl Platform {
             let c = self.db().acquire();
             let changed = repo_rename_group(&c, &group_id, &trimmed)?;
             drop(c);
-            crate::db::ensure_updated(changed)?;
+            wxlike_platform::db::ensure_updated(changed)?;
             // 审计只记操作者与被操作群，不记消息正文；群名是元数据，detail 留空。
             self.audit(actor, "group.rename", &group_id, "");
         }
@@ -300,7 +302,7 @@ impl Platform {
     /// 群行优先加锁统一 group→member 锁序，与 `remove_member_in_tx` 一致，避免
     /// 并发 revoke/remove 形成锁反转或零管理员（#669 MEDIUM #10）。
     fn set_group_admin_in_tx(
-        c: &crate::storage::StorageConnection<'_>,
+        c: &wxlike_platform::storage::StorageConnection<'_>,
         group_id: &str,
         actor: &str,
         target: &str,
@@ -499,7 +501,7 @@ impl Platform {
     /// `remove_member_in_tx` 因要区分 actor/目标角色且对缺 actor 行保留 `NotFound`
     /// 防御映射，保留其自有读取；本 helper 服务于"仅校验操作者是管理员"的写路径。
     fn assert_manager_in_tx(
-        c: &crate::storage::StorageConnection<'_>,
+        c: &wxlike_platform::storage::StorageConnection<'_>,
         group_id: &str,
         actor: &str,
     ) -> Result<String> {
@@ -515,7 +517,7 @@ impl Platform {
     /// 保护 → 删除影响行检查。群行优先加锁统一 group→member 锁序，避免与
     /// `leave_group`/并发踢人形成锁反转（#652 HIGH 6）。
     fn remove_member_in_tx(
-        c: &crate::storage::StorageConnection<'_>,
+        c: &wxlike_platform::storage::StorageConnection<'_>,
         group_id: &str,
         actor: &str,
         target: &str,
@@ -552,7 +554,7 @@ impl Platform {
         let remark = validate::remark(remark)?.to_string();
         let c = self.db().acquire();
         let changed = repo_set_my_remark(&c, &group_id, actor, &remark)?;
-        crate::db::ensure_updated(changed)?;
+        wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 
@@ -746,7 +748,7 @@ pub(crate) fn group_notice(
     recipients: &[String],
     text: &str,
 ) -> wxlike_core::Envelope {
-    crate::system_envelope(group_id, actor, recipients.to_vec(), text)
+    wxlike_platform::system_envelope(group_id, actor, recipients.to_vec(), text)
 }
 
 /// `group_qr_joinability` 的返回视图：二维码签发/扫码代理据此决定
@@ -768,12 +770,12 @@ pub struct GroupQrJoinability {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Result;
-    use crate::storage::params;
-    use crate::Platform;
+    use wxlike_platform::error::Result;
+    use wxlike_platform::storage::params;
+    use wxlike_platform::Platform;
 
     fn sqlite_platform() -> Platform {
-        Platform::in_memory_with(crate::PlatformOptions {
+        Platform::in_memory_with(wxlike_platform::PlatformOptions {
             session_ttl_ms: 60_000,
             pbkdf2_rounds: 1_000,
             ..Default::default()
@@ -961,10 +963,10 @@ mod tests {
 
 #[cfg(test)]
 mod pg_concurrency_tests {
-    use crate::storage::params;
-    use crate::storage::StorageConnection;
-    use crate::Platform;
     use std::sync::{Arc, Barrier, Mutex};
+    use wxlike_platform::storage::params;
+    use wxlike_platform::storage::StorageConnection;
+    use wxlike_platform::Platform;
 
     static PG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
@@ -997,8 +999,8 @@ mod pg_concurrency_tests {
         // set_var 必须在锁内；guard 随返回的 PgTestEnv 活到测试函数末尾。
         std::env::set_var("WXLIKE_STORAGE", "postgres");
         std::env::set_var("WXLIKE_PG_URL", &url);
-        let platform =
-            Platform::open_with(None, crate::PlatformOptions::default()).expect("open PG platform");
+        let platform = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+            .expect("open PG platform");
         Some(PgTestEnv {
             platform,
             _guard: guard,
@@ -1045,7 +1047,7 @@ mod pg_concurrency_tests {
     #[test]
     fn postgres_652_add_members_cap_never_exceeded() {
         let Some(p) = open_pg() else { return };
-        let suffix = crate::auth::random_hex(8);
+        let suffix = wxlike_platform::auth::random_hex(8);
         // 直接播种的 user id 会经 validate::id（仅 ASCII 字母数字），不得含 `-`/`_`。
         let owner = format!("pg652capo{suffix}");
         seed_user(&p.db().acquire(), &owner);
@@ -1079,7 +1081,7 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                     .expect("open worker PG platform");
                 worker.add_members(&gid, &owner, &[uid])
             }));
@@ -1124,7 +1126,7 @@ mod pg_concurrency_tests {
     #[test]
     fn postgres_652_remove_last_admins_serialized() {
         let Some(p) = open_pg() else { return };
-        let suffix = crate::auth::random_hex(8);
+        let suffix = wxlike_platform::auth::random_hex(8);
         // 直接播种的 user id 会经 validate::id（仅 ASCII 字母数字），不得含 `-`/`_`。
         let owner = format!("pg652admo{suffix}");
         let a1 = format!("pg652adma1{suffix}");
@@ -1150,7 +1152,7 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                     .expect("open worker PG platform");
                 worker.remove_member(&gid, &owner, &target)
             }));
@@ -1192,7 +1194,7 @@ mod pg_concurrency_tests {
     #[test]
     fn postgres_669_set_admin_revoke_vs_remove_serialized() {
         let Some(p) = open_pg() else { return };
-        let suffix = crate::auth::random_hex(8);
+        let suffix = wxlike_platform::auth::random_hex(8);
         let owner = format!("pg669admo{suffix}");
         let a1 = format!("pg669adma1{suffix}");
         let a2 = format!("pg669adma2{suffix}");
@@ -1218,7 +1220,7 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, crate::PlatformOptions::default())
+                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                     .expect("open worker PG platform");
                 match op {
                     "revoke" => worker

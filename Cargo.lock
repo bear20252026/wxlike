@@ -7077,6 +7077,7 @@ dependencies = [
  "wxlike-persistence",
  "wxlike-platform",
  "wxlike-report",
+ "wxlike-server",
  "wxlike-sqlstore",
  "wxlike-types",
 ]
@@ -7477,6 +7478,7 @@ dependencies = [
  "wxlike-message",
  "wxlike-mq",
  "wxlike-platform",
+ "wxlike-server",
  "wxlike-transport-client",
  "wxlike-wire",
 ]
@@ -7529,6 +7531,7 @@ dependencies = [
  "wxlike-risk",
  "wxlike-rtc",
  "wxlike-security",
+ "wxlike-server",
  "wxlike-types",
 ]
 
@@ -7693,8 +7696,10 @@ dependencies = [
  "wxlike-moderation",
  "wxlike-mq",
  "wxlike-net",
+ "wxlike-persistence",
  "wxlike-platform",
  "wxlike-push",
+ "wxlike-relations",
  "wxlike-report",
  "wxlike-risk",
  "wxlike-search",
