@@ -7,7 +7,7 @@
  * 微信式行为（报告逐条核对）：
  * 1. 确认页收款人/金额**只来自 `transfer.prepare` 返回的 draft**，不使用本地输入回显；
  * 2. 首次点"转账"生成一次 `idempotency_key`，create 失败重试**复用同一键**，不换新键；
- * 3. 余额不足时"转账"按钮真实禁用，并展示 `wallet.balance.available` 真实余额；
+ * 3. 余额不足时"转账"按钮真实禁用，并展示 `commerce.balance.get` 的 available 真实余额；
  * 4. 金额全程字符串分（yuanToMinor/minorToYuan），无浮点。
  */
 import { useEffect, useMemo, useState } from "react";

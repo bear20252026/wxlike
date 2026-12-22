@@ -47,7 +47,7 @@ const KEY_USER = "wxlike-web-user";
  * 对应 action**，所以它们同样归在本域前缀下、由迁移层返回阻塞而不是去戳旧会话。
  */
 const CORE_ONLY_PREFIXES: readonly string[] = [
-  "/api/wallet",
+  // 资金域已迁 commerce.* 动作面（win/service/commerce.ts），旧 /api/wallet 前缀移除。
   "/api/call",
   "/api/payment-intents",
   "/api/payments",

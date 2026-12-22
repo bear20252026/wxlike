@@ -28,9 +28,9 @@ use super::super::*;
 // * 幂等键同时放信封头（Idempotency-Key，authed_json 负责）与 body.idempotency_key
 //   （http::dispatch 从 JSON body 读取），两处都给，避免只走一处被服务端判缺键。
 //
-// 与既有 wallet.* 的关系：dispatch.inc 的 wallet_router + wallet.inc 已实现旧钱包面
-// （wallet.balance.get / wallet.ledger.page / wallet.transfer / wallet.redpacket.*），
-// 本碎片**不重复定义**这些 act_wallet_*，只补 G06 契约的 commerce.* 新动作面。
+// #684 Stage 3B-1c：旧 wallet_router / core_bridge/wallet.rs（wallet.balance.get /
+// wallet.ledger.page / wallet.transfer / wallet.redpacket.*）已物理删除，资金动作统一
+// 由本碎片的 commerce_router 承接（POST /api/v1/commerce/actions/<suffix>）。
 // ---------------------------------------------------------------------------
 
 /// commerce.* 统一入口：把 action 后缀透传给服务端通用动作面。

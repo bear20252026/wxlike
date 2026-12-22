@@ -68,6 +68,9 @@ tauri = { version = "2.13.1", features = ["test"] }
 wxlike-platform = { path = "../../crates/platform" }
 wxlike-mq = { path = "../../crates/mq" }
 wxlike-server = { path = "../../server" }
+# #684 3B-1c：ui_commands 资金守恒测试经 commerce 沙箱注资（sandbox_credit），
+# 资金动作本身走真实 HTTP /api/v1/commerce/actions/*；Money/Currency 由本 crate 重导出。
+wxlike-commerce = { path = "../../crates/features/commerce" }
 # 测试用：ui_commands 需要起一个 rogue MQ hub（服务端 Hub 仍在 wxlike-net）。
 wxlike-net = { path = "../../crates/net" }
 axum = { version = "0.8", features = ["macros", "multipart"] }

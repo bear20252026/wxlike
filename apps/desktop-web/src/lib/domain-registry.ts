@@ -35,7 +35,7 @@ export interface DomainStatus {
 import { ACTIONS } from "../shell/core-contract";
 
 /** #293 的钱包竖切片：`origin/main` 上的提交。消费者（本卡）按卡面要求记录此 SHA。 */
-export const WALLET_PROVIDER_SHA = "71cc90c5";
+export const COMMERCE_PROVIDER_SHA = "230a187e";
 
 /** D6 通话域竖切片：Rust 提供者（call.* 桥 action）合入的提交短 SHA。 */
 export const CALLS_PROVIDER_SHA = "b3fbb40";
@@ -56,14 +56,19 @@ export const DISCOVER_PROVIDER_SHA = "65d14fd";
 export const MINI_PROVIDER_SHA = "9a8715e";
 
 /** id 字符串只在 `shell/core-contract.ts` 的 `ACTIONS` 里有一份，这里只做聚合。 */
-const WALLET_ACTIONS = [
-  ACTIONS.walletBalanceGet,
-  ACTIONS.walletLedgerPage,
-  ACTIONS.walletTransfer,
-  ACTIONS.walletRedpacketCreate,
-  ACTIONS.walletRedpacketGet,
-  ACTIONS.walletRedpacketClaim,
-  ACTIONS.walletRedpacketList,
+// 资金域动作统一为 commerce.* 字面量（与 win/service/commerce.ts 的 COMMERCE_ACTION
+// 同源）；旧 ACTIONS.wallet* 别名已随契约生成器退场删除。
+const COMMERCE_ACTIONS = [
+  "commerce.balance.get",
+  "commerce.statement.page",
+  "commerce.transfer.prepare",
+  "commerce.transfer.create",
+  "commerce.transfer.accept",
+  "commerce.transfer.reject",
+  "commerce.transfer.get",
+  "commerce.redpacket.create",
+  "commerce.redpacket.get",
+  "commerce.redpacket.claim",
 ] as const;
 
 const CALL_ACTIONS = [
@@ -144,13 +149,13 @@ const MINI_ACTIONS = [
  */
 export const DOMAIN_REGISTRY: readonly DomainStatus[] = [
   {
-    id: "wallet",
+    id: "commerce",
     featureDir: "commerce",
-    label: "钱包",
+    label: "资金（余额/流水/转账/红包）",
     state: "core",
-    providerSha: WALLET_PROVIDER_SHA,
-    reason: `余额/流水/转账/红包的读写全部经 #293 的认证桥 action（${WALLET_ACTIONS.length} 条），Bearer 不进 webview`,
-    actions: WALLET_ACTIONS,
+    providerSha: COMMERCE_PROVIDER_SHA,
+    reason: `余额/流水/转账/红包全部经 commerce.* 认证桥动作（${COMMERCE_ACTIONS.length} 条）打到 /api/v1/commerce/actions/*，Bearer 不进 webview；旧 wallet.* 粗粒度动作已退场`,
+    actions: COMMERCE_ACTIONS,
   },
   {
     id: "moments",
@@ -223,7 +228,7 @@ function routeIdsFor(domain: DomainStatus): readonly string[] {
     case "content":
       return ["moments", "articles", "favorites", "stickers"];
     case "commerce":
-      return ["wallet"];
+      return ["commerce"];
     default:
       return [domain.id];
   }

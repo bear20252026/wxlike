@@ -105,7 +105,7 @@ pub(crate) fn route_for<R: tauri::Runtime>(action_id: &str) -> Option<Route<R>> 
         ("messaging", _) => messaging_router::<R>,
         ("media", _) => media_router::<R>,
         ("relations", _) => relations_router::<R>,
-        ("wallet", _) => wallet_router::<R>,
+        // #684 3B-1c：旧 wallet.* 子路由已删除，资金动作统一走下方 commerce_router。
         ("call", _) => call_router::<R>,
         ("video", _) => video_router::<R>,
         ("live", _) => video_router::<R>,
@@ -302,30 +302,6 @@ pub(crate) fn relations_router<R: tauri::Runtime>(
         }
         "relations.group.remark.set" => act_relations_group_remark_set(app, state, core, req),
         "relations.group.qr.get" => act_relations_group_qr_get(app, state, core, req),
-        _ => Err(unrouted(req)),
-    }
-}
-
-/// 钱包域（#293）：钱的所有读写都从这里过，UI 侧不再自己发 HTTP。
-///
-/// 每条臂都走 [`authed_json`]——它是桥里唯一允许直连平台的出口，Bearer 由
-/// `wxlike-client` 的 `Http` 统一挂（凭据只在 Rust 侧，没有任何 action 会把
-/// token 回给 webview，见 `tests/bridge_wallet_auth.rs`）。
-pub(crate) fn wallet_router<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
-    state: &AppState,
-    core: &CoreState,
-    req: &CoreRequest,
-) -> Result<Value, BridgeError> {
-    let _ = (app, core);
-    match req.action_id.as_str() {
-        "wallet.balance.get" => act_wallet_balance(app, state, core, req),
-        "wallet.ledger.page" => act_wallet_ledger_page(app, state, core, req),
-        "wallet.transfer" => act_wallet_transfer(app, state, core, req),
-        "wallet.redpacket.create" => act_wallet_redpacket_create(app, state, core, req),
-        "wallet.redpacket.get" => act_wallet_redpacket_get(app, state, core, req),
-        "wallet.redpacket.claim" => act_wallet_redpacket_claim(app, state, core, req),
-        "wallet.redpacket.list" => act_wallet_redpacket_list(app, state, core, req),
         _ => Err(unrouted(req)),
     }
 }

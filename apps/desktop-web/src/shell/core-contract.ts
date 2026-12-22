@@ -97,8 +97,7 @@ export type ActionId =
   "sync.range.get" | "sync.range.set" | "translate.consent.grant" | "translate.consent.revoke" | "translate.data.delete" |
   "translate.local.cancel" | "translate.local.consent.grant" | "translate.local.consent.revoke" | "translate.local.consent.status" | "translate.local.mode.get" |
   "translate.local.mode.set" | "translate.local.text" | "translate.text" | "video.feed" | "video.meta" |
-  "video.stats" | "video.view" | "wallet.balance.get" | "wallet.ledger.page" | "wallet.redpacket.claim" |
-  "wallet.redpacket.create" | "wallet.redpacket.get" | "wallet.redpacket.list" | "wallet.transfer";
+  "video.stats" | "video.view";
 // @@gen:action-id END
 
 export interface ActionRequest<P = unknown> {
@@ -338,17 +337,10 @@ export const ACTIONS = {
   groupRemarkSet: "relations.group.remark.set",
   groupQrGet: "relations.group.qr.get",
 
-  // 钱包域（#293 提供者 / #294 消费）。名单与 `core_bridge.rs` 的 `wallet_router`
-  // 逐条对齐；`scripts/check-core-transport.mjs` 会把这里与 `lib/domain-registry.ts`
-  // 对一遍，两边写歪任一处都红。`redpacketList` 服务端没有路由，桥如实回
-  // NOT_IMPLEMENTED —— 登记它不是为了假装能用，而是为了让这个路径不许回落到旧 HTTP。
-  walletBalanceGet: "wallet.balance.get",
-  walletLedgerPage: "wallet.ledger.page",
-  walletTransfer: "wallet.transfer",
-  walletRedpacketCreate: "wallet.redpacket.create",
-  walletRedpacketGet: "wallet.redpacket.get",
-  walletRedpacketClaim: "wallet.redpacket.claim",
-  walletRedpacketList: "wallet.redpacket.list",
+  // 资金域（#684 Stage 3B-1c）：旧粗粒度 wallet.* 动作已退场，统一到 commerce.*
+  // 动作面（ActionId 联合由 scripts/gen-contract.py 从 registry.yaml 生成）。
+  // 桌面 typed 客户端见 win/service/commerce.ts（直接用 "commerce.*" 字面量），
+  // 不再经过本 ACTIONS 别名表；旧 /api/wallet/* 传输路由已删除。
 
   // 通话域（D6 逐域退役）。名单与 `core_bridge` 的 `call_router` 逐条对齐；
   // `scripts/check-core-transport.mjs` 会把这里与 `lib/core-transport.ts` 的

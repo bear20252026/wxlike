@@ -6,12 +6,12 @@
     python3 scripts/tests/test_registry_unification.py
 
 覆盖：
-- registry.yaml 是唯一权威源：491 条、无重复 id；
-- 分面计数冻结：cmd=51（原 wxlike_cmd::CATALOG）、bridge=444（原桌面 bridge）、
-  重叠 4 条（media.upload.part/complete/cancel、video.stats），51 ∪ 444 = 491；
+- registry.yaml 是唯一权威源：484 条、无重复 id；
+- 分面计数冻结：cmd=51（原 wxlike_cmd::CATALOG）、bridge=437（原桌面 bridge）、
+  重叠 4 条（media.upload.part/complete/cancel、video.stats），51 ∪ 437 = 484；
 - cmd 面 51 条与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 顺序一致，
   且每条都有 cmd: 元数据块、order 为 0..50 连续；
-- gen-contract.bridge_entries() 只产出 bridge 面（444），cmd-only 不进桌面 dispatch；
+- gen-contract.bridge_entries() 只产出 bridge 面（437），cmd-only 不进桌面 dispatch；
 - 两个生成器 `--check` 零 diff，且 generated.rs 覆盖全部 51 个 cmd id。
 """
 
@@ -31,10 +31,10 @@ CODEGEN = ROOT / "tools" / "codegen" / "generate.py"
 GENERATED_RS = ROOT / "crates" / "cmd" / "src" / "catalog" / "generated.rs"
 BASELINE_RS = ROOT / "crates" / "cmd" / "tests" / "contract_v1_baseline.rs"
 
-# 合并前两套源的冻结规模（issue #685 验收：51 ∪ 444，交集 4）。
-EXPECTED_TOTAL = 491
+# 合并前两套源的冻结规模（issue #685 验收：51 ∪ 437，交集 4）。
+EXPECTED_TOTAL = 484
 EXPECTED_CMD = 51
-EXPECTED_BRIDGE = 444
+EXPECTED_BRIDGE = 437
 EXPECTED_OVERLAP = {
     "media.upload.part",
     "media.upload.complete",
@@ -144,7 +144,7 @@ class RegistryUnificationTest(unittest.TestCase):
     def test_no_duplicate_ids_and_total_union(self):
         self.assertEqual(len(self.ids), EXPECTED_TOTAL)
         self.assertEqual(len(set(self.ids)), EXPECTED_TOTAL, "registry.yaml 存在重复 action id")
-        # 51 ∪ 444 - 4 交集 = 491。
+        # 51 ∪ 437 - 4 交集 = 484。
         self.assertEqual(
             EXPECTED_CMD + EXPECTED_BRIDGE - len(EXPECTED_OVERLAP), EXPECTED_TOTAL
         )

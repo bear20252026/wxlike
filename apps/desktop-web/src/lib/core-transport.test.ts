@@ -1,13 +1,13 @@
 /**
- * #294 钱包消费方用例 + 静态守卫用例（本仓里唯一一份，原来 `src/core-transport.test.ts`
+ * #294 资金域（commerce）消费方用例 + 静态守卫用例（本仓里唯一一份，原来 `src/core-transport.test.ts`
  * 那份同名文件已并到这里——见文件末尾的守卫段）。
  *
- * ## 上半部分：钱包域的每一次读写都必须落在 `CoreHandle`/action 上，
+ * ## 上半部分：资金域的每一次读写都必须落在 `CoreHandle`/action 上，
  * 而且**永不**触碰独立 localStorage 里的 bearer/base。
  *
  * 这里刻意把 `globalThis.fetch` 装成"一调用就红"的探针：旧会话那份
  * `wxlike-web-token` 会预先躺在 localStorage 里（正是线上"分裂会话"的样子），
- * 只要有任何一条钱包请求绕过核心去发 HTTP，探针就炸。这比"断言返回值正确"
+ * 只要有任何一条资金请求绕过核心去发 HTTP，探针就炸。这比"断言返回值正确"
  * 更接近卡面要的东西——它证明的是**没有第二条路**，而不只是这条路今天走得通。
  *
  * ## 下半部分：`scripts/check-core-transport.mjs` 不是空转的
@@ -27,15 +27,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ApiError, fetchTransport, isCoreOnlyPath, request, setTransport } from "./http";
 import {
-  BLOCKED_WALLET_PREFIXES,
+  BLOCKED_CORE_PREFIXES,
   CALL_ROUTES,
   CONTENT_ROUTES,
   DISCOVER_ROUTES,
   FILES_ROUTES,
-  LEDGER_KINDS,
   MINI_ROUTES,
   VIDEO_ROUTES,
-  WALLET_ROUTES,
   __resetCoreSessionForTests,
   callRouteCensus,
   contentRouteCensus,
@@ -49,17 +47,17 @@ import {
   resetCoreSession,
   uninstallCoreSession,
   videoRouteCensus,
-  walletRouteCensus,
 } from "./core-transport";
 import {
-  ACTIONS,
   type ActionRequest,
   type ActionResponse,
   type CoreCapabilities,
   type CoreHandle,
   type ErrorCode,
 } from "../shell/core-contract";
-import { DOMAIN_REGISTRY, MINI_PROVIDER_SHA } from "./domain-registry";
+import { createCoreClient } from "../win/service/core-client";
+import { COMMERCE_ACTION, createCommerceClient } from "../win/service/commerce";
+import { COMMERCE_PROVIDER_SHA, DOMAIN_REGISTRY, MINI_PROVIDER_SHA } from "./domain-registry";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -84,15 +82,8 @@ function makeCore(
   const capabilities: CoreCapabilities = {
     contract_version: "test",
     transport: "fixture",
-    actions: [
-      ACTIONS.walletBalanceGet,
-      ACTIONS.walletLedgerPage,
-      ACTIONS.walletTransfer,
-      ACTIONS.walletRedpacketCreate,
-      ACTIONS.walletRedpacketGet,
-      ACTIONS.walletRedpacketClaim,
-      ACTIONS.walletRedpacketList,
-    ],
+    // 资金域已统一到 commerce.* 动作面（旧资金动作别名随契约生成器退场）。
+    actions: Object.values(COMMERCE_ACTION),
     qr_login: false,
     secrets_os_backed: false,
     sync_range: false,
@@ -114,6 +105,16 @@ const ok = <T,>(data: T): ActionResponse<T> => ({ ok: true, data });
 
 function failWith(code: ErrorCode, message: string): ActionResponse<never> {
   return { ok: false, error: { code, message, retryable: false, request_id: "test" } };
+}
+
+/** 用 makeCore 的假 CoreHandle 包一层 typed commerce 客户端（范式同 win/service/commerce.test.ts）。 */
+function makeCommerceClient(
+  responder: (request: ActionRequest) => ActionResponse<unknown>,
+  options: { delayFirst?: boolean } = {},
+) {
+  const h = makeCore(responder, options);
+  const client = createCommerceClient(createCoreClient({ core: h.core }));
+  return { h, client };
 }
 
 /** fetch 探针：被调用就记录，测试据此断言"一条都没发出去"。 */
@@ -138,161 +139,205 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("钱包域 — 读写只经 CoreHandle", () => {
-  it("余额：dispatch wallet.balance.get，并把桥形状投影成 api.ts 认的形状", async () => {
+describe("资金域（commerce）— 读写只经 CoreHandle/typed client", () => {
+  it("余额：dispatch commerce.balance.get，金额对象映射成字符串分", async () => {
     localStorage.setItem("wxlike-web-token", "上一个用户的 bearer");
     localStorage.setItem("wxlike-server", "http://127.0.0.1:9999");
-    const h = makeCore(() => ok({ balance_minor: 12345, currency: "CNY" }));
-    installCoreSession(h.core);
+    const { h, client } = makeCommerceClient(() =>
+      ok({
+        currency: "CNY",
+        total: { minor: "12345", currency: "CNY" },
+        available: { minor: "12345", currency: "CNY" },
+        locked: { minor: "0", currency: "CNY" },
+      }),
+    );
 
-    const body = await request<{ balance: number; currency: string }>("GET", "/api/wallet/balance");
+    const body = await client.walletBalance();
 
-    expect(body).toEqual({ balance: 12345, currency: "CNY" });
+    expect(body.total.minor).toBe("12345");
+    expect(body.total.currency).toBe("CNY");
+    expect(body.available.minor).toBe("12345");
     expect(h.requests).toHaveLength(1);
-    expect(h.requests[0]?.action_id).toBe("wallet.balance.get");
+    expect(h.requests[0]?.action_id).toBe(COMMERCE_ACTION.balanceGet);
+    expect(h.requests[0]?.params).toEqual({ currency: "CNY" });
     expect(h.requests[0]?.schema_version).toBe(1);
     // 读的是核心会话，不是 localStorage：一次 HTTP 都没发，旧的 bearer 也没被动用。
     expect(fetchCalls).toEqual([]);
     expect(localStorage.getItem("wxlike-web-token")).toBe("上一个用户的 bearer");
   });
 
-  it("流水：桥的 items 投影成 entries，金额按服务端 kind 定符号，时间转回毫秒", async () => {
-    const h = makeCore(() =>
+  it("流水：dispatch commerce.statement.page，items 映射成 camelCase 条目，游标/分页透传", async () => {
+    const { h, client } = makeCommerceClient(() =>
       ok({
         items: [
           {
-            entry_id: 1,
-            kind: "transfer_out",
-            amount_minor: 500,
-            counterparty: "user-b",
-            ref_id: "t1",
+            entry_id: "e1",
+            journal_id: "j1",
+            amount: { minor: "-500", currency: "CNY" },
             memo: "午饭",
-            created_at_ms: "2026-10-27T00:00:00.000Z",
+            created_at: "2026-10-27T00:00:00.000Z",
           },
           {
-            entry_id: 2,
-            kind: "redpacket_in",
-            amount_minor: 300,
-            counterparty: "user-c",
-            ref_id: "rp1",
-            memo: "",
-            created_at_ms: "2026-10-27T01:00:00.000Z",
+            entry_id: "e2",
+            journal_id: "j2",
+            amount: { minor: "300", currency: "CNY" },
+            memo: "红包",
+            created_at: "2026-10-27T01:00:00.000Z",
           },
         ],
-        next_cursor: 42,
+        next_cursor: "42",
         has_more: true,
       }),
     );
-    installCoreSession(h.core);
 
-    const body = await request<{ entries: { id: number; amount: number; created_at: number }[]; cursor: number | null; has_more: boolean }>(
-      "GET",
-      "/api/wallet/ledger?since=0&limit=50",
-    );
+    const page = await client.walletStatement("42", 50);
 
-    expect(h.requests[0]?.action_id).toBe("wallet.ledger.page");
-    expect(h.requests[0]?.params).toEqual({ since: 0, limit: 50 });
-    expect(body.entries.map((row) => row.amount)).toEqual([-500, 300]);
-    expect(body.entries[0]?.created_at).toBe(Date.parse("2026-10-27T00:00:00.000Z"));
-    expect(body.cursor).toBe(42);
-    expect(body.has_more).toBe(true);
+    expect(h.requests[0]?.action_id).toBe(COMMERCE_ACTION.statementPage);
+    expect(h.requests[0]?.params).toMatchObject({ cursor: 42, limit: 50, currency: "CNY" });
+    expect(page.items).toHaveLength(2);
+    expect(page.items[0]?.entryId).toBe("e1");
+    expect(page.items[0]?.journalId).toBe("j1");
+    expect(page.items[0]?.amount.minor).toBe("-500");
+    expect(page.items[0]?.memo).toBe("午饭");
+    expect(page.items[0]?.createdAt).toBe("2026-10-27T00:00:00.000Z");
+    expect(page.nextCursor).toBe("42");
+    expect(page.hasMore).toBe(true);
     expect(fetchCalls).toEqual([]);
   });
 
-  it("未知 kind 不猜方向：如实报错，不返回一条算错符号的账", async () => {
-    const h = makeCore(() =>
+  it("流水金额不猜方向：commerce 金额对象的字符串分（含负号）原样保留，不 Number 化、不翻符号", async () => {
+    const { client } = makeCommerceClient(() =>
       ok({
         items: [
-          { entry_id: 1, kind: "mystery", amount_minor: 500, counterparty: "x", ref_id: "r", memo: "", created_at_ms: "2026-10-27T00:00:00.000Z" },
+          { entry_id: "e1", journal_id: "j1", amount: { minor: "-500", currency: "CNY" }, memo: "转出", created_at: "t" },
         ],
         next_cursor: null,
         has_more: false,
       }),
     );
-    installCoreSession(h.core);
-    const error = await request("GET", "/api/wallet/ledger").catch((err) => err);
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).message).toContain("未知 kind");
-    expect((error as ApiError).code).toBe("blocked");
+    const page = await client.walletStatement(null, 10);
+    expect(page.items[0]?.amount.minor).toBe("-500");
+    expect(typeof page.items[0]?.amount.minor).toBe("string");
   });
 
-  it("桥缺字段就抛：不替 balance_minor 兜 0", async () => {
-    const h = makeCore(() => ok({ currency: "CNY" }));
-    installCoreSession(h.core);
-    const error = await request("GET", "/api/wallet/balance").catch((err) => err);
-    expect((error as ApiError).message).toContain("balance_minor");
+  it("桥回失败就抛 ServiceError：不把 NOT_IMPLEMENTED 兜成一份零余额假成功", async () => {
+    const { client } = makeCommerceClient(() => failWith("NOT_IMPLEMENTED", "commerce 动作未接入"));
+    const error = await client.walletBalance().catch((err) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(String((error as Error).message)).toContain("commerce 动作未接入");
     expect(fetchCalls).toEqual([]);
   });
 
-  it("转账：调用方给的幂等键原样带上；不给就不发（桥不代编）", async () => {
-    const h = makeCore(() => ok({ transfer_id: "tr1" }));
-    installCoreSession(h.core);
-
-    await request("POST", "/api/wallet/transfer", {
-      body: { to_uid: "user-b", amount: 1999, memo: null },
-      idempotencyKey: "wallet-transfer:fixed",
-    });
-    expect(h.requests[0]?.action_id).toBe("wallet.transfer");
-    expect(h.requests[0]?.params).toEqual({ to_uid: "user-b", amount_minor: 1999, memo: null });
-    expect(h.requests[0]?.idempotency_key).toBe("wallet-transfer:fixed");
-
-    await request("POST", "/api/wallet/transfer", { body: { to_uid: "user-b", amount: 1 } });
-    expect(h.requests[1]?.idempotency_key).toBeUndefined();
-  });
-
-  it("红包：创建/读取/领取各走自己的 action，领取金额按 amount_minor 回填", async () => {
-    const h = makeCore((req) => {
-      if (req.action_id === "wallet.redpacket.create") return ok({ redpacket_id: "rp-1" });
-      if (req.action_id === "wallet.redpacket.get")
+  it("转账：prepare→create 两步，调用方给的幂等键原样透传，不代编", async () => {
+    const { h, client } = makeCommerceClient((req) => {
+      if (req.action_id === COMMERCE_ACTION.transferPrepare) {
         return ok({
-          redpacket_id: "rp-1",
-          sender_id: "user-a",
-          conv_id: "conv-1",
-          total_minor: 1000,
-          count: 2,
-          claimed: 1,
-          remaining: 1,
-          claimed_total_minor: 400,
-          memo: "恭喜",
-          status: "active",
-          created_at_ms: "2026-10-27T00:00:00.000Z",
-          expire_at_ms: "2026-10-28T00:00:00.000Z",
+          draft: {
+            sender_id: "me",
+            payee_id: "user-b",
+            amount: { minor: "1999", currency: "CNY" },
+            memo: "还你",
+            nonce: "n1",
+            expires_at: "t",
+            confirmation_token: "tok-1",
+          },
         });
-      return ok({ redpacket_id: "rp-1", amount_minor: 600 });
+      }
+      return ok({ transfer: { transfer_id: "tr1", status: "pending" } });
     });
-    installCoreSession(h.core);
 
-    expect(await request("POST", "/api/wallet/redpacket", { body: { amount: 1000, count: 2 } })).toEqual({ redpacket_id: "rp-1" });
-    const record = await request<{ redpacket_id: string; remaining: number; expires_at: number; memo: string | null }>(
-      "GET",
-      "/api/wallet/redpacket/rp-1",
-    );
-    expect(record.redpacket_id).toBe("rp-1");
-    expect(record.remaining).toBe(1);
-    expect(record.expires_at).toBe(Date.parse("2026-10-28T00:00:00.000Z"));
-    // 桥没给"我是否领过"，界面就不凭空补 claimed_by_me
-    expect(record).not.toHaveProperty("claimed_by_me");
-    expect(await request("POST", "/api/wallet/redpacket/rp-1/claim", { idempotencyKey: "claim:1" })).toEqual({
-      amount: 600,
-      redpacket_id: "rp-1",
+    const draft = await client.transferPrepare("user-b", "1999", "还你");
+    expect(draft.confirmationToken).toBe("tok-1");
+    await client.transferCreate(draft, "tok-1", "commerce-transfer:fixed");
+
+    expect(h.requests[0]?.action_id).toBe(COMMERCE_ACTION.transferPrepare);
+    expect(h.requests[1]?.action_id).toBe(COMMERCE_ACTION.transferCreate);
+    expect(h.requests[1]?.idempotency_key).toBe("commerce-transfer:fixed");
+    expect(h.requests[1]?.params).toMatchObject({
+      confirmation_token: "tok-1",
+      idempotency_key: "commerce-transfer:fixed",
     });
-    expect(h.requests.map((r) => r.action_id)).toEqual([
-      "wallet.redpacket.create",
-      "wallet.redpacket.get",
-      "wallet.redpacket.claim",
-    ]);
-    expect(h.requests[1]?.params).toEqual({ redpacket_id: "rp-1" });
+    // 草稿必须原样回传（含金额对象与 nonce），桥不替调用方重造。
+    expect((h.requests[1]?.params as { draft: unknown }).draft).toMatchObject({
+      payee_id: "user-b",
+      amount: { minor: "1999", currency: "CNY" },
+      nonce: "n1",
+      confirmation_token: "tok-1",
+    });
   });
 
-  it("服务端没有红包列表：桥回 NOT_IMPLEMENTED → 界面拿到 501 阻塞，而不是空数组假成功", async () => {
-    const h = makeCore(() => failWith("NOT_IMPLEMENTED", "服务端没有红包列表路由"));
-    installCoreSession(h.core);
-    const error = await request("GET", "/api/wallet/redpacket").catch((err) => err);
-    expect(error).toBeInstanceOf(ApiError);
-    expect((error as ApiError).status).toBe(501);
-    expect((error as ApiError).code).toBe("blocked");
-    expect((error as ApiError).message).toContain("服务端没有红包列表路由");
-    expect(fetchCalls).toEqual([]);
+  it("红包：创建/读取/领取各走自己的 commerce action，领取金额按字符串分回填", async () => {
+    const { h, client } = makeCommerceClient((req) => {
+      if (req.action_id === COMMERCE_ACTION.redpacketCreate)
+        return ok({
+          packet_id: "rp-1",
+          total: { minor: "1000", currency: "CNY" },
+          count: 2,
+          status: "open",
+          cover_id: "",
+          expires_at: "t",
+        });
+      if (req.action_id === COMMERCE_ACTION.redpacketGet)
+        return ok({
+          packet_id: "rp-1",
+          sender_id: "user-a",
+          total: { minor: "1000", currency: "CNY" },
+          count: 2,
+          status: "open",
+          cover_id: "",
+          expires_at: "t",
+          claims: [
+            { user_id: "user-b", amount: { minor: "600", currency: "CNY" }, claimed_at: "2026-10-27T00:00:00.000Z" },
+          ],
+        });
+      return ok({
+        packet_id: "rp-1",
+        amount: { minor: "600", currency: "CNY" },
+        claimed_at: "2026-10-27T00:00:00.000Z",
+      });
+    });
+
+    const created = await client.redPacketCreate("conv-1", "1000", 2, "恭喜", "", "rp-key");
+    expect(created.packetId).toBe("rp-1");
+    const record = await client.redPacketGet("rp-1");
+    expect(record.packetId).toBe("rp-1");
+    expect(record.claims).toHaveLength(1);
+    expect(record.claims[0]?.amount.minor).toBe("600");
+    const claimed = await client.redPacketClaim("rp-1");
+    expect(claimed.packetId).toBe("rp-1");
+    expect(claimed.amount.minor).toBe("600");
+    expect(h.requests.map((r) => r.action_id)).toEqual([
+      COMMERCE_ACTION.redpacketCreate,
+      COMMERCE_ACTION.redpacketGet,
+      COMMERCE_ACTION.redpacketClaim,
+    ]);
+    expect(h.requests[1]?.params).toEqual({ packet_id: "rp-1" });
+    expect(h.requests[2]?.params).toEqual({ packet_id: "rp-1" });
+    expect(h.requests[0]?.params).toMatchObject({
+      conversation_id: "conv-1",
+      count: 2,
+      memo: "恭喜",
+      idempotency_key: "rp-key",
+    });
+  });
+
+  it("旧红包列表动作已退场：commerce 客户端只有 create/get/claim，没有 list 空数组假成功", () => {
+    // 旧红包列表粗粒度动作随旧资金 HTTP 栈删除；红包列表/流水统一走
+    // statement.page。这里钉住客户端动作表面，防止旧动作被悄悄加回。
+    expect(Object.keys(COMMERCE_ACTION).sort()).toEqual(
+      [
+        "balanceGet",
+        "statementPage",
+        "transferPrepare",
+        "transferCreate",
+        "transferAccept",
+        "transferReject",
+        "transferGet",
+        "redpacketCreate",
+        "redpacketGet",
+        "redpacketClaim",
+      ].sort(),
+    );
   });
 
   it("401/403 如实映射：核心说不许，就是不许，不折成空载荷", async () => {
@@ -306,7 +351,7 @@ describe("钱包域 — 读写只经 CoreHandle", () => {
     ] as const) {
       const h = makeCore(() => failWith(code, `server said ${code}`));
       installCoreSession(h.core);
-      const error = (await request("GET", "/api/wallet/balance").catch((err) => err)) as ApiError;
+      const error = (await request("GET", "/api/call/c1").catch((err) => err)) as ApiError;
       expect(error, code).toBeInstanceOf(ApiError);
       expect(error.status, code).toBe(status);
       expect(error.code, code).toBe(expected);
@@ -315,9 +360,12 @@ describe("钱包域 — 读写只经 CoreHandle", () => {
   });
 });
 
-describe("钱包域 — 遗留出口已经被拆掉", () => {
-  it("CORE_ONLY 路径覆盖钱包与 G06 契约面，且每条都有归属", () => {
-    for (const prefix of ["/api/wallet/balance", "/api/wallet/ledger", "/api/payment-intents", "/api/entitlements"]) {
+describe("资金域 — 旧传输出口已退场，G06 契约面显式阻塞", () => {
+  it("G06 契约面与媒体面都有归属；阻塞名单非空且含支付/提现/绑卡/权益", () => {
+    // 旧资金 HTTP 传输路由已随资金域迁到 commerce.* typed client 而删除，
+    // 这里不再断言旧路径；G06 契约面（支付意图/提现/绑卡/权益）服务端与桥仍无
+    // 对应 action，故核心拒绝面 + 显式阻塞双保险。
+    for (const prefix of ["/api/payment-intents", "/api/withdrawals", "/api/cards", "/api/entitlements"]) {
       expect(isCoreOnlyPath(prefix), prefix).toBe(true);
       expect(isRoutedOrBlocked(prefix), prefix).toBe(true);
     }
@@ -328,35 +376,36 @@ describe("钱包域 — 遗留出口已经被拆掉", () => {
     expect(isRoutedOrBlocked("/api/v1/uploads")).toBe(true);
     expect(isCoreOnlyPath("/api/v1/objects/m1/access")).toBe(true);
     expect(isRoutedOrBlocked("/api/v1/objects/m1/access")).toBe(true);
-    expect(walletRouteCensus()).toHaveLength(WALLET_ROUTES.length);
-    expect(BLOCKED_WALLET_PREFIXES.length).toBeGreaterThan(0);
+    expect(BLOCKED_CORE_PREFIXES.length).toBeGreaterThan(0);
+    expect(BLOCKED_CORE_PREFIXES).toContain("/api/cards");
+    expect(BLOCKED_CORE_PREFIXES).toContain("/api/entitlements");
   });
 
-  it("直接调用遗留 fetchTransport 打钱包：拒绝，且一次 HTTP 都不发", async () => {
+  it("直接调用遗留 fetchTransport 打 G06 阻塞面：拒绝，且一次 HTTP 都不发", async () => {
     localStorage.setItem("wxlike-web-token", "上一个用户的 bearer");
     localStorage.setItem("wxlike-server", "http://127.0.0.1:9999");
-    const error = await fetchTransport("GET", "/api/wallet/balance").catch((err) => err);
+    const error = await fetchTransport("GET", "/api/cards").catch((err) => err);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("blocked");
     expect((error as ApiError).status).toBe(501);
     expect(fetchCalls).toEqual([]);
   });
 
-  it("没装核心时打钱包：显式阻塞，绝不回落到 localStorage 会话", async () => {
+  it("没装核心时打 G06 阻塞面：显式阻塞，绝不回落到 localStorage 会话", async () => {
     localStorage.setItem("wxlike-web-token", "旧 bearer");
-    const error = await request("GET", "/api/wallet/balance").catch((err) => err);
+    const error = await request("GET", "/api/cards").catch((err) => err);
     expect((error as ApiError).code).toBe("blocked");
     expect((error as ApiError).message).toContain("旧 HTTP 出口已停用");
     expect(fetchCalls).toEqual([]);
   });
 
   it("装上核心但会话还没就绪：同样是阻塞，不是空数据", async () => {
-    const h = makeCore(() => ok({ balance_minor: 1, currency: "CNY" }));
+    const h = makeCore(() => ok({}));
     installCoreSession(h.core);
     uninstallCoreSession();
-    // 卸载把默认出口换回遗留 fetch —— 它对钱包路径本身就是拒绝的，所以这里仍然
+    // 卸载把默认出口换回遗留 fetch —— 它对 G06 阻塞路径本身就是拒绝的，所以这里仍然
     // 不可能出现"拿旧 bearer 发一次请求"的行为。
-    const error = (await request("GET", "/api/wallet/balance").catch((err) => err)) as ApiError;
+    const error = (await request("GET", "/api/cards").catch((err) => err)) as ApiError;
     expect(error.code).toBe("blocked");
     expect(h.requests).toEqual([]);
     expect(fetchCalls).toEqual([]);
@@ -868,11 +917,11 @@ describe("小程序域 — 控制面经核心打到 G08、install 与包体阻�
   });
 });
 describe("会话切换 — 真清，不是注释", () => {
-  it("切换前挂着的钱包请求：结果落地时被丢弃，并计入 dropped 台账", async () => {
-    const h = makeCore(() => ok({ balance_minor: 999999, currency: "CNY" }), { delayFirst: true });
+  it("切换前挂着的通话请求：结果落地时被丢弃，并计入 dropped 台账", async () => {
+    const h = makeCore(() => ok({ conv_id: "stale-conv", live: false, participants: [] }), { delayFirst: true });
     installCoreSession(h.core);
     const before = coreSessionSnapshot();
-    const inflight = request("GET", "/api/wallet/balance");
+    const inflight = request("GET", "/api/call/c1");
     await Promise.resolve();
     expect(coreSessionSnapshot().pending).toHaveLength(1);
 
@@ -886,8 +935,8 @@ describe("会话切换 — 真清，不是注释", () => {
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("cancelled");
     expect((error as ApiError).message).toContain("会话已切换");
-    // 上一个用户的余额一个字都没落到新会话里
-    expect(String((error as ApiError).message)).not.toContain("999999");
+    // 上一个会话的响应一个字都没落到新会话里
+    expect(String((error as ApiError).message)).not.toContain("stale-conv");
   });
 
   it("切换会抹掉 localStorage 里残留的 bearer/base/身份，并报告删了哪几个键", () => {
@@ -900,10 +949,10 @@ describe("会话切换 — 真清，不是注释", () => {
   });
 
   it("调用方取消（signal）：如实已取消，不把半截数据交回去", async () => {
-    const h = makeCore(() => ok({ balance_minor: 1, currency: "CNY" }), { delayFirst: true });
+    const h = makeCore(() => ok({ conv_id: "c1", live: false, participants: [] }), { delayFirst: true });
     installCoreSession(h.core);
     const controller = new AbortController();
-    const inflight = request("GET", "/api/wallet/balance", { signal: controller.signal });
+    const inflight = request("GET", "/api/call/c1", { signal: controller.signal });
     await Promise.resolve();
     controller.abort();
     const error = await inflight.catch((err) => err);
@@ -916,21 +965,27 @@ describe("会话切换 — 真清，不是注释", () => {
 });
 
 describe("台账漂移守卫 — 与 Rust 服务端同源", () => {
-  it("LEDGER_KINDS 与 crates/platform/src/domain/wallet.rs 的 mod kind 完全一致", () => {
-    // P3-11 拆层后 `mod kind` 住在 domain 层，handler 只剩路由。
-    const rust = readFileSync(path.resolve(HERE, "../../../../crates/platform/src/domain/wallet.rs"), "utf8").replace(/\r\n/g, "\n");
-    const block = rust.match(/pub mod kind\s*\{([\s\S]*?)\n\}/);
-    expect(block, "domain/wallet.rs 里找不到 pub mod kind").toBeTruthy();
-    const consts = [...(block?.[1] ?? "").matchAll(/pub const \w+: &str = "([^"]+)";/g)].map((m) => m[1]);
-    expect(consts.sort()).toEqual(LEDGER_KINDS);
+  it("commerce 客户端动作面与 crates/features/commerce/src/http.rs 服务端分发逐字同源", () => {
+    // 旧单式账本栈的 mod kind 已随 #684 三账本合一物理退场；资金动作统一到
+    // commerce.* 动作面。这里钉住桌面 typed
+    // 客户端声明的每个 action 都在服务端 http.rs 的 match 分发里（服务端按去掉
+    // `commerce.` 前缀的后缀匹配，如 "balance.get"）。
+    const httpRs = readFileSync(
+      path.resolve(HERE, "../../../../crates/features/commerce/src/http.rs"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    for (const action of Object.values(COMMERCE_ACTION)) {
+      const suffix = action.startsWith("commerce.") ? action.slice("commerce.".length) : action;
+      expect(httpRs, `服务端 http.rs 必须分发 ${action}（后缀 "${suffix}"）`).toContain(`"${suffix}"`);
+    }
   });
 
-  it("DOMAIN_REGISTRY 里 core 域的 action 名单与路由表一致（钱包七条、通话十二条、视频十条，不多不少）", () => {
-    const wallet = DOMAIN_REGISTRY.find((domain) => domain.id === "wallet");
-    expect(wallet?.state).toBe("core");
-    expect(wallet?.providerSha).toBe("71cc90c5");
-    expect([...(wallet?.actions ?? [])].sort()).toEqual(WALLET_ROUTES.map((r) => r.action).sort());
-    expect([...new Set(WALLET_ROUTES.map((r) => r.action))]).toHaveLength(WALLET_ROUTES.length);
+  it("DOMAIN_REGISTRY 里 core 域的 action 名单与路由表一致（commerce 十条、通话十二条、视频十条，不多不少）", () => {
+    const commerce = DOMAIN_REGISTRY.find((domain) => domain.id === "commerce");
+    expect(commerce?.state).toBe("core");
+    expect(commerce?.providerSha).toBe(COMMERCE_PROVIDER_SHA);
+    expect([...(commerce?.actions ?? [])].sort()).toEqual([...Object.values(COMMERCE_ACTION)].sort());
+    expect([...new Set(commerce?.actions ?? [])]).toHaveLength(Object.keys(COMMERCE_ACTION).length);
     const calls = DOMAIN_REGISTRY.find((domain) => domain.id === "calls");
     expect(calls?.state).toBe("core");
     expect(calls?.providerSha).toBeTruthy();
@@ -987,9 +1042,6 @@ interface Violation {
 interface CheckJson {
   rules: string[];
   domains: { id: string; featureDir: string; state: string; providerSha: string | null }[];
-  routes: { method: string; pattern: string; action: string }[];
-  bridgeArms: string[];
-  contractActions: string[];
   callRoutes: { method: string; pattern: string; action: string }[];
   callBridgeArms: string[];
   callContractActions: string[];
@@ -1009,6 +1061,7 @@ interface CheckJson {
   miniBridgeArms: string[];
   miniContractActions: string[];
   coreOnlyPrefixes: string[];
+  blockedCorePrefixes: string[];
   violations: Violation[];
   ledger: Record<string, { files: string[]; counts: Record<string, number> }>;
   total: number;
@@ -1017,17 +1070,17 @@ interface CheckJson {
 
 const REGISTRY_REL = "apps/desktop-web/src/lib/domain-registry.ts";
 const TRANSPORT_REL = "apps/desktop-web/src/lib/core-transport.ts";
-// B3（issue #527）：WALLET_ROUTES 已拆到 transport/routes-wallet.ts，注入底本随之迁移。
-const WALLET_ROUTES_REL = "apps/desktop-web/src/lib/transport/routes-wallet.ts";
+// 通话域路由表（六域三份同源对账之一），路由摘除/清空注入打这个文件。
+const CALL_ROUTES_REL = "apps/desktop-web/src/lib/transport/routes-calls.ts";
 const BRIDGE_REL = "ui/src-tauri/src/core_bridge.rs";
-// 旧 Web UI 的 features 树已随 legacy-ui-final tag 退役删除；下面两个虚拟路径只用于
+// 旧 Web UI 的 features 树已随 legacy-ui-final tag 退役删除；下面虚拟路径只用于
 // 守卫注入探针（override 合成源，不读盘）。用 join 拼旧布局前缀，避免保留测试里
 // 出现已删除入口的字面路径（零引用 grep 只允许文档描述历史）。
 const LEGACY_FEATURES_PREFIX = ["apps", "desktop-web", "src", "features"].join("/");
 const MINI_API_REL = `${LEGACY_FEATURES_PREFIX}/mini/api.ts`;
 const COMMERCE_API_REL = `${LEGACY_FEATURES_PREFIX}/commerce/api.ts`;
-/** 人造违例的落脚点：钱包（唯一已迁移域）里的一个探针文件，只存在于 override 里。 */
-const PROBE_REL = `${LEGACY_FEATURES_PREFIX}/commerce/_injected_probe.ts`;
+/** 人造违例的落脚点：已迁移 core 域 mini 里的一个探针文件，只存在于 override 里。 */
+const PROBE_REL = `${LEGACY_FEATURES_PREFIX}/mini/_injected_probe.ts`;
 
 /** 读仓库里的源码作为注入底本——检出是 CRLF，先归一成 LF 再改，否则 replace 打不中。 */
 function readSource(rel: string): string {
@@ -1109,14 +1162,14 @@ function probeModule(body: string): string {
  */
 const RULE_PROOFS: Record<string, { body: string; hay: string; expect: string }> = {
   direct_fetch: {
-    body: '  return fetch("/api/wallet/balance");',
+    body: '  return fetch("/api/legacy-probe");',
     hay: "fetch(",
     expect: "里仍有遗留会话用法",
   },
   legacy_transport: {
     body: '  return request("GET", "/api/legacy-probe");',
     hay: "request(",
-    expect: "CORE_ONLY_PREFIXES 没拒绝它们",
+    expect: "CORE_ONLY_PREFIXES",
   },
   legacy_token: {
     body: '  return localStorage.getItem("wxlike-web-token");',
@@ -1142,11 +1195,11 @@ const RULE_PROOFS: Record<string, { body: string; hay: string; expect: string }>
   },
 };
 
-/** 从 WALLET_ROUTES 里摘掉一整条路由（按行找块边界，免得被缩进/换行符绊倒）。 */
+/** 从路由表里摘掉一整条路由（按行找块边界，免得被缩进/换行符绊倒）。 */
 function dropRoute(text: string, pattern: string): string {
   const lines = text.split("\n");
   const at = lines.findIndex((line) => line.includes(`pattern: "${pattern}"`));
-  if (at < 0) throw new Error(`WALLET_ROUTES 里找不到 ${pattern}：注入底本变了，这条证明要重写`);
+  if (at < 0) throw new Error(`路由表里找不到 ${pattern}：注入底本变了，这条证明要重写`);
   let start = at;
   while (start > 0 && !lines[start]!.trim().startsWith("{")) start -= 1;
   let end = at;
@@ -1159,14 +1212,19 @@ function dropRoute(text: string, pattern: string): string {
 describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 第 5 条）", { timeout: 60_000 }, () => {
   const disk = runJson();
 
-  it("今天判定为绿：七域全 core，零遗留违例（条数来自扫描，不是写死的常量）", () => {
+  it("今天判定为绿：七域全 core（commerce 替换旧资金域），零遗留违例（条数来自扫描，不是写死的常量）", () => {
     const res = runCheck();
-    expect(res.stdout + res.stderr).toContain("OK: 已迁移域（wallet/moments/video/calls/files/mini/discover）零遗留 HTTP");
+    const out = res.stdout + res.stderr;
+    expect(out).toContain("OK: 已迁移域（");
+    expect(out).toContain("零遗留 HTTP");
+    for (const name of ["commerce", "moments", "video", "calls", "files", "mini", "discover"]) {
+      expect(out, `成功文案应列出已迁移域 ${name}`).toContain(name);
+    }
     expect(res.status).toBe(0);
     const count = /现存违例：(\d+) 条，分布在 (\d+) 个未迁移域/.exec(res.stdout);
     expect(count, `输出里必须自带现存违例计数，实际：${res.stdout}`).toBeTruthy();
     expect(Number(count?.[1])).toBe(disk.total);
-    // D6 退役完成：七个业务域全部经核心，没有未迁移域，遗留违例归零。
+    // 七域全部经核心，没有未迁移域，遗留违例归零。
     expect(Number(count?.[1])).toBe(0);
     expect(Number(count?.[2])).toBe(0);
   });
@@ -1183,11 +1241,9 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(disk.violations.every((v) => v.file === "lib/http.ts")).toBe(true);
   });
 
-  it("四份 action 名单同源：路由表 ↔ core-contract ↔ Rust 桥（钱包七条、通话十二条、视频十条，不多不少）", () => {
-    const routed = [...new Set(disk.routes.map((r) => r.action))].sort();
-    expect(routed).toEqual([...new Set(disk.contractActions)].sort());
-    expect(routed).toEqual([...new Set(disk.bridgeArms)].sort());
-    expect(routed).toHaveLength(7);
+  it("六域 action 名单同源：路由表 ↔ core-contract ↔ Rust 桥（通话12/视频10/内容16/文件4/发现6/小程序6）", () => {
+    // 资金域 commerce.* 经 win/service/commerce.ts 直连 commerce_router，不经本传输路由表，
+    // 故不在此三份对账；其客户端动作面与服务端分发的同源校验在上方台账漂移 describe。
     const callRouted = [...new Set(disk.callRoutes.map((r) => r.action))].sort();
     expect(callRouted).toEqual([...new Set(disk.callContractActions)].sort());
     expect(callRouted).toEqual([...new Set(disk.callBridgeArms)].sort());
@@ -1229,13 +1285,13 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(res.stderr).toContain(proof.expect);
 
     const json = runJson({ [PROBE_REL]: content });
-    const hit = json.violations.find((v) => v.path === "features/commerce/_injected_probe.ts");
+    const hit = json.violations.find((v) => v.path === "features/mini/_injected_probe.ts");
     expect(hit, `违例清单里没有注入的那条（${rule}）`).toBeTruthy();
     expect(hit?.rule).toBe(rule);
     expect(hit?.line).toBe(injectedLine);
     expect(hit?.text).toContain(proof.hay);
     // 只红在注入这一条上：其它文件的现存违例一条不多一条不少（override 不会整片失效）
-    const others = json.violations.filter((v) => v.path !== "features/commerce/_injected_probe.ts");
+    const others = json.violations.filter((v) => v.path !== "features/mini/_injected_probe.ts");
     expect(others.length).toBe(disk.violations.length);
   });
 
@@ -1260,23 +1316,33 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(res.stderr).toContain("标成 core 却没有可解析的 providerSha");
   });
 
-  it("注入证明：桥少注册一条钱包臂（UI 声称接了但桥没有）→ 判红", () => {
+  it("注入证明：桥少注册一条通话臂（UI 声称接了但桥没有）→ 判红", () => {
     const bridge = readSource(BRIDGE_REL);
-    const missing = bridge.replace(/^\s*"wallet\.redpacket\.list" =>.*\r?\n/m, "");
-    expect(missing).not.toBe(bridge);
+    const arm = disk.callBridgeArms[0];
+    expect(arm, "守卫应解析出通话桥臂").toBeTruthy();
+    // 只在守卫解析的 `fn call_router` 块内删臂：全源码全局替换可能命中块外同名文本
+    // （如注释或其它 fn），那样真正的桥臂还在，守卫不会红。
+    const blockMatch = bridge.match(/fn call_router[\s\S]*?\n\}/);
+    expect(blockMatch, "桥源码里应能找到 call_router 块").toBeTruthy();
+    const block = blockMatch![0];
+    const escaped = arm!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const removedBlock = block.replace(new RegExp(`^\\s*"${escaped}"[^\\n]*\\r?\\n`, "m"), "");
+    expect(removedBlock, `call_router 块内应能找到臂 ${arm}`).not.toBe(block);
+    const missing = bridge.replace(/fn call_router[\s\S]*?\n\}/, () => removedBlock);
     const res = runCheck([], { [BRIDGE_REL]: missing });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain("与 core_bridge.rs 的 wallet_router 不一致");
+    expect(res.stderr).toContain("call_router");
   });
 
-  it("注入证明：把一条已交付的路由从表里摘掉（声称迁完、其实出口少一条）→ 判红", () => {
-    // B3：WALLET_ROUTES 现住在 transport/routes-wallet.ts，注入底本与 override key 同步迁移。
-    const transport = readSource(WALLET_ROUTES_REL);
-    const dropped = dropRoute(transport, "/api/wallet/balance");
+  it("注入证明：把一条已交付的通话路由从表里摘掉（声称迁完、其实出口少一条）→ 判红", () => {
+    const transport = readSource(CALL_ROUTES_REL);
+    const pattern = disk.callRoutes[0]?.pattern;
+    expect(pattern, "守卫应解析出通话路由").toBeTruthy();
+    const dropped = dropRoute(transport, pattern!);
     expect(dropped).not.toBe(transport);
-    const res = runCheck([], { [WALLET_ROUTES_REL]: dropped });
+    const res = runCheck([], { [CALL_ROUTES_REL]: dropped });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain("与 core-contract 的 ACTIONS.wallet* 不一致");
+    expect(res.stderr).toContain("CALL_ROUTES");
   });
 
   it("注入证明：已迁移域悄悄加一条绕过核心的 fetch → 判红（零额度，不是摆设）", () => {
@@ -1305,16 +1371,16 @@ describe("静态守卫：绕过 Core 的 fetch / localStorage 会话（#294 DoD 
     expect(registryRun.status).toBe(1);
     expect(registryRun.stderr).toContain("解析出 0 个域");
 
-    // B3：WALLET_ROUTES 现住在 transport/routes-wallet.ts，清空注入改打该文件。
-    const transport = readSource(WALLET_ROUTES_REL);
+    // 通话路由表清空注入：parseRoutes fail-closed 报 0 条。
+    const transport = readSource(CALL_ROUTES_REL);
     const noRoutes = transport.replace(
-      /export const WALLET_ROUTES: readonly WalletRoute\[\] = \[[\s\S]*?\n\];/,
-      "export const WALLET_ROUTES: readonly WalletRoute[] = [\n];",
+      /export const CALL_ROUTES: readonly WalletRoute\[\] = \[[\s\S]*?\n\];/,
+      "export const CALL_ROUTES: readonly WalletRoute[] = [\n];",
     );
     expect(noRoutes).not.toBe(transport);
-    const routesRun = runCheck([], { [WALLET_ROUTES_REL]: noRoutes });
+    const routesRun = runCheck([], { [CALL_ROUTES_REL]: noRoutes });
     expect(routesRun.status).toBe(1);
-    expect(routesRun.stderr).toContain("WALLET_ROUTES 解析出 0 条路由");
+    expect(routesRun.stderr).toContain("CALL_ROUTES 解析出 0 条路由");
   });
 
   it("未知参数不再被静默忽略（打错 flag 不能等于把门关掉）", () => {

@@ -70,7 +70,6 @@ mod messaging_http;
 mod secret;
 mod sessions;
 mod social;
-mod wallet;
 
 impl AppState {
     /// 控制面默认基址的**唯一**收敛点。lib.rs 装配处不再写死地址；启动优先级见

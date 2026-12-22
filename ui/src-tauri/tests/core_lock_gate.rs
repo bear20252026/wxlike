@@ -207,13 +207,13 @@ fn locked_emit_blocks_sensitive_events_but_allows_lock_streams() {
     assert!(types.contains(&"qr.state".to_string()));
     assert!(types.contains(&"app.connection".to_string()));
 
-    // 其它敏感/未知事件 fail-closed 拒绝（含钱包、好友、群、快捷键等）。
+    // 其它敏感/未知事件 fail-closed 拒绝（含资金 commerce、好友、群、快捷键等）。
     for event_type in [
         "contact.updated",
         "group.members.updated",
         "preferences.updated",
         "search.invalidated",
-        "wallet.transfer",
+        "commerce.transfer.create",
         "platform.shortcut",
         "unknown.event",
     ] {

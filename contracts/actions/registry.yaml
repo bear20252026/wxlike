@@ -5069,61 +5069,8 @@ actions:
       type: Str
       required: false
       note: 播放会话 id
-- id: wallet.balance.get
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
-- id: wallet.ledger.page
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
-- id: wallet.redpacket.claim
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
-- id: wallet.redpacket.create
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
-- id: wallet.redpacket.get
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
-- id: wallet.redpacket.list
-  domain: wallet
-  status: stubbed
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason:
-    message_key: unavailable.wallet.redpacket_list
-    user_message: 红包列表暂未开放：服务端暂无红包列表接口，当前版本不展示该列表
-- id: wallet.transfer
-  domain: wallet
-  status: implemented
-  params_schema:
-    type: object
-    additionalProperties: true
-  contract_ref: null
-  unavailable_reason: null
+# #684 Stage 3B-1c：旧 wallet.* 粗粒度 bridge 动作已全部退场，统一到
+# commerce.* 动作面（balance.get / statement.page / transfer.prepare+create /
+# redpacket.create+claim+get / reconcile.run）。桌面桥由
+# ui/src-tauri/src/core_bridge/domains/commerce.rs 的 commerce_router 承接，
+# 前端 typed 客户端见 apps/desktop-web/src/win/service/commerce.ts。

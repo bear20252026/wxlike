@@ -252,17 +252,11 @@ function parseContractActions(text, problems) {
  * 已迁移域的同源对账配置。每个域有自己的路由表/别名块/桥子路由/action 前缀。
  * `label`/`routerLabel` 用于问题文案——钱包的文案必须与历史注入证明逐字一致。
  */
+// #684 Stage 3B-1c：资金域旧 wallet.* 路由/桥动作已退场，统一到 commerce.*
+// 动作面（win/service/commerce.ts 直连 commerce_router，不经本传输路由表），
+// 故这里不再有 wallet 对账域；其余六域（calls/video/moments/files/discover/mini）
+// 仍按 路由表 ↔ 契约 ACTIONS ↔ 桥子路由 三份同源强校验。
 const MIGRATED_DOMAINS = [
-  {
-    id: "wallet",
-    routesConst: "WALLET_ROUTES",
-    aliasConst: "WALLET_ACTIONS",
-    actionPrefix: "wallet.",
-    routerName: "wallet_router",
-    routeLabel: "core-transport 的 WALLET_ROUTES",
-    contractLabel: "core-contract 的 ACTIONS.wallet*",
-    bridgeLabel: "core_bridge.rs 的 wallet_router",
-  },
   {
     id: "calls",
     routesConst: "CALL_ROUTES",
@@ -488,8 +482,8 @@ export function runChecks(overrides = {}) {
     }
   }
   const bridgeText = sources.get("ui/src-tauri/src/core_bridge.rs") ?? "";
-  const blockedWalletPrefixes = parseArrayConstant(transportText, "BLOCKED_WALLET_PREFIXES", "core-transport.ts", problems);
-  // 按域解析四份名单。钱包变量保留原名（JSON 输出与历史注入证明都按它断言）。
+  const blockedCorePrefixes = parseArrayConstant(transportText, "BLOCKED_CORE_PREFIXES", "core-transport.ts", problems);
+  // 按域解析四份名单（路由表 / 契约 ACTIONS / 桥子路由）。
   const perDomain = MIGRATED_DOMAINS.map((cfg) => {
     const aliasMap = parseAliasMap(transportText, problems, cfg);
     const routes = parseRoutes(transportText, aliasMap, contract, problems, cfg);
@@ -498,16 +492,12 @@ export function runChecks(overrides = {}) {
     const bridgeArms = parseBridgeArms(bridgeText, problems, cfg);
     return { cfg, routes, contractActions, bridgeArms };
   });
-  const wallet = perDomain.find((d) => d.cfg.id === "wallet");
   const calls = perDomain.find((d) => d.cfg.id === "calls");
   const video = perDomain.find((d) => d.cfg.id === "video");
   const content = perDomain.find((d) => d.cfg.id === "moments");
   const files = perDomain.find((d) => d.cfg.id === "files");
   const discover = perDomain.find((d) => d.cfg.id === "discover");
   const mini = perDomain.find((d) => d.cfg.id === "mini");
-  const routes = wallet.routes;
-  const contractActions = wallet.contractActions;
-  const bridgeArms = wallet.bridgeArms;
   const allRoutes = perDomain.flatMap((d) => d.routes);
   const { found, byDir, byDomain } = scan(sources);
 
@@ -644,11 +634,11 @@ export function runChecks(overrides = {}) {
     const orphans = coreOnlyPrefixes.filter(
       (prefix) =>
         !allRoutes.some((r) => r.pattern === prefix || r.pattern.startsWith(`${prefix}/`)) &&
-        !blockedWalletPrefixes.some((p) => prefix === p || prefix.startsWith(`${p}/`) || p.startsWith(prefix)),
+        !blockedCorePrefixes.some((p) => prefix === p || prefix.startsWith(`${p}/`) || p.startsWith(prefix)),
     );
     if (orphans.length > 0) {
       problems.push(
-        `CORE_ONLY_PREFIXES 里有前缀既没被已迁移域路由、也没登记进 BLOCKED_WALLET_PREFIXES（归属不清就别说这个域迁完了）：${orphans.join(", ")}`,
+        `CORE_ONLY_PREFIXES 里有前缀既没被已迁移域路由、也没登记进 BLOCKED_CORE_PREFIXES（归属不清就别说这个域迁完了）：${orphans.join(", ")}`,
       );
     }
   }
@@ -676,7 +666,7 @@ export function runChecks(overrides = {}) {
   }
   const total = Object.values(ledger).reduce((sum, d) => sum + Object.values(d.counts).reduce((s, n) => s + n, 0), 0);
   notes.push(`现存违例：${total} 条，分布在 ${Object.keys(DEBT_BASELINE).length} 个未迁移域（已迁移域额度 0）`);
-  notes.push(`钱包出口归属：路由 ${routes.length} 条 / 显式阻塞前缀 ${blockedWalletPrefixes.length} 条 / 遗留拒绝面 ${coreOnlyPrefixes.length} 条`);
+  notes.push(`资金域出口归属：commerce.* 经 win/service/commerce.ts → commerce_router 动作面（旧 wallet.* 路由已删）；显式阻塞前缀 ${blockedCorePrefixes.length} 条 / 遗留拒绝面 ${coreOnlyPrefixes.length} 条`);
   notes.push(`通话出口归属：路由 ${calls.routes.length} 条（call.* 全部经认证桥）`);
   notes.push(`视频出口归属：控制面路由 ${video.routes.length} 条（video.*/live.*）/ 播放面匿名 / 上传显式阻塞`);
   notes.push(`内容出口归属：控制面路由 ${content.routes.length} 条（moment/favorite/report/sticker）/ G05 未对齐面显式阻塞`);
@@ -688,9 +678,6 @@ export function runChecks(overrides = {}) {
     problems,
     notes,
     domains,
-    routes,
-    bridgeArms,
-    contractActions,
     callRoutes: calls.routes,
     callBridgeArms: calls.bridgeArms,
     callContractActions: calls.contractActions,
@@ -710,7 +697,7 @@ export function runChecks(overrides = {}) {
     miniBridgeArms: mini.bridgeArms,
     miniContractActions: mini.contractActions,
     coreOnlyPrefixes,
-    blockedWalletPrefixes,
+    blockedCorePrefixes,
     violations: found,
     ledger,
     total,
@@ -749,9 +736,6 @@ function main() {
   const payload = {
     rules: Object.keys(RULES),
     domains: result.domains.map((d) => ({ ...d, violations: result.ledger[d.featureDir]?.counts ?? {} })),
-    routes: result.routes,
-    bridgeArms: result.bridgeArms,
-    contractActions: result.contractActions,
     callRoutes: result.callRoutes,
     callBridgeArms: result.callBridgeArms,
     callContractActions: result.callContractActions,
@@ -771,6 +755,7 @@ function main() {
     miniBridgeArms: result.miniBridgeArms,
     miniContractActions: result.miniContractActions,
     coreOnlyPrefixes: result.coreOnlyPrefixes,
+    blockedCorePrefixes: result.blockedCorePrefixes,
     violations: result.violations,
     ledger: result.ledger,
     total: result.total,

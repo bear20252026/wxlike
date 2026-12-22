@@ -96,7 +96,7 @@ pub fn opt_str(value: &Value, field: &str) -> Result<String, BridgeError> {
 }
 
 /// 进 URL 路径的 id：只允许安全字符。空串、`/`、`?`、`#`、空格、`..` 都会拼出
-/// 畸形路径（`/api/wallet/redpacket//claim`）甚至改写请求目标，一律先拒。
+/// 畸形路径（`/api/v1/commerce/actions/redpacket//claim`）甚至改写请求目标，一律先拒。
 /// 与 `relations.group.kick` 的空 id 拦截同口径，这里挡得更全（钱包 id 直接进路径）。
 pub fn param_path_id(value: &Value, field: &str) -> Result<String, BridgeError> {
     let id = param_str(value, field)?;

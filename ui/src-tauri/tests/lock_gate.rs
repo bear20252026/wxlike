@@ -130,7 +130,7 @@ async fn lock_gate_blocks_sensitive_actions_until_unlocked() {
     });
     let b = std::thread::spawn({
         let handle = handle.clone();
-        move || call(&handle, "wallet.balance", json!({}))
+        move || call(&handle, "commerce.balance.get", json!({}))
     });
     for reply in [a.join().unwrap(), b.join().unwrap()] {
         assert_eq!(

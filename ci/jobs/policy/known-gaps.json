@@ -89,7 +89,7 @@
       "status": "closed",
       "blocks_release": false,
       "check": "image",
-      "evidence": "C-11 与 P3-S7 收口：trivy-action exit-code=1 + summarize --fail-on critical-high 已真拦（run 49221407146 首次据此拦下 3 CRITICAL）；运行基线切 trixie-slim 使 CRITICAL 归零；残余 unfixed HIGH 由 docs/security/image-vuln-exceptions.json 逐条 CVE+包+版本豁免，最晚 expires_at=2027-03-14 到期失败关闭（19 条 CVE/66 包行于 2026-12-20 复核 trixie 仍无修复后统一续期；复审日 2027-03-07）（ci/jobs/server/image_scan_exceptions.py 过期即以 1 退出），禁止永久 allowlist；证据已随 server-image-evidence artifact 上传（if: always()）。",
+      "evidence": "C-11 与 P3-S7 收口：trivy-action exit-code=1 + summarize --fail-on critical-high 已真拦（run 49221407146 首次据此拦下 3 CRITICAL）；运行基线切 trixie-slim 使 CRITICAL 归零；残余 unfixed HIGH 由 docs/security/image-vuln-exceptions.json 逐条 CVE+包+版本豁免，最晚 expires_at=2027-03-14 到期失败关闭（20 条 CVE/70 包行（2026-12-22 新增 CVE-2026-144713 krb5 4 包行，其余 19 条于 2026-12-20 复核 trixie 仍无修复后统一续期）；复审日 2027-03-07）（ci/jobs/server/image_scan_exceptions.py 过期即以 1 退出），禁止永久 allowlist；证据已随 server-image-evidence artifact 上传（if: always()）。",
       "close_when": "Read the first published report, fix or accept every CRITICAL/HIGH finding, then change --fail-on none to --fail-on critical-high in ci/jobs/server/job.yml and keep the image job green."
     },
     {

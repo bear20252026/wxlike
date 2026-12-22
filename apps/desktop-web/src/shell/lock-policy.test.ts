@@ -88,7 +88,7 @@ describe("lock-policy 消费 generated/lock-policy 生成物", () => {
     for (const actionId of [
       "messaging.send",
       "conversations.list",
-      "wallet.balance.get",
+      "commerce.balance.get",
       "video.feed",
       "file.list",
       "mini.list",

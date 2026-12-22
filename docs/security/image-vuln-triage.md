@@ -562,3 +562,22 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - **零删除、零新增、零放宽**：19 条均无 trixie 修复，不满足“升级后删除豁免”，不删除条目，不改 `--fail-on`，不设永久/空到期。
 - 19 条 `expires_at` 统一续至 **2027-03-14**；`review_policy` 复审日统一为 **2027-03-07**；`counts` 保持 19 CVE / 66 包行，`packages` 与 `fixed_version=null` 不变；`ci/jobs/policy/known-gaps.json` 的最晚到期说明同步更新。
 - 2027-03-07 复审要求：用最新 Trivy DB 复扫并再次核对 Debian tracker；一旦出现 trixie FixedVersion，升级基础镜像/`--only-upgrade` 包并删除对应豁免；仍无修复则留存新证据再登记新的明确到期日。到期未续仍由物化器失败关闭（负向验证：`--today 2027-03-15` 返回 exit 1）。
+
+## 19. 2026-12-22 Trivy DB 刷新后新增 HIGH 登记：CVE-2026-144713（krb5 1.21.3-5+deb13u2 4 包，无修复）
+
+### 19.1 发现与定性
+- 2026-12-22 08:45 UTC，PR #714（head `56ef6214`）的 `image` 作业在 `wxlike-server:ci` 上报 `HIGH findings present (4) and --fail-on includes HIGH`，`image scan: CRITICAL=0 (unfixed 0) HIGH=4 (unfixed 4)`（run `51012193973`）。
+- 4 条 findings 同属 `CVE-2026-144713`，命中 `libgssapi-krb5-2`、`libk5crypto3`、`libkrb5-3`、`libkrb5support0`（均 `1.21.3-5+deb13u2`，`Status=affected`，`FixedVersion=null`）。同 run 较早的 PR-A `image` 已通过（当时 Trivy DB 尚无此条），PR 对 `containers/`、`Dockerfile`、依赖清单零改动；定性为 **Trivy DB 基线漂移**，非 PR 引入。
+
+### 19.2 原始字段（取自 artifact `server-image-evidence`，非转述）
+- 来源：CI run `51012193973` / PR #714，扫描时刻 `2026-12-22T08:45:39Z`，`aquasec/trivy 0.70.0`，报告 `trivy-server-image.json` sha256 `6d63abba287c0fb7d3afc3dcda2568d6668ff60f81c12bd43b58364e591c90e4`。
+- 镜像 `wxlike-server:ci`（debian 13.8，ImageID `sha256:e9e37e9d…c714a`，基础镜像 `debian:trixie-slim@sha256:8aa5a7bf…44a0`）。
+- `Title: krb5: Unauthorized access via improper auth_to_local principal matching`；CWE-863；CVSS 3.1 `AV:N/AC:H/PR:L/UI:N/S:C/C:H/I:H/A:N` 8.2；Published `2026-12-15T06:20:26Z`。
+- Debian Security Tracker（2026-12-22 查）：trixie `1.21.3-5+deb13u1` vulnerable、trixie (security) `1.21.3-5+deb13u2` vulnerable，fixed versions `(unfixed)`；无 trixie 修复版本。
+
+### 19.3 登记（与 §14/§15/§17 同一有界例外机制）
+- 条目追加在 `docs/security/image-vuln-exceptions.json` 末尾：`cve=CVE-2026-144713`、`severity=HIGH`、`packages=[libgssapi-krb5-2, libk5crypto3, libkrb5-3, libkrb5support0 @ 1.21.3-5+deb13u2]`、`trivy_status=affected`、`fixed_version=null`、`registered_at=2026-12-22`、`expires_at=2027-03-14`、`owner=G16（OPS-IMAGE-SCAN-GATE）`。
+- `counts` 同步：`exception_cves 19→20`、`exception_package_rows 66→70`、`high_unfixed 66→70`、`high_total 66→70`。
+- `impact`：MIT krb5 auth_to_local 规则匹配不当（CWE-863），恶意关联 realm 可签发误匹配规则的票据造成未授权访问；krb5 库由基础镜像/curl 等运行时依赖间接受引入，容器内不提供 Kerberos 服务端/客户端入口，非 root 10001:10001、根文件系统只读，实际可达性低。
+- `why_unfixable`：Debian trixie security 源 `1.21.3-5+deb13u2` 无 FixedVersion（unfixed）；Dockerfile `--only-upgrade` 无该包可用修复版本。
+- 到期复核：2027-03-07（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。

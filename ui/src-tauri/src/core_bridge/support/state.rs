@@ -679,8 +679,7 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
     "translate.consent.revoke", "translate.data.delete", "translate.local.cancel", "translate.local.consent.grant",
     "translate.local.consent.revoke", "translate.local.consent.status", "translate.local.mode.get", "translate.local.mode.set",
     "translate.local.text", "translate.text", "video.feed", "video.meta",
-    "video.stats", "video.view", "wallet.balance.get", "wallet.ledger.page",
-    "wallet.redpacket.claim", "wallet.redpacket.create", "wallet.redpacket.get", "wallet.transfer",
+    "video.stats", "video.view",
 ];
 // @@gen:implemented-actions END
 
@@ -693,14 +692,11 @@ pub const IMPLEMENTED_ACTIONS: &[&str] = &[
 /// `DELETE /api/groups/{group_id}/members/{user_id}`（CLI 的 `group.kick` 用的
 /// 就是它），所以已改为真实实现并移入 [`IMPLEMENTED_ACTIONS`]。
 ///
-/// #293 的钱包切片里只有这一条是真的做不到：`crates/platform/src/wallet.rs`
-/// 只挂了 `POST /api/wallet/redpacket`、`GET /api/wallet/redpacket/{id}`、
-/// `POST /api/wallet/redpacket/{id}/claim`、`GET /api/wallet/balance`、
-/// `GET /api/wallet/ledger`、`POST /api/wallet/transfer`——**没有**红包列表路由。
-/// 没有可读来源就不许拿"我发出去的红包 ∩ 本地消息镜像"糊一份列表出来：
-/// 那会漏掉别人在群里发的包，还会把 UI 的"领取"按钮点进死路。等服务端补
-/// `GET /api/wallet/redpacket`（见 #293 交付说明）时，这条搬到
-/// [`IMPLEMENTED_ACTIONS`] 并接上 [`authed_json`]。
+/// #684 Stage 3B-1c：旧 `wallet.*` 粗粒度桥动作（含曾长期 stub 的
+/// `wallet.redpacket.list`）已随 `/api/wallet` 单式账本栈整体退场，资金动作统一由
+/// `commerce.*` 动作面承接（`core_bridge/domains/commerce.rs` 的 `commerce_router`，
+/// POST `/api/v1/commerce/actions/<action>`）。红包列表在 commerce 动作面同样没有
+/// 对应读动作，故不登记、不伪造；需要时由服务端 commerce 域补 `redpacket.list`。
 // @@gen:stubbed-actions BEGIN
 /// 已路由但如实拒绝的 action（服务端能力缺失/假能力降级）；由 registry 非 implemented 状态生成。
 pub const STUBBED_ACTIONS: &[&str] = &[
@@ -709,6 +705,6 @@ pub const STUBBED_ACTIONS: &[&str] = &[
     "mini.host.pause", "mini.host.request", "mini.host.resume", "mini.host.status",
     "mini.host.terminate", "mini.release.install", "mini.release.rollback", "mini.release.update",
     "mini.release.verify", "relations.group.qr.get", "rtc.device.list", "rtc.e2ee.status",
-    "secret.session.agree", "secret.session.enable", "security.privacy.evaluate", "wallet.redpacket.list",
+    "secret.session.agree", "secret.session.enable", "security.privacy.evaluate",
 ];
 // @@gen:stubbed-actions END
