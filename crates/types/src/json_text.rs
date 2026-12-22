@@ -2,9 +2,9 @@
 //!
 //! bincode 不能直接编码 `serde_json::Value`（不支持 `deserialize_any`），
 //! 因此把 payload 序列化成 JSON 字符串再放进定长位置字段。这里是**唯一实现**：
-//! 服务端 `wxlike-core::types::json_bytes` 与 wasm 浏览器镜像
-//! `wxlike-client-web::wire::json_text` 都委托到这里，避免两条 wire 侧各抄一份
-//! 序列化/反序列化逻辑后漂移。
+//! #685 起服务端与 wasm 浏览器共用的 `wxlike-wire`（`wxlike_wire::json_bytes`，
+//! `wxlike-core::types::json_bytes` 再 re-export）委托到这里，避免两条 wire 侧
+//! 各抄一份序列化/反序列化逻辑后漂移。
 //!
 //! 该模块只依赖 `serde` / `serde_json`，保持 `wxlike-types` 的叶子契约层定位
 //! （不碰网络、数据库或服务端框架），因此 wasm 客户端也能直接复用。

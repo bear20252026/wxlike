@@ -35,7 +35,7 @@
       "crates/types/**",
       "crates/core/src/envelope.rs",
       "crates/core/src/proto.rs",
-      "crates/client-web/src/wire.rs",
+      "crates/wire/**",
       "composition/**"
     ],
     "ui": [

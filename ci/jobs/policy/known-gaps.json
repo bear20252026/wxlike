@@ -19,7 +19,7 @@
       "check": "ui",
       "status": "closed",
       "blocks_release": false,
-      "evidence": "闭环（#454 + #456）：apps/desktop-web 生产 Web 经 wasm-bindgen 入口动态 import packages/wasm-client，产物由 scripts/ci-prepare-wasm-client.sh 在 web-v2/desktop/desktop-package 的 npm ci 前构建；wasm-browser 作业（C6b）以 wasm-pack test --headless --chrome crates/client-web 跑 tests/browser.rs（IndexedDB 事务/游标/重开、WebCrypto、fetch 断网重试、Web Locks 跨 tab 互斥），CI 绿。 C-04: crates/client-web/src/wire.rs mirrors the hub bincode, ws.rs speaks ClientHello/Hello/Auth/Subscribe/Resume and reconnects with per-conv seq; wasm-net browser_wire has 4 byte-compat tests; scripts/test-ws-browser.sh drives 9 real Chrome tests against ci/jobs/contract/ws_fixture.py, including Resume(42)->Msg(43).",
+      "evidence": "闭环（#454 + #456）：apps/desktop-web 生产 Web 经 wasm-bindgen 入口动态 import packages/wasm-client，产物由 scripts/ci-prepare-wasm-client.sh 在 web-v2/desktop/desktop-package 的 npm ci 前构建；wasm-browser 作业（C6b）以 wasm-pack test --headless --chrome crates/client-web 跑 tests/browser.rs（IndexedDB 事务/游标/重开、WebCrypto、fetch 断网重试、Web Locks 跨 tab 互斥），CI 绿。 C-04 (#685): browser and hub share the single wxlike-wire bincode crate (client-web depends with default-features=false; the old browser-side wire mirror was deleted), ws.rs speaks ClientHello/Hello/Auth/Subscribe/Resume and reconnects with per-conv seq; crates/net/tests/browser_wire.rs keeps 4 shared-codec roundtrip tests; scripts/test-ws-browser.sh drives 9 real Chrome tests against ci/jobs/contract/ws_fixture.py, including Resume(42)->Msg(43).",
       "close_when": "apps/desktop-web loads the wasm module through the wasm-bindgen entry in its build and the browser acceptance path is green."
     },
     {

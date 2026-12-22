@@ -507,17 +507,30 @@ class WorkspaceImpactTest(unittest.TestCase):
         self.assertTrue(result["small_change"])
         # A3：net/wire 的反向依赖闭包（含 dev-dependencies 边）一并进入 packages；
         # 本地 workspace-only 判定与 quick 档位不受闭包展开影响。
+        # #685 后 wxlike-wire 成为 wasm 可用叶子 crate，core 与 client-web 都改为
+        # 正向依赖 wire，因此 wire 的反向闭包经 core 传递扩展到 features/* 等包。
         self.assertEqual(
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
                 "crates/client-native/Cargo.toml",
+                "crates/client-web/Cargo.toml",
+                "crates/core/Cargo.toml",
+                "crates/features/commerce/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
+                "crates/features/media/Cargo.toml",
+                "crates/features/relations/Cargo.toml",
+                "crates/features/security/Cargo.toml",
                 "crates/ffi/Cargo.toml",
+                "crates/ledger/Cargo.toml",
+                "crates/message/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/search/Cargo.toml",
                 "crates/transport-client/Cargo.toml",
+                "crates/video/Cargo.toml",
                 "crates/wire/Cargo.toml",
                 "server/Cargo.toml",
             ],
@@ -1414,23 +1427,6 @@ class ReleaseGateScopeTest(unittest.TestCase):
             ),
             "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899",
         )
-
-
-class WireVariantTest(unittest.TestCase):
-    def test_rust_and_browser_orders_match(self):
-        result = subprocess.run(
-            [sys.executable, str(JOBS / "contract" / "check_wire_variants.py")],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # check_wire_variants prints "<Enum>: N variants in order" only for
-        # matching pairs; the exact N is contract data (it grows as variants
-        # are added), so assert the match, not the count.
-        for name in ("WireFrame", "MsgBody", "Receipt"):
-            self.assertIn(f"{name}: ", result.stdout)
-            self.assertIn("variants in order", result.stdout)
 
 
 class ContractStructureTest(unittest.TestCase):

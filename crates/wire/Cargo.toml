@@ -5,12 +5,21 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-wxlike-core = { path = "../core" }
+# 叶子契约 crate：wire 只依赖类型/序列化，不碰数据库、网络框架或服务端逻辑，
+# 这样 wasm32 客户端可以 `default-features = false` 复用同一份 bincode 模型。
+wxlike-types = { path = "../types" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 bincode = { workspace = true }
 anyhow = { workspace = true }
+# 原生信封构造器（`Envelope::new_msg_id` 等）需要 OS RNG；wasm 客户端关闭
+# default feature 时不把 rand/getrandom 编进浏览器闭包。
+rand = { workspace = true, optional = true }
 # 帧编解码（framing）只在需要异步流读写的 crate 打开，避免把 tokio 带进 wasm 闭包。
 tokio = { version = "1", features = ["io-util"], optional = true }
 
 [features]
+# 原生/服务端默认打开 rand 构造器；浏览器以 default-features = false 依赖。
+default = ["rand"]
 frame-io = ["dep:tokio"]
+rand = ["dep:rand"]

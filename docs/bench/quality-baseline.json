@@ -101,7 +101,6 @@
   "crates/client-web/src/lib.rs": 1,
   "crates/client-web/src/platform.rs": 4,
   "crates/client-web/src/policy.rs": 3,
-  "crates/client-web/src/wire.rs": 1,
   "crates/client-web/src/ws.rs": 3,
   "crates/client/src/execute.rs": 1,
   "crates/client/src/lib.rs": 2,
@@ -557,7 +556,6 @@
   "crates/client-web/src/lib.rs": 415,
   "crates/client-web/src/platform.rs": 221,
   "crates/client-web/src/policy.rs": 153,
-  "crates/client-web/src/wire.rs": 409,
   "crates/client-web/src/ws.rs": 493,
   "crates/client/src/execute.rs": 115,
   "crates/client/src/execute/handlers.rs": 532,
@@ -1602,7 +1600,6 @@
    "crates/admin/src/config.rs:59",
    "crates/admin/src/accounts/session.rs:141",
    "crates/admin/src/bin/wxlike_admin.rs:281",
-   "crates/client-web/src/wire.rs:338",
    "crates/container/src/package.rs:241"
   ],
   "64": [
@@ -1724,16 +1721,6 @@
    [
     "crates/client-web/src/idb.rs",
     456
-   ]
-  ],
-  [
-   [
-    "crates/client-web/src/wire.rs",
-    231
-   ],
-   [
-    "crates/core/src/types.rs",
-    62
    ]
   ],
   [

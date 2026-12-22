@@ -7151,7 +7151,6 @@ name = "wxlike-client-web"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "bincode",
  "chacha20poly1305 0.10.1",
  "js-sys",
  "serde",
@@ -7163,6 +7162,7 @@ dependencies = [
  "web-sys",
  "wxlike-client-core",
  "wxlike-types",
+ "wxlike-wire",
 ]
 
 [[package]]
@@ -7241,6 +7241,7 @@ dependencies = [
  "vodozemac",
  "wxlike-limits",
  "wxlike-types",
+ "wxlike-wire",
 ]
 
 [[package]]
@@ -7451,7 +7452,6 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
- "wxlike-client-web",
  "wxlike-core",
  "wxlike-identity",
  "wxlike-message",
@@ -7796,9 +7796,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "rand 0.8.8",
  "serde",
+ "serde_json",
  "tokio",
- "wxlike-core",
+ "wxlike-types",
 ]
 
 [[package]]

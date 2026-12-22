@@ -436,8 +436,6 @@ jobs:
       run: python -m pip install --disable-pip-version-check pyyaml==6.0.3
     - name: C4 contract structure, seed and registry
       run: python3 ci/jobs/contract/check_contracts.py
-    - name: C4 bincode variant order (Rust vs browser)
-      run: python3 ci/jobs/contract/check_wire_variants.py
     - name: C4 report known gaps
       run: python3 ci/jobs/build/check_gaps.py
     - name: C4 命令目录生成物未过期（generate.py --check）

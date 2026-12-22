@@ -21,9 +21,11 @@ ws-fixture = []
 [dependencies]
 wxlike-types = { path = "../types" }
 wxlike-client-core = { path = "../client-core" }
+# 浏览器与 hub 共用同一份 bincode 帧/信封（#685）；关掉 default feature，
+# 不把 rand/tokio（frame-io）编进 wasm 目标。
+wxlike-wire = { path = "../wire", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
-bincode = { workspace = true }
 async-trait = { workspace = true }
 # 敏感缓存的 AEAD：纯 Rust，wasm 上可用；密钥存储才是安全边界（见 crypto.rs）
 # 关掉默认的 getrandom：浏览器侧随机数走 WebCrypto（crypto.rs），
