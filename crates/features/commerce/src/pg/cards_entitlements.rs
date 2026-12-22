@@ -25,6 +25,31 @@ use serde_json::Value;
 
 use super::PgBackend;
 
+/// 绑卡 PG 入口的上下文参数。
+pub(crate) struct CardIssueCtx<'a> {
+    pub owner: &'a str,
+    pub now: i64,
+    pub digest: &'a str,
+    pub legacy_digest: &'a str,
+    pub scoped_key: &'a str,
+    pub token: &'a str,
+    pub last4: &'a str,
+    pub provider: &'a str,
+    pub entropy: &'a dyn Entropy,
+}
+
+/// 发放权益 PG 入口的上下文参数。
+pub(crate) struct EntitlementIssueCtx<'a> {
+    pub issuer: &'a str,
+    pub owner: Option<&'a str>,
+    pub kind: EntitlementKind,
+    pub payload_json: &'a str,
+    pub business_key: &'a str,
+    pub now: i64,
+    pub digest: &'a str,
+    pub entropy: &'a dyn Entropy,
+}
+
 impl PgBackend {
     // -----------------------------------------------------------------------
     // cards
@@ -34,20 +59,22 @@ impl PgBackend {
     ///
     /// 摘要、令牌、last4 与随机 id 的生成顺序与 SQLite 一致：token 在事务外
     /// 生成，卡 id 仅在真正插入时于事务内生成；幂等重放不消耗 id。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn card_issue(
         &self,
-        owner: &str,
         input: &CardInput<'_>,
-        now: i64,
-        digest: &str,
-        legacy_digest: &str,
-        scoped_key: &str,
-        token: &str,
-        last4: &str,
-        provider: &str,
-        entropy: &dyn Entropy,
+        ctx: CardIssueCtx<'_>,
     ) -> Result<BoundCard> {
+        let CardIssueCtx {
+            owner,
+            now,
+            digest,
+            legacy_digest,
+            scoped_key,
+            token,
+            last4,
+            provider,
+            entropy,
+        } = ctx;
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
             let card = match pg_load_card_by_key(&mut tx, scoped_key).await? {
@@ -200,18 +227,17 @@ impl PgBackend {
     }
 
     /// 发放权益（对应 `Commerce::issue_entitlement`）。
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn entitlement_issue(
-        &self,
-        issuer: &str,
-        owner: Option<&str>,
-        kind: EntitlementKind,
-        payload_json: &str,
-        business_key: &str,
-        now: i64,
-        digest: &str,
-        entropy: &dyn Entropy,
-    ) -> Result<Entitlement> {
+    pub(crate) fn entitlement_issue(&self, ctx: EntitlementIssueCtx<'_>) -> Result<Entitlement> {
+        let EntitlementIssueCtx {
+            issuer,
+            owner,
+            kind,
+            payload_json,
+            business_key,
+            now,
+            digest,
+            entropy,
+        } = ctx;
         self.block_on(async {
             let mut tx = self.pool.begin().await?;
             if let Some(existing) = store::replay(
@@ -380,7 +406,6 @@ impl PgBackend {
     }
 
     /// 在线核销（对应 `Commerce::redeem_entitlement`）。
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn redemption_redeem(
         &self,
         actor: &str,

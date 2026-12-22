@@ -17,6 +17,8 @@ mod payments;
 mod settlement;
 mod transfers_redpackets;
 
+pub(crate) use cards_entitlements::{CardIssueCtx, EntitlementIssueCtx};
+
 use std::future::Future;
 use std::sync::Arc;
 
