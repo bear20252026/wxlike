@@ -15,8 +15,9 @@
 //! `impl Platform` 里的 `self.db().lock()?` 就写在 handler 层的文件里。
 //! 搬进 `domain` 后，handler 只能调方法，看不到 SQL。
 
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use argon2::PasswordHash;
 
 use crate::domain::repo::users::{
     confirm_totp_step, consume_totp_step, disable_totp_step, BackendUsersRepo,
@@ -32,9 +33,11 @@ fn argon2() -> Argon2<'static> {
 
 /// argon2id 哈希（PHC 字符串格式，自带盐与参数）。
 pub fn hash_argon2id(password: &str) -> Result<String> {
-    let salt = SaltString::generate(&mut rand::rngs::OsRng);
+    // argon2 0.6 / password-hash 0.6：`hash_password` 不再接收 `SaltString`，
+    // 由库用系统安全随机源自动生成推荐长度盐并写入 PHC 字符串；PHC 格式与
+    // `verify_argon2id` 校验行为不变，失败仍映射为公开的 BadInput("hash failure")。
     argon2()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|_| PlatformError::BadInput("hash failure"))
 }
