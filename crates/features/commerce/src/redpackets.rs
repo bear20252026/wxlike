@@ -3,6 +3,8 @@
 //! `redpackets.rs::claim_red_packet` 键与 origin/main 对齐）。
 mod core;
 
+pub(crate) use core::split_shares;
+
 use rusqlite::TransactionBehavior;
 
 use crate::error::{CommerceError, Result};
@@ -31,6 +33,9 @@ impl Commerce {
     /// 状态冲突/过期/份额抢空，或存储/记账失败。
     pub fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
         store::validate_id("user", user)?;
+        if let Some(pg) = &self.pg {
+            return pg.redpacket_claim(self, user, packet_id);
+        }
         let packet = {
             let conn = self.lock();
             load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
