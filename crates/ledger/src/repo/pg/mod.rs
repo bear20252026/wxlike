@@ -148,7 +148,7 @@ impl LedgerRepo for PgLedgerRepo {
         self.run(async {
             let mut conn = self.pool.acquire().await?;
             helpers::create_account_on(
-                &mut *conn, name, kind, currency, fund_class, owner_id, now_ms,
+                &mut conn, name, kind, currency, fund_class, owner_id, now_ms,
             )
             .await
         })
@@ -301,21 +301,21 @@ impl LedgerRepo for PgLedgerRepo {
         let cursor = cursor.unwrap_or(0).max(0);
         self.run(async {
             let mut conn = self.pool.acquire().await?;
-            helpers::statement_on(&mut *conn, account, cursor, limit).await
+            helpers::statement_on(&mut conn, account, cursor, limit).await
         })
     }
 
     fn total_sum_is_zero(&self) -> Result<bool> {
         self.run(async {
             let mut conn = self.pool.acquire().await?;
-            helpers::total_sum_is_zero_on(&mut *conn).await
+            helpers::total_sum_is_zero_on(&mut conn).await
         })
     }
 
     fn verify_journals(&self) -> Result<()> {
         self.run(async {
             let mut conn = self.pool.acquire().await?;
-            helpers::verify_journals_on(&mut *conn).await
+            helpers::verify_journals_on(&mut conn).await
         })
     }
 
