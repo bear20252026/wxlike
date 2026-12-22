@@ -130,7 +130,7 @@ impl PgBackend {
             let digest = wxlike_ledger::request_digest(&request)?;
             let input = posting_input(&request);
             let posted = wxlike_ledger::pg_tx::post_checked(&mut tx, &input, now, &digest).await?;
-            sqlx::query(
+            let changed = sqlx::query(
                 "UPDATE commerce_reconciliation_exceptions
                  SET status = 'resolved', resolved_by = $1, approval_ref = $2, journal_key = $3
                  WHERE id = $4 AND status = 'open'",
@@ -140,7 +140,14 @@ impl PgBackend {
             .bind(&posted.transaction.id)
             .bind(exception_id)
             .execute(&mut *tx)
-            .await?;
+            .await?
+            .rows_affected();
+            if changed != 1 {
+                // 并发 resolve 只能有一个赢家；落败方回滚刚写入的分录。
+                return Err(CommerceError::Conflict(
+                    "exception already resolved".into(),
+                ));
+            }
             let updated = load_exception_pg(&mut tx, exception_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;

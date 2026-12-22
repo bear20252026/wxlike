@@ -348,6 +348,9 @@ impl PgBackend {
             if let Some(existing) = load_claim_pg(&mut tx, packet_id, user).await? {
                 return Ok(existing);
             }
+            // 与过期退款路径串行化：claim 必须先锁 packet 行，避免过期退款与
+            // 份额领取在 READ COMMITTED 下各提交一半形成双付。
+            lock_redpacket_row_pg(&mut tx, packet_id).await?;
             let packet = load_redpacket_pg(&mut tx, packet_id)
                 .await?
                 .ok_or(CommerceError::NotFound)?;
@@ -938,6 +941,17 @@ async fn expire_redpacket_locked_pg(
     packet: &RedPacket,
     now: i64,
 ) -> Result<()> {
+    // 锁 packet 行并与 claim 共用同一把锁：拿到锁后重新确认 active，
+    // 再读取未领份额并退款，避免并发 claim 双付。
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM commerce_redpackets WHERE id = $1 FOR UPDATE",
+    )
+    .bind(&packet.id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if status.as_deref() != Some("active") {
+        return Ok(());
+    }
     let unclaimed: i64 = sqlx::query_scalar(
         "SELECT COALESCE(SUM(amount_minor), 0) FROM commerce_redpacket_shares
          WHERE packet_id = $1 AND claimed_by IS NULL",
@@ -964,13 +978,27 @@ async fn expire_redpacket_locked_pg(
             .await
             .map_err(store::map_ledger)?;
     }
-    sqlx::query(
+    let changed = sqlx::query(
         "UPDATE commerce_redpackets SET status = 'expired'
          WHERE id = $1 AND status = 'active'",
     )
     .bind(&packet.id)
     .execute(&mut *conn)
-    .await?;
+    .await?
+    .rows_affected();
+    if changed != 1 {
+        return Err(CommerceError::Conflict(
+            "red packet expired concurrently".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn lock_redpacket_row_pg(conn: &mut PgConnection, id: &str) -> Result<()> {
+    let _ = sqlx::query("SELECT id FROM commerce_redpackets WHERE id = $1 FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
     Ok(())
 }
 
