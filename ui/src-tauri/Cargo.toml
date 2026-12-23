@@ -6,13 +6,11 @@ license = "AGPL-3.0-only"
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
-# 第六轮：build.rs 编译期解析 contracts/lock-policy.json 并 codegen 锁策略常量。
-# build script 独立编译，serde_json 必须放在 build-dependencies（与 [dependencies] 分开）。
-serde_json = "1"
-
 [dependencies]
 # 客户端协议层（与未来 Flutter/UniFFI 共用）
 wxlike-client = { path = "../../crates/client" }
+# #686：业务/app_state/core_bridge 已迁至独立桌面核心 crate（ui 独立 workspace 侧）
+wxlike-desktop-core = { path = "../desktop-core" }
 tauri = { version = "2.13.1", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

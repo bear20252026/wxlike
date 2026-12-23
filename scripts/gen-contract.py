@@ -9,9 +9,9 @@
   - apps/desktop-web/src/shell/core-contract.ts
       * @@gen:action-id   → TS `ActionId` 联合类型
       * @@gen:error-code  → TS `ErrorCode` 联合 + `ERROR_CODES` 常量
-  - ui/src-tauri/src/core_bridge/action_ids.rs
+  - ui/desktop-core/src/core_bridge/action_ids.rs
       * 每个 action 的 `pub const ACTION_*` 与 `ALL_ACTION_IDS`（被 dispatch.rs include）
-  - ui/src-tauri/src/core_bridge/support/state.rs
+  - ui/desktop-core/src/core_bridge/support/state.rs
       * @@gen:implemented-actions / @@gen:stubbed-actions → 两张能力表（status 驱动）
       * @@gen:bridge-error-code → `BridgeError::code()` 的显式 match（error-codes.json 驱动）
       * @@gen:error-code-meta   → 码表元数据（retriable/http_status）
@@ -40,8 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 REGISTRY_PATH = ROOT / "contracts/actions/registry.yaml"
 ERROR_CODES_PATH = ROOT / "contracts/error-codes.json"
 CORE_CONTRACT_TS = ROOT / "apps/desktop-web/src/shell/core-contract.ts"
-ACTION_IDS_INC = ROOT / "ui/src-tauri/src/core_bridge/action_ids.rs"
-SUPPORT_STATE_INC = ROOT / "ui/src-tauri/src/core_bridge/support/state.rs"
+ACTION_IDS_INC = ROOT / "ui/desktop-core/src/core_bridge/action_ids.rs"
+SUPPORT_STATE_INC = ROOT / "ui/desktop-core/src/core_bridge/support/state.rs"
 
 GEN_BANNER = "由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。"
 

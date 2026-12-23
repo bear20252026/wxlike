@@ -39,7 +39,7 @@ pub struct CoreError {
 /// 桥内错误：显式带契约错误码；调用方直接构造对应变体（已移除 `From<String>`
 /// 子串启发式），线协议码由 `contracts/error-codes.json` 经生成器产出的 `code()` 映射。
 #[derive(Debug)]
-pub(crate) enum BridgeError {
+pub enum BridgeError {
     Unauth(String),
     /// 服务端认得这个人，但这件事他不许做（403）。与 401 分开是契约要求的：
     /// 401 要重新登录，403 重新登录也没用（`core-contract.ts` 的 `ErrorCode`

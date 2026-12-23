@@ -100,8 +100,11 @@ fn repo_root() -> PathBuf {
         .join("../..")
 }
 
-fn backend_src() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")
+fn backend_src() -> Vec<PathBuf> {
+    // #686：桌面业务/core_bridge 已迁到 ui/desktop-core，孤儿发射守卫必须同时
+    // 扫描薄壳与桌面核心两个 crate，避免迁移后守卫空转变为 fail-open。
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    vec![manifest.join("src"), manifest.join("../desktop-core/src")]
 }
 
 /// 合成源码证明扫描器有效：孤儿发射被检出、有订阅的不被误报。
@@ -143,7 +146,9 @@ fn no_orphan_emit_in_frozen_call_namespace() {
     let src = backend_src();
 
     let mut rs_files = Vec::new();
-    collect_files(&src, &["rs"], &mut rs_files);
+    for dir in &src {
+        collect_files(dir, &["rs"], &mut rs_files);
+    }
     let mut frontend_files = Vec::new();
     collect_files(&root.join("apps/desktop-web/src"), &["ts", "tsx", "js", "jsx", "vue"], &mut frontend_files);
 
@@ -194,9 +199,13 @@ fn no_orphan_emit_in_frozen_call_namespace() {
     );
 
     // 硬断言 2：callrtc 模块内不得再直接发射原始事件（状态只走 status 快照命令）。
-    let callrtc_dir = src.join("callrtc");
     let mut callrtc_files = Vec::new();
-    collect_files(&callrtc_dir, &["rs"], &mut callrtc_files);
+    for dir in &src {
+        let callrtc_dir = dir.join("callrtc");
+        if callrtc_dir.is_dir() {
+            collect_files(&callrtc_dir, &["rs"], &mut callrtc_files);
+        }
+    }
     for f in callrtc_files {
         let content = read_utf8(&f);
         let emits = extract_emits(&content);
@@ -223,7 +232,9 @@ fn no_orphan_legacy_im_channel_events() {
     let src = backend_src();
 
     let mut rs_files = Vec::new();
-    collect_files(&src, &["rs"], &mut rs_files);
+    for dir in &src {
+        collect_files(dir, &["rs"], &mut rs_files);
+    }
     let mut frontend_files = Vec::new();
     collect_files(
         &root.join("apps/desktop-web/src"),
@@ -257,7 +268,11 @@ fn no_orphan_legacy_im_channel_events() {
         );
     }
 
-    let events_rs = read_utf8(&src.join("app_state/events.rs"));
+    let core_src = src
+        .iter()
+        .find(|p| p.join("app_state/events.rs").is_file())
+        .expect("desktop-core src 根应含 app_state/events.rs");
+    let events_rs = read_utf8(&core_src.join("app_state/events.rs"));
     assert!(
         events_rs.contains("forward_inbound("),
         "recv pump must forward inbound envelopes through forward_inbound"
@@ -271,7 +286,7 @@ fn no_orphan_legacy_im_channel_events() {
         "disconnect state accounting must survive im-down removal"
     );
 
-    let hub_rs = read_utf8(&src.join("app_state/hub.rs"));
+    let hub_rs = read_utf8(&core_src.join("app_state/hub.rs"));
     assert!(
         hub_rs.contains("flush_with_limiter("),
         "outbox flush (real send path) must survive im-outbox emit removal"

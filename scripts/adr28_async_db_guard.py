@@ -53,6 +53,7 @@ SCAN_ROOTS = (
     # #639：桌面 Tauri 壳与 features/media 不再用 skip 名单悄悄跳过，按守卫语义
     # （async 上下文持同步连接锁 / 裸阻塞调用）统一扫描；台账同步改 covered。
     "ui/src-tauri/src",
+    "ui/desktop-core/src",
 )
 # 仅 CLI/MCP/客户端运行时/FFI 绑定/移动端壳/构建产物仍显式跳过；ui/src-tauri 与
 # crates/features/media 已纳入 SCAN_ROOTS（#639），按 async 上下文持锁/裸阻塞语义扫描，

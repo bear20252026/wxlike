@@ -463,9 +463,10 @@ impl CoreState {
         self.lock_state().locked
     }
 
-    /// 仅单元测试：直接置锁态。生产锁迁移走 `security.lock`/`security.unlock`
+    /// 仅测试：直接置锁态。生产锁迁移走 `security.lock`/`security.unlock`
     /// action（那里还会同步会话投影与口令摘要），不要在生产代码调用本方法。
-    #[cfg(test)]
+    /// 不能加 `#[cfg(test)]`：壳层 `wxlike-ui` 的单元/集成测试通过依赖调用本方法。
+    #[doc(hidden)]
     pub fn set_locked_for_test(&self, locked: bool) {
         self.lock_state().locked = locked;
     }
