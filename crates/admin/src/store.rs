@@ -3,14 +3,15 @@
 //! 为什么不是每个子域各开一条连接：SQLite 在同一文件上开多条连接没问题，
 //! 但"谁在什么时候写了什么"会散成六份 WAL 状态，回滚和备份都要拼。
 //! G14 的六个子域（auth/audit/identity/publishing/commerce/jobs）共用
-//! [`Store`]，迁移是一条带版本号的链（`migrations/0001…0003`），回滚也按反序走。
+//! [`Store`]，迁移是一条带版本号的链（`migrations/0001…0005`），回滚也按反序走。
 //!
 //! 这个 store 与 [`crate::accounts::AccountStore`] 指向**同一个文件**
 //! （生产 PG 复用共享 PgPool 的 `admin` schema；测试走同一 SQLite 夹具），但各自持有连接、各管自己的表：账号/会话/留痕是 D3 的
 //! 既有契约，G14 只在旁边加 `g14_*` 表，不做任何 `ALTER`。
 //!
-//! 一条硬约束写在 SQL 里而不是只写在文档里：`g14_audit` 与 `g14_journal`
-//! 由触发器拒绝 UPDATE/DELETE。追责链和补账分录都不允许"事后编辑"。
+//! 一条硬约束写在 SQL 里而不是只写在文档里：`g14_audit` 由触发器拒绝
+//! UPDATE/DELETE，追责链不允许"事后编辑"。#683 起 `g14_journal` 第 3 套账本
+//! 已由迁移 0005 删除，人工补账统一走 `wxlike-ledger`。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,11 +27,14 @@ pub const UP_SQL: &str = include_str!("../migrations/0001_g14_ops.sql");
 /// M-07：隐私证据表（域侧作业句柄 / 终态 / 产物 / 一次性领取）。
 pub const UP_SQL_V2: &str = include_str!("../migrations/0002_privacy_evidence.sql");
 
-/// M-08：`g14_journal` 的 no-delete trigger（补账分录只增不改）。
+/// M-08：`g14_journal` 的 no-delete trigger（历史迁移；0005 将删除该表）。
 pub const UP_SQL_V3: &str = include_str!("../migrations/0003_journal_no_delete.sql");
 
 /// M-09：留痕写入失败次数的持久化单行表。
 pub const UP_SQL_V4: &str = include_str!("../migrations/0004_audit_failures.sql");
+
+/// #683：停掉 admin 第 3 套账本，删除 `g14_journal`。
+pub const UP_SQL_V5: &str = include_str!("../migrations/0005_drop_journal.sql");
 
 /// 回滚脚本。同样内嵌，供 `Store::rollback_all`（运维/测试）使用。
 pub const DOWN_SQL: &str = include_str!("../migrations/0001_g14_ops.down.sql");
@@ -44,13 +48,22 @@ pub const DOWN_SQL_V3: &str = include_str!("../migrations/0003_journal_no_delete
 /// M-09 的回滚（删失败计数表）。
 pub const DOWN_SQL_V4: &str = include_str!("../migrations/0004_audit_failures.down.sql");
 
+/// #683 的 rollback 占位（旧账本不回滚）。
+pub const DOWN_SQL_V5: &str = include_str!("../migrations/0005_drop_journal.down.sql");
+
 /// 本进程认识的 schema 版本。`PRAGMA user_version` 比它大 = 有新版本进程写过
 /// 这份库，旧进程不该继续猜结构。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 逐版迁移：`found < version` 才跑。每一步自带 `PRAGMA user_version`，
 /// 因此"从 0 升到 3"与"从 2 升到 3"走的是同一段脚本，不另写分支。
-const MIGRATIONS: &[(i64, &str)] = &[(1, UP_SQL), (2, UP_SQL_V2), (3, UP_SQL_V3), (4, UP_SQL_V4)];
+const MIGRATIONS: &[(i64, &str)] = &[
+    (1, UP_SQL),
+    (2, UP_SQL_V2),
+    (3, UP_SQL_V3),
+    (4, UP_SQL_V4),
+    (5, UP_SQL_V5),
+];
 
 const CONNECTION_PRAGMAS: &str = concat!(
     "PRAGMA journal_mode = WAL;\n",
@@ -214,6 +227,7 @@ impl Store {
     /// 执行回滚脚本。**会丢数据**，只给测试与人工回滚用（生产先快照）。
     pub fn rollback_all(&self) -> Result<()> {
         let conn = self.lock();
+        conn.execute_batch(DOWN_SQL_V5)?;
         conn.execute_batch(DOWN_SQL_V4)?;
         conn.execute_batch(DOWN_SQL_V3)?;
         conn.execute_batch(DOWN_SQL_V2)?;
@@ -256,7 +270,6 @@ mod tests {
             "g14_card_redeem",
             "g14_order",
             "g14_refund",
-            "g14_journal",
             "g14_recon_diff",
             "g14_job",
             "g14_privacy_request",
@@ -300,7 +313,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_and_journal_are_append_only_at_the_database_level() {
+    fn audit_is_append_only_at_the_database_level() {
         let store = Store::open_memory().unwrap();
         let conn = store.lock();
         conn.execute(
@@ -309,18 +322,7 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute(
-            "INSERT INTO g14_journal (id, entry_no, line_no, account, direction, amount_cents, memo, \
-             source, created_by, created_at) VALUES ('j1','E1',1,'acct','debit',100,'m','manual','ops',1)",
-            [],
-        )
-        .unwrap();
-        for sql in [
-            "UPDATE g14_audit SET actor='evil'",
-            "DELETE FROM g14_audit",
-            "UPDATE g14_journal SET amount_cents=999",
-            "DELETE FROM g14_journal",
-        ] {
+        for sql in ["UPDATE g14_audit SET actor='evil'", "DELETE FROM g14_audit"] {
             let err = conn.execute(sql, []).unwrap_err();
             assert!(
                 err.to_string().contains("append-only"),
@@ -330,9 +332,9 @@ mod tests {
     }
 
     #[test]
-    fn an_existing_v2_database_gains_the_no_delete_trigger() {
-        // 老库（0001+0002，user_version=2）升级时只该跑 0003：不重建、不丢行，
-        // 但补账分录从此也不能删。
+    fn an_existing_v2_database_is_upgraded_and_journal_is_removed() {
+        // 老库（0001+0002，user_version=2）里还可能有旧 g14_journal 行；
+        // 升级到最新 schema 后第 3 套账本表必须消失，不保留双账本。
         let path = std::env::temp_dir().join(format!(
             "wxlike-admin-g14-v2-{}.db",
             wxlike_platform::random_hex(8)
@@ -341,24 +343,21 @@ mod tests {
             let store = Store::open(&path).unwrap();
             store
                 .lock()
-                .execute_batch("DROP TRIGGER g14_journal_no_delete; PRAGMA user_version = 2;")
+                .execute_batch(&format!(
+                    "{UP_SQL}\n{UP_SQL_V2}\n\
+                     INSERT INTO g14_journal (id, entry_no, line_no, account, direction, amount_cents, memo, \
+                     source, created_by, created_at) VALUES ('j1','E1',1,'acct','debit',100,'m','manual','ops',1);\n\
+                     PRAGMA user_version = 2;"
+                ))
                 .unwrap();
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
-        let conn = store.lock();
-        conn.execute(
-            "INSERT INTO g14_journal (id, entry_no, line_no, account, direction, amount_cents, memo, \
-             source, created_by, created_at) VALUES ('j1','E1',1,'acct','debit',100,'m','manual','ops',1)",
-            [],
-        )
-        .unwrap();
-        let err = conn.execute("DELETE FROM g14_journal", []).unwrap_err();
-        assert!(err.to_string().contains("append-only"), "{err}");
-        let kept: i64 = conn
-            .query_row("SELECT count(*) FROM g14_journal", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(kept, 1, "升级不该动既有分录");
+        assert!(
+            !store.tables().unwrap().iter().any(|t| t == "g14_journal"),
+            "升级后 g14_journal 必须被删除"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

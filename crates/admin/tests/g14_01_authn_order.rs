@@ -11,8 +11,9 @@
 //!    任何请求体契约信息（字段名、可选值、`missing field`）。
 //! 2. **反过来也要成立**：带着合法会话时，缺字段仍然给 422——
 //!    说明"先认证"不是把参数校验顺手删掉，运维照样看得懂怎么改。
-//! 3. **公开面是精确的三条**（`/`、`/health`、`/api/login`）加一条按形状放行的
-//!    隐私交付路由；`/healthz` 这种"前缀像"的路径必须仍在门后。
+//! 3. **公开面是精确的 API 路径**（`/health`、`/api/login` 等）加一条按形状
+//!    放行的隐私交付路由；旧 `/` 页面已删除并明确 404，`/healthz` 这种"前缀像"
+//!    的路径必须仍在门后。
 //! 4. **留痕写不上不等于闸门失效**：审计表被拆掉时越权尝试照旧 403，
 //!    而失败次数在 `/api/g14/audit/verify` 的 `append_failures` 里看得见。
 //!
@@ -66,7 +67,6 @@ const BODY_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/g14/commerce/orders/o1/refunds"),
     ("POST", "/api/g14/commerce/refunds/f1/approve"),
     ("POST", "/api/g14/commerce/recon/x1/resolve"),
-    ("POST", "/api/g14/commerce/journal"),
     // G14-05：作业与隐私
     ("POST", "/api/g14/jobs/j1/retry"),
     ("POST", "/api/g14/jobs/j1/cancel"),

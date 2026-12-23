@@ -50,8 +50,9 @@
 2. **不复制别组规则**。谁能做什么在 `auth` 的矩阵里；业务状态机（工单、审核项、
    发行、作业）在本组；资金与内容真值在域侧。跨组需要的东西用契约 fixture 交接。
 3. **写操作可追责**。静态运营令牌只能读；写必须后台会话；敏感动作还要当场验过
-   动态码（step-up，15 分钟窗口）。`g14_audit` 与 `g14_journal` 由 SQLite 触发器
-   拒绝 `UPDATE/DELETE`。
+   动态码（step-up，15 分钟窗口）。`g14_audit` 由 SQLite 触发器拒绝
+   `UPDATE/DELETE`。admin 的 `g14_journal` 第 3 套账本已停用（SQLite 迁移 0005、
+   PG 根迁移 0004 删除），人工补账统一走 `wxlike-ledger` 公开账本。
 
 **部署接线（2026-11-21 初版，2026-12-22 #683 收口）**：初版曾用独立
 `containers/admin/Dockerfile` 构建 `wxlike-admin` 并在 compose 定义 `adminx` 服务；
