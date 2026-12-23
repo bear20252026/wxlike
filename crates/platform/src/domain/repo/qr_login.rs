@@ -263,7 +263,7 @@ mod pg_tests {
         )
         .expect("insert expired qr");
         let err = check_qr_state(&conn, expired_id, "pending", 100, 200).expect_err("expired");
-        assert_eq!(err.status(), StatusCode::GONE);
+        assert_eq!(err.status, StatusCode::GONE);
         assert_eq!(ticket_row(&conn, expired_id).expect("row").0, "expired");
 
         conn.execute(
