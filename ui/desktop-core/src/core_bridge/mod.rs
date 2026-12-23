@@ -47,7 +47,7 @@ pub use support::{
 };
 pub(crate) use support::persist_scope_key;
 pub use support::{install_send_dedupe_store, BridgeStateExt};
-pub(crate) use types::BridgeError;
+pub use types::BridgeError;
 pub use types::{CoreError, CoreReply, CoreRequest};
 
 // ===== Batch B2：业务域 .inc 全部转为标准 .rs 子模块 =====
