@@ -95,7 +95,7 @@ pub use messaging::{
     decide_http_idem_replay, messaging_quic_fallback_msg_id, messaging_request_idempotency_key,
     messaging_send_wire_body, HttpIdemReplayDecision,
 };
-pub(crate) use platform::ensure_platform_caps;
+pub use platform::ensure_platform_caps;
 
 #[cfg(test)]
 mod tests;
