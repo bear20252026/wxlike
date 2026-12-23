@@ -7,10 +7,13 @@ license.workspace = true
 [dependencies]
 wxlike-core = { path = "../../core" }
 wxlike-ledger = { path = "../../ledger" }
+wxlike-persistence = { path = "../../persistence" }
 # 默认页/搜索条数的唯一出处（见 `crates/limits` 的 "放什么、不放什么"）
 wxlike-limits = { path = "../../limits" }
 thiserror = { workspace = true }
 rusqlite = { workspace = true }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

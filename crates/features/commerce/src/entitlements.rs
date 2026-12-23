@@ -154,6 +154,9 @@ impl Commerce {
             return Err(CommerceError::BadInput("rule is too large".into()));
         }
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.entitlement_rule_publish(issuer, kind, rule, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row(
@@ -208,6 +211,18 @@ impl Commerce {
         }
         let digest = entitlement_issue_digest(issuer, owner, kind.as_str(), &payload_json);
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.entitlement_issue(crate::pg::EntitlementIssueCtx {
+                issuer,
+                owner,
+                kind,
+                payload_json: &payload_json,
+                business_key,
+                now,
+                digest: &digest,
+                entropy: self.entropy(),
+            });
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(existing) = store::replay(load_by_key(&tx, business_key)?, &digest)? {
@@ -243,6 +258,9 @@ impl Commerce {
     pub fn claim_entitlement(&self, owner: &str, entitlement_id: &str) -> Result<Entitlement> {
         store::validate_id("owner", owner)?;
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.entitlement_claim(owner, entitlement_id, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let entitlement = load(&tx, entitlement_id)?.ok_or(CommerceError::NotFound)?;
@@ -271,6 +289,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn entitlement(&self, viewer: &str, entitlement_id: &str) -> Result<Entitlement> {
         store::validate_id("viewer", viewer)?;
+        if let Some(pg) = &self.pg {
+            return pg.entitlement_get(viewer, entitlement_id);
+        }
         let conn = self.lock();
         let entitlement = load(&conn, entitlement_id)?.ok_or(CommerceError::NotFound)?;
         let owner = entitlement.owner_id.as_deref();
@@ -294,6 +315,16 @@ impl Commerce {
         let token = store::random_hex(self.entropy(), 24);
         let token_hash = store::digest_hex(&["redemption-token", &token]);
         let expires_at = now + self.config.redemption_token_ttl_ms;
+        if let Some(pg) = &self.pg {
+            return pg.redemption_token_request(
+                owner,
+                entitlement_id,
+                &token,
+                &token_hash,
+                expires_at,
+                now,
+            );
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let entitlement = load(&tx, entitlement_id)?.ok_or(CommerceError::NotFound)?;
@@ -336,6 +367,9 @@ impl Commerce {
         }
         let token_hash = store::digest_hex(&["redemption-token", token]);
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.redemption_redeem(actor, &token_hash, business_key, now, self.entropy());
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(done) = replay_redemption(&tx, business_key, &token_hash, actor)? {
@@ -367,6 +401,9 @@ impl Commerce {
     /// # Errors
     /// 永远返回明确的"需要联网"错误，避免静默双花。
     pub fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
+        if let Some(pg) = &self.pg {
+            return pg.redeem_offline(_actor, _token);
+        }
         Err(CommerceError::BadInput(
             "offline redemption is not supported; connect to the server".into(),
         ))
@@ -377,6 +414,13 @@ impl Commerce {
     /// # Errors
     /// 无权查看或权益不存在。
     pub fn ticket_barcode(&self, viewer: &str, entitlement_id: &str) -> Result<Barcode> {
+        if let Some(pg) = &self.pg {
+            return pg.ticket_barcode(
+                viewer,
+                entitlement_id,
+                self.config.confirmation_secret.as_slice(),
+            );
+        }
         let entitlement = self.entitlement(viewer, entitlement_id)?;
         if entitlement.kind != EntitlementKind::Ticket {
             return Err(CommerceError::BadInput(
@@ -451,7 +495,7 @@ fn load_unused_token(conn: &Connection, token_hash: &str, now: i64) -> Result<St
 }
 
 /// 核销资格：属主本人、状态有效、在有效期内。
-fn ensure_redeemable(entitlement: &Entitlement, actor: &str, now: i64) -> Result<()> {
+pub(crate) fn ensure_redeemable(entitlement: &Entitlement, actor: &str, now: i64) -> Result<()> {
     if entitlement.owner_id.as_deref() != Some(actor) {
         return Err(CommerceError::Forbidden);
     }
@@ -587,7 +631,7 @@ fn latest_rule(conn: &Connection, issuer: &str, kind: EntitlementKind) -> Result
 }
 
 /// 规则里的 `valid_days`（1..=3650，缺省一年）。
-fn validity_days(rule: &Value) -> Result<i64> {
+pub(crate) fn validity_days(rule: &Value) -> Result<i64> {
     Ok(rule
         .get("valid_days")
         .and_then(Value::as_i64)
@@ -596,7 +640,7 @@ fn validity_days(rule: &Value) -> Result<i64> {
 }
 
 /// 权益发放幂等摘要：写入与重放读取共用同一套字段与顺序；未认领属主统一按空串参与。
-fn entitlement_issue_digest(
+pub(crate) fn entitlement_issue_digest(
     issuer: &str,
     owner: Option<&str>,
     kind: &str,
@@ -641,18 +685,18 @@ fn load_by_key(conn: &Connection, key: &str) -> Result<Option<(String, Entitleme
     .transpose()
 }
 
-struct RawEntitlement {
-    id: String,
-    issuer_id: String,
-    owner_id: Option<String>,
-    kind: String,
-    rule_version: i64,
-    status: String,
-    valid_from: i64,
-    valid_to: i64,
-    payload_json: String,
-    issued_at: i64,
-    redeemed_at: Option<i64>,
+pub(crate) struct RawEntitlement {
+    pub(crate) id: String,
+    pub(crate) issuer_id: String,
+    pub(crate) owner_id: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) rule_version: i64,
+    pub(crate) status: String,
+    pub(crate) valid_from: i64,
+    pub(crate) valid_to: i64,
+    pub(crate) payload_json: String,
+    pub(crate) issued_at: i64,
+    pub(crate) redeemed_at: Option<i64>,
 }
 
 fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawEntitlement> {
@@ -671,7 +715,7 @@ fn scan(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawEntitlement> {
     })
 }
 
-fn build(raw: RawEntitlement) -> Result<Entitlement> {
+pub(crate) fn build(raw: RawEntitlement) -> Result<Entitlement> {
     Ok(Entitlement {
         id: raw.id,
         issuer_id: raw.issuer_id,
