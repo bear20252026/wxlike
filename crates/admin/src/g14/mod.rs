@@ -113,7 +113,7 @@ fn publishing_routes() -> Router<Shared> {
         .route("/api/g14/publishing/services/{id}", put(upsert_service))
 }
 
-/// 商务：商家、订单、退款、对账、日记账。
+/// 商务：商家、订单、退款、对账。
 fn commerce_routes() -> Router<Shared> {
     Router::new()
         .route("/api/g14/commerce/merchants", get(list_merchants))
@@ -131,10 +131,6 @@ fn commerce_routes() -> Router<Shared> {
         )
         .route("/api/g14/commerce/recon", get(list_recon))
         .route("/api/g14/commerce/recon/{id}/resolve", post(resolve_recon))
-        .route(
-            "/api/g14/commerce/journal",
-            get(list_journal).post(post_journal),
-        )
 }
 
 /// 作业与隐私请求。

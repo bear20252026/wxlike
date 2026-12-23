@@ -37,11 +37,14 @@ fn postgres_admin_schema_runtime_uses_shared_pool() {
         "g14_audit",
         "g14_stepup",
         "g14_merchant",
-        "g14_journal",
         "g14_privacy_evidence",
     ] {
         assert!(tables.iter().any(|t| t == want), "缺表 {want}: {tables:?}");
     }
+    assert!(
+        !tables.iter().any(|t| t == "g14_journal"),
+        "第 3 套账本 admin.g14_journal 必须已由 0004 删除: {tables:?}"
+    );
 
     let accounts = AccountStore::open_pg(pool).expect("admin account store on shared pool");
     // 管理账号名上限 32 字节：保留 pid/nanos 唯一性，前缀压到 3 字节内。

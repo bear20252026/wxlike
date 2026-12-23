@@ -1,5 +1,5 @@
 //! G14-04 商务面 handler：商户 / 订单 / CSV 导出、退款申请与双人审批、
-//! 对账差异处置、日记账录入。商户视野 scope 由 [`super::helpers::scope_of`] 解析。
+//! 对账差异处置。#683：admin 不再维护 `g14_journal` 补账分录，人工补账归 `wxlike-ledger`。商户视野 scope 由 [`super::helpers::scope_of`] 解析。
 
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
@@ -12,7 +12,7 @@ use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::helpers::{new_trace, qint, qstr, qusize, read_role, scope_of, write_caller};
-use super::model::{ApproveBody, JournalBody, RefundBody, ResolveBody};
+use super::model::{ApproveBody, RefundBody, ResolveBody};
 use super::Shared;
 
 // ---------------------------------------------------------------------------
@@ -223,46 +223,5 @@ pub(super) async fn resolve_recon(
     .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "diff": diff}),
-    ))
-}
-
-pub(super) async fn list_journal(
-    State(app): State<Shared>,
-    incoming: auth::AdminAuth,
-) -> Result<Json<serde_json::Value>> {
-    let trace = new_trace();
-    let t = trace.clone();
-    let entries = offload(move || {
-        read_role(&app, &incoming, Resource::Journal, &t)?;
-        app.g14().commerce.journal()
-    })
-    .await?;
-    Ok(Json(serde_json::json!({
-        "trace": trace.as_ref(),
-        "entries": entries,
-    })))
-}
-pub(super) async fn post_journal(
-    State(app): State<Shared>,
-    incoming: auth::AdminAuth,
-    ApiJson(body): ApiJson<JournalBody>,
-) -> Result<Json<serde_json::Value>> {
-    let trace = new_trace();
-    let t = trace.clone();
-    let entries = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Journal, Action::ApproveMoney, &t)?;
-        app.g14().commerce.post_journal(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
-            &body.entry_no,
-            &body.memo,
-            &body.source,
-            &body.lines,
-        )
-    })
-    .await?;
-    Ok(Json(
-        serde_json::json!({"trace": trace.as_ref(), "entries": entries}),
     ))
 }

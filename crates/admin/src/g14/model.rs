@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::Session;
 use crate::audit::AuditLog;
 use crate::auth::{Audience, StepUp};
-use crate::commerce::{CommerceService, JournalLine, MoneyPort, UnavailableMoneyPort};
+use crate::commerce::{CommerceService, MoneyPort, UnavailableMoneyPort};
 use crate::identity::{Confirmer, DirectPort, IdentityService, PlatformPort};
 use crate::jobs::{JobService, PrivacyService, RateLimiter};
 use crate::privacy_port::{DirectPrivacyPort, SharedPrivacyPort};
@@ -177,13 +177,6 @@ pub(super) struct ApproveBody {
 pub(super) struct ResolveBody {
     pub(super) decision: String,
     pub(super) note: String,
-}
-#[derive(Deserialize)]
-pub(super) struct JournalBody {
-    pub(super) entry_no: String,
-    pub(super) memo: String,
-    pub(super) source: String,
-    pub(super) lines: Vec<JournalLine>,
 }
 #[derive(Deserialize)]
 pub(super) struct PrivacyBody {
