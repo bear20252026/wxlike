@@ -43,13 +43,11 @@
 //!     accounts_db: std::path::PathBuf::from("/var/lib/wxlike/admin.db"), // 仅 SQLite 测试夹具；生产 PG 用共享池
 //!     token: "从环境来的长随机串".into(),
 //!     platform_token: "从环境来的长随机串".into(),
-//!     platform_url: "http://127.0.0.1:8099".into(),
 //!     bind: "127.0.0.1:8090".into(),
 //!     report_sla_ms: 24 * 60 * 60 * 1000,
 //!     session_ttl_ms: 8 * 60 * 60 * 1000,
 //!     shutdown_grace: std::time::Duration::from_secs(10),
 //!     trust_proxy: false,
-//!     web_dir: None,
 //!     audience: "admin".to_string(),
 //!     registration_id: None,
 //!     platform_admin_user_id: None,
@@ -105,26 +103,22 @@ mod offload;
 pub mod platform_sessions;
 pub mod privacy_port;
 pub mod publishing;
-pub mod rbac;
 pub mod read;
 mod secrets;
 pub mod session_resolver;
 pub mod store;
+mod target;
 pub mod throttle;
-pub mod upstream;
-pub mod web;
 
 pub use accounts::{AccountStore, OpRecord, OpStatus, Session};
 pub use audit::AuditLog;
-pub use auth::{Action, Resource, StepUp};
+pub use auth::{Action, Capability, Resource, Role, StepUp, OPS};
 pub use config::{Config, ConfigError};
 pub use error::{AdminError, Result};
 pub use g14::G14;
 pub use http::App;
-pub use rbac::{Capability, Role, OPS};
 pub use read::PlatformRead;
 pub use store::Store;
-pub use upstream::Upstream;
 
 #[cfg(test)]
 pub(crate) mod tmp;

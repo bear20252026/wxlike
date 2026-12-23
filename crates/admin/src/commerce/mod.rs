@@ -25,7 +25,7 @@ mod tests;
 
 pub use backend::CommerceBackend;
 pub use model::{
-    CommerceService, FixtureMoneyPort, HttpMoneyPort, MerchantScope, MoneyPort, OrderFilter,
+    CommerceService, FixtureMoneyPort, MerchantScope, MoneyPort, OrderFilter, UnavailableMoneyPort,
 };
 pub(crate) use service::RequestRefundInput;
 // 运营域 DTO 唯一来源是 persistence 端口层；admin 侧以旧名别名 re-export，

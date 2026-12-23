@@ -18,7 +18,7 @@ use serde_json::json;
 
 use common::{call, cfg, login, platform, req, seed, serve_platform, TempDir, ADMIN_TOKEN, PW};
 use std::sync::Arc;
-use wxlike_admin::rbac::Role;
+use wxlike_admin::auth::Role;
 
 /// 只读 app（平台库已由 seed 写好；写它的进程已经退出）。
 fn app_for(db: &std::path::Path, accounts: &std::path::Path) -> Arc<wxlike_admin::App> {

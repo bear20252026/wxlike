@@ -6,7 +6,6 @@ use crate::audit::AuditLog;
 use crate::auth::StepUp;
 use crate::error::{AdminError, Result};
 use crate::store::Store;
-use crate::upstream::{self, Upstream};
 
 /// 超过这个金额（分）要两个不同审批人。50 万分 = ¥5000。
 pub(super) const DUAL_APPROVAL_THRESHOLD_CENTS: i64 = 500_000;
@@ -37,38 +36,23 @@ pub trait MoneyPort: Send + Sync {
     ) -> Result<String>;
 }
 
-pub struct HttpMoneyPort {
-    upstream: Upstream,
-}
-
-impl HttpMoneyPort {
-    pub fn new(upstream: Upstream) -> Self {
-        Self { upstream }
-    }
-}
+/// 生产装配的资金域端口（#683）：退款出账应走 `wxlike-commerce` 公开域 API；
+/// 现有 admin 旧投影单号与 commerce 支付意图尚无映射，显式失败关闭。
+pub struct UnavailableMoneyPort;
 
 #[async_trait]
-impl MoneyPort for HttpMoneyPort {
+impl MoneyPort for UnavailableMoneyPort {
     async fn apply_refund(
         &self,
-        actor: &str,
-        refund_id: &str,
-        order_id: &str,
-        amount_cents: i64,
+        _actor: &str,
+        _refund_id: &str,
+        _order_id: &str,
+        _amount_cents: i64,
     ) -> Result<String> {
-        upstream::check_target(order_id)?;
-        let idempotency_key = format!("refund:{refund_id}");
-        let reply = self
-            .upstream
-            .call_with_idempotency(
-                "POST",
-                &format!("/api/admin/commerce/refunds/{refund_id}/apply"),
-                actor,
-                Some(serde_json::json!({"order_id": order_id, "amount_cents": amount_cents})),
-                Some(&idempotency_key),
-            )
-            .await?;
-        Ok(reply.reference())
+        Err(AdminError::upstream(
+            503,
+            "退款出账尚未接入 wxlike-commerce 支付意图公开域 API",
+        ))
     }
 }
 

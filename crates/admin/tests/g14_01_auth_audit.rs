@@ -50,7 +50,7 @@ async fn g14_writes_require_an_mfa_verified_session() {
     let mut env = Env::new("g14-01-no-mfa");
     let accounts = env.app.accounts();
     accounts
-        .add("nomfa", common::PW, wxlike_admin::rbac::Role::Superadmin)
+        .add("nomfa", common::PW, wxlike_admin::auth::Role::Superadmin)
         .unwrap();
     let (session, token) = accounts
         .login(

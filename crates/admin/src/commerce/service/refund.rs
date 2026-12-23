@@ -403,7 +403,7 @@ impl CommerceService {
     }
 
     pub fn refund(&self, id: &str) -> Result<Option<Refund>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         Ok(conn
             .query_row(

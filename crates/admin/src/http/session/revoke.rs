@@ -7,9 +7,9 @@ use serde::Deserialize;
 
 use crate::accounts::Session;
 use crate::auth::AdminAuth;
+use crate::auth::Role;
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use crate::rbac::Role;
 use wxlike_platform::extract::ApiJson;
 
 use super::super::Shared;

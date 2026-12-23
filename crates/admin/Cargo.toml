@@ -47,10 +47,6 @@ rand = { workspace = true }
 async-trait = { workspace = true }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# 写操作转发到平台管理面。ureq 不是新增第三方代码：crates/client 用的是同一个
-# 主版本，Cargo.lock 里已存在（见 THIRD-PARTY-NOTICES.md 的依赖清单）。
-ureq = { version = "3", features = ["json"] }
-# ureq 3 的 Response 是 http crate 的类型
 http = "1"
 # 数据目录按平台惯例，与 wxlike-server 保持同一路径解析
 dirs = "6"
@@ -59,6 +55,8 @@ dirs = "6"
 rusqlite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# 集成测试里对独立平台 HTTP 夹具发请求；生产面已改进程内直调，不再依赖 ureq。
+ureq = { version = "3", features = ["json"] }
 # 测试里要**生成**当前动态码（平台只在库里验码，不导出造码函数）。
 # totp-rs 不是新增第三方代码：wxlike-platform 已用同一个主版本。
 totp-rs = { version = "5", default-features = false, features = ["gen_secret"] }

@@ -12,13 +12,12 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::Session;
 use crate::audit::AuditLog;
 use crate::auth::{Audience, StepUp};
-use crate::commerce::{CommerceService, HttpMoneyPort, JournalLine, MoneyPort};
-use crate::identity::{Confirmer, HttpPort, IdentityService, PlatformPort};
+use crate::commerce::{CommerceService, JournalLine, MoneyPort, UnavailableMoneyPort};
+use crate::identity::{Confirmer, DirectPort, IdentityService, PlatformPort};
 use crate::jobs::{JobService, PrivacyService, RateLimiter};
-use crate::privacy_port::{HttpPrivacyPort, SharedPrivacyPort};
-use crate::publishing::{ContentPort, HttpContentPort, PublishingService};
+use crate::privacy_port::{DirectPrivacyPort, SharedPrivacyPort};
+use crate::publishing::{ContentPort, PublishingService, UnavailableContentPort};
 use crate::store::Store;
-use crate::upstream::Upstream;
 
 /// G14 的全部运行时依赖。装配一次，路由之间共享。
 #[derive(Clone)]
@@ -34,42 +33,20 @@ pub struct G14 {
 }
 
 impl G14 {
-    /// 生产装配：三个端口全部走 HTTP 转发（域侧在平台进程里）。
-    pub fn with_http(store: Store, upstream: Upstream) -> Self {
-        Self {
-            audit: AuditLog::new(store.clone()),
-            stepup: StepUp::new(store.clone()),
-            identity: IdentityService::new(
-                store.clone(),
-                AuditLog::new(store.clone()),
-                Arc::new(HttpPort::new(upstream.clone())),
-                StepUp::new(store.clone()),
-            ),
-            publishing: PublishingService::new(
-                store.clone(),
-                AuditLog::new(store.clone()),
-                Arc::new(HttpContentPort::new(upstream.clone())),
-                StepUp::new(store.clone()),
-            ),
-            commerce: CommerceService::new(
-                store.clone(),
-                AuditLog::new(store.clone()),
-                Arc::new(HttpMoneyPort::new(upstream.clone())),
-                StepUp::new(store.clone()),
-            ),
-            jobs: JobService::new(
-                store.clone(),
-                AuditLog::new(store.clone()),
-                Arc::new(HttpPort::new(upstream.clone())),
-            ),
-            privacy: PrivacyService::new(
-                store.clone(),
-                AuditLog::new(store.clone()),
-                StepUp::new(store),
-                Arc::new(HttpPrivacyPort::new(upstream)),
-            ),
-            limiter: Arc::new(RateLimiter::new(60, 2.0)),
-        }
+    /// 生产装配（#683）：身份治理/隐私进程内直调平台域；发布与退款在
+    /// 公开域命令面尚未覆盖时显式失败关闭，不再经 HTTP `upstream` 往返。
+    pub fn with_direct(
+        store: Store,
+        platform: wxlike_platform::PlatformState,
+        token: impl Into<String>,
+    ) -> Self {
+        let token = token.into();
+        let identity: Arc<dyn PlatformPort> =
+            Arc::new(DirectPort::new(platform.clone(), token.clone()));
+        let content: Arc<dyn ContentPort> = Arc::new(UnavailableContentPort);
+        let money: Arc<dyn MoneyPort> = Arc::new(UnavailableMoneyPort);
+        let privacy: SharedPrivacyPort = Arc::new(DirectPrivacyPort::new(platform, token));
+        Self::with_ports(store, identity, content, money, privacy)
     }
 
     /// 测试/联调装配：端口由调用方给（[`crate::identity::FixturePort`] 等）。

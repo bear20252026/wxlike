@@ -16,11 +16,11 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::Value;
 
+use wxlike_admin::auth::Role;
 use wxlike_admin::commerce::FixtureMoneyPort;
 use wxlike_admin::identity::FixturePort;
 use wxlike_admin::privacy_port::FixturePrivacyPort;
 use wxlike_admin::publishing::FixtureContentPort;
-use wxlike_admin::rbac::Role;
 use wxlike_admin::{AccountStore, App, PlatformRead, Store};
 
 use crate::common;

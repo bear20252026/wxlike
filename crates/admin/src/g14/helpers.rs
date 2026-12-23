@@ -11,13 +11,12 @@ use axum::extract::{Query, State};
 use axum::Json;
 
 use crate::audit::Filter as AuditFilter;
+use crate::auth::Role;
 use crate::auth::{self, Action, Audience, Resource};
 use crate::commerce::MerchantScope;
 use crate::error::{AdminError, Result};
 use crate::jobs::health_summary;
 use crate::offload::offload;
-use crate::rbac::Role;
-use crate::upstream;
 use wxlike_platform::extract::ApiJson;
 
 use super::model::{Caller, StepUpBody};
@@ -371,7 +370,7 @@ pub(super) fn scope_of(
             "as_merchant 只有 superadmin 能用（商户自助账号走独立的 scope 绑定）".into(),
         ));
     }
-    upstream::check_target(&id)?;
+    crate::target::check_target(&id)?;
     Ok(MerchantScope::Only(id))
 }
 // ---------------------------------------------------------------------------

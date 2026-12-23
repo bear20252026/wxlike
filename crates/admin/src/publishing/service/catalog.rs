@@ -17,7 +17,7 @@ impl PublishingService {
     }
 
     pub fn service(&self, id: &str) -> Result<Option<ServiceConfig>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         Ok(conn
             .query_row(
@@ -39,7 +39,7 @@ impl PublishingService {
         patch: ServicePatch,
     ) -> Result<ServiceConfig> {
         auth::require(role, Resource::Service, Action::Write)?;
-        let id = upstream::check_target(id)?;
+        let id = crate::target::check_target(id)?;
         if patch.title.trim().is_empty() || patch.category.trim().is_empty() {
             return Err(AdminError::bad_input("服务卡片必须有 title 与 category"));
         }

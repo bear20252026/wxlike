@@ -9,7 +9,6 @@
 //!   WXLIKE_ADMIN_BIND         默认 127.0.0.1:8090
 //!   WXLIKE_DB                 平台库（只读打开），默认 <数据目录>/wxlike/wxlike.db
 //!   WXLIKE_ADMIN_PLATFORM_TOKEN  转发用令牌，默认复用 WXLIKE_ADMIN_TOKEN
-//!   WXLIKE_PLATFORM_URL       平台地址，默认 http://127.0.0.1:8099
 //!   WXLIKE_ADMIN_REPORT_SLA_MS / WXLIKE_ADMIN_SESSION_TTL_MS / WXLIKE_ADMIN_SHUTDOWN_GRACE
 //!
 //! 自检：`wxlike-admin --check` 打印解析后的配置（不打印令牌）后退出。
@@ -17,8 +16,8 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
+use wxlike_admin::auth::Role;
 use wxlike_admin::config::Config;
-use wxlike_admin::rbac::Role;
 
 fn die(msg: &str) -> ExitCode {
     eprintln!("[adminx] {msg}");
@@ -231,13 +230,9 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
     }
     let (addr, _handle) = app.bind_and_serve(&cfg.bind).await?;
     println!(
-        "[adminx] 只读看板 http://{addr}/  （平台库 {}，打开方式 {}）",
+        "[adminx] HTTP API http://{addr}/  （平台库 {}，打开方式 {}）",
         cfg.platform_db.display(),
         app.read().open_mode()
-    );
-    println!(
-        "[adminx] 写操作转发到 {}（x-admin-token 已配置）",
-        cfg.platform_url
     );
     println!("[adminx] 前台运行中，等待 SIGTERM/SIGINT");
 

@@ -6,10 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::accounts::{OpRecord, OpStatus, Session};
 use crate::auth::AdminAuth;
+use crate::auth::{self, ModerationMode, Op};
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use crate::rbac::{self, ModerationMode, Op};
-use crate::upstream;
 use wxlike_platform::extract::ApiJson;
 
 use super::reads::to_value;
@@ -57,12 +56,9 @@ pub(super) async fn run_op(
     let raw = body.0;
     let svc = app.clone();
     let prepared = offload(move || run_op_prepare(&svc, &incoming, &op_id, &raw)).await?;
-    let (session, op, target, payload, path, label) = prepared;
+    let (session, op, target, payload, label) = prepared;
 
-    let outcome = app
-        .upstream
-        .call(op.method.as_str(), &path, &session.actor, payload)
-        .await;
+    let outcome = execute_op(&app, op, target.as_deref(), payload, &session.actor).await;
 
     // 先分类留痕，再把**原始错误**抛出去：平台拒绝的理由（409 非法流转 / 404 没有
     // 这条工单）必须原样到达操作者，不能被 adminx 二次加工成"上游失败"。
@@ -102,12 +98,106 @@ pub(super) async fn run_op(
     }
 }
 
+/// #683：按目录 op id 进程内直调平台领域 API（不再转发 HTTP）。
+async fn execute_op(
+    app: &Shared,
+    op: &'static Op,
+    target: Option<&str>,
+    payload: Option<serde_json::Value>,
+    actor: &str,
+) -> Result<serde_json::Value> {
+    let platform = app
+        .platform()
+        .cloned()
+        .ok_or_else(|| AdminError::upstream(0, "连不上平台（未装配进程内平台句柄）"))?;
+    // 与旧 HTTP 面同一条信任边界：平台静态管理令牌必须匹配（不匹配即 403）。
+    if !wxlike_platform::AdminAccess::admin_ok(
+        platform.as_ref(),
+        Some(app.config().platform_token.as_str()),
+    ) {
+        return Err(AdminError::upstream(403, "platform admin token refused"));
+    }
+    let target = target.unwrap_or_default().to_string();
+    let actor = actor.to_string();
+    let payload = payload.unwrap_or(serde_json::Value::Null);
+    let op_id = op.id;
+    let joined = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+        use wxlike_platform::{AdminOpsDesk, ModerationDesk, ReportDesk};
+        let as_json = |value: serde_json::Value| -> Result<serde_json::Value> { Ok(value) };
+        match op_id {
+            "report.triage" => {
+                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                let ticket = platform
+                    .triage_report(&target, &actor, note)
+                    .map_err(map_platform_err)?;
+                as_json(serde_json::to_value(ticket)?)
+            }
+            "report.act" => {
+                let action = action_from_payload(&payload)?;
+                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                let ticket = platform
+                    .act_on_report(&target, &actor, action, note)
+                    .map_err(map_platform_err)?;
+                as_json(serde_json::to_value(ticket)?)
+            }
+            "report.close" => {
+                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                let ticket = platform
+                    .close_report(&target, &actor, note)
+                    .map_err(map_platform_err)?;
+                as_json(serde_json::to_value(ticket)?)
+            }
+            "report.reject" => {
+                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                let ticket = platform
+                    .reject_report(&target, &actor, note)
+                    .map_err(map_platform_err)?;
+                as_json(serde_json::to_value(ticket)?)
+            }
+            "moderation.release" => {
+                let item = platform
+                    .release_moderated(&target, &actor)
+                    .map_err(map_platform_err)?;
+                as_json(serde_json::to_value(item)?)
+            }
+            "moderation.reject" => {
+                let rejected = platform
+                    .reject_moderated(&target, &actor)
+                    .map_err(map_platform_err)?;
+                Ok(serde_json::json!({"rejected": rejected}))
+            }
+            "moderation.mode" => {
+                let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+                platform
+                    .moderation_mode_direct(mode, &actor)
+                    .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
+            }
+            other => Err(AdminError::bad_input(format!(
+                "目录里 {other:?} 没有进程内实现"
+            ))),
+        }
+    })
+    .await
+    .map_err(|err| AdminError::upstream(0, format!("域侧任务被终止: {err}")))?;
+    joined
+}
+
+fn map_platform_err(err: wxlike_platform::PlatformError) -> AdminError {
+    AdminError::upstream(err.status().as_u16(), err.to_string())
+}
+
+fn action_from_payload(payload: &serde_json::Value) -> Result<wxlike_report::Action> {
+    let mut action = payload.clone();
+    if let Some(map) = action.as_object_mut() {
+        map.remove("note");
+    }
+    crate::accounts::parse_action(&action)
+}
+
 /// 上游结果 → 留痕三件套：状态、给运维看的一句话、工单上要回显的结构。
-fn classify_outcome(
-    outcome: &Result<crate::upstream::Reply>,
-) -> (OpStatus, String, serde_json::Value) {
+fn classify_outcome(outcome: &Result<serde_json::Value>) -> (OpStatus, String, serde_json::Value) {
     match outcome {
-        Ok(reply) => (OpStatus::Ok, echo(&reply.body), reply.body.clone()),
+        Ok(body) => (OpStatus::Ok, echo(body), body.clone()),
         Err(AdminError::Upstream { status: 0, detail }) => (
             OpStatus::TransportError,
             detail.clone(),
@@ -130,7 +220,6 @@ type PreparedOp = (
     Option<String>,
     Option<serde_json::Value>,
     String,
-    String,
 );
 
 /// 目标形状不合法：先留痕再原样返回（含路径穿越尝试）。
@@ -139,7 +228,7 @@ fn target_denied(app: &Shared, session: &Session, op_id: &str, err: AdminError) 
         app,
         session,
         op_id,
-        rbac::get(op_id)
+        auth::get(op_id)
             .map(|o| o.capability.as_str())
             .unwrap_or("unknown"),
         None,
@@ -153,10 +242,10 @@ fn authorize_denied(
     app: &Shared,
     session: &Session,
     op_id: &str,
-    deny: rbac::Deny,
+    deny: auth::Deny,
     target: Option<&str>,
 ) -> AdminError {
-    let capability = rbac::get(op_id)
+    let capability = auth::get(op_id)
         .map(|o| o.capability.as_str())
         .unwrap_or("unknown");
     let detail = deny.to_string();
@@ -176,11 +265,11 @@ fn authorize_denied(
     }
     tracing::warn!(actor = %session.actor, op = %op_id, deny = %deny, "写操作被拒");
     match deny {
-        rbac::Deny::UnknownOp(_) | rbac::Deny::MissingTarget(_) | rbac::Deny::MissingNote(_) => {
+        auth::Deny::UnknownOp(_) | auth::Deny::MissingTarget(_) | auth::Deny::MissingNote(_) => {
             AdminError::bad_input(deny.to_string())
         }
-        rbac::Deny::RoleLacks { .. } => AdminError::Forbidden(deny.to_string()),
-        rbac::Deny::NeedsMfa { .. } => AdminError::MfaRequired(deny.to_string()),
+        auth::Deny::RoleLacks { .. } => AdminError::Forbidden(deny.to_string()),
+        auth::Deny::NeedsMfa { .. } => AdminError::MfaRequired(deny.to_string()),
     }
 }
 
@@ -188,7 +277,7 @@ fn authorize_denied(
 fn payload_denied(
     app: &Shared,
     session: &Session,
-    op: &rbac::Op,
+    op: &auth::Op,
     target: Option<&str>,
     err: AdminError,
 ) -> AdminError {
@@ -218,20 +307,20 @@ fn run_op_prepare(
     let target = body
         .target
         .as_deref()
-        .map(upstream::check_target)
+        .map(crate::target::check_target)
         .transpose()
         .map_err(|err| target_denied(app, &session, op_id, err))?;
     let has_target = target.is_some();
 
-    let op = rbac::authorize(op_id, session.role, session.mfa, has_target)
+    let op = auth::authorize(op_id, session.role, session.mfa, has_target)
         .map_err(|deny| authorize_denied(app, &session, op_id, deny, target.as_deref()))?;
 
     // 参数按目录声明的形状取；缺了就 422，不猜默认值
     let payload = build_payload(op, &body)
         .map_err(|err| payload_denied(app, &session, op, target.as_deref(), err))?;
-    let path = upstream::render_path(op.path, target.as_deref())?;
+    let path = op.path.replace("{id}", target.as_deref().unwrap_or(""));
     let label = format!("{} {}", op.method.as_str(), path);
-    Ok((session, op, target, payload, path, label))
+    Ok((session, op, target, payload, label))
 }
 
 fn log_denied(
@@ -392,7 +481,7 @@ fn required_note(op: &Op, body: &OpBody) -> Result<String> {
             Ok(n.to_string())
         }
         _ => Err(AdminError::bad_input(
-            rbac::Deny::MissingNote(op.id.to_string()).to_string(),
+            auth::Deny::MissingNote(op.id.to_string()).to_string(),
         )),
     }
 }
@@ -414,7 +503,7 @@ fn echo(value: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rbac::OPS;
+    use crate::auth::OPS;
 
     #[test]
     fn echo_caps_without_losing_the_marker() {
@@ -480,7 +569,7 @@ mod tests {
 
     #[test]
     fn mute_needs_its_duration_and_act_needs_a_note() {
-        let op = rbac::get("report.act").unwrap();
+        let op = auth::get("report.act").unwrap();
         let no_note = OpBody {
             action: Some(serde_json::json!("warn")),
             ..Default::default()
@@ -517,7 +606,7 @@ mod tests {
 
     #[test]
     fn mode_values_are_the_platforms_serde_words() {
-        let op = rbac::get("moderation.mode").unwrap();
+        let op = auth::get("moderation.mode").unwrap();
         let bad = OpBody {
             mode: Some("pre-review".into()),
             ..Default::default()

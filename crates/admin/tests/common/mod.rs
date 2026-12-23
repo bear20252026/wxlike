@@ -19,7 +19,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
-use wxlike_admin::rbac::Role;
+use wxlike_admin::auth::Role;
 use wxlike_admin::{App, Config, PlatformRead};
 use wxlike_platform::{
     AuditTrail, GovernanceGate, Platform, PlatformOptions, PlatformState, ReportDesk,
@@ -128,21 +128,17 @@ pub fn seed(p: &PlatformState) -> Seed {
     }
 }
 
-pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, platform_url: String) -> Config {
+pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, _platform_url: String) -> Config {
     Config {
         platform_db,
         accounts_db,
         token: ADMIN_TOKEN.to_string(),
         platform_token: PLATFORM_TOKEN.to_string(),
-        platform_url,
         bind: "127.0.0.1:0".to_string(),
         report_sla_ms: 60_000,
         session_ttl_ms: 60_000,
         shutdown_grace: std::time::Duration::from_secs(1),
         trust_proxy: false,
-        // 既有集成测试默认不挂 SPA：`/` 走 D1 旧内联页，d1_read_only 的断言保持有效。
-        // 静态托管专项用例（g14_web_static.rs）会在 cfg 上覆盖成临时 dist 目录。
-        web_dir: None,
         audience: "admin".to_string(),
         registration_id: None,
         platform_admin_user_id: None,
@@ -290,10 +286,11 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let read = PlatformRead::open(&db).expect("平台在线时应能严格只读打开");
     assert_eq!(read.open_mode(), "read_only");
     let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
-    let app = wxlike_admin::App::assemble(
+    let app = wxlike_admin::App::assemble_with_platform(
         read,
         accounts,
         cfg(db.clone(), dir.join("adminx.db"), base.clone()),
+        p.clone(),
     )
     .unwrap();
     (dir, p, app, base)
@@ -304,8 +301,8 @@ pub fn json_body(fields: Value) -> Value {
 }
 
 /// 目录里取一条（测试用它按目录声明造请求体，而不是硬编码字段）。
-pub fn rbac_get(id: &str) -> &'static wxlike_admin::rbac::Op {
-    wxlike_admin::rbac::get(id).unwrap_or_else(|| panic!("目录里没有 {id}"))
+pub fn rbac_get(id: &str) -> &'static wxlike_admin::auth::Op {
+    wxlike_admin::auth::get(id).unwrap_or_else(|| panic!("目录里没有 {id}"))
 }
 
 /// 在**当前 tokio 运行时**里做一次阻塞的 HTTP（平台端点）。

@@ -8,11 +8,10 @@ use serde::Serialize;
 
 use crate::accounts::OpLogQuery;
 use crate::auth::AdminAuth;
+use crate::auth::OPS;
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use crate::rbac::OPS;
 use crate::read::{AuditFilter, AuditQuery, ListFilter, ReportFilter, ReportQuery, TicketRow};
-use crate::upstream;
 
 use super::Shared;
 
@@ -111,7 +110,7 @@ pub(super) async fn read_one_report(
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
     let row = offload(move || {
-        let target = upstream::check_target(&id)?;
+        let target = crate::target::check_target(&id)?;
         let ticket = app.read.report(&target)?.ok_or(AdminError::NotFound)?;
         let now = crate::read::now_ms() as u64;
         Ok(TicketRow {

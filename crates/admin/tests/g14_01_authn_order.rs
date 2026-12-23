@@ -245,11 +245,12 @@ async fn authenticated_requests_still_get_actionable_parameter_errors() {
 async fn public_surface_is_exact_and_everything_else_is_behind_the_gate() {
     let env = Env::new("g14-01-order-public");
 
-    // /health 与登录页：不需要凭据
+    // /health 公开；旧内置登录页已删除（#683），根路径明确 404，不返回任何页面。
     let (status, _) = env.call("GET", "/health", None, None).await;
     assert_eq!(status, StatusCode::OK);
-    let (status, _) = env.call("GET", "/", None, None).await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, resp) = env.call("GET", "/", None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{resp}");
+    assert_eq!(resp["code"], json!("ADMIN_API_NOT_FOUND"));
     // 登录是换凭据的地方：错口令给 401（凭据错），不能被门变成"没带凭据"
     let (status, resp) = env
         .call(

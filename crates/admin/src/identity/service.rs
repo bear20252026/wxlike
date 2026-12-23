@@ -6,13 +6,12 @@ use crate::audit::AuditLog;
 use crate::auth::StepUp;
 
 use crate::audit::{Draft, Outcome};
+use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use crate::rbac::Role;
 use crate::read::{now_ms, page_limit, Bind, Clause, Paged};
 use crate::store::Store;
-use crate::upstream;
 
 use super::helpers::{required_reason, resource_for};
 use super::model::{
@@ -94,7 +93,7 @@ impl IdentityService {
         }
         let mut normalized: Vec<String> = targets
             .iter()
-            .map(|target| upstream::check_target(target))
+            .map(|target| crate::target::check_target(target))
             .collect::<Result<Vec<_>>>()?;
         normalized.sort_unstable();
         normalized.dedup();
@@ -140,9 +139,9 @@ impl IdentityService {
         if req.kind.trim().is_empty() || req.subject_id.trim().is_empty() {
             return Err(AdminError::bad_input("工单必须有 kind 与 subject_id"));
         }
-        let subject_id = upstream::check_target(&req.subject_id)?;
+        let subject_id = crate::target::check_target(&req.subject_id)?;
         if let Some(appeal_of) = &req.appeal_of {
-            upstream::check_target(appeal_of)?;
+            crate::target::check_target(appeal_of)?;
         }
         let now = now_ms();
         let case = Case {
@@ -212,7 +211,7 @@ impl IdentityService {
     }
 
     pub fn case(&self, id: &str) -> Result<Option<Case>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         let row = conn
             .query_row(
@@ -368,7 +367,7 @@ impl IdentityService {
         op: &str,
         object_kind: &str,
     ) -> Result<DangerPrep> {
-        let target = upstream::check_target(&req.target)?;
+        let target = crate::target::check_target(&req.target)?;
         // 预览与确认都必须先由服务端复读当前状态；客户端 body 里的 current
         // 已不在请求结构里。复读失败就拒绝，不拿陈旧/伪造状态做确认。
         let current = self
@@ -423,7 +422,7 @@ impl IdentityService {
         current: &serde_json::Value,
     ) -> Result<DangerPrep> {
         let reason = required_reason(&req.reason)?;
-        let target = upstream::check_target(target)?;
+        let target = crate::target::check_target(target)?;
         let current = current_view(object_kind, current);
 
         // 1) 准入：角色 + 步进验证。被拒也留痕——"谁试过封号"是运维要看的。

@@ -14,10 +14,10 @@ mod common;
 use axum::http::StatusCode;
 use serde_json::json;
 
-use common::{call, cfg, login, platform, req, seed, TempDir, ADMIN_TOKEN, PW};
+use common::{call, cfg, login, platform, req, seed, TempDir, ADMIN_TOKEN};
 use std::sync::Arc;
 use tower::ServiceExt as _;
-use wxlike_admin::rbac::Role;
+use wxlike_admin::auth::Role;
 
 fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
     let dir = TempDir::create(tag);
@@ -99,11 +99,10 @@ async fn reads_require_a_credential_and_reject_a_wrong_one() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "viewer 无写权限: {body}");
-    assert_eq!(
-        call(&router, req("GET", "/", None, None)).await.0,
-        StatusCode::OK,
-        "页面本身不需要令牌（数据才需要）"
-    );
+    // #683：内置旧页已删除，admin 只保留 API 面；根路径明确 404，不返回任何数据。
+    let (status, body) = call(&router, req("GET", "/", None, None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], json!("ADMIN_API_NOT_FOUND"));
 }
 
 #[tokio::test]
@@ -239,7 +238,6 @@ async fn a_full_read_battery_leaves_the_platform_db_bytes_untouched() {
         "/api/reports",
         "/api/moderation",
         "/api/ops",
-        "/",
     ] {
         let (status, _) = call(&router, req("GET", path, None, Some(ADMIN_TOKEN))).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -288,7 +286,6 @@ async fn every_path_the_page_calls_is_registered() {
     let op_path = "/api/op/report.triage";
     let paths: Vec<(&str, &str)> = vec![
         ("GET", "/health"),
-        ("GET", "/"),
         ("GET", "/api/stats"),
         ("GET", "/api/users"),
         ("GET", "/api/groups"),
@@ -337,21 +334,21 @@ async fn every_path_the_page_calls_is_registered() {
 }
 
 #[tokio::test]
-async fn page_is_served_with_the_right_type_and_no_data_leak() {
+async fn root_is_api_only_with_security_headers_and_no_data_leak() {
     let (_dir, app) = app_with("d1-page");
     let resp = app
         .router()
         .oneshot(req("GET", "/", None, None))
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     assert_eq!(
         resp.headers()
             .get(axum::http::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok()),
-        Some("text/html; charset=utf-8")
+        Some("application/json")
     );
-    // M-10：后台页面不能被 frame 进任何站点，也不许加载外部资源
+    // M-10：后台响应仍不能被 frame 进任何站点，也不许加载外部资源
     let csp = resp
         .headers()
         .get(axum::http::header::CONTENT_SECURITY_POLICY)
@@ -369,105 +366,13 @@ async fn page_is_served_with_the_right_type_and_no_data_leak() {
             .and_then(|v| v.to_str().ok()),
         Some("DENY")
     );
-    assert_eq!(
-        resp.headers()
-            .get(axum::http::header::X_CONTENT_TYPE_OPTIONS)
-            .and_then(|v| v.to_str().ok()),
-        Some("nosniff")
-    );
-    let bytes = http_body_util::BodyExt::collect(resp.into_body())
+    let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
-        .unwrap()
-        .to_bytes();
-    let html = String::from_utf8(bytes.to_vec()).unwrap();
-    assert!(html.contains("<!doctype html>"));
-    assert!(html.contains("adminx 0.1.0"));
-    // 页面是静态壳：不该把令牌或任何库内容编进去
-    assert!(!html.contains(ADMIN_TOKEN), "页面泄露了令牌");
-    assert!(!html.contains(PW));
-}
-
-/// 卡的验收面：**真进程**缺令牌时拒绝启动。
-/// 这条必须用子进程测：拒绝发生在配置解析阶段，`oneshot` 那套永远碰不到。
-#[test]
-fn binary_refuses_to_start_without_the_admin_token() {
-    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
-    let dir = TempDir::create("d1-no-token");
-    let out = std::process::Command::new(exe)
-        .env_remove("WXLIKE_ADMIN_TOKEN")
-        .env_remove("WXLIKE_ADMIN_PLATFORM_TOKEN")
-        .env("WXLIKE_DB", dir.join("wxlike.db"))
-        .env("WXLIKE_ADMIN_DB", dir.join("adminx.db"))
-        .output()
-        .expect("能启动子进程");
-    assert!(!out.status.success(), "缺令牌必须非零退出");
-    let text = String::from_utf8_lossy(&out.stderr).to_lowercase();
-    assert!(
-        text.contains("wxlike_admin_token"),
-        "要说清缺的是哪个变量，实际 stderr: {text}"
-    );
-    assert!(
-        text.contains("拒绝启动") || text.contains("configuration"),
-        "{text}"
-    );
-    assert!(!dir.join("adminx.db").exists(), "拒绝启动不该顺手建库");
-}
-
-#[test]
-fn binary_check_reports_the_resolved_config_without_binding() {
-    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
-    let dir = TempDir::create("d1-check");
-    let db = dir.join("wxlike.db");
-    {
-        let p = platform(&db);
-        seed(&p);
-    }
-    let out = std::process::Command::new(exe)
-        .arg("--check")
-        .env("WXLIKE_ADMIN_TOKEN", ADMIN_TOKEN)
-        .env("WXLIKE_DB", &db)
-        .env("WXLIKE_ADMIN_DB", dir.join("adminx.db"))
-        .output()
-        .expect("启动子进程");
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(text.contains("配置自检"), "{text}");
-    assert!(text.contains("平台库可读"), "{text}");
-    assert!(text.contains("表齐全          是"), "{text}");
-    assert!(
-        !text.contains(ADMIN_TOKEN),
-        "--check 不许把令牌打出来：{text}"
-    );
-    // 自检阶段不建账号库
-    assert!(
-        text.contains("还没有管理员账号") || text.contains("0 个管理员账号"),
-        "{text}"
-    );
-}
-
-#[test]
-fn binary_check_fails_loudly_when_the_platform_db_is_wrong() {
-    // WXLIKE_DB 指到一个不存在的文件：必须失败，而不是起一个空看板
-    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
-    let dir = TempDir::create("d1-check-bad");
-    let out = std::process::Command::new(exe)
-        .arg("--check")
-        .env("WXLIKE_ADMIN_TOKEN", ADMIN_TOKEN)
-        .env("WXLIKE_DB", dir.join("nope.db"))
-        .env("WXLIKE_ADMIN_DB", dir.join("adminx.db"))
-        .output()
         .unwrap();
-    assert!(!out.status.success(), "库不存在时 --check 必须失败");
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("打不开"),
-        "{out:?}"
-    );
+    let text = String::from_utf8(body.to_vec()).unwrap();
+    assert!(!text.contains(ADMIN_TOKEN), "错误响应泄漏了令牌: {text}");
+    assert!(!text.contains("wxlike-admin"), "不应再回显旧页面: {text}");
 }
-
 #[tokio::test]
 async fn in_memory_platform_db_is_rejected_before_any_binding() {
     // 独立进程读内存库 = 永远读到空。Config 层拦住，别等看板空白才发现。

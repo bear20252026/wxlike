@@ -28,16 +28,16 @@
 //! 每个读端点无令牌/错令牌各打一遍，`d3_rbac_mfa.rs::static_token_cannot_write_at_all`
 //! 每条写操作都要能拒掉静态令牌）。
 //!
-//! 授权（谁能做什么）照旧在服务端：[`crate::rbac::authorize`] 与
+//! 授权（谁能做什么）照旧在服务端：[`crate::auth::authorize`] 与
 //! [`crate::auth::require`]，一句都不许少。
 //!
 //! 拆分说明：`health`（存活/页面/安全头）、`reads`（只读 handler 与查询参数）、
 //! `session`（登录/会话/TOTP）、`ops`（`/api/op/{op}` 写操作编排）分在兄弟子模块，
 //! 共用 `App` 与私有 `Shared`。公开面仍由 `crate::http::App` 暴露，`lib.rs` 不变。
 
-use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::Router;
 
@@ -51,29 +51,24 @@ use crate::platform_sessions::AdminSessionIssuer;
 use crate::read::PlatformRead;
 use crate::session_resolver::AdminAccountSessions;
 use crate::store::Store;
-use crate::upstream::Upstream;
 
 mod health;
 mod ops;
 mod reads;
 mod session;
-mod web_static;
-
 use health::{health, security_headers};
 use ops::run_op;
 use reads::{audit, catalog, groups, moderation, oplog, read_one_report, reports, stats, users};
 use session::{login, logout, me, refresh, revoke, totp_confirm, totp_disable, totp_enroll};
-use web_static::{assets, fallback, root};
 
 pub struct App {
     read: PlatformRead,
     accounts: AccountStore,
     store: Store,
     g14: G14,
-    upstream: Upstream,
+    /// #683 嵌入式直调的平台句柄。
+    platform: Option<wxlike_platform::PlatformState>,
     cfg: Config,
-    /// G14 SPA 构建目录（`apps/admin/dist`）；`None` 时 `/` 用旧内联页。
-    web_dir: Option<PathBuf>,
     /// 平台 admin 会话签发/吊销端口（第 4 轮）。测试可在装配后注入；
     /// 生产 `App::open` 尝试挂 `Platform`，失败则留 `None`，登录回退本地会话。
     session_issuer: OnceLock<Arc<dyn AdminSessionIssuer>>,
@@ -89,22 +84,16 @@ impl App {
     /// 平台库（只读）与 adminx 库（读写）指向两个文件；G14 的运营域表
     /// （`g14_*`）落在 adminx 库里，与 D1/D2/D3 的账号表同库不同表。
     pub fn open(cfg: &Config) -> Result<Arc<Self>> {
-        let app = Self::open_local(cfg)?;
-        // 登录签发/吊销平台 admin 会话需要平台句柄。打开失败不拖垮只读后台：
-        // 留 None 时 HTTP 登录回退本地会话（响应 platform:false），并在日志明示。
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
-            Ok(platform) => {
-                app.attach_session_issuer(Arc::new(platform));
-            }
+            Ok(platform) => Self::open_with_platform(cfg, std::sync::Arc::new(platform)),
             Err(err) => {
                 tracing::warn!(
                     %err,
-                    "平台会话句柄打开失败：HTTP 登录将回退 adminx 本地会话，\
-                     不签发平台 access/refresh 对；请确认平台库已由同版本 server 迁移"
+                    "平台会话句柄打开失败：HTTP 登录将回退 adminx 本地会话，                     不签发平台 access/refresh 对；请确认平台库已由同版本 server 迁移"
                 );
+                Self::open_local(cfg)
             }
         }
-        Ok(app)
     }
 
     /// #683 嵌入式部署：复用 server 组合根已经装配好的**同一个**平台句柄
@@ -117,18 +106,28 @@ impl App {
         // #683 PG 运行时：admin 复用主进程唯一的 PgPool，读写落在独立 `admin`
         // schema（根迁移 0002），读面走同一池的只读连接查 public schema。
         // 不再另开 SQLite adminx.db 文件；SQLite 分支仅保留给既有单测/夹具。
-        if let Some(pool) = platform.postgres_pool() {
+        let (read, accounts, store) = if let Some(pool) = platform.postgres_pool() {
             let pool = (*pool).clone();
             let read = PlatformRead::from_pool(pool.clone())?;
             let accounts = AccountStore::open_pg(pool.clone())?;
             let store = Store::open_pg(pool)?;
-            let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
-            let g14 = G14::with_http(store.clone(), upstream.clone());
-            let app = Self::build(read, accounts, store, g14, upstream, cfg.clone());
-            app.attach_session_issuer(platform);
-            return Ok(app);
-        }
-        let app = Self::open_local(cfg)?;
+            (read, accounts, store)
+        } else {
+            (
+                PlatformRead::open(&cfg.platform_db)?,
+                AccountStore::open(&cfg.accounts_db)?,
+                Store::open(&cfg.accounts_db)?,
+            )
+        };
+        let g14 = G14::with_direct(store.clone(), platform.clone(), cfg.platform_token.clone());
+        let app = Self::build(
+            read,
+            accounts,
+            store,
+            g14,
+            cfg.clone(),
+            Some(platform.clone()),
+        );
         app.attach_session_issuer(platform);
         Ok(app)
     }
@@ -137,25 +136,44 @@ impl App {
         let read = PlatformRead::open(&cfg.platform_db)?;
         let accounts = AccountStore::open(&cfg.accounts_db)?;
         let store = Store::open(&cfg.accounts_db)?;
-        let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
-        let g14 = G14::with_http(store.clone(), upstream.clone());
-        Ok(Self::build(
-            read,
-            accounts,
-            store,
-            g14,
-            upstream,
-            cfg.clone(),
-        ))
+        let g14 = G14::with_ports(
+            store.clone(),
+            std::sync::Arc::new(crate::identity::UnavailableIdentityPort),
+            std::sync::Arc::new(crate::publishing::UnavailableContentPort),
+            std::sync::Arc::new(crate::commerce::UnavailableMoneyPort),
+            std::sync::Arc::new(crate::privacy_port::UnavailablePrivacyPort),
+        );
+        Ok(Self::build(read, accounts, store, g14, cfg.clone(), None))
     }
 
-    /// 老调用点：三个端口全部走 HTTP 转发。把库打开错误交回调用方，
-    /// 不再在装配阶段 panic；集成测试按普通 `Result` 处理。
+    /// 只读测试装配（无平台句柄）：读面可用，写域显式失败关闭。
     pub fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
         let store = Store::open(&cfg.accounts_db)?;
-        let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
-        let g14 = G14::with_http(store.clone(), upstream.clone());
-        Ok(Self::build(read, accounts, store, g14, upstream, cfg))
+        let g14 = G14::with_ports(
+            store.clone(),
+            std::sync::Arc::new(crate::identity::UnavailableIdentityPort),
+            std::sync::Arc::new(crate::publishing::UnavailableContentPort),
+            std::sync::Arc::new(crate::commerce::UnavailableMoneyPort),
+            std::sync::Arc::new(crate::privacy_port::UnavailablePrivacyPort),
+        );
+        Ok(Self::build(read, accounts, store, g14, cfg, None))
+    }
+
+    /// 集成测试装配：读面 + 已装配平台句柄，写域进程内直调。
+    pub fn assemble_with_platform(
+        read: PlatformRead,
+        accounts: AccountStore,
+        cfg: Config,
+        platform: wxlike_platform::PlatformState,
+    ) -> Result<Arc<Self>> {
+        let store = Store::open(&cfg.accounts_db)?;
+        let g14 = G14::with_direct(store.clone(), platform.clone(), cfg.platform_token.clone());
+        let issue_platform_session = cfg.platform_admin_user_id.is_some();
+        let app = Self::build(read, accounts, store, g14, cfg, Some(platform.clone()));
+        if issue_platform_session {
+            app.attach_session_issuer(platform);
+        }
+        Ok(app)
     }
 
     /// G14 集成测试用：域侧端口由测试注入（fixture），其余与生产一致。
@@ -169,9 +187,8 @@ impl App {
         money: std::sync::Arc<dyn crate::commerce::MoneyPort>,
         privacy: crate::privacy_port::SharedPrivacyPort,
     ) -> Arc<Self> {
-        let upstream = Upstream::new(cfg.platform_url.clone(), cfg.platform_token.clone());
         let g14 = G14::with_ports(store.clone(), identity, content, money, privacy);
-        Self::build(read, accounts, store, g14, upstream, cfg)
+        Self::build(read, accounts, store, g14, cfg, None)
     }
 
     fn build(
@@ -179,27 +196,9 @@ impl App {
         accounts: AccountStore,
         store: Store,
         g14: G14,
-        upstream: Upstream,
         cfg: Config,
+        platform: Option<wxlike_platform::PlatformState>,
     ) -> Arc<Self> {
-        // 启动即把前端目录的解析结果写进日志：配错路径时运维第一眼能看到，
-        // 而不是等浏览器拿到 503 才回头查。
-        match &cfg.web_dir {
-            Some(dir) if dir.is_dir() => {
-                tracing::info!(path = %dir.display(), "adminx 托管 G14 前端构建目录（apps/admin/dist）");
-            }
-            Some(dir) => {
-                tracing::warn!(
-                    path = %dir.display(),
-                    code = web_static::MISSING_CODE,
-                    "前端目录不存在：/ 与 /assets/*、SPA 回退将返回 503 ADMIN_WEB_DIR_MISSING；\
-                     请先在 apps/admin 执行 npm run build，或设置 WXLIKE_ADMIN_WEB_DIR"
-                );
-            }
-            None => {
-                tracing::info!("未配置前端构建目录：/ 提供内置旧版内联页；构建 apps/admin/dist 或设置 WXLIKE_ADMIN_WEB_DIR 启用 SPA");
-            }
-        }
         let session_resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(
             AdminAccountSessions::new(accounts.clone(), cfg.token.clone()),
         );
@@ -208,8 +207,7 @@ impl App {
             accounts,
             store,
             g14,
-            upstream,
-            web_dir: cfg.web_dir.clone(),
+            platform,
             cfg,
             session_issuer: OnceLock::new(),
             session_resolver,
@@ -252,17 +250,12 @@ impl App {
         self.session_resolver.clone()
     }
 
-    /// G14 SPA 构建目录；`None` 表示未启用静态托管（`/` 回退旧内联页）。
-    pub fn web_dir(&self) -> Option<&std::path::Path> {
-        self.web_dir.as_deref()
+    pub fn platform(&self) -> Option<&wxlike_platform::PlatformState> {
+        self.platform.as_ref()
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
         let router = Router::new()
-            // `/` 由 web_static::root 决定：SPA 入口（dist 存在）或 D1 旧内联页（未配置）。
-            .route("/", get(root))
-            // G14 前端构建产物（JS/CSS/字体/图片），公开只读；路径穿越在 handler 内拦截。
-            .route("/assets/{*path}", get(assets))
             .route("/health", get(health))
             // G00 挂载自省（公开探针，见 auth::PUBLIC_PATHS）：未登记返回 200 available:false。
             .route("/api/admin/registration", get(registration))
@@ -285,7 +278,8 @@ impl App {
             .route("/api/me/totp/disable", post(totp_disable))
             .route("/api/op/{op}", post(run_op))
             .merge(crate::g14::router())
-            // 未命中路由：/api/* → JSON 404（不回退 index.html）；非 /api → SPA index.html。
+            // 未命中路由：统一 JSON 404；旧内置/静态管理页已删除（#683），
+            // 前端改由 server 的 web_static 托管，admin 仅保留 API 面。
             .fallback(fallback)
             .with_state(self.clone());
         // `/api/me` 单独挂到本地 state 包装上，使 `AdminSession` 提取器能从该
@@ -337,6 +331,19 @@ impl App {
     pub fn uptime_ms(&self) -> u128 {
         self.started.elapsed().as_millis()
     }
+}
+
+async fn fallback(request: axum::extract::Request) -> axum::response::Response {
+    let path = request.uri().path().to_string();
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({
+            "error": "接口不存在",
+            "code": "ADMIN_API_NOT_FOUND",
+            "path": path,
+        })),
+    )
+        .into_response()
 }
 
 type Shared = Arc<App>;

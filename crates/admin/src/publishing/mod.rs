@@ -21,7 +21,7 @@ mod service;
 mod tests;
 
 pub use model::{
-    rules, ContentPort, Decision, FixtureContentPort, HttpContentPort, Item, ItemState,
-    QueueFilter, Release, ReleaseState, RuleInfo, ServiceConfig, ServicePatch, Submission,
+    rules, ContentPort, Decision, FixtureContentPort, Item, ItemState, QueueFilter, Release,
+    ReleaseState, RuleInfo, ServiceConfig, ServicePatch, Submission, UnavailableContentPort,
 };
 pub use service::PublishingService;

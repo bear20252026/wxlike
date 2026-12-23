@@ -8469,7 +8469,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "ureq",
  "wxlike-api",
  "wxlike-cmd",
  "wxlike-core",

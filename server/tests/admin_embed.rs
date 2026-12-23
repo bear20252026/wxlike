@@ -34,13 +34,11 @@ fn cfg_for(dir: &Path, accounts_db: &Path, bind: &str) -> Config {
         accounts_db: accounts_db.to_path_buf(),
         token: "embed-admin-readonly-token-0123456789".into(),
         platform_token: "embed-platform-token-0123456789".into(),
-        platform_url: "http://127.0.0.1:1".into(), // 嵌入式仍应只走独立回环；此 URL 不参与本测试
         bind: bind.into(),
         report_sla_ms: 60_000,
         session_ttl_ms: 60_000,
         shutdown_grace: Duration::from_secs(1),
         trust_proxy: false,
-        web_dir: None,
         audience: "admin".into(),
         registration_id: None,
         platform_admin_user_id: None,

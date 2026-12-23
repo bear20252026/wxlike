@@ -5,7 +5,7 @@ impl CommerceService {
     // -- 商户与商品 ---------------------------------------------------------
 
     pub fn open_merchant(&self, id: &str, name: &str, payout: &str) -> Result<Merchant> {
-        let id = upstream::check_target(id)?;
+        let id = crate::target::check_target(id)?;
         if name.trim().is_empty() {
             return Err(AdminError::bad_input("商户名不能为空"));
         }
@@ -51,7 +51,7 @@ impl CommerceService {
 
     /// 订单投影写入。真实来源是导入/对账作业；这里只落运营投影，不改账本。
     pub fn ingest_order(&self, order: &Order) -> Result<()> {
-        upstream::check_target(&order.id)?;
+        crate::target::check_target(&order.id)?;
         self.store.lock().execute(
             "INSERT INTO g14_order (id, merchant_id, internal_no, external_no, amount_cents, \
              currency, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
@@ -102,7 +102,7 @@ impl CommerceService {
 
     /// 单笔订单。越权 = NotFound（不给 403，避免探测他人订单是否存在）。
     pub fn order(&self, scope: &MerchantScope, id: &str) -> Result<Option<Order>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         let row = conn
             .query_row(
@@ -125,7 +125,7 @@ impl CommerceService {
         face_value_cents: i64,
     ) -> Result<Card> {
         auth::require(role, Resource::Merchant, Action::Write)?;
-        let merchant_id = upstream::check_target(merchant_id)?;
+        let merchant_id = crate::target::check_target(merchant_id)?;
         if face_value_cents <= 0 {
             return Err(AdminError::bad_input("卡券面额必须为正（单位：分）"));
         }
@@ -178,8 +178,8 @@ impl CommerceService {
         order_id: &str,
     ) -> Result<i64> {
         auth::require(role, Resource::Merchant, Action::Write)?;
-        let card_id = upstream::check_target(card_id)?;
-        let order_id = upstream::check_target(order_id)?;
+        let card_id = crate::target::check_target(card_id)?;
+        let order_id = crate::target::check_target(order_id)?;
         let conn = self.store.lock();
         let face = redeem_value(&conn, &card_id, &order_id)?;
         conn.execute(
