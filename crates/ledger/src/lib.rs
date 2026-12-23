@@ -20,6 +20,11 @@ mod repo;
 mod schema;
 mod store;
 
+/// 外部事务内联 PG API（#684 Stage 3B-1d）：调用方持有 `&mut sqlx::PgConnection`
+/// （通常是 `&mut sqlx::Transaction`），ledger 不自行开事务，便于与 commerce_*
+/// 表在同一事务内原子提交。详见模块文档。
+pub mod pg_tx;
+
 /// G00-04 双后端仓储：`SqliteLedgerRepo` / `PgLedgerRepo` / `LedgerBackend`。
 pub use repo::{LedgerBackend, PgLedgerRepo, SqliteLedgerRepo};
 

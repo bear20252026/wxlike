@@ -127,7 +127,38 @@ async fn insert_hold(
     .rows_affected())
 }
 
-/// `hold` 事务体：幂等重放 → 锁账户校验 → 插入（冲突回查）→ 提交。
+/// `hold` 事务体（不 own 事务）：幂等重放 → 锁账户校验 → 插入（冲突回查）。
+/// 调用方负责 begin/commit/rollback；重放路径直接返回既有锁额，不回滚外层事务。
+///
+/// 返回 `(锁额行, inserted)`：`inserted == true` 表示本事务成功插入新锁额，
+/// 仓储包装器应 commit；`false` 表示幂等重放/冲突回查（无成功写入），仓储
+/// 包装器沿用旧实现显式 rollback。外部事务 API 丢弃该标记，由调用方决定提交。
+pub(crate) async fn hold_on(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+    account: &str,
+    amount_minor: i64,
+    currency: &str,
+    now_ms: i64,
+    digest: &str,
+) -> Result<(LedgerHoldRow, bool)> {
+    if let Some(row) = replay_hold_if_same(conn, key, digest).await? {
+        return Ok((row, false));
+    }
+    lock_hold_account(conn, account, currency, amount_minor).await?;
+    let affected = insert_hold(conn, key, account, amount_minor, currency, digest, now_ms).await?;
+    if affected == 0 {
+        let row = replay_hold_if_same(conn, key, digest)
+            .await?
+            .ok_or(LedgerError::IdempotencyConflict)?;
+        return Ok((row, false));
+    }
+    let row = load_hold_row(conn, key).await?;
+    Ok((row, true))
+}
+
+/// `hold` 仓储入口：自开事务；新锁额提交，幂等重放沿用旧实现显式 rollback；
+/// 出错时 `tx` drop 自动回滚。
 pub(super) async fn hold_async(
     pool: &PgPool,
     key: &str,
@@ -138,30 +169,21 @@ pub(super) async fn hold_async(
     digest: &str,
 ) -> Result<LedgerHoldRow> {
     let mut tx = pool.begin().await?;
-    if let Some(row) = replay_hold_if_same(&mut tx, key, digest).await? {
-        tx.rollback().await?;
-        return Ok(row);
-    }
-    lock_hold_account(&mut tx, account, currency, amount_minor).await?;
-    let affected = insert_hold(
+    let (out, inserted) = hold_on(
         &mut tx,
         key,
         account,
         amount_minor,
         currency,
-        digest,
         now_ms,
+        digest,
     )
     .await?;
-    if affected == 0 {
-        let row = replay_hold_if_same(&mut tx, key, digest)
-            .await?
-            .ok_or(LedgerError::IdempotencyConflict)?;
+    if inserted {
+        tx.commit().await?;
+    } else {
         tx.rollback().await?;
-        return Ok(row);
     }
-    let out = load_hold_row(&mut tx, key).await?;
-    tx.commit().await?;
     Ok(out)
 }
 
@@ -195,23 +217,40 @@ async fn release_held(conn: &mut sqlx::PgConnection, key: &str, now_ms: i64) -> 
     }
 }
 
-/// `release_hold` 事务体：released 幂等、captured 报错、held 走 CAS。
-pub(super) async fn release_hold_async(pool: &PgPool, key: &str, now_ms: i64) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    let status = hold_status(&mut tx, key).await?;
+/// `release_hold` 事务体（不 own 事务）：released 幂等、captured 报错、held 走 CAS。
+/// 调用方负责 begin/commit/rollback；released 幂等路径不写库。
+///
+/// 返回 `changed`：`true` 表示本事务完成 held→released CAS，仓储包装器应
+/// commit；`false` 表示重复 released 幂等无写入，仓储包装器沿用旧实现显式
+/// rollback。外部事务 API 丢弃该标记。
+pub(crate) async fn release_hold_on(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+    now_ms: i64,
+) -> Result<bool> {
+    let status = hold_status(conn, key).await?;
     match status.as_str() {
-        "released" => {
-            tx.rollback().await?;
-            Ok(())
-        }
+        "released" => Ok(false),
         "captured" => Err(LedgerError::HoldAlreadyCaptured(key.to_string())),
         "held" => {
-            release_held(&mut tx, key, now_ms).await?;
-            tx.commit().await?;
-            Ok(())
+            release_held(conn, key, now_ms).await?;
+            Ok(true)
         }
         _ => Err(LedgerError::BadInput("invalid hold status")),
     }
+}
+
+/// `release_hold` 仓储入口：自开事务；CAS 翻转提交，重复 released 沿用旧实现
+/// 显式 rollback；出错时 `tx` drop 自动回滚。
+pub(super) async fn release_hold_async(pool: &PgPool, key: &str, now_ms: i64) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let changed = release_hold_on(&mut tx, key, now_ms).await?;
+    if changed {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(())
 }
 
 async fn load_capturable_hold(
@@ -336,7 +375,55 @@ async fn insert_and_load_capture(
         .ok_or(LedgerError::BadInput("journal just inserted"))
 }
 
-/// `capture_hold` 事务体：幂等重放 → 锁额状态/借记校验 → CAS → 写正式分录。
+/// `capture_hold` 事务体（不 own 事务）：幂等重放 → 锁额状态/借记校验 → CAS →
+/// 写正式分录。调用方负责 begin/commit/rollback；重放/冲突回查路径直接返回
+/// 既有交易，**不**回滚外层事务（外部事务调用方可能还要在同一事务内继续写
+/// commerce_* 表）。
+///
+/// 返回 `(交易, applied)`：`applied == true` 表示本事务完成 CAS + 正式分录写入，
+/// 仓储包装器应 commit；`false` 表示幂等重放/并发冲突回查（含 CAS 落败与
+/// journal 唯一键冲突回查），仓储包装器沿用旧实现显式 rollback（journal 冲突
+/// 路径会一并撤销本事务已成功的 hold CAS 翻转，严格保持旧 trait 行为）。
+/// 外部事务 API 丢弃该标记，由调用方决定提交或回滚。
+pub(crate) async fn capture_hold_on(
+    conn: &mut sqlx::PgConnection,
+    hold_key: &str,
+    req: &LedgerPostingInput,
+    now_ms: i64,
+    digest: &str,
+) -> Result<(LedgerTransactionRow, bool)> {
+    if let Some(txn) = replay_same_journal(conn, &req.business_key, digest).await? {
+        return Ok((txn, false));
+    }
+    let hold = load_capturable_hold(conn, hold_key).await?;
+    validate_capture_debit(&hold, req)?;
+    // 捕获也是正式入账：落入已关账区间同样拒绝（与 SQLite capture_hold_in 对齐）。
+    ensure_period_open(conn, &req.currency, now_ms).await?;
+    // 统一锁序：先按账户名确定性地 `FOR UPDATE` 锁全部借记账户（与 hold_async
+    // 的"先账户后冻结"一致，避免 capture 先锁 hold 行再等账户锁造成死锁），
+    // 再做 hold 状态 CAS。余额复查放在 CAS 之后：此时本事务已把 hold 翻成
+    // captured，locked_sum 不再计入该冻结额，可用余额口径才正确。
+    let net = prepare_debits(conn, req).await?;
+    let jid = journal_id(&req.business_key);
+    let affected = cas_capture_hold(conn, hold_key, &jid, now_ms).await?;
+    if affected == 0 {
+        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放（含摘要校验），
+        // 否则按状态冲突报错。
+        let txn = replay_after_cas_lost(conn, hold_key, &jid, &req.business_key, digest).await?;
+        return Ok((txn, false));
+    }
+    check_debit_availability(conn, &net).await?;
+    let inserted = insert_journal(conn, req, digest, now_ms).await?;
+    if inserted == 0 {
+        let txn = replay_after_journal_conflict(conn, &req.business_key, digest).await?;
+        return Ok((txn, false));
+    }
+    let txn = insert_and_load_capture(conn, req, now_ms).await?;
+    Ok((txn, true))
+}
+
+/// `capture_hold` 仓储入口：自开事务；成功捕获提交，幂等/冲突回查沿用旧实现
+/// 显式 rollback；出错时 `tx` drop 自动回滚。
 pub(super) async fn capture_hold_async(
     pool: &PgPool,
     hold_key: &str,
@@ -345,37 +432,12 @@ pub(super) async fn capture_hold_async(
     digest: &str,
 ) -> Result<LedgerTransactionRow> {
     let mut tx = pool.begin().await?;
-    if let Some(txn) = replay_same_journal(&mut tx, &req.business_key, digest).await? {
+    let (txn, applied) = capture_hold_on(&mut tx, hold_key, req, now_ms, digest).await?;
+    if applied {
+        tx.commit().await?;
+    } else {
         tx.rollback().await?;
-        return Ok(txn);
     }
-    let hold = load_capturable_hold(&mut tx, hold_key).await?;
-    validate_capture_debit(&hold, req)?;
-    // 捕获也是正式入账：落入已关账区间同样拒绝（与 SQLite capture_hold_in 对齐）。
-    ensure_period_open(&mut tx, &req.currency, now_ms).await?;
-    // 统一锁序：先按账户名确定性地 `FOR UPDATE` 锁全部借记账户（与 hold_async
-    // 的"先账户后冻结"一致，避免 capture 先锁 hold 行再等账户锁造成死锁），
-    // 再做 hold 状态 CAS。余额复查放在 CAS 之后：此时本事务已把 hold 翻成
-    // captured，locked_sum 不再计入该冻结额，可用余额口径才正确。
-    let net = prepare_debits(&mut tx, req).await?;
-    let jid = journal_id(&req.business_key);
-    let affected = cas_capture_hold(&mut tx, hold_key, &jid, now_ms).await?;
-    if affected == 0 {
-        // 并发抢先翻转：回查 hold 终态，同键已捕获则幂等重放（含摘要校验），
-        // 否则按状态冲突报错。
-        let txn = replay_after_cas_lost(&mut tx, hold_key, &jid, &req.business_key, digest).await?;
-        tx.rollback().await?;
-        return Ok(txn);
-    }
-    check_debit_availability(&mut tx, &net).await?;
-    let inserted = insert_journal(&mut tx, req, digest, now_ms).await?;
-    if inserted == 0 {
-        let txn = replay_after_journal_conflict(&mut tx, &req.business_key, digest).await?;
-        tx.rollback().await?;
-        return Ok(txn);
-    }
-    let txn = insert_and_load_capture(&mut tx, req, now_ms).await?;
-    tx.commit().await?;
     Ok(txn)
 }
 
@@ -470,6 +532,8 @@ mod tests {
 
         repo.hold("h2", "alice", 100, "CNY", NOW).expect("hold h2");
         repo.release_hold("h2", NOW).expect("release h2");
+        // 重复解冻走冗余释放幂等路径（触发 release_hold_async 的 rollback 分支）。
+        repo.release_hold("h2", NOW).expect("release h2 idempotent");
         repo.hold("h3", "alice", 100, "CNY", NOW).expect("hold h3");
 
         repo.block_on(async {
@@ -517,6 +581,27 @@ mod tests {
             }
             tx.rollback().await.expect("rollback");
         });
+
+        // 并发同键捕获：赢家落正式分录，落败方走 CAS 落败回查（覆盖
+        // replay_after_cas_lost 幂等路径），全部调用都应收敛到同一笔交易。
+        repo.hold("h4", "alice", 100, "CNY", NOW).expect("hold h4");
+        let cap4 = post_req("cap-4", "capture", &[("alice", -100), ("bob", 100)]);
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let repo = repo.clone();
+            let cap4 = cap4.clone();
+            handles.push(std::thread::spawn(move || {
+                repo.capture_hold("h4", &cap4, NOW)
+            }));
+        }
+        for handle in handles {
+            let txn = handle
+                .join()
+                .expect("capture thread")
+                .expect("concurrent capture replay");
+            assert_eq!(txn.business_key, "cap-4");
+        }
+        assert_eq!(repo.balance_minor("alice").expect("balance"), 800);
 
         repo.block_on(async {
             sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))

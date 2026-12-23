@@ -20,9 +20,9 @@
 //! 本文件只保留仓储结构、连接池/runtime 构造与 [`LedgerRepo`] trait 实现（薄调度）；
 //! 具体 SQL 与校验在 [`schema`]（DDL 常量）与 [`helpers`]（自由异步函数）中。
 
-mod helpers;
-mod hold;
-mod posting;
+pub(crate) mod helpers;
+pub(crate) mod hold;
+pub(crate) mod posting;
 mod schema;
 
 use std::future::Future;
@@ -31,8 +31,8 @@ use std::sync::Arc;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::Row;
 use wxlike_persistence::{
-    LedgerAccountRow, LedgerClosingBalance, LedgerClosingReport, LedgerEntryRow, LedgerHoldRow,
-    LedgerPostReport, LedgerPostingInput, LedgerRepo, LedgerStatementPage, LedgerTransactionRow,
+    LedgerAccountRow, LedgerClosingBalance, LedgerClosingReport, LedgerHoldRow, LedgerPostReport,
+    LedgerPostingInput, LedgerRepo, LedgerStatementPage, LedgerTransactionRow,
 };
 
 use crate::model::AccountType;
@@ -147,37 +147,10 @@ impl LedgerRepo for PgLedgerRepo {
         wxlike_types::Currency::parse(currency)?;
         self.run(async {
             let mut conn = self.pool.acquire().await?;
-            // 先插后查：`ON CONFLICT (name) DO NOTHING` 让并发同名开户败者
-            // 0 行受影响，再回查胜者参数比对——同参幂等、异参 DuplicateAccount，
-            // 消除"先 SELECT 无行、并发双插"的唯一约束竞态。
-            sqlx::query(
-                "INSERT INTO ledger_accounts(name, kind, currency, fund_class, owner_id, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (name) DO NOTHING",
+            helpers::create_account_on(
+                &mut conn, name, kind, currency, fund_class, owner_id, now_ms,
             )
-            .bind(name)
-            .bind(kind)
-            .bind(currency)
-            .bind(fund_class)
-            .bind(owner_id)
-            .bind(now_ms)
-            .execute(&mut *conn)
-            .await?;
-            let existing = sqlx::query(
-                "SELECT kind, currency, fund_class, owner_id FROM ledger_accounts WHERE name = $1",
-            )
-            .bind(name)
-            .fetch_optional(&mut *conn)
-            .await?
-            .ok_or_else(|| LedgerError::PgStorage(sqlx::Error::RowNotFound))?;
-            let same = existing.get::<String, _>(0) == kind
-                && existing.get::<String, _>(1) == currency
-                && existing.get::<String, _>(2) == fund_class
-                && existing.get::<String, _>(3) == owner_id;
-            if same {
-                return Ok(());
-            }
-            Err(LedgerError::DuplicateAccount(name.to_string()))
+            .await
         })
     }
 
@@ -328,70 +301,21 @@ impl LedgerRepo for PgLedgerRepo {
         let cursor = cursor.unwrap_or(0).max(0);
         self.run(async {
             let mut conn = self.pool.acquire().await?;
-            let meta = load_account_meta(&mut conn, account)
-                .await?
-                .ok_or_else(|| LedgerError::UnknownAccount(account.to_string()))?;
-            let rows = sqlx::query(
-                "SELECT id, journal_id, seq, account, amount_minor, currency, memo, created_at
-                 FROM ledger_entries WHERE account = $1 AND id > $2
-                 ORDER BY id ASC LIMIT $3",
-            )
-            .bind(account)
-            .bind(cursor)
-            .bind((limit as i64) + 1)
-            .fetch_all(&mut *conn)
-            .await?;
-            let mut items = Vec::with_capacity(rows.len());
-            for r in &rows {
-                items.push(LedgerEntryRow {
-                    id: r.get(0),
-                    journal_id: r.get(1),
-                    seq: r.get::<i32, _>(2) as i64,
-                    account: r.get(3),
-                    amount_minor: r.get(4),
-                    currency: r.get(5),
-                    memo: r.get(6),
-                    created_at: r.get(7),
-                });
-            }
-            let has_more = items.len() > limit as usize;
-            if has_more {
-                items.truncate(limit as usize);
-            }
-            let next_cursor = items.last().map(|e| e.id);
-            Ok(LedgerStatementPage {
-                items,
-                next_cursor,
-                has_more,
-                currency: meta.currency,
-            })
+            helpers::statement_on(&mut conn, account, cursor, limit).await
         })
     }
 
     fn total_sum_is_zero(&self) -> Result<bool> {
         self.run(async {
-            let bad: Option<String> = sqlx::query_scalar(
-                "SELECT currency FROM ledger_entries
-                 GROUP BY currency HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
-            )
-            .fetch_optional(&self.pool)
-            .await?;
-            Ok(bad.is_none())
+            let mut conn = self.pool.acquire().await?;
+            helpers::total_sum_is_zero_on(&mut conn).await
         })
     }
 
     fn verify_journals(&self) -> Result<()> {
         self.run(async {
-            let bad: Option<String> = sqlx::query_scalar(
-                "SELECT journal_id FROM ledger_entries
-                 GROUP BY journal_id HAVING SUM(amount_minor)::bigint <> 0 LIMIT 1",
-            )
-            .fetch_optional(&self.pool)
-            .await?;
-            match bad {
-                Some(id) => Err(LedgerError::ConservationViolated(id)),
-                None => Ok(()),
-            }
+            let mut conn = self.pool.acquire().await?;
+            helpers::verify_journals_on(&mut conn).await
         })
     }
 

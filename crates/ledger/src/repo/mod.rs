@@ -11,7 +11,7 @@
 //! ledger 自己的 [`LedgerBackend`]；admin commerce 因依赖 platform，另在
 //! `wxlike-admin::commerce` 提供从 `StorageConnection` 选择的入口。
 
-mod pg;
+pub(crate) mod pg;
 
 use rusqlite::Connection;
 use wxlike_persistence::{
@@ -133,7 +133,10 @@ fn closing_balance_to_row(b: ClosingBalance) -> LedgerClosingBalance {
 }
 
 /// 端口输入 → 账本 `PostingRequest`（复用既有构造/校验/摘要管道）。
-fn build_request(req: &LedgerPostingInput) -> Result<PostingRequest> {
+///
+/// `pub(crate)`：`pg_tx` 外部事务内联 API 复用同一套输入校验，避免在
+/// 公共异步函数里另抄一份币种/资产/元数据解析。
+pub(crate) fn build_request(req: &LedgerPostingInput) -> Result<PostingRequest> {
     let currency = Currency::parse(&req.currency)?;
     let lines = req
         .lines
