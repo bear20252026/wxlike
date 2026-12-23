@@ -1,6 +1,6 @@
 {
   "schema": "wxlike-image-vuln-exceptions/v1",
-  "generated_at": "2026-12-22T08:50:00Z",
+  "generated_at": "2026-12-23T09:00:00Z",
   "scanner": "aquasec/trivy:0.70.0 (CI trivy-action@v0.36.0 bundled v0.70.0)",
   "trivy_db": {
     "schema_version": 2,
@@ -19,10 +19,10 @@
   },
   "counts": {
     "critical": 0,
-    "high_total": 70,
-    "high_unfixed": 70,
-    "exception_cves": 20,
-    "exception_package_rows": 70
+    "high_total": 71,
+    "high_unfixed": 71,
+    "exception_cves": 21,
+    "exception_package_rows": 74
   },
   "note": "本台账是例外登记的唯一来源：ci/jobs/server/image_scan_exceptions.py 把未过期条目物化为 .trivyignore.yaml（只豁免登记的 CVE+包+版本组合），到期失败关闭；禁止把它当作永久 allowlist。各条目以各自 expires_at 为准（本批最晚 2027-03-14）。",
   "exceptions": [
@@ -660,6 +660,40 @@
       "impact": "MIT krb5 auth_to_local 规则匹配不当（CWE-863，CVSS 3.1 8.2），恶意关联 realm 可签发跨 realm 主体误匹配规则的票据，造成未授权访问；krb5 库由基础镜像/curl 等运行时依赖间接受引入，容器内不提供 Kerberos 服务端/客户端入口，以非 root 10001:10001 运行且根文件系统只读，实际可达性低。",
       "why_unfixable": "【2026-12-22 复核·无 trixie 修复】Debian security tracker：https://security-tracker.debian.org/tracker/CVE-2026-144713 显示 trixie (security) 的 krb5 1.21.3-5+deb13u2 状态 vulnerable、fixed_version=null（unstable 仍 unfixed），即 trixie 稳定/安全源均无定点修复；当前镜像 debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0，本条目 packages 登记版本即该镜像内版本，无 trixie 修复可升级，故不做镜像/包升级、不删除本豁免；按明确到期日 2027-03-14 登记，到期前 7 天（2027-03-07）用最新 Trivy DB 复扫，一旦出现 FixedVersion 立即升级基础镜像/包并删除本条目。",
       "registered_at": "2026-12-22",
+      "expires_at": "2027-03-14",
+      "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
+      "review_policy": "到期前 7 天(2027-03-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（生成器以 ::error:: 退出 1 且 Trivy 不再豁免），image job 变红。",
+      "version_fingerprint": "仅对登记的 CVE+包名+installed_version 组合生效；包版本升级后指纹不匹配，条目自动失效并需重新评估。",
+      "gate_enforcement": "由 ci/jobs/server/image_scan_exceptions.py 将本条物化为 .trivyignore.yaml（id + purls + expired_at），C9 trivy-action 经 trivyignores 传入；到期后生成器以 ::error:: 退出 1 且 Trivy 不再豁免该 purl，双重失败关闭。"
+    },
+    {
+      "cve": "CVE-2026-144715",
+      "severity": "HIGH",
+      "packages": [
+        {
+          "name": "libgssapi-krb5-2",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libk5crypto3",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libkrb5-3",
+          "installed_version": "1.21.3-5+deb13u2"
+        },
+        {
+          "name": "libkrb5support0",
+          "installed_version": "1.21.3-5+deb13u2"
+        }
+      ],
+      "trivy_status": "affected",
+      "fixed_version": null,
+      "base_image": "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+      "source_scan": "trivy-server-image.json (aquasec/trivy 0.70.0, CI run 51290657283 PR #723 rebase; server-image-evidence artifact 2026-12-23T09:00Z)",
+      "impact": "krb5 kadmind set-key 请求中的整数溢出导致缓冲区溢出（CVSS HIGH），需已认证且具备 key-setting 管理权限的远程攻击者触发 kadmind；本服务镜像不运行 kadmind，krb5 库仅由基础镜像/curl 等运行时依赖间接受引入，容器非 root 10001:10001、根文件系统只读，实际可达性低。",
+      "why_unfixable": "【2026-12-23 复核·无 trixie 修复】Debian security tracker：https://security-tracker.debian.org/tracker/CVE-2026-144715 显示 trixie (security) 的 krb5 1.21.3-5+deb13u2 状态 vulnerable、fixed_version=null（unstable 仍 unfixed），即 trixie 稳定/安全源均无定点修复；当前镜像 debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0，本条目 packages 登记版本即该镜像内版本，无 trixie 修复可升级，故不做镜像/包升级、不删除本豁免；按明确到期日 2027-03-14 登记，到期前 7 天（2027-03-07）用最新 Trivy DB 复扫，一旦出现 FixedVersion 立即升级基础镜像/包并删除本条目。",
+      "registered_at": "2026-12-23",
       "expires_at": "2027-03-14",
       "owner": "G16（ci/jobs/policy/known-gaps.json: OPS-IMAGE-SCAN-GATE）",
       "review_policy": "到期前 7 天(2027-03-07)由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升级基础镜像/apt 并删除该条目；仍无修复则重新登记新的 expires_at 并在 docs/security/image-vuln-triage.md 追加续期记录（新扫描时间/DB/digest/证据 sha256）；不得自动续期、不得永久 allowlist。到期未续：门禁失败关闭（生成器以 ::error:: 退出 1 且 Trivy 不再豁免），image job 变红。",

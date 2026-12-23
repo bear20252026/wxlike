@@ -581,3 +581,9 @@ ignore 之后剩余 3 条均为**已有 FixedVersion** 的 fixed 状态，台账
 - `impact`：MIT krb5 auth_to_local 规则匹配不当（CWE-863），恶意关联 realm 可签发误匹配规则的票据造成未授权访问；krb5 库由基础镜像/curl 等运行时依赖间接受引入，容器内不提供 Kerberos 服务端/客户端入口，非 root 10001:10001、根文件系统只读，实际可达性低。
 - `why_unfixable`：Debian trixie security 源 `1.21.3-5+deb13u2` 无 FixedVersion（unfixed）；Dockerfile `--only-upgrade` 无该包可用修复版本。
 - 到期复核：2027-03-07（到期前 7 天）由 owner 用最新 Trivy DB 复扫；出现 FixedVersion 则升基础镜像并删除该条目，否则按 `review_policy` 续期并在此追加记录。到期未续：生成器退出 1 + Trivy 不再豁免，双重失败关闭。
+
+## 2026-12-23 追加：CVE-2026-144715（krb5，无 trixie 修复）
+
+- CI run `51290657283`（#723 rebase 后）Trivy DB 时点更新新报 `CVE-2026-144715`（HIGH，unfixed），命中 `libgssapi-krb5-2` / `libk5crypto3` / `libkrb5-3` / `libkrb5support0` @ `1.21.3-5+deb13u2`。
+- Debian security tracker（2026-12-23 查）显示 trixie 1.21.3-5+deb13u2 状态 vulnerable、fixed_version=null（unstable unfixed），基础镜像 digest 仍为 `8aa5a7bf…b44a0`，无可用 trixie 修复或更新镜像；按既有策略登记带明确到期日（2027-03-14）的逐包例外，不升级也无法删除该条目，到期失败关闭。
+- 台账追加 `cve=CVE-2026-144715`、`severity=HIGH`、4 个包行、`fixed_version=null`、`registered_at=2026-12-23`、`owner=G16（OPS-IMAGE-SCAN-GATE）`；复扫实据见 PR #723 的 `server-image-evidence` artifact。
