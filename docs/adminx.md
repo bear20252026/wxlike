@@ -39,7 +39,7 @@
 
 | 边界 | 谁守着 | 怎么验的 |
 |---|---|---|
-| adminx 不写平台库 | `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON` | `read.rs` 的 `strict_read_only_path_blocks_writes` / `fallback_path_also_blocks_writes`；`d1_read_only.rs::a_full_read_battery_leaves_the_platform_db_bytes_untouched` 直接比对库文件字节 |
+| adminx 不写平台库 | `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`（实现位于 `wxlike_platform::AdminRead`） | `wxlike-platform` 的 `strict_read_only_path_blocks_writes`、`read.rs` 的 `fallback_path_also_blocks_writes`；`d1_read_only.rs::a_full_read_battery_leaves_the_platform_db_bytes_untouched` 直接比对库文件字节 |
 | 业务规则不在后台 | 工单状态机用 `wxlike-report::Ticket`，审核判定用平台的公开领域 API | `read.rs::reports_read_through_the_real_state_machine_types`、`corrupt_state_string_is_an_error_not_a_default` |
 | 没有 MFA 就不能写 | `rbac::authorize` 一处生效 | `d3_rbac_mfa.rs::no_mfa_means_no_write_for_every_role`（三个角色 × 目录每条操作都试，并证明平台侧没落下任何记录） |
 
@@ -304,6 +304,9 @@ totp_generate_secret, totp_verify, random_hex}`。**不在 adminx 重写一遍**
 
 ## 7. 只读是怎么保证的（两层，不是一句态度）
 
+#683 起只读查询面由 `wxlike_platform::AdminRead` 进程内提供（admin 不再自带一套
+SQLite/PG 双栈读取层）；admin 侧的 `read.rs` 仅保留本地库分页辅助与类型再导出。
+
 ```rust
 Connection::open_with_flags(path, SQLITE_OPEN_READ_ONLY | ...)  // 第一层
 conn.pragma_update(None, "query_only", "ON")?;                   // 第二层
@@ -407,7 +410,7 @@ cargo clippy -p wxlike-admin --all-targets -- -D warnings
 |---|---|
 | D1：`/health` `/api/stats` `/api/users` `/api/groups` `/api/audit` + 单页 HTML | `d1_read_only.rs::health_is_public_and_declares_the_read_only_boundary` / `dashboard_and_lists_come_from_the_real_platform_db` / `page_is_served_with_the_right_type_and_no_data_leak` |
 | D1：token 必填，缺失拒绝启动 | `binary_refuses_to_start_without_the_admin_token`（真子进程 + 退出码） |
-| D1：只读，任何写路径都不存在 | `no_write_route_exists_on_the_read_surface`（405）+ `a_full_read_battery_leaves_the_platform_db_bytes_untouched`（字节比对）+ `read.rs` 两条写失败用例 |
+| D1：只读，任何写路径都不存在 | `no_write_route_exists_on_the_read_surface`（405）+ `a_full_read_battery_leaves_the_platform_db_bytes_untouched`（字节比对）+ `AdminRead` 严格只读/回退 query_only 两条写失败用例 |
 | D2：`/api/audit?actor=&command=&from=&to=` | `audit_filters_combine_and_narrow` / `audit_rejects_bad_parameters_instead_of_returning_empty` |
 | D2：按命令 id 查到 agent 的写操作 | `command_id_finds_what_the_agent_actually_wrote` |
 | D2：`/api/reports` | `report_queue_defaults_to_unfinished_and_carries_the_state_machine` / `overdue_follows_the_configured_sla_not_a_hardcoded_number` |

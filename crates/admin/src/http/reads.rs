@@ -19,7 +19,7 @@ pub(super) async fn stats(
     State(app): State<Shared>,
     _incoming: AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
-    let stats = offload(move || app.read.stats()).await?;
+    let stats = offload(move || app.read.stats().map_err(AdminError::from)).await?;
     Ok(Json(to_value(stats)?))
 }
 
@@ -30,7 +30,7 @@ pub(super) async fn users(
 ) -> Result<Json<serde_json::Value>> {
     let page = offload(move || {
         let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.users(&filter)
+        app.read.users(&filter).map_err(AdminError::from)
     })
     .await?;
     Ok(Json(to_value(page)?))
@@ -43,7 +43,7 @@ pub(super) async fn groups(
 ) -> Result<Json<serde_json::Value>> {
     let page = offload(move || {
         let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.groups(&filter)
+        app.read.groups(&filter).map_err(AdminError::from)
     })
     .await?;
     Ok(Json(to_value(page)?))
@@ -66,7 +66,7 @@ pub(super) async fn audit(
             limit: qusize(&q, "limit")?,
             offset: qint(&q, "offset")?,
         })?;
-        app.read.audit(&filter)
+        app.read.audit(&filter).map_err(AdminError::from)
     })
     .await?;
     Ok(Json(to_value(page)?))
@@ -93,7 +93,7 @@ pub(super) async fn reports(
             limit: qusize(&q, "limit")?,
             offset: qint(&q, "offset")?,
         })?;
-        let mut page = app.read.reports(&filter)?;
+        let mut page = app.read.reports(&filter).map_err(AdminError::from)?;
         let now = crate::read::now_ms() as u64;
         for row in &mut page.rows {
             row.overdue = row.ticket.is_overdue(now, app.cfg.report_sla_ms);
@@ -111,7 +111,11 @@ pub(super) async fn read_one_report(
 ) -> Result<Json<serde_json::Value>> {
     let row = offload(move || {
         let target = crate::target::check_target(&id)?;
-        let ticket = app.read.report(&target)?.ok_or(AdminError::NotFound)?;
+        let ticket = app
+            .read
+            .report(&target)
+            .map_err(AdminError::from)?
+            .ok_or(AdminError::NotFound)?;
         let now = crate::read::now_ms() as u64;
         Ok(TicketRow {
             id: ticket.id.clone(),
@@ -130,7 +134,7 @@ pub(super) async fn moderation(
 ) -> Result<Json<serde_json::Value>> {
     let page = offload(move || {
         let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.moderation(&filter)
+        app.read.moderation(&filter).map_err(AdminError::from)
     })
     .await?;
     Ok(Json(to_value(page)?))
