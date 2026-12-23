@@ -10,9 +10,8 @@ use crate::read::{now_ms, page_limit, Bind, Clause, Paged};
 use crate::store::Store;
 
 use super::helpers::{
-    csv_cell, ensure_refund_capacity, insert_journal_lines, insert_refund, redeem_value,
-    refund_approvers, refund_by_idem, row_to_order, row_to_refund, validate_journal,
-    validate_refund_request,
+    csv_cell, ensure_refund_capacity, insert_refund, map_recon, redeem_value, refund_approvers,
+    refund_by_idem, row_to_order, row_to_refund, validate_refund_request,
 };
 use super::model::{mask_payout, DUAL_APPROVAL_THRESHOLD_CENTS};
 use super::*;
@@ -83,7 +82,6 @@ service_new!(CommerceService, MoneyPort);
 
 // 职责子模块：商户商品、退款审批、对账、补账分录、导出。
 mod export;
-mod journal;
 mod merchant;
 mod reconcile;
 pub(super) mod refund;

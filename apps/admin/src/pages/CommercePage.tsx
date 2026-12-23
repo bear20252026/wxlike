@@ -50,7 +50,6 @@ export function CommercePage() {
       <OrdersCard />
       <RefundsCard />
       <ReconCard />
-      <JournalCard />
     </div>
   );
 }
@@ -305,83 +304,6 @@ function ReconCard() {
       <Button variant="primary" disabled={resolveMut.busy || !resolve.id || !resolve.note} onClick={() => resolveMut.run({ decision: resolve.decision, note: resolve.note })}>
         {resolveMut.busy ? "提交中…" : "挂起/处理差异"}
       </Button>
-    </Card>
-  );
-}
-
-interface JournalLine {
-  account: string;
-  direction: "debit" | "credit";
-  amount_cents: string;
-}
-
-function JournalCard() {
-  const journal = useAsync<ListReply>(() => api.get("/api/g14/commerce/journal"), []);
-  const [form, setForm] = useState({ entry_no: "", memo: "", source: "" });
-  const [lines, setLines] = useState<JournalLine[]>([
-    { account: "", direction: "debit", amount_cents: "" },
-    { account: "", direction: "credit", amount_cents: "" },
-  ]);
-  const post = useMutation<Record<string, unknown>, { entries: JsonRecord[] }>(
-    (body) => api.post("/api/g14/commerce/journal", body),
-    () => { setForm({ entry_no: "", memo: "", source: "" }); setLines([{ account: "", direction: "debit", amount_cents: "" }, { account: "", direction: "credit", amount_cents: "" }]); journal.reload(); },
-  );
-
-  function updateLine(i: number, patch: Partial<JournalLine>) {
-    setLines((ls) => ls.map((l, idx) => (idx === i ? { ...l, ...patch } : l)));
-  }
-
-  return (
-    <Card title="只读日记账与平衡补账分录（GET /commerce/journal · POST /commerce/journal）">
-      {journal.loading && <Spinner />}
-      {journal.error && <ErrorBox error={journal.error} onRetry={journal.reload} />}
-      {journal.data && (
-        <DataTable<JsonRecord>
-          rows={journal.data.entries ?? []}
-          rowKey={(r, i) => `${String(r.entry_no ?? i)}-${i}`}
-          columns={[
-            { key: "entry_no", title: "分录号", render: (r) => <code>{String(r.entry_no)}</code> },
-            { key: "memo", title: "摘要" },
-            { key: "source", title: "来源" },
-            { key: "lines", title: "分录行", render: (r) => <pre className="inline-json">{JSON.stringify(r.lines)}</pre> },
-            { key: "created_at", title: "时间", render: (r) => fmtTime(r.created_at) },
-          ]}
-        />
-      )}
-
-      <div className="detail-box mt">
-        <div className="detail-title">人工补账（借贷必须平衡；不改历史分录，只追加新分录）</div>
-        <div className="form-grid">
-          <Field label="分录号 entry_no（幂等）"><TextInput value={form.entry_no} onChange={(e) => setForm({ ...form, entry_no: e.target.value })} /></Field>
-          <Field label="摘要 memo"><TextInput value={form.memo} onChange={(e) => setForm({ ...form, memo: e.target.value })} /></Field>
-          <Field label="来源 source"><TextInput value={form.source} onChange={(e) => setForm({ ...form, source: e.target.value })} placeholder="admin-recon" /></Field>
-        </div>
-        {lines.map((line, i) => (
-          <div className="line-row" key={i}>
-            <TextInput placeholder="科目 account（如 cash / merchant_payable）" value={line.account} onChange={(e) => updateLine(i, { account: e.target.value })} />
-            <Select value={line.direction} onChange={(e) => updateLine(i, { direction: e.target.value as "debit" | "credit" })}>
-              <option value="debit">借 debit</option>
-              <option value="credit">贷 credit</option>
-            </Select>
-            <TextInput inputMode="numeric" placeholder="金额（分）" value={line.amount_cents} onChange={(e) => updateLine(i, { amount_cents: e.target.value.replace(/\D/g, "") })} />
-            <Button onClick={() => setLines((ls) => ls.filter((_, idx) => idx !== i))}>删除</Button>
-          </div>
-        ))}
-        <Button onClick={() => setLines((ls) => [...ls, { account: "", direction: "debit", amount_cents: "" }])}>加一行</Button>
-        {post.error && <ErrorBox error={post.error} />}
-        <Button
-          variant="primary"
-          disabled={post.busy || !form.entry_no || !form.memo || !form.source || lines.some((l) => !l.account || !l.amount_cents)}
-          onClick={() =>
-            post.run({
-              ...form,
-              lines: lines.map((l) => ({ account: l.account, direction: l.direction, amount_cents: Number(l.amount_cents) })),
-            })
-          }
-        >
-          {post.busy ? "提交中…" : "提交平衡分录"}
-        </Button>
-      </div>
     </Card>
   );
 }

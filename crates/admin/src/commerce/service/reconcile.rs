@@ -48,10 +48,7 @@ impl CommerceService {
         };
         let mut stmt = conn.prepare(sql)?;
         let rows = stmt
-            .query_map(
-                wxlike_sqlstore::params_from_iter(args),
-                crate::commerce::sqlite_repo::map_recon,
-            )?
+            .query_map(wxlike_sqlstore::params_from_iter(args), map_recon)?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }

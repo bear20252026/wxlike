@@ -104,6 +104,18 @@ pub use crate::facade::{
     ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice, SessionPair, SocialGraph,
     SocialRelations, StatusOps,
 };
+pub use crate::facade::{
+    AdminRead, AdminReadError, AuditFilter as AdminAuditFilter, AuditQuery as AdminAuditQuery,
+    AuditRow, GroupRow, HeldRow, ListFilter as AdminListFilter, ListQuery as AdminListQuery,
+    Paged as AdminPaged, ReportFilter as AdminReportFilter, ReportQuery as AdminReportQuery,
+    Stats as AdminStats, TicketRow as AdminTicketRow, UserRow as AdminUserRow,
+};
+pub use crate::facade::{
+    AUDIT_SAMPLE_ROWS as ADMIN_AUDIT_SAMPLE_ROWS,
+    COMMAND_ACTION_PREFIX as ADMIN_COMMAND_ACTION_PREFIX, DEFAULT_PAGE as ADMIN_DEFAULT_PAGE,
+    FILTER_MAX_CHARS as ADMIN_FILTER_MAX_CHARS, MAX_PAGE as ADMIN_MAX_PAGE,
+    REQUIRED_TABLES as ADMIN_REQUIRED_TABLES, TICKET_STATES as ADMIN_TICKET_STATES,
+};
 pub use wxlike_report::Ticket;
 
 /// Thirty days, as required by WP-01.

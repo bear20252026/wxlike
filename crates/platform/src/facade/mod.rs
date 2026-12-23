@@ -25,6 +25,7 @@ use crate::error::Result;
 use crate::Platform;
 
 mod admin_ops;
+mod admin_read;
 mod governance;
 mod identity;
 mod messaging;
@@ -34,6 +35,12 @@ mod social;
 mod status;
 
 pub use admin_ops::AdminOpsDesk;
+pub use admin_read::{
+    AdminRead, AdminReadError, AuditFilter, AuditQuery, AuditRow, GroupRow, HeldRow, ListFilter,
+    ListQuery, Paged, ReportFilter, ReportQuery, Stats, TicketRow, UserRow, AUDIT_SAMPLE_ROWS,
+    COMMAND_ACTION_PREFIX, DEFAULT_PAGE, FILTER_MAX_CHARS, MAX_PAGE, REQUIRED_TABLES,
+    TICKET_STATES,
+};
 pub use governance::{AdminAccess, AuditTrail, ModerationDesk, ReportDesk};
 pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevice, SessionPair};
 pub use messaging::{MailboxRead, MessagingPrefs};
