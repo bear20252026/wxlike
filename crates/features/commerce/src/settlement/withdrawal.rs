@@ -163,6 +163,34 @@ impl Commerce {
         Ok(withdrawal)
     }
 
+    /// 当前用户的提现单列表（按创建时间倒序，`limit` 上限 100）。
+    ///
+    /// 供 server 提现只读面复用同一后端（SQLite/PG），不再另开
+    /// `commerce.db` rusqlite 只读连接。
+    ///
+    /// # Errors
+    /// 存储失败或历史行损坏。
+    pub fn list_withdrawals(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
+        store::validate_id("actor", actor)?;
+        let limit = limit.clamp(1, 100);
+        if let Some(pg) = &self.pg {
+            return pg.withdrawal_list(actor, limit);
+        }
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_id, amount_minor, currency, status, account_ref, provider_ref,
+                    created_at, updated_at
+             FROM commerce_withdrawals WHERE actor_id = ?1
+             ORDER BY created_at DESC, id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![actor, limit], scan_withdrawal)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(build_withdrawal(row?)?);
+        }
+        Ok(out)
+    }
+
     /// 用同一幂等键重新查询/提交出款，解决超时后的未知状态。
     ///
     /// # Errors

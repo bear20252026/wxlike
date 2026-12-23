@@ -9,7 +9,11 @@
 #      逐个 `cargo test --test <bin> -- postgres_` 并聚合；
 #   4. wxlike-content 原生 PG 仓储测试（#682 PR 2.1；PR2.2 起 favorites 并入
 #      wxlike-content::favorites）：自动发现 crates/features/content/tests/ 下
-#      postgres_favorites_*.rs 与 postgres_content_*.rs，逐二进制运行并聚合。
+#      postgres_favorites_*.rs 与 postgres_content_*.rs，逐二进制运行并聚合；
+#   5. wxlike-ledger 原生 PG 测试（#684 3B-1d）：自动发现
+#      crates/ledger/tests/pg_*/main.rs 全部测试二进制，filter `pg_ledger_`；
+#   6. wxlike-commerce PG 集成测试（#684 3B-1d）：自动发现
+#      crates/features/commerce/tests/postgres_commerce_*.rs，filter `postgres_`。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -34,6 +38,8 @@
 #   PG-FAVORITES-TESTS:  binaries=(...) passed=N failed=M ignored=K
 #   PG-CONTENT-TESTS:    binaries=(...) passed=N failed=M ignored=K
 #   PG-MEDIA-TESTS:      binaries=(...) passed=N failed=M ignored=K
+#   PG-LEDGER-TESTS:     binaries=(...) passed=N failed=M ignored=K
+#   PG-COMMERCE-TESTS:   binaries=(...) passed=N failed=M ignored=K
 #
 # 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
 # 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
@@ -340,5 +346,40 @@ ADMIN_LOG_FILE="$(mktemp -t pg-admin-tests.XXXXXX.log)"
 run_test_segment "PG-ADMIN-TESTS" "wxlike-admin" "postgres_" \
   "${ADMIN_LOG_FILE}" "${ADMIN_BINS[@]}"
 echo "PG-ADMIN-TESTS: OK"
+
+
+LEDGER_BINS=()
+for main_file in crates/ledger/tests/pg_*/main.rs; do
+  if [[ -e "${main_file}" ]]; then
+    LEDGER_BINS+=("$(basename "$(dirname "${main_file}")")")
+  fi
+done
+
+if [[ "${#LEDGER_BINS[@]}" -eq 0 ]]; then
+  echo "PG-LEDGER-TESTS: FAILURE no crates/ledger/tests/pg_*/main.rs test binaries discovered" >&2
+  exit 1
+fi
+
+LEDGER_LOG_FILE="$(mktemp -t pg-ledger-tests.XXXXXX.log)"
+run_test_segment "PG-LEDGER-TESTS" "wxlike-ledger" "pg_ledger_" \
+  "${LEDGER_LOG_FILE}" "${LEDGER_BINS[@]}"
+echo "PG-LEDGER-TESTS: OK"
+
+COMMERCE_BINS=()
+for test_file in crates/features/commerce/tests/postgres_commerce_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    COMMERCE_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#COMMERCE_BINS[@]}" -eq 0 ]]; then
+  echo "PG-COMMERCE-TESTS: FAILURE no crates/features/commerce/tests/postgres_commerce_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+COMMERCE_LOG_FILE="$(mktemp -t pg-commerce-tests.XXXXXX.log)"
+run_test_segment "PG-COMMERCE-TESTS" "wxlike-commerce" "postgres_" \
+  "${COMMERCE_LOG_FILE}" "${COMMERCE_BINS[@]}"
+echo "PG-COMMERCE-TESTS: OK"
 
 exit 0

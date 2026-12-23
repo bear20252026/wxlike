@@ -46,7 +46,7 @@ fn post_digest(req: &LedgerPostingInput) -> String {
 }
 
 #[test]
-fn postgres_external_tx_inline_commit_and_rollback() {
+fn pg_ledger_external_tx_inline_commit_and_rollback() {
     let Some(url) = std::env::var("WXLIKE_TEST_PG_URL")
         .ok()
         .filter(|s| !s.is_empty())

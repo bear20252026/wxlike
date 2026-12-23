@@ -347,7 +347,7 @@ pub async fn start_stack_with_secrets(
     opts: StackOptions,
     supplied_secrets: Option<Arc<AppSecrets>>,
 ) -> anyhow::Result<Stack> {
-    let (secrets, message_port, platform, content_pg) =
+    let (secrets, message_port, platform, content_pg, commerce_pg) =
         prepare_stack_runtime(&opts, supplied_secrets).await?;
     let router = build_mq_router(&opts.mq_mode).await?;
 
@@ -398,6 +398,7 @@ pub async fn start_stack_with_secrets(
         media_service,
         store.clone(),
         content_pg,
+        commerce_pg.as_deref(),
     )
     .await?;
     let app = build_app(
@@ -446,6 +447,7 @@ async fn prepare_stack_runtime(
         wxlike_content::PgContentStore,
         wxlike_content::PgFavoritesStore,
     )>,
+    Option<String>,
 )> {
     let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
     // #682 PR2.4 B1：content/favorites 无原生 PG action 分发，生产默认 fail-closed（见 helper）。
@@ -457,9 +459,13 @@ async fn prepare_stack_runtime(
     crate::message_backend::ensure_stack_message_backend(&message_backend)?;
     // #682 PR2.5 §9.3④：content/favorites 原生 PG 共享池（复用 message_backend 解析）。
     let content_pg = open_content_pg_backend(&message_backend).await?;
+    let commerce_pg = match &message_backend {
+        crate::message_backend::MessageBackend::Postgres { url } => Some(url.clone()),
+        crate::message_backend::MessageBackend::Sqlite => None,
+    };
     let (message_port, platform) =
         open_message_wiring(&message_backend, opts.db_path.as_deref(), &secrets).await?;
-    Ok((secrets, message_port, platform, content_pg))
+    Ok((secrets, message_port, platform, content_pg, commerce_pg))
 }
 
 /// #683：启动公网 HTTP 与（可选的）嵌入式回环 admin 两个独立监听器。
@@ -598,6 +604,7 @@ async fn assemble_apps(
         wxlike_content::PgContentStore,
         wxlike_content::PgFavoritesStore,
     )>,
+    commerce_pg: Option<&str>,
 ) -> anyhow::Result<(
     FeatureApps,
     Arc<wxlike_commerce::Commerce>,
@@ -609,7 +616,7 @@ async fn assemble_apps(
     let mini_app = mini_mount::assemble(platform, db_path)?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
-        commerce_mount::assemble_with_secrets(platform, db_path, secrets)?;
+        commerce_mount::assemble_with_secrets_and_pg(platform, db_path, commerce_pg, secrets)?;
     // #684 三账本合一：把唯一 commerce/ledger 账本注入 platform 注销资金闸。
     // 未注入时 platform 注销作业 fail-closed 拒绝；此处装配后即真实注入。
     platform.set_account_funds_gate(std::sync::Arc::new(
@@ -626,7 +633,7 @@ async fn assemble_apps(
     )
     .await?;
     // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
-    let withdrawal_app = withdrawal_mount::assemble(platform, db_path);
+    let withdrawal_app = withdrawal_mount::assemble(platform, commerce.clone());
     // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
     // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
     // 句柄在 discover_bundle.discovery。
