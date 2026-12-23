@@ -17,15 +17,15 @@
 
 运营面板（adminx）：对平台库**只读**，看数据、检索审计、处置举报工单。**#683 起它嵌入
 `wxlike-server` 进程**，在进程内的独立回环监听器（默认 `127.0.0.1:8090`）上提供 HTTP 面，
-与公网 `WXLIKE_HTTP`（默认 `0.0.0.0:8099`）的 router 物理分离；写操作经共享 `PlatformState`
-/ 平台管理面落地（旧独立进程时期则经 `x-admin-token` 转发给 `wxlike-server`）。
+与公网 `WXLIKE_HTTP`（默认 `0.0.0.0:8099`）的 router 物理分离；写操作在进程内直调
+`PlatformState` 的平台公开领域 API（不再有阻塞 `ureq` 的 `upstream` HTTP 转发层）。
 
 ```text
 运维浏览器 / 运维隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
                                           │
                                           ├── 共享 PlatformState（同一平台库/连接与内存态）
                                           ├── 平台库 ──(只读 / query_only)── 只读
-                                          └── 写操作 ──> server 平台管理面 /api/admin/*
+                                          └── 写操作 ──> 进程内平台公开领域 API
 公网 router 0.0.0.0:8099 不包含 admin 路由；8090 不发布到主机/公网。
 ```
 
@@ -40,7 +40,7 @@
 | 边界 | 谁守着 | 怎么验的 |
 |---|---|---|
 | adminx 不写平台库 | `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON` | `read.rs` 的 `strict_read_only_path_blocks_writes` / `fallback_path_also_blocks_writes`；`d1_read_only.rs::a_full_read_battery_leaves_the_platform_db_bytes_untouched` 直接比对库文件字节 |
-| 业务规则不在后台 | 工单状态机用 `wxlike-report::Ticket`，审核判定用平台的端点 | `read.rs::reports_read_through_the_real_state_machine_types`、`corrupt_state_string_is_an_error_not_a_default` |
+| 业务规则不在后台 | 工单状态机用 `wxlike-report::Ticket`，审核判定用平台的公开领域 API | `read.rs::reports_read_through_the_real_state_machine_types`、`corrupt_state_string_is_an_error_not_a_default` |
 | 没有 MFA 就不能写 | `rbac::authorize` 一处生效 | `d3_rbac_mfa.rs::no_mfa_means_no_write_for_every_role`（三个角色 × 目录每条操作都试，并证明平台侧没落下任何记录） |
 
 ---
@@ -59,7 +59,7 @@
 
 这条不是口头承诺，有锚：`d3_rbac_mfa.rs::mode_switch_reaches_the_running_process_not_just_a_file`
 ——从活着的平台问出 `mode=pre_review`，经 adminx 切换，再问一次，必须变成
-`post_review`。如果哪天有人把转发改成直接写库，这条一定红。
+`post_review`。如果哪天有人把直调改成直接写库，这条一定红。
 
 顺带的收益：所有处置都带上 `x-admin-actor: <后台账号名>`，平台的审计日志因此能落到
 **具体的人**，而不是一个匿名的 `admin`。
@@ -103,7 +103,6 @@ wxlike-admin account totp-confirm --name ops --code 123456
 | `WXLIKE_ADMIN_MASTER_KEY_FILE` | PG 运行时必填（与 KEY 二选一） | 无 | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
 | `WXLIKE_ADMIN_HTTP` | 否 | `127.0.0.1:8090` | **#683 嵌入式正式变量**：server 进程内 admin 独立回环监听。只接受 `127.0.0.1`/`[::1]`，非回环（`0.0.0.0`、`[::]`、局域网/公网 IP）启动即拒绝；`off`/`disabled`/`0` 仅本地开发可关闭管理面 |
 | `WXLIKE_ADMIN_BIND` | 否（兼容旧变量） | `127.0.0.1:8090` | 旧独立进程时期的监听变量，现仅作兼容解析（`WXLIKE_ADMIN_HTTP` 优先）；同样经回环硬校验，**不再支持改成 `0.0.0.0` 对外**。新部署一律用 `WXLIKE_ADMIN_HTTP` |
-| `WXLIKE_PLATFORM_URL` | 否 | `http://127.0.0.1:8099` | 写操作转发目标 |
 | `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否（身份治理必填） | 复用 `WXLIKE_ADMIN_TOKEN`，仅限 `/api/admin/reports` | 平台 `x-admin-token`。身份治理端点必须使用 identity 签发的 Admin audience 会话令牌，**不能复用静态读面令牌**；只有旧 reports 写面允许沿用默认值 |
 | `WXLIKE_ADMIN_REPORT_SLA_MS` | 否 | 86 400 000 | 工单超时口径（`overdue` 用它算） |
 | `WXLIKE_ADMIN_SESSION_TTL_MS` | 否 | 28 800 000（8 h） | 后台会话时长 |
@@ -245,7 +244,7 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 > （`POST /api/v1/commerce/actions/reconcile.run`，server 组合根，admin audience），
 > 不再经过嵌入式 admin 的 `/api/op/*` 转发目录。
 
-转发失败一律 502，并**保留平台的结论**：409（非法流转）、404（对象不存在）、
+直调失败同样一律 502，并**保留平台的结论**：409（非法流转）、404（对象不存在）、
 401/403（平台令牌不对，消息里直接点名 `WXLIKE_ADMIN_PLATFORM_TOKEN`）。
 
 ### 4.4 审计检索与"agent 写过什么"
@@ -381,7 +380,7 @@ conn.pragma_update(None, "query_only", "ON")?;                   // 第二层
 | 登录限流与账号锁定 | 默认只绑 127.0.0.1；公网部署前必须补（或交给反代）。目前只有 argon2id 的高开销被动兜着 |
 | 封禁 / 提现审核 / 密码重置等**账号级**处置 | 平台侧还没有对应端点（`users` 表没有封禁列）。adminx 不该造一个只有自己看得见的封禁位 |
 | adminx 自己的 `/metrics` | 与 `wxlike-server` 的 Prometheus 面是同一件事，留给 F 区 |
-| 前端框架 / 构建产物 | 内联单页 HTML，零构建步骤。真要拆，得先解决"页面在哪个目录"这类静默失败 |
+| 前端框架 / 构建产物 | 旧内联单页与 admin 自带静态托管已删除（#683）；admin 只保留 API 面，运维页面由 server 的 web_static 托管 |
 | 会话绑定 IP / UA、并发会话上限 | 已记录 `ip` 字段，但还没做校验 |
 | HTTPS | 明确交给反代（`deploy/` 的 TLS 模板是 P6 另一张卡） |
 

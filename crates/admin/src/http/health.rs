@@ -1,4 +1,4 @@
-//! 无鉴权存活面与安全响应头：`/`、`/health` 与 CSP 中间件。
+//! 无鉴权存活面与安全响应头：`/health` 与 CSP 中间件。
 
 use axum::extract::State;
 use axum::http::{header, StatusCode};
@@ -7,7 +7,6 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::offload::offload;
-use crate::web;
 
 use super::Shared;
 
@@ -56,18 +55,9 @@ pub(super) async fn health(State(app): State<Shared>) -> Response {
     (status, Json(body)).into_response()
 }
 
-pub(super) async fn page() -> Response {
-    (
-        StatusCode::OK,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        web::page(env!("CARGO_PKG_VERSION")),
-    )
-        .into_response()
-}
-
 /// M-10：后台页面的点击劫持与资源边界。
 ///
-/// SPA 是内联脚本 + 内联样式（`web.rs` 的模板），所以 CSP 只能给
+/// 后台页面由 server 静态托管，CSP 仍收口到本进程响应头：
 /// `script-src/style-src 'unsafe-inline'`；但 `default-src 'none'` +
 /// `connect-src 'self'` 仍然把外部脚本、外连、表单目标全关掉，
 /// `frame-ancestors 'none'` 让后台页面不能被打进任何 iframe。

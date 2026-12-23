@@ -24,6 +24,7 @@
 use crate::error::Result;
 use crate::Platform;
 
+mod admin_ops;
 mod governance;
 mod identity;
 mod messaging;
@@ -32,6 +33,7 @@ mod security;
 mod social;
 mod status;
 
+pub use admin_ops::AdminOpsDesk;
 pub use governance::{AdminAccess, AuditTrail, ModerationDesk, ReportDesk};
 pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevice, SessionPair};
 pub use messaging::{MailboxRead, MessagingPrefs};

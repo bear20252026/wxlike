@@ -50,8 +50,6 @@ pub fn registration_descriptor(audience: &str) -> Value {
         "audience": audience,
         "version": VERSION,
         "routes": [
-            {"method": "GET", "path": "/", "auth": "public", "note": "SPA 入口；未配置 dist 时为旧内联页"},
-            {"method": "GET", "path": "/assets/{*path}", "auth": "public", "note": "SPA 静态产物，路径穿越在 handler 内拦截"},
             {"method": "GET", "path": "/health", "auth": "public"},
             {"method": "POST", "path": "/api/login", "auth": "public", "note": "后台会话换发"},
             {"method": "GET", "path": "/api/admin/registration", "auth": "public", "note": "G00 登记自省（本端点）"},
@@ -61,8 +59,7 @@ pub fn registration_descriptor(audience: &str) -> Value {
         "requires": [
             "WXLIKE_ADMIN_TOKEN（运维只读静态令牌；写操作必须用登录会话）",
             "同版本 wxlike-server 已迁移的平台库（adminx 只读，不建表；缺表 fail-closed）",
-            "G00 组合根登记与独立 audience 挂载（registration-map.json 由 G00/R1/W1 串行注册，adminx 不自行改契约文件）",
-            "apps/admin/dist 构建产物，或 WXLIKE_ADMIN_WEB_DIR 指向的目录（可选；显式配置但缺失时 / 与 SPA 回退返回 503 ADMIN_WEB_DIR_MISSING）"
+            "G00 组合根登记与独立 audience 挂载（registration-map.json 由 G00/R1/W1 串行注册，adminx 不自行改契约文件）"
         ]
     })
 }

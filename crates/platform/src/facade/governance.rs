@@ -19,6 +19,7 @@ pub trait ModerationDesk {
     fn set_moderation_mode(&self, mode: wxlike_moderation::Mode);
     fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>>;
     fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>>;
+    fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool>;
 }
 
 impl ModerationDesk for Platform {
@@ -32,6 +33,10 @@ impl ModerationDesk for Platform {
 
     fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>> {
         Platform::release_moderated(self, id, actor)
+    }
+
+    fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool> {
+        Platform::reject_moderated(self, id, actor)
     }
 }
 

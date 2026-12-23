@@ -69,7 +69,7 @@ impl CommerceService {
         auth::require(role, Resource::Recon, Action::ApproveMoney)?;
         self.stepup.require(actor, Action::ApproveMoney)?;
         check_diff_input(note, decision)?;
-        upstream::check_target(diff_id)?;
+        crate::target::check_target(diff_id)?;
         let before = open_diff_state(&self.store, diff_id)?;
         set_diff_state(&self.store, actor, diff_id, decision, note)?;
         let after = self

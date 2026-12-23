@@ -6,11 +6,11 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 
+use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::identity::{CaseFilter, CaseState, DangerRequest, NewCase};
 use crate::offload::offload;
-use crate::rbac::Role;
 use wxlike_platform::extract::ApiJson;
 
 use super::helpers::{new_trace, qint, qstr, qusize, read_role, record_denial, write_caller};

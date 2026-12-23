@@ -3,13 +3,12 @@ use std::sync::Arc;
 use wxlike_sqlstore::params;
 
 use crate::audit::{AuditLog, Draft, Outcome};
+use crate::auth::Role;
 use crate::auth::{self, Action, Resource, StepUp};
 use crate::error::{AdminError, Result};
 use crate::offload::offload;
-use crate::rbac::Role;
 use crate::read::{kind_state_clause, now_ms, paging, Paged};
 use crate::store::Store;
-use crate::upstream;
 
 use super::helpers::{required_reason, row_to_release, row_to_service};
 use super::model::{check_key_ref, row_to_item, rule_version_for, ITEM_COLS, RULES};
@@ -154,7 +153,7 @@ impl PublishingService {
         if sub.idem.trim().is_empty() {
             return Err(AdminError::bad_input("提交必须有幂等键 idem"));
         }
-        let subject_id = upstream::check_target(&sub.subject_id)?;
+        let subject_id = crate::target::check_target(&sub.subject_id)?;
         let now = now_ms();
         let conn = self.store.lock();
         // 幂等：同一个 idem 重放，返回已存在的那条，不新建版本
@@ -202,7 +201,7 @@ impl PublishingService {
     }
 
     pub fn item(&self, id: &str) -> Result<Option<Item>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         Ok(conn
             .query_row(

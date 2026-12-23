@@ -5,7 +5,7 @@
 //! * 平台 `/api/admin/identity/*`（`identity_admin.rs`）用 `x-admin-token`，
 //!   值是 identity 域签发的 **Admin audience 会话令牌**——域内
 //!   `session::authenticate(.., Audience::Admin)` 做服务端二次鉴权；
-//! * adminx `Config::platform_token` 就是发给这个头的值（`Upstream::call`）。
+//! * adminx `Config::platform_token` 现在直接传给进程内治理域门面二次鉴权。
 //!
 //! 所以"platform_token 换 Admin 会话令牌"不是可选优化，而是这条治理链路的准入
 //! 条件：静态 `admin_token`（`/api/admin/reports` 那套 `AdminAuth`）在这里一律
@@ -13,7 +13,7 @@
 //!
 //! 平台用**文件库**（`tests/common::platform`），因为治理镜像端口的第二条连接
 //! 只有文件库才有（`domain::governance`）；adminx 侧复用 `App::assemble`，
-//! 它装的 `G14::with_http` 与生产 `App::open` 走同一个 `Upstream::new`。
+//! 它装的 `G14::with_direct` 与生产 `App::open_with_platform` 走同一个进程内门面。
 
 #[path = "common/mod.rs"]
 mod common;
@@ -22,9 +22,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::json;
-use wxlike_admin::rbac::Role;
-use wxlike_admin::{AdminError, App, PlatformRead, Upstream};
-use wxlike_platform::PlatformState;
+use wxlike_admin::auth::Role;
+use wxlike_admin::{App, PlatformRead};
+use wxlike_platform::{AdminOpsDesk, PlatformState};
 
 /// 在平台库里写一条 **Admin audience** 会话行。
 ///
@@ -185,10 +185,10 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
     assert_eq!(status, 401, "静态令牌不该打通治理面: {body}");
 }
 
-/// adminx 侧：`Config::platform_token` = Admin 会话令牌时，`Upstream` 与完整
-/// G14 HTTP 面都能把处置转发到真平台；静态令牌则被平台拒成 401。
+/// adminx 侧：`Config::platform_token` = Admin 会话令牌时，进程内直调 G14 HTTP 面
+/// 能把处置落到真平台；静态令牌则被平台域拒成 401/403。
 #[tokio::test]
-async fn adminx_platform_token_drives_suspend_through_upstream() {
+async fn adminx_platform_token_drives_suspend_in_process() {
     let env = live("g02-09-adminx").await;
     let victim = env.platform.register("live-victim-2", "pw").unwrap();
     let operator = env.platform.register("live-operator-2", "pw").unwrap();
@@ -203,49 +203,33 @@ async fn adminx_platform_token_drives_suspend_through_upstream() {
     cfg.platform_token = admin_token.clone();
     let read = PlatformRead::open(&env.db).expect("平台在线时应能严格只读打开");
     let accounts = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
-    let app = App::assemble(read, accounts, cfg).unwrap();
+    let app = App::assemble_with_platform(read, accounts, cfg, env.platform.clone()).unwrap();
 
-    // (a) 直接复用 adminx 的 Upstream（与 App::open 同一个构造）：
-    //     platform_token 作 x-admin-token，打平台 suspend。
-    let upstream = Upstream::new(
-        app.config().platform_url.clone(),
-        app.config().platform_token.clone(),
-    );
-    let path = format!("/api/admin/identity/users/{victim}/suspend");
-    let reply = upstream
-        .call(
-            "POST",
-            &path,
-            "ops",
-            Some(json!({"reason": "spam", "actor": "ops", "trace": "live-2"})),
-        )
-        .await
-        .expect("adminx 的 platform_token 应打通平台治理端点");
-    assert_eq!(reply.status, 200, "{}", reply.body);
-    let revoked = reply.body["sessions_revoked"].as_u64().unwrap();
-    assert!(revoked >= 1, "adminx 转发应撤掉会话: {}", reply.body);
+    // (a) 平台进程内公开治理门面：Admin 会话令牌能封禁并撤销会话。
+    let receipt = env
+        .platform
+        .admin_suspend_direct(&admin_token, &victim, "spam", None, "ops", "live-2")
+        .expect("Admin 会话令牌应打通治理域");
+    assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
+    let revoked = receipt["sessions_revoked"].as_u64().unwrap();
+    assert!(revoked >= 1, "adminx 直调应撤掉会话: {receipt}");
 
-    // (b) 负向对照：同一条 Upstream 换静态令牌 → 平台 401，adminx 如实报 Upstream。
-    let static_up = Upstream::new(
-        app.config().platform_url.clone(),
-        common::PLATFORM_TOKEN.to_string(),
-    );
-    let err = static_up
-        .call(
-            "POST",
-            &path,
+    // (b) 负向对照：静态令牌 → 平台域 401，adminx 如实报 Upstream。
+    let err = env
+        .platform
+        .admin_suspend_direct(
+            common::PLATFORM_TOKEN,
+            &victim,
+            "spam",
+            None,
             "ops",
-            Some(json!({"reason": "spam", "actor": "ops"})),
+            "live-2",
         )
-        .await
         .unwrap_err();
-    match err {
-        AdminError::Upstream { status, .. } => assert_eq!(status, 401, "{err}"),
-        other => panic!("应是 Upstream 拒绝，实际 {other:?}"),
-    }
+    assert_eq!(err.status.as_u16(), 401, "{err}");
 
     // (c) 完整 adminx HTTP 面：G14 两阶段处置（preview → confirm）也走同一个
-    //     platform_token，证明不是只有裸 Upstream 能通。
+    //     platform_token，证明不是只有裸直调能通。
     let victim3 = env.platform.register("live-victim-3", "pw").unwrap();
     login(&env.base, "live-victim-3").await;
     let router = app.router();
@@ -292,5 +276,5 @@ async fn adminx_platform_token_drives_suspend_through_upstream() {
     .await;
     assert_eq!(status, 200, "suspend: {done}");
     let revoked = done["result"]["sessions_revoked"].as_u64().unwrap();
-    assert!(revoked >= 1, "adminx 面转发应撤掉会话: {done}");
+    assert!(revoked >= 1, "adminx 面直调应撤掉会话: {done}");
 }

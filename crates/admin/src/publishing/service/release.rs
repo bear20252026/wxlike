@@ -26,8 +26,8 @@ impl PublishingService {
         idem: &str,
     ) -> Result<Release> {
         auth::require(role, Resource::MiniApp, Action::Write)?;
-        let app_id = upstream::check_target(app_id)?;
-        let version = upstream::check_target(version)?;
+        let app_id = crate::target::check_target(app_id)?;
+        let version = crate::target::check_target(version)?;
         if idem.trim().is_empty() {
             return Err(AdminError::bad_input("建版本必须有幂等键 idem"));
         }
@@ -497,7 +497,7 @@ impl PublishingService {
     }
 
     pub fn release(&self, id: &str) -> Result<Option<Release>> {
-        upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         let row = conn
             .query_row(

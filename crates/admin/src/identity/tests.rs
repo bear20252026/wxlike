@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use wxlike_sqlstore::params;
 
+use crate::auth::Role;
 use crate::error::AdminError;
-use crate::rbac::Role;
 use crate::read::now_ms;
 
 use crate::audit::AuditLog;

@@ -30,7 +30,7 @@ use common::{
     PLATFORM_TOKEN, PW,
 };
 
-use wxlike_admin::rbac::{Capability, Role, OPS};
+use wxlike_admin::auth::{Capability, Role, OPS};
 
 // ---------------------------------------------------------------------------
 // MFA 门（D3 的验收面）

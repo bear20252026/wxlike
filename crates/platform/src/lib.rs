@@ -98,8 +98,8 @@ pub use crate::domain::users::{Credentials, Profile, ProfilePatch, PublicProfile
 pub use crate::domain::video_refs::VideoRefView;
 pub use crate::error::{ApiError, PlatformError, Result};
 pub use crate::facade::{
-    AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AuditTrail,
-    CallInspector, CommunityOps, ConversationAccess, FriendRequests, GovernanceGate,
+    AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AdminOpsDesk,
+    AuditTrail, CallInspector, CommunityOps, ConversationAccess, FriendRequests, GovernanceGate,
     GroupMembership, GroupModeration, LiveOps, MailboxRead, MediaOps, MessagingPrefs,
     ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice, SessionPair, SocialGraph,
     SocialRelations, StatusOps,

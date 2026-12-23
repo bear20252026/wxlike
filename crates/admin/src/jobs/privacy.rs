@@ -3,10 +3,10 @@ use sha2::{Digest, Sha256};
 use wxlike_sqlstore::{params, OptionalExtension, Row};
 
 use crate::audit::{AuditLog, Draft, Outcome};
+use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::privacy_port::{DomainPrivacyJob, SharedPrivacyPort};
-use crate::rbac::Role;
 use crate::read::now_ms;
 use crate::store::Store;
 
@@ -178,7 +178,7 @@ impl PrivacyService {
         };
         auth::require(role, Resource::Privacy, action)?;
         self.stepup.require(actor, action)?;
-        let user_id = crate::upstream::check_target(user_id)?;
+        let user_id = crate::target::check_target(user_id)?;
         if reason.trim().is_empty() {
             return Err(AdminError::bad_input(
                 "隐私请求必须写依据（谁申请的、凭什么）",
@@ -301,7 +301,7 @@ impl PrivacyService {
     /// 体积校验是硬条件：域侧回执说 N 字节，拿到的就必须是 N 字节——
     /// 少一个字节都可能是截断的导出，不能当成功。
     pub async fn refresh(&self, id: &str) -> Result<PrivacyRequest> {
-        crate::upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let request = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
         if request.domain_job_id.is_empty() {
             return Err(AdminError::bad_input(
@@ -368,7 +368,7 @@ impl PrivacyService {
         note: &str,
     ) -> Result<PrivacyRequest> {
         auth::require(role, Resource::Privacy, Action::Write)?;
-        crate::upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let current = self.get_async(id).await?.ok_or(AdminError::NotFound)?;
         ensure_pending(&current)?;
         let refreshed = self.refresh(id).await?;
@@ -426,7 +426,7 @@ impl PrivacyService {
 
     /// 凭令牌取件。只发一次：令牌错、过期、未交付、已领取都拒。
     pub fn claim(&self, id: &str, token: &str) -> Result<(PrivacyRequest, Vec<u8>)> {
-        crate::upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         let stored_hash: String = conn
             .query_row(
@@ -476,14 +476,14 @@ impl PrivacyService {
     }
 
     pub fn get(&self, id: &str) -> Result<Option<PrivacyRequest>> {
-        crate::upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let conn = self.store.lock();
         load_privacy(&conn, id)
     }
 
     /// ADR-28：async 调用方查票据走 blocking 池，锁不跨 `await`。
     async fn get_async(&self, id: &str) -> Result<Option<PrivacyRequest>> {
-        crate::upstream::check_target(id)?;
+        crate::target::check_target(id)?;
         let id = id.to_string();
         self.store.blocking(move |c| load_privacy(c, &id)).await
     }

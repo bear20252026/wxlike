@@ -17,8 +17,8 @@ use serde::Serialize;
 use wxlike_report::Action;
 use wxlike_sqlstore::{params, Connection, Row};
 
+use crate::auth::Role;
 use crate::error::{AdminError, Result};
-use crate::rbac::Role;
 use crate::secrets::SecretBox;
 
 /// 用户名长度上限。比平台的 64 短是有意的：这个串会进 `x-admin-actor` 头，

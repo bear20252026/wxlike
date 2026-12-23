@@ -10,7 +10,6 @@ use crate::auth::StepUp;
 use crate::error::{AdminError, Result};
 use crate::read::now_ms;
 use crate::store::Store;
-use crate::upstream::{self, Upstream};
 
 // ---------------------------------------------------------------------------
 // 域侧端口
@@ -41,7 +40,7 @@ pub struct Effect {
     pub already: bool,
 }
 
-/// 域侧端口。生产实现是 [`HttpPort`]（转发到平台 `/api/admin/identity/*`）。
+/// 域侧端口。生产实现是 [`DirectPort`]（进程内直调平台治理域）。
 ///
 /// 上游卡（G02-05）未合入时联调可用 [`FixturePort`]；**最终验收必须换成真实域**，
 /// 这是任务单明写的约束，代码上靠装配点区分，不靠注释。
@@ -61,45 +60,48 @@ pub trait PlatformPort: Send + Sync {
     ) -> Result<serde_json::Value>;
 }
 
-/// 转发到平台管理面。路径与平台端点一一对应，id 先过 [`upstream::check_target`]。
-pub struct HttpPort {
-    upstream: Upstream,
+/// 进程内直调平台治理域（#683）：不再经 HTTP `upstream` 往返。
+///
+/// 目标 id 先过 `crate::target::check_target`；鉴权仍由平台域按
+/// `Admin` audience 对 `token` 二次校验，错误分类复用平台 `ApiError`。
+pub struct DirectPort {
+    platform: wxlike_platform::PlatformState,
+    token: String,
 }
 
-impl HttpPort {
-    pub fn new(upstream: Upstream) -> Self {
-        Self { upstream }
+impl DirectPort {
+    pub fn new(platform: wxlike_platform::PlatformState, token: impl Into<String>) -> Self {
+        Self {
+            platform,
+            token: token.into(),
+        }
     }
 
-    async fn post(
-        &self,
-        path_template: &str,
-        cmd: &Command,
-        extra: serde_json::Value,
-    ) -> Result<Effect> {
-        let path = upstream::render_path(path_template, Some(&cmd.target))?;
-        let mut body = serde_json::json!({
-            "reason": cmd.reason,
-            "actor": cmd.actor,
-            "trace": cmd.trace,
-        });
-        if let (Some(map), Some(extra)) = (body.as_object_mut(), extra.as_object()) {
-            for (k, v) in extra {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-        if let Some(verb) = &cmd.verb {
-            body["action"] = serde_json::json!(verb);
-        }
-        let reply = self
-            .upstream
-            .call("POST", &path, &cmd.actor, Some(body))
-            .await?;
-        Ok(effect_from_reply(reply.body))
+    async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &wxlike_platform::PlatformState,
+                &str,
+            ) -> std::result::Result<T, wxlike_platform::ApiError>
+            + Send
+            + 'static,
+    {
+        let platform = self.platform.clone();
+        let token = self.token.clone();
+        tokio::task::spawn_blocking(move || f(&platform, &token))
+            .await
+            .map_err(|err| AdminError::upstream(0, format!("治理任务被终止: {err}")))?
+            .map_err(platform_error)
     }
 }
 
-/// 上游回执 → [`Effect`]。字段缺省都不算错：老版本平台只回 `{"ok":true}`。
+/// 平台 `ApiError` → admin 错误（保留 HTTP 状态与语义文案）。
+pub(crate) fn platform_error(err: wxlike_platform::ApiError) -> AdminError {
+    AdminError::upstream(err.status.as_u16(), err.message)
+}
+
+/// 平台回执（JSON）→ [`Effect`]。
 fn effect_from_reply(body: serde_json::Value) -> Effect {
     Effect {
         reference: body
@@ -127,63 +129,119 @@ fn effect_from_reply(body: serde_json::Value) -> Effect {
 }
 
 #[async_trait]
-impl PlatformPort for HttpPort {
+impl PlatformPort for DirectPort {
     async fn suspend_user(&self, cmd: &Command) -> Result<Effect> {
-        let extra = serde_json::json!({ "until_ms": cmd.until_ms });
-        self.post("/api/admin/identity/users/{id}/suspend", cmd, extra)
-            .await
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(&cmd.target)?;
+        let cmd = cmd.clone();
+        let body = self
+            .run(move |p, token| {
+                p.admin_suspend_direct(
+                    token,
+                    &target,
+                    &cmd.reason,
+                    cmd.until_ms,
+                    &cmd.actor,
+                    &cmd.trace,
+                )
+            })
+            .await?;
+        Ok(effect_from_reply(body))
     }
 
     async fn unsuspend_user(&self, cmd: &Command) -> Result<Effect> {
-        self.post(
-            "/api/admin/identity/users/{id}/unsuspend",
-            cmd,
-            serde_json::json!({}),
-        )
-        .await
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(&cmd.target)?;
+        let cmd = cmd.clone();
+        let body = self
+            .run(move |p, token| {
+                p.admin_unsuspend_direct(token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
+            })
+            .await?;
+        Ok(effect_from_reply(body))
     }
 
     async fn revoke_device(&self, cmd: &Command) -> Result<Effect> {
-        self.post(
-            "/api/admin/identity/devices/{id}/revoke",
-            cmd,
-            serde_json::json!({}),
-        )
-        .await
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(&cmd.target)?;
+        let cmd = cmd.clone();
+        let body = self
+            .run(move |p, token| {
+                p.admin_revoke_device_direct(token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
+            })
+            .await?;
+        Ok(effect_from_reply(body))
     }
 
     async fn govern_group(&self, cmd: &Command) -> Result<Effect> {
-        self.post(
-            "/api/admin/identity/groups/{id}/govern",
-            cmd,
-            serde_json::json!({}),
-        )
-        .await
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(&cmd.target)?;
+        let cmd = cmd.clone();
+        let body = self
+            .run(move |p, token| {
+                p.admin_govern_group_direct(
+                    token,
+                    &target,
+                    cmd.verb.as_deref().unwrap_or("freeze"),
+                    &cmd.reason,
+                    &cmd.actor,
+                    &cmd.trace,
+                    None,
+                )
+            })
+            .await?;
+        Ok(effect_from_reply(body))
     }
 
     async fn current_state(
         &self,
         object_kind: &str,
         target: &str,
-        actor: &str,
+        _actor: &str,
     ) -> Result<serde_json::Value> {
-        let path_template = match object_kind {
-            "user" => "/api/admin/identity/users/{id}",
-            "device" => "/api/admin/identity/devices/{id}",
-            "group" => "/api/admin/identity/groups/{id}",
-            other => {
-                return Err(AdminError::bad_input(format!(
-                    "未知的危险操作对象类型 {other}"
-                )))
-            }
-        };
-        let path = upstream::render_path(path_template, Some(target))?;
-        let reply = self.upstream.call("GET", &path, actor, None).await?;
-        Ok(reply.body)
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(target)?;
+        let kind = object_kind.to_string();
+        self.run(move |p, token| match kind.as_str() {
+            "user" => p.admin_user_view_direct(token, &target),
+            "device" => p.admin_device_view_direct(token, &target),
+            "group" => p.admin_group_view_direct(token, &target),
+            other => Err(wxlike_platform::ApiError::unprocessable(format!(
+                "未知的危险操作对象类型 {other}"
+            ))),
+        })
+        .await
     }
 }
 
-/// **只给上游未合入时的联调/测试用**。生产装配（`App::open`）只装 [`HttpPort`]。
+/// 无平台句柄装配（只读测试）时的 fail-closed 端口。
+pub struct UnavailableIdentityPort;
+
+#[async_trait]
+impl PlatformPort for UnavailableIdentityPort {
+    async fn suspend_user(&self, _cmd: &Command) -> Result<Effect> {
+        Err(AdminError::upstream(503, "未装配平台句柄，治理命令不可用"))
+    }
+    async fn unsuspend_user(&self, _cmd: &Command) -> Result<Effect> {
+        Err(AdminError::upstream(503, "未装配平台句柄，治理命令不可用"))
+    }
+    async fn revoke_device(&self, _cmd: &Command) -> Result<Effect> {
+        Err(AdminError::upstream(503, "未装配平台句柄，治理命令不可用"))
+    }
+    async fn govern_group(&self, _cmd: &Command) -> Result<Effect> {
+        Err(AdminError::upstream(503, "未装配平台句柄，治理命令不可用"))
+    }
+    async fn current_state(
+        &self,
+        _object_kind: &str,
+        _target: &str,
+        _actor: &str,
+    ) -> Result<serde_json::Value> {
+        Err(AdminError::upstream(503, "未装配平台句柄，治理命令不可用"))
+    }
+}
+
+/// **只给上游未合入时的联调/测试用**。生产装配（`App::open`）只装 [`DirectPort`]。
 ///
 /// 它做两件真实的事：记录调用序列（断言"到底发了几条命令"）与可编程的故障
 /// （供应商故障注入、慢返回）。

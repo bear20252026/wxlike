@@ -4,7 +4,7 @@
 //! 但既没有导出产物，也没有真的删数据。修法只有一条——**完成必须有域侧
 //! 终态做前提**，所以这里把"发起作业 / 复读终态 / 取产物"做成显式端口：
 //!
-//! * 生产实现 [`HttpPrivacyPort`] 转发到平台的管理端隐私端点
+//! * 生产实现 [`DirectPrivacyPort`] 转发到平台的管理端隐私端点
 //!   （`/api/admin/identity/users/{id}/privacy/*`，与身份治理同一套
 //!   `x-admin-token` + `x-admin-actor` 信任模型）；
 //! * 作业与产物都由平台域的 worker 产生（导出打包、注销清理都在域事务里），
@@ -19,7 +19,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AdminError, Result};
 use crate::jobs::PrivacyKind;
-use crate::upstream::{self, Upstream};
 
 /// 单次取件的体积上限（64 MiB）。导出文档是本人可见数据的整合，
 /// 超过这个量级说明配置或端点出了问题，不该继续往内存里读。
@@ -62,26 +61,41 @@ pub trait PrivacyPort: Send + Sync {
     async fn artifact(&self, target: &str, job_id: &str) -> Result<Vec<u8>>;
 }
 
-/// 生产实现：转发到平台管理端。
-pub struct HttpPrivacyPort {
-    upstream: Upstream,
+/// 生产实现：进程内直调平台隐私域（#683），不经 HTTP `upstream`。
+pub struct DirectPrivacyPort {
+    platform: wxlike_platform::PlatformState,
+    token: String,
 }
 
-impl HttpPrivacyPort {
-    pub fn new(upstream: Upstream) -> Self {
-        Self { upstream }
+impl DirectPrivacyPort {
+    pub fn new(platform: wxlike_platform::PlatformState, token: impl Into<String>) -> Self {
+        Self {
+            platform,
+            token: token.into(),
+        }
     }
 
-    fn base_path(target: &str) -> Result<String> {
-        Ok(format!(
-            "/api/admin/identity/users/{}/privacy",
-            upstream::check_target(target)?
-        ))
+    async fn run<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &wxlike_platform::PlatformState,
+                &str,
+            ) -> std::result::Result<T, wxlike_platform::ApiError>
+            + Send
+            + 'static,
+    {
+        let platform = self.platform.clone();
+        let token = self.token.clone();
+        tokio::task::spawn_blocking(move || f(&platform, &token))
+            .await
+            .map_err(|err| AdminError::upstream(0, format!("隐私任务被终止: {err}")))?
+            .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
     }
 }
 
 #[async_trait]
-impl PrivacyPort for HttpPrivacyPort {
+impl PrivacyPort for DirectPrivacyPort {
     async fn start(
         &self,
         target: &str,
@@ -90,25 +104,37 @@ impl PrivacyPort for HttpPrivacyPort {
         reason: &str,
         trace: &str,
     ) -> Result<DomainPrivacyJob> {
-        let path = format!("{}/{}", Self::base_path(target)?, kind.as_str());
-        let body = serde_json::json!({
-            "reason": reason,
-            "actor": actor,
-            "trace": trace,
-        });
-        let reply = self.upstream.call("POST", &path, actor, Some(body)).await?;
-        job_from(reply.body)
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(target)?;
+        let (actor, reason, trace) = (actor.to_string(), reason.to_string(), trace.to_string());
+        let kind_str = kind.as_str().to_string();
+        let body = self
+            .run(move |p, token| {
+                p.admin_privacy_start_direct(token, &target, &kind_str, &actor, &reason, &trace)
+            })
+            .await?;
+        job_from(body)
     }
 
     async fn job(&self, target: &str, job_id: &str) -> Result<DomainPrivacyJob> {
-        let path = format!("{}/jobs/{}", Self::base_path(target)?, job_id);
-        let reply = self.upstream.call("GET", &path, "adminx", None).await?;
-        job_from(reply.body)
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(target)?;
+        let job_id = crate::target::check_target(job_id)?;
+        let body = self
+            .run(move |p, token| p.admin_privacy_job_direct(token, &target, &job_id))
+            .await?;
+        job_from(body)
     }
 
     async fn artifact(&self, target: &str, job_id: &str) -> Result<Vec<u8>> {
-        let path = format!("{}/jobs/{}/artifact", Self::base_path(target)?, job_id);
-        let bytes = self.upstream.get_raw(&path, "adminx").await?;
+        use wxlike_platform::AdminOpsDesk;
+        let target = crate::target::check_target(target)?;
+        let job_id = crate::target::check_target(job_id)?;
+        let bytes = self
+            .platform
+            .admin_privacy_artifact_direct(&self.token, &target, &job_id)
+            .await
+            .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))?;
         if bytes.is_empty() {
             return Err(AdminError::upstream(0, "域侧产物是空的：不能当成功导出"));
         }
@@ -132,9 +158,34 @@ fn job_from(body: serde_json::Value) -> Result<DomainPrivacyJob> {
     Ok(job)
 }
 
+/// 无平台句柄装配（只读测试）时的 fail-closed 端口。
+pub struct UnavailablePrivacyPort;
+
+#[async_trait]
+impl PrivacyPort for UnavailablePrivacyPort {
+    async fn start(
+        &self,
+        _target: &str,
+        _kind: PrivacyKind,
+        _actor: &str,
+        _reason: &str,
+        _trace: &str,
+    ) -> Result<DomainPrivacyJob> {
+        Err(AdminError::upstream(503, "未装配平台句柄，隐私作业不可用"))
+    }
+
+    async fn job(&self, _target: &str, _job_id: &str) -> Result<DomainPrivacyJob> {
+        Err(AdminError::upstream(503, "未装配平台句柄，隐私作业不可用"))
+    }
+
+    async fn artifact(&self, _target: &str, _job_id: &str) -> Result<Vec<u8>> {
+        Err(AdminError::upstream(503, "未装配平台句柄，隐私作业不可用"))
+    }
+}
+
 /// 测试/联调端口：作业状态由用例显式推进。
 ///
-/// **不**是生产兜底：`WXLIKE` 生产装配只用 [`HttpPrivacyPort`]（见
+/// **不**是生产兜底：`WXLIKE` 生产装配只用 [`DirectPrivacyPort`]（见
 /// `G14::with_http`）。这里的目的是让"作业没跑完 → 不能标注完成"这条规则
 /// 在单测里可确定地复现。
 #[derive(Default)]

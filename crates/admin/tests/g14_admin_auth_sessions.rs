@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
-use wxlike_admin::rbac::Role;
+use wxlike_admin::auth::Role;
 use wxlike_admin::App;
 use wxlike_platform::{AccountSessions, PlatformState};
 

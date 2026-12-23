@@ -10,7 +10,7 @@ mod common;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use wxlike_admin::rbac::Role;
+use wxlike_admin::auth::Role;
 
 use common::{call, live, req, PW};
 

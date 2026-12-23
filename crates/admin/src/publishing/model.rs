@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use wxlike_sqlstore::Row;
 
 use crate::error::{AdminError, Result};
-use crate::upstream::{self, Upstream};
 
 // ---------------------------------------------------------------------------
 // 域侧端口
@@ -50,109 +49,66 @@ pub trait ContentPort: Send + Sync {
     ) -> Result<String>;
 }
 
-pub struct HttpContentPort {
-    upstream: Upstream,
-}
-
-impl HttpContentPort {
-    pub fn new(upstream: Upstream) -> Self {
-        Self { upstream }
-    }
-
-    async fn post(
-        &self,
-        actor: &str,
-        path: &str,
-        body: serde_json::Value,
-        idempotency_key: &str,
-    ) -> Result<String> {
-        // M-11：`x-admin-actor` 必须是真正操作的人，不能是常量 "admin"。
-        let reply = self
-            .upstream
-            .call_with_idempotency("POST", path, actor, Some(body), Some(idempotency_key))
-            .await?;
-        Ok(reply.reference())
-    }
-}
+/// 生产装配的内容域端口（#683）：发布域尚未提供进程内公开命令面，
+/// 旧 HTTP 转发端点在本仓库并不存在；保留显式失败关闭，绝不伪造成功回执。
+pub struct UnavailableContentPort;
 
 #[async_trait]
-impl ContentPort for HttpContentPort {
+impl ContentPort for UnavailableContentPort {
     async fn set_visibility(
         &self,
-        actor: &str,
-        subject_kind: &str,
-        subject_id: &str,
-        state: &str,
-        note: &str,
-        idempotency_key: &str,
+        _actor: &str,
+        _subject_kind: &str,
+        _subject_id: &str,
+        _state: &str,
+        _note: &str,
+        _idempotency_key: &str,
     ) -> Result<String> {
-        upstream::check_target(subject_id)?;
-        let path = match subject_kind {
-            "mini" => format!("/api/admin/mini/{subject_id}/visibility"),
-            "service" => format!("/api/admin/services/{subject_id}/visibility"),
-            _ => format!("/api/admin/content/{subject_id}/visibility"),
-        };
-        self.post(
-            actor,
-            &path,
-            serde_json::json!({"state": state, "note": note}),
-            idempotency_key,
-        )
-        .await
+        Err(AdminError::upstream(
+            503,
+            "内容发布域尚未提供进程内公开命令面",
+        ))
     }
 
     async fn sign_package(
         &self,
-        actor: &str,
-        app_id: &str,
-        version: &str,
-        idempotency_key: &str,
+        _actor: &str,
+        _app_id: &str,
+        _version: &str,
+        _idempotency_key: &str,
     ) -> Result<String> {
-        upstream::check_target(app_id)?;
-        upstream::check_target(version)?;
-        self.post(
-            actor,
-            &format!("/api/admin/mini/{app_id}/versions/{version}/sign"),
-            serde_json::json!({}),
-            idempotency_key,
-        )
-        .await
+        Err(AdminError::upstream(
+            503,
+            "小程序签名域尚未提供进程内公开命令面",
+        ))
     }
 
     async fn publish_release(
         &self,
-        actor: &str,
-        app_id: &str,
-        version: &str,
-        signature: &str,
-        idempotency_key: &str,
+        _actor: &str,
+        _app_id: &str,
+        _version: &str,
+        _signature: &str,
+        _idempotency_key: &str,
     ) -> Result<String> {
-        upstream::check_target(app_id)?;
-        self.post(
-            actor,
-            &format!("/api/admin/mini/{app_id}/versions/{version}/publish"),
-            serde_json::json!({"signature": signature}),
-            idempotency_key,
-        )
-        .await
+        Err(AdminError::upstream(
+            503,
+            "小程序发布域尚未提供进程内公开命令面",
+        ))
     }
 
     async fn revoke_release(
         &self,
-        actor: &str,
-        app_id: &str,
-        version: &str,
-        reason: &str,
-        idempotency_key: &str,
+        _actor: &str,
+        _app_id: &str,
+        _version: &str,
+        _reason: &str,
+        _idempotency_key: &str,
     ) -> Result<String> {
-        upstream::check_target(app_id)?;
-        self.post(
-            actor,
-            &format!("/api/admin/mini/{app_id}/versions/{version}/revoke"),
-            serde_json::json!({"reason": reason}),
-            idempotency_key,
-        )
-        .await
+        Err(AdminError::upstream(
+            503,
+            "小程序撤回域尚未提供进程内公开命令面",
+        ))
     }
 }
 

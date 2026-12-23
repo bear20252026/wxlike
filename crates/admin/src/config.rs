@@ -16,9 +16,6 @@ use std::time::Duration;
 /// 独立内部监听器承载，不并入公网 router，也不再接受 0.0.0.0 公网绑定。
 pub const DEFAULT_BIND: &str = "127.0.0.1:8090";
 
-/// 平台 HTTP 地址的默认值（写操作只走它）。
-pub const DEFAULT_PLATFORM_URL: &str = "http://127.0.0.1:8099";
-
 /// 后台会话默认 8 小时：够一个班次，又不至于让令牌长期有效。
 pub const DEFAULT_SESSION_TTL_MS: u64 = 8 * 60 * 60 * 1000;
 
@@ -41,8 +38,6 @@ pub struct Config {
     /// 转发到平台管理面时用的 `x-admin-token`。默认与 [`Config::token`] 相同，
     /// 但允许分开配——轮换后台登录令牌时不该被迫同时轮换平台令牌。
     pub platform_token: String,
-    /// 平台 HTTP 地址。
-    pub platform_url: String,
     pub bind: String,
     pub report_sla_ms: u64,
     pub session_ttl_ms: u64,
@@ -50,13 +45,6 @@ pub struct Config {
     /// M-06：是否信任反代写的 `X-Forwarded-For`。默认不信任——
     /// 直连时来源取 TCP 对端；只有明确部署在可信反代后面才打开。
     pub trust_proxy: bool,
-    /// G14 管理台 SPA 构建目录（`apps/admin/dist`）。
-    ///
-    /// * `Some(path)`：显式配置（`WXLIKE_ADMIN_WEB_DIR`）或在同仓默认位置找到 dist；
-    ///   目录缺失时 HTTP 层对 `/`、`/assets/*`、SPA 回退显式返回 503
-    ///   `ADMIN_WEB_DIR_MISSING`，**不 panic、不假装托管成功**。
-    /// * `None`：未启用 SPA，`/` 保留 D1 内置旧版内联页（`web::page`）。
-    pub web_dir: Option<PathBuf>,
     /// 管理台独立 audience 声明，默认 `admin`（`WXLIKE_ADMIN_AUDIENCE` 可覆盖）。
     ///
     /// 与用户侧 `user` 不互通：门内只接受运维静态令牌与后台会话两类 admin 凭据，
@@ -135,26 +123,6 @@ fn number(
     }
 }
 
-/// 解析 G14 前端构建目录（`apps/admin/dist`）。
-///
-/// 优先级：
-/// 1. `WXLIKE_ADMIN_WEB_DIR` 显式指定——**即使目录当前不存在也保留 `Some`**，
-///    交给 HTTP 层返回明确的 503 `ADMIN_WEB_DIR_MISSING`，而不是悄悄回退到旧页，
-///    否则运维配错路径时会以为 SPA 已上线。
-/// 2. 编译期仓库内 `crates/admin/../../apps/admin/dist`（同仓 dev / 构建部署），
-///    仅当它确实是目录时采用。
-/// 3. 都没有 → `None`：`/` 继续提供 D1 内置旧版内联页，旧行为不破坏。
-pub fn resolve_web_dir(get: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(raw) = value(get, "WXLIKE_ADMIN_WEB_DIR") {
-        return Some(PathBuf::from(raw));
-    }
-    let repo_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/admin/dist");
-    if repo_dist.is_dir() {
-        return Some(repo_dist);
-    }
-    None
-}
-
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::resolve(&|k| std::env::var(k).ok(), &data_dir())
@@ -179,8 +147,6 @@ impl Config {
             accounts_db,
             token,
             platform_token,
-            platform_url: value(get, "WXLIKE_PLATFORM_URL")
-                .unwrap_or_else(|| DEFAULT_PLATFORM_URL.into()),
             // #683：新变量 WXLIKE_ADMIN_HTTP 优先；旧 WXLIKE_ADMIN_BIND 仍兼容解析，
             // 但监听前统一经 loopback_socket_addr 做回环硬校验。
             bind: value(get, "WXLIKE_ADMIN_HTTP")
@@ -194,7 +160,6 @@ impl Config {
             )?,
             session_ttl_ms: number(get, "WXLIKE_ADMIN_SESSION_TTL_MS", DEFAULT_SESSION_TTL_MS)?,
             shutdown_grace: Duration::from_secs(number(get, "WXLIKE_ADMIN_SHUTDOWN_GRACE", 10)?),
-            web_dir: resolve_web_dir(get),
             audience: value(get, "WXLIKE_ADMIN_AUDIENCE").unwrap_or_else(|| "admin".to_string()),
             registration_id: value(get, "WXLIKE_ADMIN_REGISTRATION_ID"),
             platform_admin_user_id: value(get, "WXLIKE_ADMIN_PLATFORM_USER_ID"),
@@ -223,14 +188,6 @@ impl Config {
         let _ = writeln!(out, "  平台库(只读)    {}", self.platform_db.display());
         let _ = writeln!(out, "  账号库          {}", self.accounts_db.display());
         let _ = writeln!(out, "  监听            {}", self.bind);
-        let _ = writeln!(
-            out,
-            "  前端目录        {}",
-            self.web_dir
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "未配置（/ 用内置旧版内联页）".to_string())
-        );
         let _ = writeln!(out, "  管理 audience    {}", self.audience);
         let _ = writeln!(
             out,
@@ -240,7 +197,6 @@ impl Config {
                 .map(|id| format!("已提供 id={id}（available:true）"))
                 .unwrap_or_else(|| "未提供 WXLIKE_ADMIN_REGISTRATION_ID（available:false / G00_REGISTRATION_PENDING）".to_string())
         );
-        let _ = writeln!(out, "  平台地址        {}", self.platform_url);
         let _ = writeln!(
             out,
             "  admin 会话归属   {}",
@@ -358,7 +314,6 @@ mod tests {
     fn defaults_are_explicit() {
         let cfg = resolve(&[("WXLIKE_ADMIN_TOKEN", "t0ken")]).unwrap();
         assert_eq!(cfg.bind, DEFAULT_BIND);
-        assert_eq!(cfg.platform_url, DEFAULT_PLATFORM_URL);
         assert_eq!(cfg.report_sla_ms, wxlike_report::DEFAULT_SLA_MS);
         assert_eq!(cfg.session_ttl_ms, DEFAULT_SESSION_TTL_MS);
         // 未设 WXLIKE_DB 时落在平台数据目录，与 wxlike-server 同一个文件
@@ -379,31 +334,6 @@ mod tests {
         assert!(
             !text.contains("t0ken") && !text.contains("p1atform"),
             "{text}"
-        );
-    }
-
-    #[test]
-    fn explicit_web_dir_is_kept_even_when_missing() {
-        // 显式配了路径但目录不存在：必须保留 Some，交给 HTTP 层 503，
-        // 不能在配置解析阶段静默回退成旧页（否则配错路径无感知）。
-        let cfg = resolve(&[
-            ("WXLIKE_ADMIN_TOKEN", "t0ken"),
-            ("WXLIKE_ADMIN_WEB_DIR", "/srv/admin-dist"),
-        ])
-        .unwrap();
-        assert_eq!(cfg.web_dir, Some(PathBuf::from("/srv/admin-dist")));
-
-        // 空白值视作未设置：不会把 "   " 当成目录。
-        let blank = resolve_web_dir(&|k| {
-            if k == "WXLIKE_ADMIN_WEB_DIR" {
-                Some("   ".to_string())
-            } else {
-                None
-            }
-        });
-        assert!(
-            blank.is_none() || blank.as_ref().unwrap().components().count() > 0,
-            "空白配置不得产生空白路径: {blank:?}"
         );
     }
 

@@ -125,12 +125,12 @@ async fn mode_switch_reaches_the_running_process_not_just_a_file() {
 #[tokio::test]
 async fn platform_refusing_the_token_is_reported_not_swallowed() {
     // 平台令牌配错：必须是清楚的 502 + 指路，不能"操作成功"
-    let (_dir, _p, app, _base) = live("d3-bad-token").await;
+    let (_dir, p, app, _base) = live("d3-bad-token").await;
     let mut cfg = app.config().clone();
     cfg.platform_token = "wrong-token".into();
     let read = wxlike_admin::PlatformRead::open(&cfg.platform_db).unwrap();
     let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).unwrap();
-    let broken = wxlike_admin::App::assemble(read, store, cfg).unwrap();
+    let broken = wxlike_admin::App::assemble_with_platform(read, store, cfg, p).unwrap();
     let router = broken.router();
     let superadmin = login_mfa(&broken, "s6", Role::Superadmin);
     let (status, body) = call(

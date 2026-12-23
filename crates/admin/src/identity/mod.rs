@@ -24,6 +24,7 @@ mod tests;
 pub(crate) use model::batch_target_hash;
 pub use model::{
     BatchPrep, BatchPreview, Case, CaseFilter, CaseState, Command, Confirmation, Confirmer,
-    Dangerous, Effect, FixturePort, HttpPort, IdentityService, NewCase, PlatformPort, Preview,
+    Dangerous, DirectPort, Effect, FixturePort, IdentityService, NewCase, PlatformPort, Preview,
+    UnavailableIdentityPort,
 };
 pub use service::DangerRequest;
