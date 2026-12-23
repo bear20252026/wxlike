@@ -29,6 +29,9 @@ impl Commerce {
         store::validate_id("intent", intent_id)?;
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
+        if let Some(pg) = &self.pg {
+            return pg.refund_request(self, actor, intent_id, amount, business_key);
+        }
         let digest = refund_digest(intent_id, actor, amount.minor(), amount.currency().as_str());
         let now = self.now();
         let (refund, created) =
@@ -92,6 +95,9 @@ impl Commerce {
     /// # Errors
     /// 不存在或供应商失败。
     pub fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
+        if let Some(pg) = &self.pg {
+            return pg.refund_refresh(self, actor, refund_id);
+        }
         let current = {
             let conn = self.lock();
             let refund = load_refund(&conn, refund_id)?.ok_or(CommerceError::NotFound)?;

@@ -30,6 +30,9 @@ impl Commerce {
     pub fn handle_webhook(&self, raw_body: &str, signature: &str) -> Result<WebhookOutcome> {
         let now = self.now();
         let (payload, digest) = self.verify_webhook(raw_body, signature)?;
+        if let Some(pg) = &self.pg {
+            return pg.pay_handle_webhook(self, &payload, &digest, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (applied, _reason, status) = apply_webhook_effect(&tx, self, &payload, &digest, now)?;
@@ -72,6 +75,16 @@ impl Commerce {
         let digest = envelope.digest();
         let event_digest = envelope.event_digest();
         let payload = envelope.payload();
+        if let Some(pg) = &self.pg {
+            return pg.pay_handle_provider_callback(
+                self,
+                &envelope,
+                &payload,
+                &digest,
+                &event_digest,
+                now,
+            );
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let stored_callback = load_callback(&tx, &scoped_key)?;
@@ -122,6 +135,9 @@ impl Commerce {
     /// 参数非法或存储失败。
     pub fn provider_callback(&self, operation_id: &str) -> Result<Option<CallbackRecord>> {
         store::validate_id("operation", operation_id)?;
+        if let Some(pg) = &self.pg {
+            return pg.pay_provider_callback(operation_id);
+        }
         let conn = self.lock();
         load_callback_by_operation(&conn, operation_id)
     }

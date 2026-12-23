@@ -54,7 +54,7 @@ impl WithdrawalStatus {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "pending" => Ok(Self::Pending),
             "processing" => Ok(Self::Processing),
@@ -96,7 +96,7 @@ impl RefundStatus {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "processing" => Ok(Self::Processing),
             "succeeded" => Ok(Self::Succeeded),

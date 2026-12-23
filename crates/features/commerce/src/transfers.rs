@@ -27,7 +27,7 @@ impl TransferStatus {
         }
     }
 
-    fn parse(raw: &str) -> Result<Self> {
+    pub(crate) fn parse(raw: &str) -> Result<Self> {
         match raw {
             "pending" => Ok(Self::Pending),
             "accepted" => Ok(Self::Accepted),
@@ -95,19 +95,10 @@ impl Commerce {
                 "cannot transfer to yourself".into(),
             ));
         }
-        let now = self.now();
-        let expires_at = now + self.config.transfer_ttl_ms;
-        let nonce = store::random_hex(self.entropy(), 16);
-        let token = self.transfer_token(sender, payee, amount, memo, &nonce, expires_at);
-        Ok(TransferDraft {
-            sender_id: sender.to_string(),
-            payee_id: payee.to_string(),
-            amount,
-            memo: memo.to_string(),
-            nonce,
-            expires_at,
-            confirmation_token: token,
-        })
+        if let Some(pg) = &self.pg {
+            return pg.prepare_transfer(self, sender, payee, amount, memo);
+        }
+        build_transfer_draft(self, sender, payee, amount, memo)
     }
 
     /// 用确认令牌创建转账并冻结资金。
@@ -137,6 +128,17 @@ impl Commerce {
             &nonce_hash,
         ]);
         let scoped_key = format!("transfer:{business_key}");
+        if let Some(pg) = &self.pg {
+            return pg.transfer_create(
+                self,
+                draft,
+                confirmation_token,
+                now,
+                &nonce_hash,
+                &digest,
+                &scoped_key,
+            );
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let confirmation_hash = store::digest_hex(&["confirmation", confirmation_token]);
@@ -222,6 +224,9 @@ impl Commerce {
     /// 不存在、无权操作、已过期或状态不允许。
     pub fn accept_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.transfer_accept(self, payee, transfer_id, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let transfer = load(&tx, transfer_id)?.ok_or(CommerceError::NotFound)?;
@@ -280,6 +285,9 @@ impl Commerce {
     /// 不存在、无权操作或状态不允许。
     pub fn reject_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.transfer_reject(payee, transfer_id, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let transfer = load(&tx, transfer_id)?.ok_or(CommerceError::NotFound)?;
@@ -312,6 +320,9 @@ impl Commerce {
     /// 不存在、无权操作或尚未到期。
     pub fn expire_transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.transfer_expire(actor, transfer_id, now);
+        }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let transfer = load(&tx, transfer_id)?.ok_or(CommerceError::NotFound)?;
@@ -342,6 +353,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
         store::validate_id("actor", actor)?;
+        if let Some(pg) = &self.pg {
+            return pg.transfer_get(actor, transfer_id);
+        }
         let conn = self.lock();
         let transfer = load(&conn, transfer_id)?.ok_or(CommerceError::NotFound)?;
         if transfer.sender_id != actor && transfer.payee_id != actor {
@@ -361,6 +375,9 @@ impl Commerce {
     /// 选取到期清单时存储失败。
     pub fn expire_due_transfers(&self) -> Result<usize> {
         let now = self.now();
+        if let Some(pg) = &self.pg {
+            return pg.expire_due_transfers(now);
+        }
         let due = crate::sweep::due_ids(&self.lock(), "commerce_transfers", "pending", now)?;
         let mut guard = self.lock();
         Ok(crate::sweep::expire_due(
@@ -396,6 +413,29 @@ impl Commerce {
             ],
         )
     }
+}
+
+/// 组装转账草稿（纯计算，SQLite/PG 共用同一套 nonce/令牌口径）。
+pub(crate) fn build_transfer_draft(
+    commerce: &Commerce,
+    sender: &str,
+    payee: &str,
+    amount: Money,
+    memo: &str,
+) -> Result<TransferDraft> {
+    let now = commerce.now();
+    let expires_at = now + commerce.config.transfer_ttl_ms;
+    let nonce = store::random_hex(commerce.entropy(), 16);
+    let token = commerce.transfer_token(sender, payee, amount, memo, &nonce, expires_at);
+    Ok(TransferDraft {
+        sender_id: sender.to_string(),
+        payee_id: payee.to_string(),
+        amount,
+        memo: memo.to_string(),
+        nonce,
+        expires_at,
+        confirmation_token: token,
+    })
 }
 
 /// 令牌校验：过期、签名绑定与两条确认令牌都要过。

@@ -27,6 +27,9 @@ impl Commerce {
         store::validate_id("account", account_ref)?;
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_transfer_minor)?;
+        if let Some(pg) = &self.pg {
+            return pg.withdrawal_request(self, actor, amount, account_ref, business_key);
+        }
         let digest = withdrawal_digest(
             actor,
             account_ref,
@@ -149,6 +152,9 @@ impl Commerce {
     /// 不存在或无权查看。
     pub fn withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
         store::validate_id("actor", actor)?;
+        if let Some(pg) = &self.pg {
+            return pg.withdrawal_get(actor, withdrawal_id);
+        }
         let conn = self.lock();
         let withdrawal = load_withdrawal(&conn, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
         if withdrawal.actor_id != actor {
@@ -162,6 +168,9 @@ impl Commerce {
     /// # Errors
     /// 不存在、无权查看、已终态或供应商失败。
     pub fn refresh_withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
+        if let Some(pg) = &self.pg {
+            return pg.withdrawal_refresh(self, actor, withdrawal_id);
+        }
         let current = self.withdrawal(actor, withdrawal_id)?;
         if matches!(
             current.status,
@@ -191,6 +200,9 @@ impl Commerce {
     /// # Errors
     /// 选取清单时存储失败。
     pub fn refresh_processing_withdrawals(&self) -> Result<usize> {
+        if let Some(pg) = &self.pg {
+            return pg.withdrawal_refresh_processing(self);
+        }
         let due = self.processing_withdrawals()?;
         let mut advanced = 0usize;
         for (id, actor) in due {
