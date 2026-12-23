@@ -89,36 +89,44 @@ actions:
   unavailable_reason: null
 - id: call.accept
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.camera
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.cancel
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.end
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.hand
   domain: call
   status: implemented
@@ -129,12 +137,14 @@ actions:
   unavailable_reason: null
 - id: call.invite
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.join
   domain: call
   status: implemented
@@ -161,28 +171,34 @@ actions:
   unavailable_reason: null
 - id: call.live.leave
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.live.stop
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.live.watch
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.lock
   domain: call
   status: implemented
@@ -217,28 +233,34 @@ actions:
   unavailable_reason: null
 - id: call.records.list
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.reject
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.session.state
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.signal.post
   domain: call
   status: implemented
@@ -283,20 +305,24 @@ actions:
     user_message: 通话本地轨道枚举尚未接入桌面端（原生媒体采集桥 G10/G12 未挂载），当前版本无法列出通话轨道，也不会返回伪造的空轨道列表；音视频通话属 0.6.0 延后范围。
 - id: call.track.mute
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: call.track.switch
   domain: call
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: card.create
   domain: card
   status: implemented
@@ -2130,12 +2156,14 @@ actions:
   unavailable_reason: null
 - id: live.watch
   domain: live
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: location.geo.block
   domain: location
   status: implemented
@@ -4086,20 +4114,24 @@ actions:
     user_message: 音视频设备枚举依赖原生采集桥（cpal/系统媒体 API，G10/G12），桌面端尚未挂载，当前版本不列出音视频设备，也不把空列表当作“无设备”；音视频通话属 0.6.0 延后范围。
 - id: rtc.device.select
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: rtc.e2ee.key.rotate
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: rtc.e2ee.status
   domain: rtc
   status: stubbed
@@ -4112,36 +4144,44 @@ actions:
     user_message: 通话端到端加密状态依赖成员认证密钥分发通道（REQ-G00-key-distribution），该通道尚未合入，当前版本不展示通话 E2EE 状态，也不承诺端到端加密已开启。
 - id: rtc.recording.consent
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: rtc.recording.request
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: rtc.recording.stop
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: rtc.turn.credentials
   domain: rtc
-  status: implemented
+  status: stubbed
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason: null
+  unavailable_reason:
+    message_key: unavailable.call.archived
+    user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
 - id: search.content
   domain: search
   status: implemented
