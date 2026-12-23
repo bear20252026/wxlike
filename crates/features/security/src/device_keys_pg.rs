@@ -151,7 +151,9 @@ pub async fn rotate_pg(
     .bind(otks)
     .bind(next_db)
     .bind(now)
-    .bind(epoch)
+    // CAS 旧代次必须以 i64 绑定（sqlx Postgres 不支持 u64）；`epoch_raw` 即
+    // `FOR UPDATE` 读出的原始 BIGINT 列值，与 `epoch_from_db(epoch_raw)` 同义。
+    .bind(epoch_raw)
     .execute(&mut *tx)
     .await?
     .rows_affected();
