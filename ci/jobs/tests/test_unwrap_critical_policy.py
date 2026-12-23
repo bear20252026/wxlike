@@ -45,6 +45,7 @@ LIVE_CI = ROOT / ".github" / "workflows" / "ci.yml"
 PATHS_POLICY = JOBS / "policy" / "paths.json"
 REQUIRED_CHECKS = JOBS / "policy" / "required-checks.json"
 UI_TAURI_BUILD_RS = ROOT / "ui" / "src-tauri" / "build.rs"
+UI_DESKTOP_CORE_BUILD_RS = ROOT / "ui" / "desktop-core" / "build.rs"
 
 # 直接 .unwrap()/.expect() 调用；unwrap_or_else 等组合子不在此列（不触发 restriction lint）。
 DIRECT_UNWRAP_RE = re.compile(r"\.unwrap\s*\(|\.expect\s*\(")
@@ -309,11 +310,16 @@ class UiSrcTauriBuildScriptTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.text = UI_TAURI_BUILD_RS.read_text(encoding="utf-8")
+        cls.ui_text = UI_TAURI_BUILD_RS.read_text(encoding="utf-8")
+        cls.text = UI_DESKTOP_CORE_BUILD_RS.read_text(encoding="utf-8")
 
     def test_build_rs_has_no_direct_unwrap_or_expect(self):
-        matches = DIRECT_UNWRAP_RE.findall(self.text)
-        self.assertEqual(matches, [], f"ui/src-tauri/build.rs 仍有直接 unwrap/expect: {matches}")
+        for path, text in (
+            ("ui/src-tauri/build.rs", self.ui_text),
+            ("ui/desktop-core/build.rs", self.text),
+        ):
+            matches = DIRECT_UNWRAP_RE.findall(text)
+            self.assertEqual(matches, [], f"{path} 仍有直接 unwrap/expect: {matches}")
 
     def test_build_rs_keeps_fail_closed_panic_semantics(self):
         for env_var in ("CARGO_MANIFEST_DIR", "OUT_DIR"):
