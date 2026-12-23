@@ -29,12 +29,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use wxlike_ui_lib::core_bridge::{capabilities, CoreState, IMPLEMENTED_ACTIONS};
 
 /// core_bridge 已按域物理拆分为标准 `.rs` 子模块（B2 起 `.inc` 清零，include! 组装退役）。
-/// 静态对账需要完整源码文本：运行时递归读取 `src/core_bridge/**/*.rs` 并按路径排序拼接
+/// 静态对账需要完整源码文本：运行时递归读取 `../desktop-core/src/core_bridge/**/*.rs` 并按路径排序拼接
 /// （顺序不影响字符串扫描），避免每新增/拆分文件都要同步维护 include_str! 清单。
 fn bridge_source() -> &'static str {
     static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SRC.get_or_init(|| {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core_bridge");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop-core/src/core_bridge");
         let mut files = Vec::new();
         collect_rs(&root, &mut files);
         files.sort();
