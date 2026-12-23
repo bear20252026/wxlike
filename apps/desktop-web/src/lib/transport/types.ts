@@ -1,22 +1,22 @@
 /**
- * 传输层共享类型（B3 从 core-transport.ts 拆出，issue #527）。
+ * 核心传输层共享类型（#686 从已删除的 lib/http.ts 迁入 Json/RequestOptions/Transport）。
+ * 旧 fetchTransport/setTransport/request 与 routes-* 路由表已删除；这里只保留
+ * 核心会话内部仍在用的最小类型形状。
  */
-import type { Json } from "../http";
 
-/** 路径段参数与 query（由 matchRoute 解析）。 */
-export interface Match {
-  params: Record<string, string>;
-  query: URLSearchParams;
+export type Json = Record<string, unknown>;
+
+export interface RequestOptions {
+  body?: unknown;
+  /** Sent as `Idempotency-Key`; the server replays the first result on retry. */
+  idempotencyKey?: string;
+  /** Hard wall-clock cap; the abort reason becomes an `ApiError` with code `timeout`. */
+  timeoutMs?: number;
+  /** Caller-driven cancellation (user pressed cancel) — surfaces as `cancelled`. */
+  signal?: AbortSignal;
+  token?: string | null;
 }
 
-/** 一条已迁移域的遗留 HTTP 路由：URL 模板 → 核心 action → 参数/响应投影。 */
-export interface WalletRoute {
-  method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH";
-  /** 路径模板，`:x` 为段参数；不含 query。 */
-  pattern: string;
-  action: string;
-  /** 从 HTTP 形状拼 action params。缺字段就少传，由桥如实报错——这里不兜默认值。 */
-  toParams(match: Match, body: Json): Json;
-  /** 桥的返回形状 → 调用方本来就在解析的形状。 */
-  project?(data: unknown): unknown;
+export interface Transport {
+  (method: string, path: string, opts?: RequestOptions): Promise<unknown>;
 }

@@ -1,9 +1,70 @@
-/** 桥 ErrorCode → 遗留 ApiError 归一化，以及会话切换的旧代次丢弃错误（B3 拆出，issue #527）。 */
-import { ApiError, type ApiErrorCode } from "../http";
+/**
+ * 统一错误体系（#686 从已删除的 lib/http.ts 迁入 ApiError/ApiErrorCode/blockedError；
+ * 桥 ErrorCode → ApiError 归一化、会话切换代次丢弃错误保留在本模块）。
+ * 全仓只有这一套错误类，不另造重复错误体系。
+ */
 import type { DomainError } from "../../shell/core-contract";
 import { session } from "./state";
 
-/** 桥的 ErrorCode → 遗留 ApiError：一一对应，绝不把失败折成"空但成功"。 */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly path: string,
+    readonly code: ApiErrorCode = classify(status),
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** Coarse classes the UI branches on instead of guessing from numbers. */
+export type ApiErrorCode =
+  | "bad_request"
+  | "unauthorized"
+  | "forbidden"
+  | "not_found"
+  | "conflict"
+  | "payload_too_large"
+  | "rate_limited"
+  | "server"
+  | "network"
+  | "timeout"
+  | "cancelled"
+  /** 域没有 Rust 提供者／核心 action 未注册：显式阻塞，绝不折成空数据或假成功。 */
+  | "blocked";
+
+function classify(status: number): ApiErrorCode {
+  switch (status) {
+    case 400:
+      return "bad_request";
+    case 401:
+      return "unauthorized";
+    case 403:
+      return "forbidden";
+    case 404:
+      return "not_found";
+    case 409:
+      return "conflict";
+    case 413:
+      return "payload_too_large";
+    case 429:
+      return "rate_limited";
+    default:
+      return "server";
+  }
+}
+
+/**
+ * 「没有核心可用」的统一说法。状态用 501：win/service 的 isUpstreamMissing()
+ * 认 404/501，业务侧因此落到它本来就有的"上游未开通"横幅，而不是一句看起来像数据的空载荷。
+ */
+export function blockedError(path: string, detail = ""): ApiError {
+  const why = "该域必须经认证 Rust 核心会话（#294），旧 HTTP 出口已停用";
+  return new ApiError(501, `${why}${detail ? `：${detail}` : ""}`, path, "blocked");
+}
+
+/** 桥的 ErrorCode → ApiError：一一对应，绝不把失败折成"空但成功"。 */
 export function toApiError(error: DomainError, path: string): ApiError {
   const table: Record<DomainError["code"], { status: number; code: ApiErrorCode }> = {
     UNAUTHENTICATED: { status: 401, code: "unauthorized" },

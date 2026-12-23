@@ -15,7 +15,7 @@ import {
   peerUserIdFromConv,
   newCommerceIdempotencyKey,
   commerceErrorText,
-} from "./commerce";
+} from "@service/commerce";
 
 function makeClient(route: (req: { action_id: string; params: unknown }) => unknown) {
   const fake = createFakeCore((req) => route(req) as never);

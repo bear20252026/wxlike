@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ACTIONS, type ActionRequest } from "../../shell/core-contract";
 import { createCoreClient } from "./core-client";
-import { closeFile, openFile, readFileChunk, readFileChunked } from "./file-chunk";
+import { closeFile, openFile, readFileChunk, readFileChunked } from "@service/file-chunk";
 import { createFakeCore, domainError, fail, ok, type FakeCore } from "./test-utils";
 
 const CONTENT = "hello world"; // 11 字节，ASCII 便于 btoa 切片

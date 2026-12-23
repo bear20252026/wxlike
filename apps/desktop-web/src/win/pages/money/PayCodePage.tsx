@@ -20,7 +20,7 @@ import {
   commerceErrorText,
   minorToYuan,
   type CommerceClient,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles } from "./money-theme";
 

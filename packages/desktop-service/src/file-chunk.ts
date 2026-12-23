@@ -13,8 +13,8 @@
  * 它封装 open → 循环 read_chunk → close（close 在 finally，失败也释放）。
  * 安全边界在 Rust 侧；前端封装只是避免每个调用点重复 open/close 与漏 close。
  */
-import { ACTIONS } from "../../shell/core-contract";
-import type { CoreClient } from "./core-client";
+import { ACTIONS } from "../../../apps/desktop-web/src/shell/core-contract";
+import type { CoreClient } from "../../../apps/desktop-web/src/win/service/core-client";
 
 /** `platform.file.open` 成功回执。 */
 export interface WinOpenFileResult {

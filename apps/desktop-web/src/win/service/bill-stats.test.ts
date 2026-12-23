@@ -13,8 +13,8 @@ import {
   lastNMonths,
   fetchAllStatement,
   type BillRow,
-} from "./bill-stats";
-import type { CommerceClient, StatementEntry } from "./commerce";
+} from "@service/bill-stats";
+import type { CommerceClient, StatementEntry } from "@service/commerce";
 
 function entry(over: Partial<StatementEntry> & { entryId: string; minor: string }): StatementEntry {
   return {

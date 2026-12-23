@@ -22,7 +22,7 @@ import {
   type Transfer,
   type TransferDraft,
   type WalletBalance,
-} from "../../service/commerce";
+} from "@service/commerce";
 import { getCommerceClient } from "../../service";
 import { moneyColors, moneyStyles, sanitizeAmountInput } from "./money-theme";
 

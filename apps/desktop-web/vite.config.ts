@@ -101,7 +101,10 @@ export default defineConfig(({ mode }) => {
   return {
     plugins: [react(), tailwindcss(), cspMeta(), rootRedirect()],
     resolve: {
-      alias: { "@": path.resolve(here, "src") },
+      alias: {
+        "@": path.resolve(here, "src"),
+        "@service": path.resolve(here, "../../packages/desktop-service/src"),
+      },
     },
     server: { port: 5183 },
     define: {

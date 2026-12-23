@@ -7,7 +7,7 @@
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi } from "vitest";
 import { TransferFlowPage, type MoneyPayee } from "./TransferFlowPage";
-import type { CommerceClient, Transfer, TransferDraft, WalletBalance } from "../../service/commerce";
+import type { CommerceClient, Transfer, TransferDraft, WalletBalance } from "@service/commerce";
 import { ServiceError } from "../../service/errors";
 
 const payees: MoneyPayee[] = [{ userId: "bob", name: "Bob", remark: "同事" }];

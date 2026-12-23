@@ -28,7 +28,7 @@ export {
   type RedPacketClaimView,
   type RedPacketDetail,
   type CommerceClient,
-} from "./commerce";
+} from "@service/commerce";
 export {
   readFileChunked,
   openFile,
@@ -37,13 +37,13 @@ export {
   type ReadFileChunkedOptions,
   type WinFileChunk,
   type WinOpenFileResult,
-} from "./file-chunk";
+} from "@service/file-chunk";
 export {
   ResumeCoordinator,
   type ResumeCoordinatorSnapshot,
   type ResumeGapContext,
   type ResumeHandlers,
-} from "./cursor";
+} from "@service/cursor";
 export {
   DesktopAppService,
   createAppService,
