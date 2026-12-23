@@ -84,6 +84,28 @@ fn wait_unread(base: &str, conv: &str, token: &str, want: u64) -> Value {
     last
 }
 
+/// 轮询直到未读与 head_seq 同时达到期望值（最多 10s）。
+///
+/// macOS runner 上镜像的未读计数与 head_seq 可能分两步可见：只等 unread
+/// 会在 head_seq 追平前返回，导致随后断言 `head_seq == want_seq` 偶发失败。
+fn wait_unread_with_head_seq(
+    base: &str,
+    conv: &str,
+    token: &str,
+    want: u64,
+    want_seq: u64,
+) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut last = unread(base, conv, token);
+    while (last["unread"].as_u64() != Some(want) || last["head_seq"].as_u64() != Some(want_seq))
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(50));
+        last = unread(base, conv, token);
+    }
+    last
+}
+
 fn unread(base: &str, conv: &str, token: &str) -> Value {
     ureq::get(&format!("{base}/api/conv/{conv}/unread"))
         .header("Authorization", &format!("Bearer {token}"))
@@ -212,7 +234,7 @@ async fn direct_message_lands_in_the_mailbox() {
         alice_c.send(&env).await.expect("send");
     }
     // 等 hub 处理完（QUIC 投递 + 落库 + 镜像）——等状态，不等时间
-    let u = wait_unread(&base, &conv, &tb, 2);
+    let u = wait_unread_with_head_seq(&base, &conv, &tb, 2, 2);
     assert_eq!(u["owner"], "direct", "{u}");
     assert_eq!(u["unread"], 2, "两条直聊必须计入未读（镜像到信箱）：{u}");
     assert_eq!(u["head_seq"], 2, "{u}");
