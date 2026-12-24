@@ -303,9 +303,14 @@ async fn devices_register_list_sanitize_revoke_and_cross_user_404() {
         dev.get("device_token").is_none(),
         "列表不得回传推送 token：{body}"
     );
+    // 同平台存活会话已匹配推送注册：push_enabled=true，不再重复列 push 占位。
+    assert_eq!(
+        dev["push_enabled"], true,
+        "android 存活会话应匹配推送注册：{body}"
+    );
     assert!(
-        rows.iter().any(|r| r["device_id"] == "push:android"),
-        "应有 push:android 占位：{body}"
+        !rows.iter().any(|r| r["device_id"] == "push:android"),
+        "已有同平台存活会话时不应重复列 push:android 占位：{body}"
     );
     assert!(
         !body.to_string().contains("push-secret-1"),
@@ -453,8 +458,8 @@ async fn keys_publish_own_claim_self_drained_and_stranger_404() {
     assert_eq!(claimed.identity, bundle.identity);
     assert_eq!(claimed.one_time_keys.len(), 1);
 
-    // 再次认领：OTK 已耗尽 → None → 404。
-    let (status, _) = send(
+    // 再次认领：OTK 已耗尽 → 200 + 空 one_time_keys（契约：耗尽返回空列表供客户端补充）。
+    let (status, body) = send(
         &app,
         "GET",
         &format!("/api/keys/{alice}"),
@@ -462,7 +467,12 @@ async fn keys_publish_own_claim_self_drained_and_stranger_404() {
         Some(&alice_tok),
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "耗尽后应 404");
+    assert_eq!(status, StatusCode::OK, "耗尽后仍应返回空 OTK 列表：{body}");
+    let drained: PreKeyBundle = serde_json::from_value(body).expect("drained bundle");
+    assert!(
+        drained.one_time_keys.is_empty(),
+        "耗尽后 one_time_keys 应为空：{drained:?}"
+    );
 
     // 陌生人无好友/同群关系 → 关系闸先于风控返回 404（不确认目标存在）。
     let (status, body) = send(
@@ -475,16 +485,16 @@ async fn keys_publish_own_claim_self_drained_and_stranger_404() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "陌生人认领必须 404：{body}");
 
-    // 成功认领才计数：self claim 成功记 1 次；耗尽的第二次认领（None）与陌生人
-    // 关系闸拒绝（risk_gate 之前）都不计数。
+    // 认领请求只要通过关系/风控闸并命中已有 bundle（含耗尽返回 200）就计数：
+    // self claim 两次记 2 次；陌生人在关系闸被拒（risk_gate 之前）不计数。
     let now = wxlike_core::types::now_ms();
     assert_eq!(
         state
             .risk()
             .count(Action::ClaimKeys, &format!("{alice}:{alice}"), now)
             .unwrap(),
-        1,
-        "成功的 self claim 应记一次 ClaimKeys 计数"
+        2,
+        "两次 self claim（含耗尽返回空列表）都应记 ClaimKeys 计数"
     );
     assert_eq!(
         state
