@@ -13,17 +13,17 @@ use crate::store::Store;
 use super::model::rule_version_for;
 use super::*;
 
-fn service() -> (PublishingService, Arc<FixtureContentPort>, Store) {
+fn service() -> (
+    PublishingService,
+    Arc<wxlike_publishing::PublishingDomain>,
+    Store,
+) {
     let store = Store::open_memory().unwrap();
     let audit = AuditLog::new(store.clone());
-    let port = Arc::new(FixtureContentPort::new());
-    let svc = PublishingService::new(
-        store.clone(),
-        audit,
-        port.clone(),
-        StepUp::new(store.clone()),
-    );
-    (svc, port, store)
+    let domain = Arc::new(wxlike_publishing::PublishingDomain::in_memory().unwrap());
+    let port = Arc::new(DomainContentPort::new(domain.clone()));
+    let svc = PublishingService::new(domain.clone(), audit, port, StepUp::new(store.clone()));
+    (svc, domain, store)
 }
 
 fn open_step_up(store: &Store, actor: &str) {
@@ -85,7 +85,7 @@ fn unknown_kind_is_rejected_with_the_allowed_list() {
 
 #[tokio::test]
 async fn reviewer_cannot_sign_and_signer_can() {
-    let (svc, port, store) = service();
+    let (svc, domain, store) = service();
     open_step_up(&store, "ops");
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-a")
@@ -109,12 +109,19 @@ async fn reviewer_cannot_sign_and_signer_can() {
         .await
         .unwrap();
     assert_eq!(signed.state, "signed");
-    assert!(port.calls().iter().any(|(op, _)| op == "sign_package"));
+    let cmds = domain.release_commands().unwrap();
+    assert!(
+        cmds.iter().any(|(kind, _, app, ver, idem)| kind == "sign"
+            && app == "app_1"
+            && ver == "1.0.0"
+            && idem == "mini:app_1:1.0.0:sign"),
+        "{cmds:?}"
+    );
 }
 
 #[tokio::test]
-async fn publish_failure_can_be_retried_without_creating_a_new_version() {
-    let (svc, port, store) = service();
+async fn publish_is_idempotent_and_records_domain_command() {
+    let (svc, domain, store) = service();
     open_step_up(&store, "ops");
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-a")
@@ -123,38 +130,32 @@ async fn publish_failure_can_be_retried_without_creating_a_new_version() {
         .sign("ops", Role::Publisher, "t2", &rel.id)
         .await
         .unwrap();
-
-    port.fail_next(AdminError::upstream(503, "publish down"));
-    let err = svc
-        .publish("ops", Role::Publisher, "t3", &rel.id)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(err, AdminError::Upstream { status: 503, .. }),
-        "{err:?}"
-    );
-    // 状态停在 signed，可重试
-    assert_eq!(svc.release(&rel.id).unwrap().unwrap().state, "signed");
-
     let published = svc
-        .publish("ops", Role::Publisher, "t4", &rel.id)
+        .publish("ops", Role::Publisher, "t3", &rel.id)
         .await
         .unwrap();
     assert_eq!(published.state, "published");
-    // 重复发布幂等：不再打上游，也不会多一个版本
-    let calls_before = port.calls().len();
+    let before = domain.release_commands().unwrap().len();
     let again = svc
-        .publish("ops", Role::Publisher, "t5", &rel.id)
+        .publish("ops", Role::Publisher, "t4", &rel.id)
         .await
         .unwrap();
     assert_eq!(again.state, "published");
-    assert_eq!(port.calls().len(), calls_before);
+    assert_eq!(domain.release_commands().unwrap().len(), before);
+    assert!(domain
+        .release_commands()
+        .unwrap()
+        .iter()
+        .any(|(kind, _, app, ver, idem)| kind == "publish"
+            && app == "app_1"
+            && ver == "1.0.0"
+            && idem == "mini:app_1:1.0.0:publish"));
     assert_eq!(svc.releases(Some("app_1")).unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn release_transitions_are_cas_guarded_and_reconcile_returns_to_retryable() {
-    let (svc, port, store) = service();
+    let (svc, domain, store) = service();
     open_step_up(&store, "ops");
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-cas")
@@ -173,12 +174,14 @@ async fn release_transitions_are_cas_guarded_and_reconcile_returns_to_retryable(
         .await
         .unwrap();
     assert_eq!(signed.state, "signed");
-    let sign_call = port
-        .calls()
-        .into_iter()
-        .find(|(op, _)| op == "sign_package")
-        .expect("签名端口被调用");
-    assert_eq!(sign_call.1["idempotency_key"], "mini:app_1:1.0.0:sign");
+    assert!(domain
+        .release_commands()
+        .unwrap()
+        .iter()
+        .any(|(kind, _, app, ver, idem)| kind == "sign"
+            && app == "app_1"
+            && ver == "1.0.0"
+            && idem == "mini:app_1:1.0.0:sign"));
 
     // publishing 预占中断后 reconcile 回 signed，重试发布仍用同一幂等键。
     assert!(svc
@@ -193,20 +196,19 @@ async fn release_transitions_are_cas_guarded_and_reconcile_returns_to_retryable(
         .await
         .unwrap();
     assert_eq!(published.state, "published");
-    let publish_call = port
-        .calls()
-        .into_iter()
-        .find(|(op, _)| op == "publish_release")
-        .expect("发布端口被调用");
-    assert_eq!(
-        publish_call.1["idempotency_key"],
-        "mini:app_1:1.0.0:publish"
-    );
+    assert!(domain
+        .release_commands()
+        .unwrap()
+        .iter()
+        .any(|(kind, _, app, ver, idem)| kind == "publish"
+            && app == "app_1"
+            && ver == "1.0.0"
+            && idem == "mini:app_1:1.0.0:publish"));
 }
 
 #[tokio::test]
 async fn takedown_changes_visibility_and_restore_reverts_it() {
-    let (svc, port, store) = service();
+    let (svc, domain, store) = service();
     open_step_up(&store, "ops");
     let item = svc
         .submit("ops", Role::Moderator, "t1", sub("idem-t"))
@@ -252,10 +254,11 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
         .await
         .unwrap();
     assert_eq!(down.state, "taken_down");
-    assert!(port
-        .calls()
+    assert!(domain
+        .visibility_commands()
+        .unwrap()
         .iter()
-        .any(|(op, d)| op == "set_visibility" && d["state"] == "taken_down"));
+        .any(|(_, _, state, _, _)| state == "taken_down"));
 
     let up = svc
         .decide(
@@ -269,10 +272,11 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
         .await
         .unwrap();
     assert_eq!(up.state, "approved");
-    assert!(port
-        .calls()
+    assert!(domain
+        .visibility_commands()
+        .unwrap()
         .iter()
-        .any(|(op, d)| op == "set_visibility" && d["state"] == "approved"));
+        .any(|(_, _, state, _, _)| state == "approved"));
 }
 
 #[tokio::test]

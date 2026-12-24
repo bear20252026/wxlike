@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use wxlike_sqlstore::Row;
 
 use crate::error::{AdminError, Result};
 
@@ -49,100 +48,21 @@ pub trait ContentPort: Send + Sync {
     ) -> Result<String>;
 }
 
-/// 生产装配的内容域端口（#683）：发布域尚未提供进程内公开命令面，
-/// 旧 HTTP 转发端点在本仓库并不存在；保留显式失败关闭，绝不伪造成功回执。
-pub struct UnavailableContentPort;
-
-#[async_trait]
-impl ContentPort for UnavailableContentPort {
-    async fn set_visibility(
-        &self,
-        _actor: &str,
-        _subject_kind: &str,
-        _subject_id: &str,
-        _state: &str,
-        _note: &str,
-        _idempotency_key: &str,
-    ) -> Result<String> {
-        Err(AdminError::upstream(
-            503,
-            "内容发布域尚未提供进程内公开命令面",
-        ))
-    }
-
-    async fn sign_package(
-        &self,
-        _actor: &str,
-        _app_id: &str,
-        _version: &str,
-        _idempotency_key: &str,
-    ) -> Result<String> {
-        Err(AdminError::upstream(
-            503,
-            "小程序签名域尚未提供进程内公开命令面",
-        ))
-    }
-
-    async fn publish_release(
-        &self,
-        _actor: &str,
-        _app_id: &str,
-        _version: &str,
-        _signature: &str,
-        _idempotency_key: &str,
-    ) -> Result<String> {
-        Err(AdminError::upstream(
-            503,
-            "小程序发布域尚未提供进程内公开命令面",
-        ))
-    }
-
-    async fn revoke_release(
-        &self,
-        _actor: &str,
-        _app_id: &str,
-        _version: &str,
-        _reason: &str,
-        _idempotency_key: &str,
-    ) -> Result<String> {
-        Err(AdminError::upstream(
-            503,
-            "小程序撤回域尚未提供进程内公开命令面",
-        ))
-    }
+/// 真实发布域端口：四个动作落 `wxlike-publishing` 域台账/状态（#683 R2）。
+/// 运行时 `/api/miniapps`、`/api/services` 的目录同步依赖 #684 3B-3（JSON→PG），
+/// 作为显式 blocking 项跟踪，不在此伪造外部成功。
+pub struct DomainContentPort {
+    domain: std::sync::Arc<wxlike_publishing::PublishingDomain>,
 }
 
-/// 联调用途的端口（同 [`crate::identity::FixturePort`] 的约束：最终验收必须换真实域）。
-#[derive(Default)]
-pub struct FixtureContentPort {
-    pub calls: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
-    pub fail_next: std::sync::Mutex<Option<AdminError>>,
-}
-
-impl FixtureContentPort {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn fail_next(&self, err: AdminError) {
-        *crate::lock_or_recover(&self.fail_next) = Some(err);
-    }
-
-    pub fn calls(&self) -> Vec<(String, serde_json::Value)> {
-        crate::lock_or_recover(&self.calls).clone()
-    }
-
-    fn record(&self, op: &str, detail: serde_json::Value) -> Result<String> {
-        if let Some(err) = crate::lock_or_recover(&self.fail_next).take() {
-            return Err(err);
-        }
-        crate::lock_or_recover(&self.calls).push((op.to_string(), detail));
-        Ok(format!("fixture:{op}"))
+impl DomainContentPort {
+    pub fn new(domain: std::sync::Arc<wxlike_publishing::PublishingDomain>) -> Self {
+        Self { domain }
     }
 }
 
 #[async_trait]
-impl ContentPort for FixtureContentPort {
+impl ContentPort for DomainContentPort {
     async fn set_visibility(
         &self,
         actor: &str,
@@ -152,12 +72,18 @@ impl ContentPort for FixtureContentPort {
         note: &str,
         idempotency_key: &str,
     ) -> Result<String> {
-        self.record(
-            "set_visibility",
-            serde_json::json!({"actor": actor, "kind": subject_kind, "id": subject_id, "state": state, "note": note, "idempotency_key": idempotency_key}),
-        )
+        self.domain
+            .set_visibility(
+                actor,
+                subject_kind,
+                subject_id,
+                state,
+                note,
+                idempotency_key,
+                crate::read::now_ms(),
+            )
+            .map_err(AdminError::from)
     }
-
     async fn sign_package(
         &self,
         actor: &str,
@@ -165,39 +91,54 @@ impl ContentPort for FixtureContentPort {
         version: &str,
         idempotency_key: &str,
     ) -> Result<String> {
-        self.record(
-            "sign_package",
-            serde_json::json!({"actor": actor, "app": app_id, "version": version, "idempotency_key": idempotency_key}),
-        )?;
-        Ok(format!("sig:fixture:{app_id}:{version}"))
+        self.domain
+            .release_command(
+                "sign",
+                actor,
+                app_id,
+                version,
+                idempotency_key,
+                crate::read::now_ms(),
+            )
+            .map_err(AdminError::from)
     }
-
     async fn publish_release(
         &self,
         actor: &str,
         app_id: &str,
         version: &str,
-        signature: &str,
+        _signature: &str,
         idempotency_key: &str,
     ) -> Result<String> {
-        self.record(
-            "publish_release",
-            serde_json::json!({"actor": actor, "app": app_id, "version": version, "signature": signature, "idempotency_key": idempotency_key}),
-        )
+        self.domain
+            .release_command(
+                "publish",
+                actor,
+                app_id,
+                version,
+                idempotency_key,
+                crate::read::now_ms(),
+            )
+            .map_err(AdminError::from)
     }
-
     async fn revoke_release(
         &self,
         actor: &str,
         app_id: &str,
         version: &str,
-        reason: &str,
+        _reason: &str,
         idempotency_key: &str,
     ) -> Result<String> {
-        self.record(
-            "revoke_release",
-            serde_json::json!({"actor": actor, "app": app_id, "version": version, "reason": reason, "idempotency_key": idempotency_key}),
-        )
+        self.domain
+            .release_command(
+                "revoke",
+                actor,
+                app_id,
+                version,
+                idempotency_key,
+                crate::read::now_ms(),
+            )
+            .map_err(AdminError::from)
     }
 }
 
@@ -323,26 +264,6 @@ pub struct Item {
     pub reason: String,
     pub created_at: i64,
     pub decided_at: Option<i64>,
-}
-
-pub(super) const ITEM_COLS: &str =
-    "id, kind, subject_id, version, rule_version, state, submitted_by, \
-     decided_by, reason, created_at, decided_at";
-
-pub(super) fn row_to_item(row: &Row) -> std::result::Result<Item, wxlike_sqlstore::Error> {
-    Ok(Item {
-        id: row.get(0)?,
-        kind: row.get(1)?,
-        subject_id: row.get(2)?,
-        version: row.get(3)?,
-        rule_version: row.get(4)?,
-        state: row.get(5)?,
-        submitted_by: row.get(6)?,
-        decided_by: row.get(7)?,
-        reason: row.get(8)?,
-        created_at: row.get(9)?,
-        decided_at: row.get(10)?,
-    })
 }
 
 #[derive(Clone, Debug, Deserialize)]

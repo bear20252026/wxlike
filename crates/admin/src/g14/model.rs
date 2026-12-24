@@ -12,11 +12,11 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::Session;
 use crate::audit::AuditLog;
 use crate::auth::{Audience, StepUp};
-use crate::commerce::{CommerceService, MoneyPort, UnavailableMoneyPort};
+use crate::commerce::CommerceService;
 use crate::identity::{Confirmer, DirectPort, IdentityService, PlatformPort};
 use crate::jobs::{JobService, PrivacyService, RateLimiter};
 use crate::privacy_port::{DirectPrivacyPort, SharedPrivacyPort};
-use crate::publishing::{ContentPort, PublishingService, UnavailableContentPort};
+use crate::publishing::{ContentPort, DomainContentPort, PublishingService};
 use crate::store::Store;
 
 /// G14 的全部运行时依赖。装配一次，路由之间共享。
@@ -33,28 +33,52 @@ pub struct G14 {
 }
 
 impl G14 {
-    /// 生产装配（#683）：身份治理/隐私进程内直调平台域；发布与退款在
-    /// 公开域命令面尚未覆盖时显式失败关闭，不再经 HTTP `upstream` 往返。
+    /// 生产装配（#683 R2）：身份治理/隐私进程内直调平台域；commerce 走调用方
+    /// 组合根已装配的真实 `wxlike-commerce`；发布持久化走 `wxlike-publishing`
+    /// 域（PG 复用平台池的 `publishing` schema，非 PG 环境使用内存 SQLite 域）。
     pub fn with_direct(
         store: Store,
         platform: wxlike_platform::PlatformState,
         token: impl Into<String>,
-    ) -> Self {
+        commerce: Arc<wxlike_commerce::Commerce>,
+    ) -> crate::error::Result<Self> {
         let token = token.into();
         let identity: Arc<dyn PlatformPort> =
             Arc::new(DirectPort::new(platform.clone(), token.clone()));
-        let content: Arc<dyn ContentPort> = Arc::new(UnavailableContentPort);
-        let money: Arc<dyn MoneyPort> = Arc::new(UnavailableMoneyPort);
+        let domain = match platform.postgres_pool() {
+            Some(pool) => Arc::new(wxlike_publishing::PublishingDomain::open_pg(
+                (*pool).clone(),
+            )?),
+            None => Arc::new(wxlike_publishing::PublishingDomain::in_memory()?),
+        };
+        let content: Arc<dyn ContentPort> = Arc::new(DomainContentPort::new(domain.clone()));
         let privacy: SharedPrivacyPort = Arc::new(DirectPrivacyPort::new(platform, token));
-        Self::with_ports(store, identity, content, money, privacy)
+        Ok(Self::assemble_services(
+            store, identity, content, domain, commerce, privacy,
+        ))
     }
 
-    /// 测试/联调装配：端口由调用方给（[`crate::identity::FixturePort`] 等）。
+    /// 测试/本地装配：身份端口由调用方给；发布与商业都使用真实域实现
+    /// （发布用内存 SQLite 域，商业由组合根/测试传入真实 Commerce）。
     pub fn with_ports(
         store: Store,
         identity: Arc<dyn PlatformPort>,
+        commerce: Arc<wxlike_commerce::Commerce>,
+        privacy: SharedPrivacyPort,
+    ) -> crate::error::Result<Self> {
+        let domain = Arc::new(wxlike_publishing::PublishingDomain::in_memory()?);
+        let content: Arc<dyn ContentPort> = Arc::new(DomainContentPort::new(domain.clone()));
+        Ok(Self::assemble_services(
+            store, identity, content, domain, commerce, privacy,
+        ))
+    }
+
+    fn assemble_services(
+        store: Store,
+        identity: Arc<dyn PlatformPort>,
         content: Arc<dyn ContentPort>,
-        money: Arc<dyn MoneyPort>,
+        publishing_domain: Arc<wxlike_publishing::PublishingDomain>,
+        commerce: Arc<wxlike_commerce::Commerce>,
         privacy: SharedPrivacyPort,
     ) -> Self {
         Self {
@@ -68,7 +92,7 @@ impl G14 {
             )
             .with_confirmer(Confirmer::new()),
             publishing: PublishingService::new(
-                store.clone(),
+                publishing_domain,
                 AuditLog::new(store.clone()),
                 content,
                 StepUp::new(store.clone()),
@@ -76,7 +100,7 @@ impl G14 {
             commerce: CommerceService::new(
                 store.clone(),
                 AuditLog::new(store.clone()),
-                money,
+                commerce,
                 StepUp::new(store.clone()),
             ),
             jobs: JobService::new(store.clone(), AuditLog::new(store.clone()), identity),

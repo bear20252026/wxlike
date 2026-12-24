@@ -1,118 +1,64 @@
-//! 商户资金服务的职责子模块（由 `commerce/service.rs` 按职责拆分；行为与公开 API 不变）。
+//! 商户/订单/卡券：全部委托 wxlike-commerce 公开域 API（#683 R2）。
 use super::*;
+use crate::commerce::helpers::{domain, to_card, to_order};
+use crate::commerce::model::mask_payout;
+use wxlike_commerce::backoffice::OrderQuery;
 
 impl CommerceService {
-    // -- 商户与商品 ---------------------------------------------------------
-
     pub fn open_merchant(&self, id: &str, name: &str, payout: &str) -> Result<Merchant> {
         let id = crate::target::check_target(id)?;
-        if name.trim().is_empty() {
-            return Err(AdminError::bad_input("商户名不能为空"));
-        }
-        let merchant = Merchant {
-            id: id.clone(),
-            name: name.trim().to_string(),
-            state: "active".into(),
-            payout_masked: mask_payout(payout),
-            created_at: now_ms(),
-        };
-        self.store.lock().execute(
-            "INSERT INTO g14_merchant (id, name, state, payout_masked, created_at) \
-             VALUES (?1,?2,?3,?4,?5)",
-            params![
-                merchant.id,
-                merchant.name,
-                merchant.state,
-                merchant.payout_masked,
-                merchant.created_at
-            ],
-        )?;
-        Ok(merchant)
+        let m = domain(self.domain.open_merchant(&id, name, &mask_payout(payout)))?;
+        Ok(Merchant {
+            id: m.id,
+            name: m.name,
+            state: m.state,
+            payout_masked: m.payout_masked,
+            created_at: m.created_at,
+        })
     }
 
     pub fn merchants(&self) -> Result<Vec<Merchant>> {
-        let conn = self.store.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, name, state, payout_masked, created_at FROM g14_merchant ORDER BY created_at",
-        )?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Merchant {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    state: r.get(2)?,
-                    payout_masked: r.get(3)?,
-                    created_at: r.get(4)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    /// 订单投影写入。真实来源是导入/对账作业；这里只落运营投影，不改账本。
-    pub fn ingest_order(&self, order: &Order) -> Result<()> {
-        crate::target::check_target(&order.id)?;
-        self.store.lock().execute(
-            "INSERT INTO g14_order (id, merchant_id, internal_no, external_no, amount_cents, \
-             currency, state, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                order.id,
-                order.merchant_id,
-                order.internal_no,
-                order.external_no,
-                order.amount_cents,
-                order.currency,
-                order.state,
-                order.created_at
-            ],
-        )?;
-        Ok(())
+        Ok(domain(self.domain.merchants())?
+            .into_iter()
+            .map(|m| Merchant {
+                id: m.id,
+                name: m.name,
+                state: m.state,
+                payout_masked: m.payout_masked,
+                created_at: m.created_at,
+            })
+            .collect())
     }
 
     pub fn orders(&self, scope: &MerchantScope, filter: &OrderFilter) -> Result<Paged<Order>> {
         let limit = page_limit(filter.limit);
         let offset = filter.offset.unwrap_or(0).max(0);
-        let mut clause = Clause::new();
-        match scope {
-            MerchantScope::All => {}
-            MerchantScope::Only(id) => {
-                // 商户隔离在 SQL 层：不是查完再过滤，避免分页数与总数对不上
-                clause.add(" merchant_id = ?", Bind::Text(id.clone()));
-            }
-        }
-        if let Some(m) = &filter.merchant_id {
-            clause.add(" merchant_id = ?", Bind::Text(m.clone()));
-        }
-        if let Some(s) = &filter.state {
-            clause.add(" state = ?", Bind::Text(s.clone()));
-        }
-        let conn = self.store.lock();
-        Paged::query(
-            &conn,
-            &mut clause,
-            "g14_order",
-            "id, merchant_id, internal_no, external_no, amount_cents, currency, state, \
-             created_at",
-            " ORDER BY created_at DESC",
-            limit,
+        let scope_merchant = match scope {
+            MerchantScope::All => None,
+            MerchantScope::Only(id) => Some(id.clone()),
+        };
+        let page = domain(self.domain.merchant_orders(&OrderQuery {
+            scope_merchant,
+            merchant_id: filter.merchant_id.clone(),
+            state: filter.state.clone(),
+            limit: limit as usize,
             offset,
-            row_to_order,
-        )
+        }))?;
+        Ok(Paged {
+            total: page.total as i64,
+            limit: page.limit as i64,
+            offset: page.offset,
+            rows: page.rows.into_iter().map(to_order).collect(),
+        })
     }
 
-    /// 单笔订单。越权 = NotFound（不给 403，避免探测他人订单是否存在）。
     pub fn order(&self, scope: &MerchantScope, id: &str) -> Result<Option<Order>> {
-        crate::target::check_target(id)?;
-        let conn = self.store.lock();
-        let row = conn
-            .query_row(
-                "SELECT id, merchant_id, internal_no, external_no, amount_cents, currency, state, \
-                 created_at FROM g14_order WHERE id = ?1",
-                [id],
-                row_to_order,
-            )
-            .ok();
-        Ok(row.filter(|o| scope.allows(&o.merchant_id)))
+        let id = crate::target::check_target(id)?;
+        let scope_merchant = match scope {
+            MerchantScope::All => None,
+            MerchantScope::Only(m) => Some(m.as_str()),
+        };
+        Ok(domain(self.domain.merchant_order(scope_merchant, &id))?.map(to_order))
     }
 
     pub fn issue_card(
@@ -126,49 +72,17 @@ impl CommerceService {
     ) -> Result<Card> {
         auth::require(role, Resource::Merchant, Action::Write)?;
         let merchant_id = crate::target::check_target(merchant_id)?;
-        if face_value_cents <= 0 {
-            return Err(AdminError::bad_input("卡券面额必须为正（单位：分）"));
-        }
-        let card = Card {
-            id: format!("card_{}", wxlike_platform::random_hex(6)),
-            merchant_id,
-            title: title.trim().to_string(),
-            face_value_cents,
-            state: "active".into(),
-            issued_at: now_ms(),
-        };
-        self.store.lock().execute(
-            "INSERT INTO g14_card (id, merchant_id, title, face_value_cents, state, issued_at) \
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![
-                card.id,
-                card.merchant_id,
-                card.title,
-                card.face_value_cents,
-                card.state,
-                card.issued_at
-            ],
+        let card = domain(
+            self.domain
+                .issue_merchant_card(&merchant_id, title, face_value_cents),
         )?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "commerce.issue_card",
-                "card",
-                &card.id,
-            )
-            .reason("发行卡券")
-            .trace(trace)
-            .after(serde_json::json!({
-                "merchant_id": card.merchant_id,
-                "face_value_cents": card.face_value_cents,
-            })),
-        )?;
+        let card = to_card(card);
+        self.audit.append(Draft::new(actor, role.as_str(), "commerce.issue_card", "card", &card.id)
+            .reason("发行卡券").trace(trace)
+            .after(serde_json::json!({"merchant_id": card.merchant_id, "face_value_cents": card.face_value_cents})))?;
         Ok(card)
     }
 
-    /// 核销记录。同一张卡只能核销一次（`card_id` 有唯一约束由业务保证，
-    /// 这里先查后插并在同一条语句里判状态）。
     pub fn redeem_card(
         &self,
         actor: &str,
@@ -180,24 +94,12 @@ impl CommerceService {
         auth::require(role, Resource::Merchant, Action::Write)?;
         let card_id = crate::target::check_target(card_id)?;
         let order_id = crate::target::check_target(order_id)?;
-        let conn = self.store.lock();
-        let face = redeem_value(&conn, &card_id, &order_id)?;
-        conn.execute(
-            "INSERT INTO g14_card_redeem (id, card_id, order_id, amount_cents, at_ms) \
-             VALUES (?1,?2,?3,?4,?5)",
-            params![
-                format!("rdm_{}", wxlike_platform::random_hex(6)),
-                card_id,
-                order_id,
-                face,
-                now_ms()
-            ],
-        )?;
-        conn.execute(
-            "UPDATE g14_card SET state = 'redeemed' WHERE id = ?1",
-            [&card_id],
-        )?;
-        drop(conn);
+        let face = domain(self.domain.merchant_cards(None))?
+            .into_iter()
+            .find(|c| c.id == card_id)
+            .map(|c| c.face_value_cents)
+            .unwrap_or(0);
+        domain(self.domain.redeem_merchant_card(&card_id, &order_id))?;
         self.audit.append(
             Draft::new(
                 actor,
@@ -214,32 +116,9 @@ impl CommerceService {
     }
 
     pub fn cards(&self, merchant_id: Option<&str>) -> Result<Vec<Card>> {
-        let conn = self.store.lock();
-        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match merchant_id {
-            Some(id) => (
-                "SELECT id, merchant_id, title, face_value_cents, state, issued_at FROM g14_card \
-                 WHERE merchant_id = ?1 ORDER BY issued_at DESC",
-                vec![Box::new(id.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
-            ),
-            None => (
-                "SELECT id, merchant_id, title, face_value_cents, state, issued_at FROM g14_card \
-                 ORDER BY issued_at DESC",
-                Vec::<Box<dyn wxlike_sqlstore::ToSql>>::new(),
-            ),
-        };
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt
-            .query_map(wxlike_sqlstore::params_from_iter(args), |r| {
-                Ok(Card {
-                    id: r.get(0)?,
-                    merchant_id: r.get(1)?,
-                    title: r.get(2)?,
-                    face_value_cents: r.get(3)?,
-                    state: r.get(4)?,
-                    issued_at: r.get(5)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        Ok(domain(self.domain.merchant_cards(merchant_id))?
+            .into_iter()
+            .map(to_card)
+            .collect())
     }
 }

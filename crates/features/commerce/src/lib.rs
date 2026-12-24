@@ -5,6 +5,7 @@
 //! 永远发生在事务之外，失败只改状态，不"试试看"再扣一次钱。
 
 pub mod accounts;
+pub mod backoffice;
 pub mod cards;
 pub mod entitlements;
 pub mod error;
@@ -112,6 +113,20 @@ impl Commerce {
     /// 配置非法或建表失败。
     pub fn in_memory(config: CommerceConfig, ports: Ports) -> Result<Self> {
         Self::open(None, config, ports)
+    }
+
+    /// 本地/嵌入式演示与单测用的真实沙箱 commerce（仍走真账本与状态机）。
+    pub fn sandbox_in_memory() -> Result<Self> {
+        Self::sandbox_in_memory_with_handle().map(|(commerce, _handle)| commerce)
+    }
+
+    /// 同上，并返回沙箱控制句柄（测试注入对账单差异/故障用）。
+    pub fn sandbox_in_memory_with_handle() -> Result<(Self, infrastructure::SandboxHandle)> {
+        let config = CommerceConfig::sandbox(b"wxlike-sandbox-dev".to_vec());
+        let provider = std::sync::Arc::new(infrastructure::SandboxProvider::new());
+        let handle = provider.handle();
+        let ports = Ports::new(provider, std::sync::Arc::new(DenyAllMembership));
+        Ok((Self::in_memory(config, ports)?, handle))
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {

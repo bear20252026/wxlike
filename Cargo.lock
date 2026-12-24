@@ -7073,9 +7073,12 @@ dependencies = [
  "ureq",
  "wxlike-api",
  "wxlike-cmd",
+ "wxlike-commerce",
  "wxlike-core",
+ "wxlike-ledger",
  "wxlike-persistence",
  "wxlike-platform",
+ "wxlike-publishing",
  "wxlike-report",
  "wxlike-sqlstore",
  "wxlike-types",
@@ -7529,6 +7532,16 @@ dependencies = [
  "wxlike-rtc",
  "wxlike-security",
  "wxlike-types",
+]
+
+[[package]]
+name = "wxlike-publishing"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "wxlike-platform",
+ "wxlike-sqlstore",
 ]
 
 [[package]]

@@ -19,9 +19,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 
-pub use model::{
-    CommerceService, FixtureMoneyPort, MerchantScope, MoneyPort, OrderFilter, UnavailableMoneyPort,
-};
+pub use model::{CommerceService, MerchantScope, OrderFilter};
 pub(crate) use service::RequestRefundInput;
 // 运营域 DTO 唯一来源是 persistence 端口层；admin 侧以旧名别名 re-export，
 // 保持 service/http 调用点与 JSON 字段名不变。

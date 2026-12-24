@@ -1,10 +1,8 @@
-//! 商户资金服务的职责子模块（由 `commerce/service.rs` 按职责拆分；行为与公开 API 不变）。
+//! 商户资金服务的职责子模块：导出。
+use super::super::helpers::csv_cell;
 use super::*;
 
 impl CommerceService {
-    // -- 导出 ---------------------------------------------------------------
-
-    /// 订单导出（CSV）。带个人信息，要求 `ExportPii` + step-up。
     pub fn export_orders(
         &self,
         actor: &str,
@@ -26,7 +24,7 @@ impl CommerceService {
                 csv_cell(&o.internal_no),
                 csv_cell(&o.external_no),
                 o.amount_cents,
-                csv_cell(&o.state),
+                csv_cell(&o.state)
             ));
         }
         self.audit.append(

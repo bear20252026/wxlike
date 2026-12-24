@@ -23,6 +23,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     init_redpacket_tables(conn)?;
     init_entitlement_tables(conn)?;
     init_order_tables(conn)?;
+    init_backoffice_tables(conn)?;
     conn.execute(
         "INSERT INTO commerce_meta(key, value) VALUES('schema_version', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         params![SCHEMA_VERSION.to_string()],
@@ -386,6 +387,38 @@ fn init_order_tables(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_outbox_unpublished
             ON commerce_outbox(published_at, created_at);
+        "#,
+    )
+}
+
+/// 管理后台商户目录与退款审批请求（#683 R2）：仍归 commerce 域，admin 不再自建表。
+fn init_backoffice_tables(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS commerce_merchants (
+            id            TEXT PRIMARY KEY,
+            name          TEXT NOT NULL,
+            state         TEXT NOT NULL DEFAULT 'active',
+            payout_masked TEXT NOT NULL DEFAULT '',
+            created_at    INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS commerce_refund_requests (
+            id              TEXT PRIMARY KEY,
+            order_id        TEXT NOT NULL,
+            amount_cents    INTEGER NOT NULL CHECK (amount_cents > 0),
+            state           TEXT NOT NULL DEFAULT 'pending',
+            reason          TEXT NOT NULL DEFAULT '',
+            requested_by    TEXT NOT NULL DEFAULT '',
+            approved_by     TEXT,
+            second_approver TEXT,
+            idem            TEXT NOT NULL UNIQUE,
+            apply_ref       TEXT NOT NULL DEFAULT '',
+            created_at      INTEGER NOT NULL,
+            updated_at      INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_refund_requests_order
+            ON commerce_refund_requests(order_id, state);
         "#,
     )
 }

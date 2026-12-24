@@ -131,7 +131,14 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
     cfg.platform_token = "wrong-token".into();
     let read = wxlike_admin::PlatformRead::open(&cfg.platform_db).unwrap();
     let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).unwrap();
-    let broken = wxlike_admin::App::assemble_with_platform(read, store, cfg, p).unwrap();
+    let broken = wxlike_admin::App::assemble_with_platform(
+        read,
+        store,
+        cfg,
+        p,
+        std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
+    )
+    .unwrap();
     let router = broken.router();
     let superadmin = login_mfa(&broken, "s6", Role::Superadmin);
     let (status, body) = call(

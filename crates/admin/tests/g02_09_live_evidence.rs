@@ -223,7 +223,14 @@ async fn adminx_platform_token_drives_suspend_in_process() {
     cfg.platform_token = admin_token.clone();
     let read = PlatformRead::open(&env.db).expect("平台在线时应能严格只读打开");
     let accounts = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
-    let app = App::assemble_with_platform(read, accounts, cfg, env.platform.clone()).unwrap();
+    let app = App::assemble_with_platform(
+        read,
+        accounts,
+        cfg,
+        env.platform.clone(),
+        std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
+    )
+    .unwrap();
 
     // (a) 平台进程内公开治理门面：Admin 会话令牌能封禁并撤销会话。
     let receipt = env

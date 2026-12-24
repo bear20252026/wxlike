@@ -17,10 +17,8 @@ use axum::Router;
 use serde_json::Value;
 
 use wxlike_admin::auth::Role;
-use wxlike_admin::commerce::FixtureMoneyPort;
 use wxlike_admin::identity::FixturePort;
 use wxlike_admin::privacy_port::FixturePrivacyPort;
-use wxlike_admin::publishing::FixtureContentPort;
 use wxlike_admin::{AccountStore, App, PlatformRead, Store};
 
 use crate::common;
@@ -39,8 +37,8 @@ pub struct Env {
     pub dir: common::TempDir,
     pub app: Arc<App>,
     pub identity: Arc<FixturePort>,
-    pub content: Arc<FixtureContentPort>,
-    pub money: Arc<FixtureMoneyPort>,
+    pub commerce: Arc<wxlike_commerce::Commerce>,
+    pub sandbox: wxlike_commerce::infrastructure::SandboxHandle,
     pub privacy: Arc<FixturePrivacyPort>,
     secrets: HashMap<String, String>,
     tokens: HashMap<String, String>,
@@ -62,8 +60,9 @@ impl Env {
         );
 
         let identity = Arc::new(FixturePort::new());
-        let content = Arc::new(FixtureContentPort::new());
-        let money = Arc::new(FixtureMoneyPort::new());
+        let (commerce_inner, sandbox) =
+            wxlike_commerce::Commerce::sandbox_in_memory_with_handle().unwrap();
+        let commerce = Arc::new(commerce_inner);
         let privacy = Arc::new(FixturePrivacyPort::new());
         let app = App::assemble_with_ports(
             PlatformRead::open(&platform_db).unwrap(),
@@ -71,10 +70,10 @@ impl Env {
             store,
             cfg,
             identity.clone(),
-            content.clone(),
-            money.clone(),
+            commerce.clone(),
             privacy.clone(),
-        );
+        )
+        .unwrap();
 
         let mut secrets = HashMap::new();
         for (name, role) in ROLES {
@@ -91,8 +90,8 @@ impl Env {
             dir,
             app,
             identity,
-            content,
-            money,
+            commerce,
+            sandbox,
             privacy,
             secrets,
             tokens: HashMap::new(),

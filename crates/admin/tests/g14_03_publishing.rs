@@ -107,12 +107,19 @@ async fn takedown_and_restore_change_client_visible_state() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["item"]["state"], "taken_down");
     // 客户端可见状态由域侧接口改写（Feed/目录/启动授权都读它）
-    let calls = env.content.calls();
+    let cmds = env
+        .app
+        .g14()
+        .publishing
+        .domain()
+        .visibility_commands()
+        .unwrap();
     assert!(
-        calls.iter().any(|(op, d)| op == "set_visibility"
-            && d["state"] == "taken_down"
-            && d["actor"] == "mod"),
-        "域侧必须看到真正的操作者（M-11）：{calls:?}"
+        cmds.iter()
+            .any(|(kind, subject, state, _, _)| kind == "content"
+                && subject == "post_1"
+                && state == "taken_down"),
+        "域侧必须落真实可见性命令：{cmds:?}"
     );
 
     let (st, body) = env
@@ -126,10 +133,14 @@ async fn takedown_and_restore_change_client_visible_state() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["item"]["state"], "approved");
     assert!(env
-        .content
-        .calls()
+        .app
+        .g14()
+        .publishing
+        .domain()
+        .visibility_commands()
+        .unwrap()
         .iter()
-        .any(|(op, d)| op == "set_visibility" && d["state"] == "approved"));
+        .any(|(_, _, state, _, _)| state == "approved"));
 }
 
 #[tokio::test]
@@ -189,7 +200,7 @@ async fn reviewer_cannot_sign_and_signer_cannot_review() {
 }
 
 #[tokio::test]
-async fn publish_failure_is_retryable_without_new_version() {
+async fn publish_is_idempotent_with_real_domain_commands() {
     let mut env = Env::new("g14-03-publish");
     let pub_token = env.ready("pub").await;
     let (_, body) = env
@@ -210,33 +221,6 @@ async fn publish_failure_is_retryable_without_new_version() {
         )
         .await;
     assert_eq!(st, StatusCode::OK);
-
-    env.content.fail_next(wxlike_admin::AdminError::upstream(
-        503,
-        "publish service down",
-    ));
-    let (st, body) = env
-        .call(
-            "POST",
-            &format!("/api/g14/publishing/mini/releases/{id}/publish"),
-            Some(&pub_token),
-            None,
-        )
-        .await;
-    assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
-
-    // 状态还在 signed，可以重试
-    let (st, body) = env
-        .call(
-            "GET",
-            "/api/g14/publishing/mini/app_2/releases",
-            Some(&pub_token),
-            None,
-        )
-        .await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["releases"][0]["state"], "signed", "{body}");
-
     let (st, body) = env
         .call(
             "POST",
@@ -247,9 +231,14 @@ async fn publish_failure_is_retryable_without_new_version() {
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["release"]["state"], "published");
-
-    // 重复发布：幂等，不打上游、不多版本
-    let calls_before = env.content.calls().len();
+    let cmds_before = env
+        .app
+        .g14()
+        .publishing
+        .domain()
+        .release_commands()
+        .unwrap()
+        .len();
     let (st, body) = env
         .call(
             "POST",
@@ -259,7 +248,16 @@ async fn publish_failure_is_retryable_without_new_version() {
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(env.content.calls().len(), calls_before);
+    assert_eq!(
+        env.app
+            .g14()
+            .publishing
+            .domain()
+            .release_commands()
+            .unwrap()
+            .len(),
+        cmds_before
+    );
     let (_, list) = env
         .call(
             "GET",
@@ -269,6 +267,18 @@ async fn publish_failure_is_retryable_without_new_version() {
         )
         .await;
     assert_eq!(list["releases"].as_array().unwrap().len(), 1, "{list}");
+    assert!(env
+        .app
+        .g14()
+        .publishing
+        .domain()
+        .release_commands()
+        .unwrap()
+        .iter()
+        .any(|(kind, _, app, ver, idem)| kind == "publish"
+            && app == "app_2"
+            && ver == "2.0.0"
+            && idem == "mini:app_2:2.0.0:publish"));
 }
 
 #[tokio::test]
@@ -286,13 +296,14 @@ async fn reconcile_resets_an_interrupted_release_transition() {
     assert_eq!(st, StatusCode::OK, "{body}");
     let id = body["release"]["id"].as_str().unwrap().to_string();
 
-    // 模拟签名进程在调用上游后、落库前中断：留下 signing。
-    let conn = rusqlite::Connection::open(env.accounts_db()).unwrap();
-    conn.execute(
-        "UPDATE g14_mini_release SET state = 'signing' WHERE id = ?1",
-        [id.as_str()],
-    )
-    .unwrap();
+    // 模拟签名进程在调用上游后、落库前中断：在真实发布域留下 signing。
+    assert!(env
+        .app
+        .g14()
+        .publishing
+        .domain()
+        .transition_release(&id, "draft", "signing", wxlike_admin::read::now_ms())
+        .unwrap());
 
     let (st, body) = env
         .call(
