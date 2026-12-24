@@ -324,7 +324,7 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
             role,
             "t-e2e-sub-mini",
             Submission {
-                kind: "miniapp".into(),
+                kind: "mini".into(),
                 subject_id: app_id.clone(),
                 version: "1.0.0".into(),
                 idem: format!("sub-mini-{suffix}"),
