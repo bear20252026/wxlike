@@ -227,6 +227,7 @@ class ReverseDependencyClosureTest(unittest.TestCase):
                 "crates/admin/Cargo.toml",
                 "crates/features/identity/Cargo.toml",
                 "crates/features/media/Cargo.toml",
+                "crates/features/publishing/Cargo.toml",
                 "crates/ffi/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
