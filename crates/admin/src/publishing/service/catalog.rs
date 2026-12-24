@@ -36,17 +36,18 @@ impl PublishingService {
         let version = before.as_ref().map(|s| s.version + 1).unwrap_or(1);
         let now = now_ms();
         let regions = serde_json::to_string(&patch.regions)?;
-        self.domain.upsert_service(
-            &id,
-            patch.title.trim(),
-            patch.category.trim(),
-            &regions,
-            patch.enabled,
-            &key_ref,
-            version,
-            now,
-            actor,
-        )?;
+        self.domain
+            .upsert_service(&wxlike_publishing::ServiceConfigInput {
+                id: &id,
+                title: patch.title.trim(),
+                category: patch.category.trim(),
+                regions: &regions,
+                enabled: patch.enabled,
+                key_ref: &key_ref,
+                version,
+                at: now,
+                actor,
+            })?;
         let after = self.service(&id)?.ok_or(AdminError::NotFound)?;
         self.audit.append(Draft::new(actor, role.as_str(), "service.upsert", "service", &id)
             .reason("更新服务卡片配置").trace(trace)

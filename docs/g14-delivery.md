@@ -289,5 +289,5 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL
 - `cargo test -p wxlike-admin --lib`（150 passed）
 - `cargo test -p wxlike-admin --test g14_03_publishing`（9 passed）
 - `cargo test -p wxlike-admin --test g14_04_commerce`（7 passed）
-- `cargo test -p wxlike-publishing`、`cargo test -p wxlike-commerce --test postgres_backoffice --no-run`
+- `cargo test -p wxlike-commerce --test postgres_commerce_backoffice --no-run`、`cargo test -p wxlike-admin --test postgres_publishing --no-run`（PG 路径在 CI `pg-integration` 实际执行）
 - 完整 CI（含 PG integration、clippy/fmt）与独立 verifier 结果以本批 PR 当前 head 为准。
