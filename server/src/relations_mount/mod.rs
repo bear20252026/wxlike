@@ -44,6 +44,24 @@ pub(crate) struct RelationsState {
     pub(crate) service: Arc<RelationsService>,
 }
 
+/// `Authed` 在 platform 侧只对 `Arc<Platform>` 状态实现；关系域路由状态是
+/// [`RelationsState`]（携带 `platform` + `RelationsService`）。这里经本地状态
+/// 类型桥接其提取：委托回 `Arc<Platform>` 实现，鉴权语义保持单一来源。
+impl axum::extract::FromRequestParts<RelationsState> for wxlike_platform::auth::Authed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &RelationsState,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        <Self as axum::extract::FromRequestParts<PlatformState>>::from_request_parts(
+            parts,
+            &state.platform,
+        )
+        .await
+    }
+}
+
 /// 关系域同步服务层。
 ///
 /// 搬迁自原 `impl Platform` 的关系域方法；通过 [`std::ops::Deref`] 复用

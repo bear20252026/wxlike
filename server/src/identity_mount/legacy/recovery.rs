@@ -32,7 +32,8 @@ pub(super) fn routes() -> Router<IdentityState> {
 
 /// 公开人机挑战：`{challenge_id, question, expires_in_ms}`。
 async fn issue_captcha(State(s): State<IdentityState>) -> Result<Response, ApiError> {
-    let (challenge_id, question) = platform_call_api(&s.platform, |p| p.issue_captcha()).await?;
+    let (challenge_id, question) =
+        platform_call_api(&s.platform, |p| p.issue_captcha().map_err(ApiError::from)).await?;
     Ok(Json(json!({
         "challenge_id": challenge_id,
         "question": question,
@@ -51,7 +52,7 @@ async fn issue_recovery(
         Err(resp) => return Ok(*resp),
     };
     let code: String = platform_call_api(&s.platform, move |p| {
-        if p.totp_enabled(&me)? {
+        if p.totp_enabled(&me).map_err(ApiError::from)? {
             return Err(ApiError::new(
                 StatusCode::PRECONDITION_REQUIRED,
                 "totp code required to issue a recovery code",
@@ -73,16 +74,17 @@ async fn reset(State(s): State<IdentityState>, body: Bytes) -> Result<Response, 
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid recovery reset body"))?;
     let status: StatusCode = platform_call_api(&s.platform, move |p| {
         let key = format!("recovery:{}", reg.name);
-        p.risk_gate(Action::Login, &key, reg.captcha())?;
+        p.risk_gate(Action::Login, &key, reg.captcha())
+            .map_err(ApiError::from)?;
         // 失败要计数、成功要清空（issue #19）：`?` 让失败直接返回而不记录是旧 bug，
         // 这里显式 match，保证无效恢复码可被限流、重置成功才清账。
         match p.reset_password_with_code(&reg.name, &reg.recovery_code, &reg.new_password) {
             Ok(()) => {
-                p.risk_clear(Action::Login, &key)?;
+                p.risk_clear(Action::Login, &key).map_err(ApiError::from)?;
                 Ok(StatusCode::NO_CONTENT)
             }
             Err(err) => {
-                p.risk_record(Action::Login, &key)?;
+                p.risk_record(Action::Login, &key).map_err(ApiError::from)?;
                 Err(ApiError::from(err))
             }
         }

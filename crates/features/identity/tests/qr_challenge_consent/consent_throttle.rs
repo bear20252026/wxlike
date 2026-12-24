@@ -278,7 +278,7 @@ fn postgres_consent_versioned_and_throttle_blocks() {
         let mut last = None;
         for _ in 0..3 {
             last = Some(
-                wxlike_identity::throttle::record_failure_with(exec, &bucket, &limit, 1_000)
+                wxlike_identity::throttle::record_failure_with(exec, &bucket, limit, 1_000)
                     .expect("record failure on pg"),
             );
         }

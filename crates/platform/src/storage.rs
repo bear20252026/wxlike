@@ -46,7 +46,7 @@ use crate::error::{PlatformError, Result};
 mod migrate;
 pub(crate) mod pg_upsert;
 pub(crate) mod port;
-pub(crate) mod sql_port;
+pub mod sql_port;
 
 // #684 3B-2f：`params!` 与存储行扩展供 server 关系挂载仓储复用，提升为 `pub`。
 // `params!` 以 `#[macro_export]` 定义在 port.rs，落在 crate 根后在此再导出到 `storage`。
@@ -476,7 +476,7 @@ pub enum StorageConnection<'a> {
 
 impl<'a> StorageConnection<'a> {
     /// 当前后端方言：同一份端口 SQL 遇到表名/列名差异时据此分派。
-    pub(crate) fn dialect(&self) -> StorageDialect {
+    pub fn dialect(&self) -> StorageDialect {
         match self {
             Self::Sqlite(_) | Self::SqliteTx(_) => StorageDialect::Sqlite,
             Self::Postgres(_) | Self::PostgresTx { .. } => StorageDialect::Postgres,

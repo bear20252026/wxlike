@@ -256,7 +256,7 @@ where
 /// 各 feature 里曾各自手抄一遍 `if changed == 0 { NotFound }`（17 处），
 /// 抄错的形式不是编译失败而是**语义漂移**：把 0 行当成"冲突"或"禁止"，
 /// 于是同一张表上出现两种 404/409 口径，客户端分流跟着分叉。
-pub(crate) fn ensure_updated(changed: usize) -> Result<()> {
+pub fn ensure_updated(changed: usize) -> Result<()> {
     if changed == 0 {
         return Err(PlatformError::NotFound);
     }

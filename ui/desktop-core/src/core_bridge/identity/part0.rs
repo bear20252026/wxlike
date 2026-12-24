@@ -312,7 +312,7 @@ pub(crate) fn cancel_qr_ticket(
             }
             Err(err) => {
                 return Err(BridgeError::Dependency(format!(
-                    "撤销请求已被服务端接受，但回查票据状态失败：{err}"
+                    "撤销请求已被服务端接受，但回查票据状态失败：{err:?}"
                 )));
             }
         }

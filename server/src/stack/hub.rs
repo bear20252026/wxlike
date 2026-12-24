@@ -6,7 +6,9 @@ use wxlike_core::Envelope;
 use wxlike_core::Store;
 use wxlike_net::HubHandle;
 // #684 3B-2f：好友/拉黑/禁言/群成员事实经 Platform 关系事实端口（rel_* 助手）。
-use wxlike_platform::{AccountDevices, GovernanceGate, MessagingPrefs, PlatformState};
+use wxlike_platform::{
+    AccountDevices, GovernanceGate, MessagingPrefs, PlatformState, RelationFacts,
+};
 
 use crate::env::sidecar_dir;
 use crate::routes::SessionAuth;
@@ -131,7 +133,7 @@ struct PlatformPolicy(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     async fn blocked(&self, from: &str, to: &str) -> bool {
-        match self.0.rel_is_blocked(from, to) {
+        match self.0.is_blocked(from, to) {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!(from, to, "policy blocked lookup failed (fail-open): {err}");
@@ -220,7 +222,7 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     }
 
     async fn direct_allowed(&self, from: &str, to: &str) -> bool {
-        let friends = self.0.rel_are_friends(from, to).unwrap_or(false);
+        let friends = self.0.are_friends(from, to).unwrap_or(false);
         if friends {
             return true;
         }
@@ -248,6 +250,6 @@ struct PlatformMembership(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_net::Membership for PlatformMembership {
     async fn members_of(&self, conv_id: &str) -> anyhow::Result<Option<Vec<String>>> {
-        Ok(self.0.rel_cached_group_members(conv_id)?)
+        Ok(self.0.cached_group_members(conv_id)?)
     }
 }

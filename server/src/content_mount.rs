@@ -44,7 +44,7 @@ use wxlike_content::{
 use wxlike_media::MediaService;
 // #684 3B-2f：关系事实经 Platform 注入的 RelationFacts 端口（rel_* 助手）访问，
 // 不再直接依赖已迁入 relations_mount 的 SocialGraph/SocialRelations trait。
-use wxlike_platform::{AdminAccess, PlatformState, ReportDesk};
+use wxlike_platform::{AdminAccess, PlatformState, RelationFacts, ReportDesk};
 
 use crate::mount_common::{err_response, parse_json};
 use crate::platform_sessions::PlatformSessions;
@@ -397,7 +397,7 @@ pub(crate) struct PlatformRelationGraph {
 impl RelationGraph for PlatformRelationGraph {
     fn is_friend(&self, a: &str, b: &str) -> bool {
         // 好友专属内容：关系查询失败时保守隐藏（fail-closed），不把存储故障当成"是好友"。
-        match self.platform.rel_are_friends(a, b) {
+        match self.platform.are_friends(a, b) {
             Ok(is_friend) => is_friend,
             Err(err) => {
                 tracing::warn!("content relation is_friend 查询失败，按非好友隐藏: {err}");
@@ -422,8 +422,8 @@ impl RelationGraph for PlatformRelationGraph {
         // 双向拉黑是安全闸门：任一方向查询失败都按"已拉黑"拒绝可见性（fail-closed），
         // 不能像旧实现那样 .unwrap_or(false) 在存储故障时放行被拉黑者。
         blocked_either_decision(
-            self.platform.rel_is_blocked(a, b),
-            self.platform.rel_is_blocked(b, a),
+            self.platform.is_blocked(a, b),
+            self.platform.is_blocked(b, a),
         )
     }
 }

@@ -54,3 +54,52 @@ pub trait RelationFacts: Send + Sync + 'static {
     /// 好友分组标签（content 可见性按 friend_group 过滤）；无分组返回 `None`。
     fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>>;
 }
+
+/// `Platform` 自身也实现关系事实端口：委托给其内部 `rel_*` 适配方法，
+/// 供 server 组合根（content / discover / hub 等跨域消费方）经公开 trait
+/// 读取关系事实，而不把 `rel_*` 固有方法提升为公开 API（平台方法面守卫）。
+impl RelationFacts for crate::Platform {
+    fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
+        self.rel_are_friends(a, b)
+    }
+
+    fn is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+        self.rel_is_blocked(user, by)
+    }
+
+    fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+        self.rel_shared_group_ids(a, b)
+    }
+
+    fn cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
+        self.rel_cached_group_members(group_id)
+    }
+
+    fn is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        self.rel_is_group_member(group_id, user_id)
+    }
+
+    fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
+        self.rel_groups_of_user(user_id)
+    }
+
+    fn role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
+        self.rel_role_of(group_id, user_id)
+    }
+
+    fn group_exists(&self, group_id: &str) -> Result<bool> {
+        self.rel_group_exists(group_id)
+    }
+
+    fn is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        self.rel_is_muted(group_id, user_id)
+    }
+
+    fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+        self.rel_stranger_accepted(from, to)
+    }
+
+    fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
+        self.rel_friend_group(owner, friend)
+    }
+}
