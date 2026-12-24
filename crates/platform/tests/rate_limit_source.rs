@@ -8,7 +8,7 @@
 //! - `trust_proxy == false`（默认）：**只看连接对端 IP**，转发头完全不读；
 //! - `trust_proxy == true`：部署在受信反向代理后面，才采信 `x-forwarded-for` 首段。
 //!
-//! 这三条用例把两种部署分别钉住，再加"恢复入口失败也计数"。
+//! 这两条用例把两种部署分别钉住。
 
 mod common;
 
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
-use common::{app, call, platform};
+use common::{app, platform};
 use wxlike_platform::{Platform, PlatformOptions};
 
 /// 带自定义头 + 可选 ConnectInfo 的请求。
@@ -71,18 +71,6 @@ fn opts(trust_proxy: bool) -> PlatformOptions {
         trust_proxy,
         ..Default::default()
     }
-}
-
-/// 从 "7 + 3 = ?" 里算出答案（测试专用：模拟用户读题）。
-fn solve(question: &str) -> String {
-    let cleaned: String = question
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '+')
-        .collect();
-    let mut parts = cleaned.split('+');
-    let a: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let b: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    (a + b).to_string()
 }
 
 /// **直连部署**：改 `x-forwarded-for` 不能换到新的限流桶。
