@@ -31,6 +31,14 @@ pub trait OfflinePush: Send + Sync + 'static {
 pub struct MqHubOptions {
     pub offline: Arc<dyn OfflineStore>,
     pub storage: Option<Arc<Store>>,
+    /// #684 3B-3a 写侧闭环：归档正文写端口（PG 原生实现由 server 组合根注入）。
+    ///
+    /// `None`（默认）时 hub 归档写/撤回/重放/回执回退到 [`storage`](Self::storage)
+    /// 的 legacy 同步 `Store` 路径（SQLite 零回归）；`Some` 时这些归档操作走该端口，
+    /// 不再写节点本地 `Store` 归档正文。注意 `storage` 仍承担 delivery_outbox
+    /// （ensure_deliveries/pending_deliveries/mark_delivered），PG 模式下 server
+    /// 可不注入 `storage`（`None`），outbox 优雅停用、持久投递由 `mailbox` 承担。
+    pub archive_writer: Option<Arc<dyn crate::mq_hub::ArchiveWritePort>>,
     /// P3 读扩散信箱。内容帧落 `Store`（归档/扇出）之后同时镜像进它，
     /// 未读与多端同步才有统一真相。`None` = 不镜像。
     ///
@@ -83,6 +91,7 @@ impl Default for MqHubOptions {
         Self {
             offline: MemoryOffline::new(500),
             storage: None,
+            archive_writer: None,
             mailbox: None,
             dedup_cap: DEFAULT_DEDUP_CAP,
             membership: None,

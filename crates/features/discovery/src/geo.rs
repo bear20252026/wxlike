@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+
 use crate::clock::Clock;
 use crate::error::{DiscoveryError, Result};
 
@@ -17,7 +19,7 @@ const BAND_1_KM: f64 = 1_000.0;
 const BAND_3_KM: f64 = 3_000.0;
 const BAND_10_KM: f64 = 10_000.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Cell {
     pub lat_idx: i32,
     pub lng_idx: i32,
@@ -40,7 +42,7 @@ impl Cell {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Visibility {
     Friends,
     Everyone,
@@ -54,7 +56,7 @@ pub enum DistanceBand {
     Under10Km,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PresenceView {
     pub cell: Cell,
     pub visibility: Visibility,
@@ -96,18 +98,12 @@ impl Default for GeoConfig {
     }
 }
 
-struct Presence {
-    cell: Cell,
-    visibility: Visibility,
-    expires_at_ms: i64,
-    updated_at_ms: i64,
-}
-
 /// 附近可见性的关系端口：由服务端组合根注入平台 friends/blocks 只读适配。
 ///
 /// 域内不直接依赖平台 crate。未注入端口时（纯内存单测/演示），[`GeoService::nearby`]
 /// 对 `Friends` 可见性采取 fail-closed：无法证实好友关系就不返回；`Everyone` 仍受
-/// 域内 blocklist 过滤。生产装配必须经 [`GeoService::new_with_relations`] 注入真实关系图。
+/// 域内 blocklist 过滤。生产装配必须经 [`GeoService::with_stores_and_relations`]
+/// 注入真实关系图。
 pub trait NearbyRelation: Send + Sync {
     /// `a` 与 `b` 是否为双向好友。
     fn is_friend(&self, a: &str, b: &str) -> bool;
@@ -115,32 +111,191 @@ pub trait NearbyRelation: Send + Sync {
     fn blocked_either(&self, a: &str, b: &str) -> bool;
 }
 
+/// 临时 presence / 限流端口（Redis 实现；内存实现仅用于测试与显式 dev fallback）。
+///
+/// presence 是短 TTL、可重建的共享态；限流计数同样是易失窗口态。域规则（网格量化、
+/// 距离档、可见性过滤、滑动窗口阈值）留在 [`GeoService`]，本端口只负责存取与原子计数。
+#[async_trait]
+pub trait PresenceStore: Send + Sync {
+    /// 写入/刷新某用户的 presence；`ttl_ms` 供后端设置键 TTL（内存实现忽略，
+    /// 过期时间已落在 `presence.expires_at_ms`）。
+    async fn put(&self, user: &str, presence: PresenceView, ttl_ms: i64) -> Result<()>;
+    async fn get(&self, user: &str) -> Result<Option<PresenceView>>;
+    async fn remove(&self, user: &str) -> Result<()>;
+    /// 返回所有未过期 presence 的 `(user_id, record)`（后端可按 TTL 自然淘汰，
+    /// 调用方仍做一次过期防御）。
+    async fn list_active(&self, now_ms: i64) -> Result<Vec<(String, PresenceView)>>;
+    /// 滑动窗口限流：窗口内计数达到 `max` 返回 [`DiscoveryError::RateLimited`]，
+    /// 否则记录本次命中并返回 `Ok(())`。
+    async fn check_rate(&self, user: &str, now_ms: i64, window_ms: i64, max: u32) -> Result<()>;
+}
+
+/// 持久事实端口（PG 实现；内存实现仅用于测试与显式 dev fallback）。
+///
+/// opt-in 授权、附近拉黑、骚扰举报是跨重启一致的事实，落 PG（M038）。
+#[async_trait]
+pub trait DiscoveryFactStore: Send + Sync {
+    async fn set_opt_in(&self, user: &str, enabled: bool, updated_at_ms: i64) -> Result<()>;
+    async fn is_opted_in(&self, user: &str) -> Result<bool>;
+    async fn block_add(&self, actor: &str, target: &str, created_at_ms: i64) -> Result<()>;
+    async fn block_remove(&self, actor: &str, target: &str) -> Result<()>;
+    async fn block_list(&self) -> Result<Vec<(String, String)>>;
+    async fn report_add(&self, record: ReportRecord) -> Result<ReportRecord>;
+    async fn reports_for(&self, target: &str) -> Result<Vec<ReportRecord>>;
+}
+
+/// 内存 presence/限流实现：仅用于单测与显式 dev/test fallback，禁止作为生产 PG
+/// 全栈默认（多实例下会静默丢失共享态）。
+#[derive(Default)]
+pub struct MemoryPresenceStore {
+    presences: Mutex<HashMap<String, PresenceView>>,
+    query_log: Mutex<HashMap<String, VecDeque<i64>>>,
+}
+
+#[async_trait]
+impl PresenceStore for MemoryPresenceStore {
+    async fn put(&self, user: &str, presence: PresenceView, _ttl_ms: i64) -> Result<()> {
+        let Ok(mut presences) = self.presences.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        presences.insert(user.to_owned(), presence);
+        Ok(())
+    }
+
+    async fn get(&self, user: &str) -> Result<Option<PresenceView>> {
+        let Ok(presences) = self.presences.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(presences.get(user).cloned())
+    }
+
+    async fn remove(&self, user: &str) -> Result<()> {
+        let Ok(mut presences) = self.presences.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        presences.remove(user);
+        Ok(())
+    }
+
+    async fn list_active(&self, now_ms: i64) -> Result<Vec<(String, PresenceView)>> {
+        let Ok(presences) = self.presences.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(presences
+            .iter()
+            .filter(|(_, p)| p.expires_at_ms > now_ms)
+            .map(|(u, p)| (u.clone(), p.clone()))
+            .collect())
+    }
+
+    async fn check_rate(&self, user: &str, now_ms: i64, window_ms: i64, max: u32) -> Result<()> {
+        let Ok(mut log) = self.query_log.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        let entries = log.entry(user.to_owned()).or_default();
+        while entries.front().is_some_and(|ts| now_ms - ts >= window_ms) {
+            entries.pop_front();
+        }
+        if entries.len() >= max as usize {
+            return Err(DiscoveryError::RateLimited);
+        }
+        entries.push_back(now_ms);
+        Ok(())
+    }
+}
+
+/// 内存持久事实实现：仅用于单测与显式 dev/test fallback。
+#[derive(Default)]
+pub struct MemoryDiscoveryFactStore {
+    opted_in: Mutex<HashSet<String>>,
+    blocklist: Mutex<HashSet<(String, String)>>,
+    reports: Mutex<Vec<ReportRecord>>,
+}
+
+#[async_trait]
+impl DiscoveryFactStore for MemoryDiscoveryFactStore {
+    async fn set_opt_in(&self, user: &str, enabled: bool, _updated_at_ms: i64) -> Result<()> {
+        let Ok(mut opted_in) = self.opted_in.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        if enabled {
+            opted_in.insert(user.to_owned());
+        } else {
+            opted_in.remove(user);
+        }
+        Ok(())
+    }
+
+    async fn is_opted_in(&self, user: &str) -> Result<bool> {
+        let Ok(opted_in) = self.opted_in.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(opted_in.contains(user))
+    }
+
+    async fn block_add(&self, actor: &str, target: &str, _created_at_ms: i64) -> Result<()> {
+        let Ok(mut blocklist) = self.blocklist.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        blocklist.insert((actor.to_owned(), target.to_owned()));
+        Ok(())
+    }
+
+    async fn block_remove(&self, actor: &str, target: &str) -> Result<()> {
+        let Ok(mut blocklist) = self.blocklist.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        blocklist.remove(&(actor.to_owned(), target.to_owned()));
+        Ok(())
+    }
+
+    async fn block_list(&self) -> Result<Vec<(String, String)>> {
+        let Ok(blocklist) = self.blocklist.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(blocklist.iter().cloned().collect())
+    }
+
+    async fn report_add(&self, record: ReportRecord) -> Result<ReportRecord> {
+        let Ok(mut reports) = self.reports.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        reports.push(record.clone());
+        Ok(record)
+    }
+
+    async fn reports_for(&self, target: &str) -> Result<Vec<ReportRecord>> {
+        let Ok(reports) = self.reports.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(reports
+            .iter()
+            .filter(|r| r.target == target)
+            .cloned()
+            .collect())
+    }
+}
+
 pub struct GeoService<C: Clock> {
     clock: C,
     config: GeoConfig,
-    presences: Mutex<HashMap<String, Presence>>,
-    opted_in: Mutex<HashSet<String>>,
-    query_log: Mutex<HashMap<String, VecDeque<i64>>>,
-    blocklist: Mutex<HashSet<(String, String)>>,
-    reports: Mutex<Vec<ReportRecord>>,
+    presence: Arc<dyn PresenceStore>,
+    facts: Arc<dyn DiscoveryFactStore>,
     relations: Option<Arc<dyn NearbyRelation>>,
 }
 
 impl<C: Clock> GeoService<C> {
+    /// 纯内存装配（单测/演示/显式 dev fallback）。
     pub fn new(clock: C, config: GeoConfig) -> Self {
-        Self {
+        Self::with_stores(
             clock,
             config,
-            presences: Mutex::new(HashMap::new()),
-            opted_in: Mutex::new(HashSet::new()),
-            query_log: Mutex::new(HashMap::new()),
-            blocklist: Mutex::new(HashSet::new()),
-            reports: Mutex::new(Vec::new()),
-            relations: None,
-        }
+            Arc::new(MemoryPresenceStore::default()),
+            Arc::new(MemoryDiscoveryFactStore::default()),
+        )
     }
 
-    /// 注入平台好友/拉黑关系端口（生产组合根装配）。
+    /// 内存存储 + 平台关系端口（历史测试/本地装配兼容入口）。
     pub fn new_with_relations(
         clock: C,
         config: GeoConfig,
@@ -151,26 +306,50 @@ impl<C: Clock> GeoService<C> {
         service
     }
 
+    /// 注入后端存储（生产组合根：Redis presence + PG facts），不注入关系端口。
+    pub fn with_stores(
+        clock: C,
+        config: GeoConfig,
+        presence: Arc<dyn PresenceStore>,
+        facts: Arc<dyn DiscoveryFactStore>,
+    ) -> Self {
+        Self {
+            clock,
+            config,
+            presence,
+            facts,
+            relations: None,
+        }
+    }
+
+    /// 生产装配：Redis/PG 存储 + 平台 friends/blocks 只读关系适配。
+    pub fn with_stores_and_relations(
+        clock: C,
+        config: GeoConfig,
+        presence: Arc<dyn PresenceStore>,
+        facts: Arc<dyn DiscoveryFactStore>,
+        relations: Arc<dyn NearbyRelation>,
+    ) -> Self {
+        let mut service = Self::with_stores(clock, config, presence, facts);
+        service.relations = Some(relations);
+        service
+    }
+
     /// 位置默认关闭；只有显式授权后才允许发布。
-    pub fn set_opt_in(&self, actor: &str, enabled: bool) -> Result<()> {
+    pub async fn set_opt_in(&self, actor: &str, enabled: bool) -> Result<()> {
         if actor.is_empty() {
             return Err(DiscoveryError::Unauthorized);
         }
-        let mut opted_in = self
-            .opted_in
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        if enabled {
-            opted_in.insert(actor.to_owned());
-        } else {
-            opted_in.remove(actor);
-            drop(opted_in);
-            self.clear_presence(actor)?;
+        let now_ms = self.clock.now_ms();
+        self.facts.set_opt_in(actor, enabled, now_ms).await?;
+        if !enabled {
+            // 撤回授权：立即删除可发现 presence，后续 nearby 不再返回该用户。
+            self.presence.remove(actor).await?;
         }
         Ok(())
     }
 
-    pub fn publish(
+    pub async fn publish(
         &self,
         actor: &str,
         lat: f64,
@@ -179,12 +358,7 @@ impl<C: Clock> GeoService<C> {
         ttl_ms: Option<i64>,
     ) -> Result<PresenceView> {
         let cell = Cell::quantize(lat, lng)?;
-        if !self
-            .opted_in
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .contains(actor)
-        {
+        if !self.facts.is_opted_in(actor).await? {
             return Err(DiscoveryError::Unauthorized);
         }
         let now_ms = self.clock.now_ms();
@@ -198,47 +372,31 @@ impl<C: Clock> GeoService<C> {
             expires_at_ms,
             updated_at_ms: now_ms,
         };
-        self.presences
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .insert(
-                actor.to_owned(),
-                Presence {
-                    cell,
-                    visibility,
-                    expires_at_ms,
-                    updated_at_ms: now_ms,
-                },
-            );
+        self.presence.put(actor, view.clone(), ttl_ms).await?;
         Ok(view)
     }
 
     /// 撤回授权：立即删除可发现状态，后续 `nearby` 不再返回该用户。
-    pub fn revoke(&self, actor: &str) -> Result<()> {
-        self.clear_presence(actor)?;
-        self.opted_in
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .remove(actor);
+    pub async fn revoke(&self, actor: &str) -> Result<()> {
+        self.presence.remove(actor).await?;
+        self.facts
+            .set_opt_in(actor, false, self.clock.now_ms())
+            .await?;
         Ok(())
     }
 
-    pub fn presence(&self, actor: &str) -> Option<PresenceView> {
+    pub async fn presence(&self, actor: &str) -> Option<PresenceView> {
         let now_ms = self.clock.now_ms();
-        let presences = self.presences.lock().ok()?;
-        presences
+        self.presence
             .get(actor)
+            .await
+            .ok()
+            .flatten()
             .filter(|p| p.expires_at_ms > now_ms)
-            .map(|p| PresenceView {
-                cell: p.cell,
-                visibility: p.visibility,
-                expires_at_ms: p.expires_at_ms,
-                updated_at_ms: p.updated_at_ms,
-            })
     }
 
     /// 只返回粗网格与距离档，永远不回精确坐标或精确距离。
-    pub fn nearby(
+    pub async fn nearby(
         &self,
         actor: &str,
         lat: f64,
@@ -249,33 +407,33 @@ impl<C: Clock> GeoService<C> {
         if !(radius_m > 0.0 && radius_m <= MAX_RADIUS_M) {
             return Err(DiscoveryError::InvalidArgument("radius"));
         }
-        self.check_rate_limit(actor)?;
         let now_ms = self.clock.now_ms();
-        let presences = self
-            .presences
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let blocked = self
-            .blocklist
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .clone();
+        self.presence
+            .check_rate(
+                actor,
+                now_ms,
+                QUERY_WINDOW_MS,
+                self.config.queries_per_minute,
+            )
+            .await?;
+        let presences = self.presence.list_active(now_ms).await?;
+        let blocked = self.facts.block_list().await?;
         let mut peers = Vec::new();
-        for (user_id, presence) in presences.iter() {
+        for (user_id, presence) in presences {
             if user_id == actor || presence.expires_at_ms <= now_ms {
                 continue;
             }
-            if is_blocked(&blocked, actor, user_id) {
+            if is_blocked(&blocked, actor, &user_id) {
                 continue;
             }
             // 平台关系端口：双向拉黑对所有可见性生效；Friends 可见性必须是好友。
             // 未注入端口时 Friends 无法证实，fail-closed 隐藏（#654 HIGH discovery）。
             match &self.relations {
                 Some(rel) => {
-                    if rel.blocked_either(actor, user_id) {
+                    if rel.blocked_either(actor, &user_id) {
                         continue;
                     }
-                    if presence.visibility == Visibility::Friends && !rel.is_friend(actor, user_id)
+                    if presence.visibility == Visibility::Friends && !rel.is_friend(actor, &user_id)
                     {
                         continue;
                     }
@@ -301,26 +459,20 @@ impl<C: Clock> GeoService<C> {
         Ok(peers)
     }
 
-    pub fn block(&self, actor: &str, target: &str) -> Result<()> {
+    pub async fn block(&self, actor: &str, target: &str) -> Result<()> {
         if actor.is_empty() || target.is_empty() || actor == target {
             return Err(DiscoveryError::InvalidArgument("block target"));
         }
-        self.blocklist
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .insert((actor.to_owned(), target.to_owned()));
-        Ok(())
+        self.facts
+            .block_add(actor, target, self.clock.now_ms())
+            .await
     }
 
-    pub fn unblock(&self, actor: &str, target: &str) -> Result<()> {
-        self.blocklist
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .remove(&(actor.to_owned(), target.to_owned()));
-        Ok(())
+    pub async fn unblock(&self, actor: &str, target: &str) -> Result<()> {
+        self.facts.block_remove(actor, target).await
     }
 
-    pub fn report(&self, actor: &str, target: &str, reason: &str) -> Result<ReportRecord> {
+    pub async fn report(&self, actor: &str, target: &str, reason: &str) -> Result<ReportRecord> {
         if actor.is_empty() || target.is_empty() || reason.is_empty() || reason.len() > 200 {
             return Err(DiscoveryError::InvalidArgument("report"));
         }
@@ -330,52 +482,11 @@ impl<C: Clock> GeoService<C> {
             reason: reason.to_owned(),
             reported_at_ms: self.clock.now_ms(),
         };
-        self.reports
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .push(record.clone());
-        Ok(record)
+        self.facts.report_add(record).await
     }
 
-    pub fn reports_for(&self, target: &str) -> Vec<ReportRecord> {
-        self.reports
-            .lock()
-            .map(|reports| {
-                reports
-                    .iter()
-                    .filter(|r| r.target == target)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn clear_presence(&self, actor: &str) -> Result<()> {
-        self.presences
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .remove(actor);
-        Ok(())
-    }
-
-    fn check_rate_limit(&self, actor: &str) -> Result<()> {
-        let now_ms = self.clock.now_ms();
-        let mut log = self
-            .query_log
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let entries = log.entry(actor.to_owned()).or_default();
-        while entries
-            .front()
-            .is_some_and(|ts| now_ms - ts >= QUERY_WINDOW_MS)
-        {
-            entries.pop_front();
-        }
-        if entries.len() >= self.config.queries_per_minute as usize {
-            return Err(DiscoveryError::RateLimited);
-        }
-        entries.push_back(now_ms);
-        Ok(())
+    pub async fn reports_for(&self, target: &str) -> Vec<ReportRecord> {
+        self.facts.reports_for(target).await.unwrap_or_default()
     }
 }
 
@@ -421,7 +532,8 @@ fn band_rank(band: DistanceBand) -> u8 {
     }
 }
 
-fn is_blocked(blocked: &HashSet<(String, String)>, actor: &str, other: &str) -> bool {
-    blocked.contains(&(actor.to_owned(), other.to_owned()))
-        || blocked.contains(&(other.to_owned(), actor.to_owned()))
+fn is_blocked(blocked: &[(String, String)], actor: &str, other: &str) -> bool {
+    blocked
+        .iter()
+        .any(|(a, b)| (a == actor && b == other) || (a == other && b == actor))
 }

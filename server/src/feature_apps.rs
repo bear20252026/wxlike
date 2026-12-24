@@ -43,6 +43,8 @@ pub(crate) struct FeatureApps {
     pub(crate) search: Router,
     /// G06 提现只读面（`/api/withdrawals*`）。
     pub(crate) withdrawal: Router,
+    /// 视频域（`/api/video/*`）：PG 后端走原生 PG 仓储，SQLite 后端走节点本地 video.db。
+    pub(crate) video: Router,
     /// G06 commerce 唯一账本句柄（dev faucet 等装配依赖；动作路由在 [`Self::commerce`]）。
     pub(crate) commerce_handle: Arc<wxlike_commerce::Commerce>,
 }
@@ -52,7 +54,6 @@ pub(crate) fn build_app(
     hub_id: String,
     quic_addr: std::net::SocketAddr,
     platform: PlatformState,
-    video_state: wxlike_video::VideoState,
     handle: HubHandle,
     deps: Arc<HistoryDeps>,
     features: FeatureApps,
@@ -108,7 +109,8 @@ pub(crate) fn build_app(
         .merge(features.search)
         // G06 提现只读投影。
         .merge(features.withdrawal)
-        .merge(wxlike_video::routes(video_state))
+        // 视频域（#684 3B-3c）：路由在 assemble_apps 按后端选好 PG/SQLite 仓储后打包。
+        .merge(features.video)
         .merge(ws_routes(handle.clone()))
         .merge(presence_routes(handle.clone(), platform.clone()))
         .merge(history_routes(deps))

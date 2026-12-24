@@ -19,6 +19,9 @@ hmac = "0.12"
 chacha20poly1305 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+# #684 3B-3e: 服务目录订单/报价/幂等原生 PG 仓储（store_pg.rs），与
+# wxlike-net/wxlike-commerce 同一 sqlx 0.9 / runtime-tokio / rustls / postgres 特性组合；纯 async，无 block_on/独立 Runtime/spawn_blocking。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [dev-dependencies]
 # HTTP 投影测试用 tower::oneshot 打路由（与 media 域测试同款）。

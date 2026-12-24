@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# #684 3B-3f：Redis 临时态后端（presence/摇一摇/nonce/location 会话）。
+# 复用 server `redis` feature 与 WXLIKE_REDIS_URL；默认关闭，保持纯域 crate 轻量。
+redis = ["dep:redis"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -16,6 +21,11 @@ base64 = "0.23"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 rqrr = { version = "0.11", default-features = false, features = ["img"] }
 qrcode = { version = "0.15", default-features = false, features = ["image"] }
+# #684 3B-3f：PG 持久事实后端（opt-in/blocklist/reports/contact cards，M038）。
+# 与 server 现有 sqlx 0.9 同版本同 feature 集；本 crate 仅被 server 依赖，
+# 故作为普通依赖编译（仿 service-catalog 的 PgOrderStore 范式）。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+redis = { version = "0.27", default-features = false, features = ["tokio-comp"], optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

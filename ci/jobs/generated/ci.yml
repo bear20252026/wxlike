@@ -421,6 +421,41 @@ jobs:
         key: ${{ runner.os }}-pg-integration-${{ env.RUSTUP_TOOLCHAIN }}
     - name: crates/platform PG 仓储测试（真实 PG，WXLIKE_TEST_PG_URL）
       run: bash ci/jobs/build/pg_platform_tests.sh
+  redis-integration:
+    name: redis-integration
+    needs:
+    - select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      redis:
+        image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+        ports:
+        - 6379:6379
+        options: --health-cmd "redis-cli ping" --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      WXLIKE_TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 Redis 就绪
+      shell: bash
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if bash -c 'exec 3<>/dev/tcp/localhost/6379' 2>/dev/null; then\n    exit 0\n  fi\n  sleep 1\ndone\necho \"redis did not become ready\" >&2\nexit 1\n"
+    - name: toolchain
+      shell: bash
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+        rustup default "$RUSTUP_TOOLCHAIN"
+
+        '
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        add-rust-environment-hash-key: false
+        key: ${{ runner.os }}-redis-integration-${{ env.RUSTUP_TOOLCHAIN }}
+    - name: discovery Redis 后端测试（真实 Redis，WXLIKE_TEST_REDIS_URL）
+      run: bash ci/jobs/build/redis_discovery_tests.sh
   contract:
     name: contract
     needs:
@@ -637,6 +672,7 @@ jobs:
     - e2e
     - pg-migration
     - pg-integration
+    - redis-integration
     - performance
     - mobile-android
     if: always()

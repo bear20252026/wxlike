@@ -20,6 +20,7 @@ pub mod provider;
 pub mod providers;
 pub mod quote;
 pub mod store;
+pub mod store_pg;
 pub mod support;
 
 pub use auth::{Authenticator, BearerAuthenticator};
@@ -35,4 +36,5 @@ pub use provider::{
 };
 pub use quote::Quote;
 pub use store::{FileStore, MemoryStore, OrderStore};
+pub use store_pg::PgOrderStore;
 pub use support::SupportPort;

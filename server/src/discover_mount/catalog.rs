@@ -23,8 +23,8 @@ use wxlike_platform::PlatformState;
 use wxlike_service_catalog::auth::Authenticator;
 use wxlike_service_catalog::http::{AppState, CatalogApp};
 use wxlike_service_catalog::{
-    Catalog, Clock, OrderService, PaymentIntent, PaymentIntentRequest, PaymentPort, ProviderError,
-    RefundReceipt, RefundRequest, ServiceProvider, SystemClock,
+    Catalog, Clock, OrderService, OrderStore, PaymentIntent, PaymentIntentRequest, PaymentPort,
+    PgOrderStore, ProviderError, RefundReceipt, RefundRequest, ServiceProvider, SystemClock,
 };
 
 /// 默认服务区域：目录按区域开关投影。组合根可经 `WXLIKE_SERVICE_REGION` 覆盖。
@@ -86,15 +86,35 @@ fn production_providers() -> Vec<Arc<dyn ServiceProvider>> {
 /// 装配服务目录域路由。返回值由 `build_app` 直接 `merge`。
 ///
 /// 生产默认：空目录（管理后台配置）+ 空供应商列表（无凭据→报价/下单诚实阻塞）
-/// + 显式拒绝的支付端口。订单事实落盘到 sidecar 目录（重启可恢复）。
-pub async fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow::Result<Router> {
+/// 以及显式拒绝的支付端口。订单事实按后端落库：PG 走原生 [`PgOrderStore`]
+/// （M036 共享表、多节点一致、幂等并发唯一赢）；SQLite/本地走 [`FileStore`]
+/// JSON 文档到 sidecar 目录（重启可恢复）。
+pub async fn assemble(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg_url: Option<&str>,
+) -> anyhow::Result<Router> {
     let catalog = Arc::new(Catalog::new());
     let region =
         crate::non_empty_env("WXLIKE_SERVICE_REGION").unwrap_or_else(|| DEFAULT_REGION.to_string());
 
-    let store = wxlike_service_catalog::FileStore::open(crate::sidecar_dir(db_path, "discover"))
-        .await
-        .map_err(|err| anyhow::anyhow!("discover store open failed: {err}"))?;
+    // #684 3B-3e：组合根唯一的后端分派点。两个后端都实现同一个 OrderStore trait，
+    // OrderService 与 HTTP 层不感知后端；PG 分支不打开任何本地 sidecar 目录。
+    let store: Arc<dyn OrderStore> = match pg_url {
+        Some(url) => {
+            let pg = PgOrderStore::open(url)
+                .await
+                .map_err(|err| anyhow::anyhow!("discover pg store open failed: {err}"))?;
+            pg as Arc<dyn OrderStore>
+        }
+        None => {
+            let file =
+                wxlike_service_catalog::FileStore::open(crate::sidecar_dir(db_path, "discover"))
+                    .await
+                    .map_err(|err| anyhow::anyhow!("discover store open failed: {err}"))?;
+            Arc::new(file)
+        }
+    };
     // HTTP actor 闸门与订单服务 Authenticator 共用同一个 resolver 实例。
     let sessions: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     let auth: Arc<dyn Authenticator> = Arc::new(PlatformAuth {
@@ -107,7 +127,7 @@ pub async fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow
         Arc::new(UnwiredPayment),
         auth,
         clock,
-        Arc::new(store),
+        store,
     ));
 
     Ok(CatalogApp::new(AppState {

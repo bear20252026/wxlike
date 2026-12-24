@@ -24,6 +24,9 @@ hex = { workspace = true }
 tracing = "0.1"
 # E1 播放统计 + E3 转码作业队列（rusqlite 已由 wxlike-core 引入，不新增锁版本）
 rusqlite = { workspace = true }
+# #684 3B-3c：video.db 三表（watch_events/video_jobs/video_owners）的原生 async PG 仓储。
+# 与 crates/features/security 同一 sqlx 0.9 feature 集（纯 async、rustls，不启用 macros）。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 # E2 自包含推流凭据 HMAC-SHA256：与 crates/platform/src/live.rs 同一签名方案，
 # 但**不查库**（接入节点可能在另一台机器上）。hmac 已在 pbkdf2 的依赖树里。
 hmac = "0.12"

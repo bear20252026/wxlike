@@ -13,11 +13,15 @@ use wxlike_platform::{Platform, PlatformState};
 
 use crate::env::{build_mq_router, build_search, build_video_state, platform_options_from_env};
 use crate::feature_apps::{build_app, FeatureApps};
-use crate::history::HistoryDeps;
+use crate::history::{
+    HistoryArchivePort, HistoryDeps, MessageSearchPort, PgArchiveMessageSearch,
+    PgHistoryArchiveAdapter, SqliteHistoryArchive, TantivyMessageSearch,
+};
 use crate::{
     ai_mount, commerce_mount, content_mount, discover_mount, favorites_mount, identity_mount,
     media_mount, mini_mount, search_mount, withdrawal_mount,
 };
+use wxlike_message::PgHistoryArchive;
 
 mod hub;
 use hub::{build_hub, drain_governance_disconnects, HubSink};
@@ -328,6 +332,36 @@ async fn open_content_pg_backend(
     }
 }
 
+/// 按消息后端装配 hub 离线消息队列（#684 3B-3b）。
+///
+/// * [`crate::message_backend::MessageBackend::Sqlite`]：既有 `SqliteOffline`
+///   （`offline_inbox` 本地库，客户端/测试同一实现），行为零回归；`db_path` 缺省时
+///   由 SQLite 实现回退临时库。
+/// * [`crate::message_backend::MessageBackend::Postgres`]：原生 async
+///   [`wxlike_net::offline_pg::PgOfflineStore`]，
+///   共享 PG `offline_message` 表（M033），多节点 claim 经 `FOR UPDATE SKIP LOCKED`
+///   不重复、崩溃后租约过期可重领；PG 分支不打开任何 SQLite 离线库。
+///
+/// 两个后端都实现同一个 [`wxlike_net::offline::OfflineStore`] trait，hub 装配与
+/// 投递路径无需感知后端；这里是 server 组合根唯一的后端分派点。
+async fn open_offline_store(
+    message_backend: &crate::message_backend::MessageBackend,
+    db_path: Option<&str>,
+) -> anyhow::Result<Arc<dyn wxlike_net::offline::OfflineStore>> {
+    match message_backend {
+        crate::message_backend::MessageBackend::Sqlite => {
+            let store = wxlike_net::offline::SqliteOffline::open(db_path, 5_000)?;
+            Ok(store as Arc<dyn wxlike_net::offline::OfflineStore>)
+        }
+        crate::message_backend::MessageBackend::Postgres { url } => {
+            let store = wxlike_net::offline_pg::PgOfflineStore::open(url, 5_000)
+                .await
+                .map_err(|e| anyhow::anyhow!("open postgres offline store: {e}"))?;
+            Ok(store as Arc<dyn wxlike_net::offline::OfflineStore>)
+        }
+    }
+}
+
 /// 把平台治理断连通道与 hub 事件 sink 接到运行中的 hub（M-36/M-11），返回后台任务句柄。
 ///
 /// 治理断连消费者在后台跑 `drain_governance_disconnects`；停机时由 `Stack` abort。
@@ -350,14 +384,17 @@ pub async fn start_stack_with_secrets(
     opts: StackOptions,
     supplied_secrets: Option<Arc<AppSecrets>>,
 ) -> anyhow::Result<Stack> {
-    let (secrets, message_port, platform, content_pg, commerce_pg) =
+    let (secrets, message_port, platform, content_pg, commerce_pg, message_backend, video_pg) =
         prepare_stack_runtime(&opts, supplied_secrets).await?;
-    let router = build_mq_router(&opts.mq_mode).await?;
-
-    let store = Arc::new(Store::open(opts.db_path.as_deref())?);
-    let offline = wxlike_net::offline::SqliteOffline::open(opts.db_path.as_deref(), 5_000)?;
-    let search = build_search(opts.db_path.as_deref(), &store)?;
-    let video_state = build_video_state(opts.db_path.as_deref(), &platform, &secrets);
+    let (router, store, offline, video_state, history_archive, archive_writer, hub_storage, search) =
+        build_backend_handles(
+            &opts,
+            &message_backend,
+            &platform,
+            &secrets,
+            video_pg.as_ref(),
+        )
+        .await?;
 
     // W1d：把后端中立消息端口克隆给 hub 写路径（SQLite 下端口背后是组合根共享
     // MessageStore，PG 下为 PgMessageStore 原生端口）；`message_port` 本体随后
@@ -365,7 +402,8 @@ pub async fn start_stack_with_secrets(
     let hub = build_hub(
         &opts,
         router,
-        &store,
+        hub_storage,
+        archive_writer,
         message_port.clone(),
         offline,
         &platform,
@@ -377,47 +415,34 @@ pub async fn start_stack_with_secrets(
     // M-36/M-11：治理断连消费者 + hub 事件 sink 接到平台（helper 内 spawn，随栈 abort）。
     let governance_task = wire_governance_sink(&platform, &handle);
 
-    // media 域先装配：HistoryDeps 的图片发送归属校验与 FeatureApps 共用同一个
-    // MediaService 句柄（只装配一次，避免双份迁移/后台作业/路由）。
-    let (media_app, media_service) = media_mount::assemble(&platform, opts.db_path.as_deref())?;
-
-    let deps = Arc::new(HistoryDeps {
-        platform: platform.clone(),
-        store: store.clone(),
-        message_port,
-        hub: handle.clone(),
-        search,
-        media: Some(media_service.clone()),
-    });
-    // #680 PR-B：受信代理配置在组合根解析一次（默认关闭；非法 CIDR 启动失败），
-    // 经 build_app 顶层 Extension 层注入全部路由供 TrustedClientIp 提取器读取。
-    let trusted_proxy = crate::env::trusted_proxy_config_from_env()?;
-    // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
-    let (feature, commerce, workers, relations) = assemble_apps(
+    // media 域与 history 依赖共用同一个 MediaService 句柄（只装配一次，避免双份
+    // 迁移/后台作业/路由）。
+    let (media_app, media_service, deps) = assemble_media_and_history_deps(
         &platform,
         opts.db_path.as_deref(),
-        &secrets,
+        history_archive,
+        message_port,
+        handle.clone(),
+        search,
+    )?;
+    let (app, commerce, workers, relations) = build_feature_app(FeatureAppArgs {
+        opts: &opts,
+        platform: &platform,
+        secrets: &secrets,
         media_app,
         media_service,
-        store.clone(),
+        store: store.clone(),
         content_pg,
-        commerce_pg.as_deref(),
-    )
-    .await?;
-    let app = build_app(
-        opts.hub_id.clone(),
-        quic_addr,
-        platform.clone(),
+        commerce_pg: commerce_pg.as_deref(),
         video_state,
-        handle.clone(),
+        quic_addr,
+        handle: handle.clone(),
         deps,
-        feature,
-        trusted_proxy,
-    );
+    })
+    .await?;
+    let hub_lease = hub.leak();
     let (http_addr, shutdown_tx, http_task, admin_addr, admin_shutdown, admin_task) =
         start_stack_listeners(&opts, app.clone(), &platform, commerce.clone()).await?;
-
-    let hub_lease = hub.leak();
     Ok(Stack {
         platform,
         relations,
@@ -438,6 +463,197 @@ pub async fn start_stack_with_secrets(
     })
 }
 
+/// 组装消息后端相关运行时句柄：MQ 路由、节点本地 Store、离线队列、视频状态、
+/// history 归档读/写端口与全局消息搜索。SQLite/PG 按 [`crate::message_backend::MessageBackend`]
+/// 分派，与 [`build_history_archive`] 同一套后端口径；PG 模式不把节点本地 Store 作为
+/// 归档正文真相（hub 写侧走 `ArchiveWritePort`，搜索走 M039 投影）。
+async fn build_backend_handles(
+    opts: &StackOptions,
+    message_backend: &crate::message_backend::MessageBackend,
+    platform: &PlatformState,
+    secrets: &AppSecrets,
+    video_pg: Option<&wxlike_video::PgVideo>,
+) -> anyhow::Result<(
+    wxlike_mq::MqRouter,
+    Arc<Store>,
+    Arc<dyn wxlike_net::offline::OfflineStore>,
+    wxlike_video::VideoState,
+    Arc<dyn HistoryArchivePort>,
+    Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    Option<Arc<Store>>,
+    Arc<dyn MessageSearchPort>,
+)> {
+    let router = build_mq_router(&opts.mq_mode).await?;
+    let store = Arc::new(Store::open(opts.db_path.as_deref())?);
+    // #684 3B-3b：离线队列按消息后端装配——SQLite 零回归走本地 SqliteOffline；
+    // PG 走原生 async PgOfflineStore（多节点共享/崩溃恢复/设备隔离），server async
+    // 直接 await，无 block_on/独立 Runtime/spawn_blocking。
+    let offline = open_offline_store(message_backend, opts.db_path.as_deref()).await?;
+    // #684 3B-3c：PG 后端把原生 async 仓储挂进视频状态；SQLite 后端传 None 走本地 video.db。
+    let video_state = build_video_state(opts.db_path.as_deref(), platform, secrets, video_pg);
+    // #684 3B-3a：history 归档读路径 + hub 归档写路径按后端分派（SQLite 包共享
+    // Store；PG 走同一 PgHistoryArchive 池的读/写适配器），详见 [`build_history_archive`]。
+    // #684 3B-3g：PG 模式额外拿回共享 PG 归档池，供消息搜索原生投影使用。
+    let (history_archive, archive_writer, hub_storage, pg_archive) =
+        build_history_archive(message_backend, store.clone()).await?;
+    // 全局消息搜索按后端显式选择（#684 3B-3g）：SQLite 走节点本地 Tantivy（零回归）；
+    // PG 走 M039 归档表 search_text ILIKE 投影（PgArchiveMessageSearch），不挂本地 Tantivy。
+    let search: Arc<dyn MessageSearchPort> = match message_backend {
+        crate::message_backend::MessageBackend::Sqlite => Arc::new(TantivyMessageSearch::new(
+            build_search(opts.db_path.as_deref(), &store)?,
+        )),
+        crate::message_backend::MessageBackend::Postgres { .. } => {
+            let pg = pg_archive
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("PG 后端必须提供共享归档池用于消息搜索投影"))?;
+            Arc::new(PgArchiveMessageSearch::new(pg))
+        }
+    };
+    Ok((
+        router,
+        store,
+        offline,
+        video_state,
+        history_archive,
+        archive_writer,
+        hub_storage,
+        search,
+    ))
+}
+
+/// 装配 media 域并构造 history 处理器依赖 [`HistoryDeps`]。media 服务句柄同时供
+/// `FeatureApps` 与 history 图片发送归属校验复用，只装配一次，避免双份迁移/作业/路由。
+fn assemble_media_and_history_deps(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    archive: Arc<dyn HistoryArchivePort>,
+    message_port: Arc<dyn wxlike_message::MessageStorePort>,
+    hub: HubHandle,
+    search: Arc<dyn MessageSearchPort>,
+) -> anyhow::Result<(Router, Arc<wxlike_media::MediaService>, Arc<HistoryDeps>)> {
+    let (media_app, media_service) = media_mount::assemble(platform, db_path)?;
+    let deps = Arc::new(HistoryDeps {
+        platform: platform.clone(),
+        archive,
+        message_port,
+        hub,
+        search,
+        media: Some(media_service.clone()),
+    });
+    Ok((media_app, media_service, deps))
+}
+
+/// 装配各功能域（[`assemble_apps`]）并构造公网 HTTP Router（[`build_app`]）。受信代理
+/// 配置在组合根解析一次，经 `build_app` 顶层 Extension 注入全部路由供 TrustedClientIp 提取。
+struct FeatureAppArgs<'a> {
+    opts: &'a StackOptions,
+    platform: &'a PlatformState,
+    secrets: &'a AppSecrets,
+    media_app: Router,
+    media_service: Arc<wxlike_media::MediaService>,
+    store: Arc<Store>,
+    content_pg: Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
+    commerce_pg: Option<&'a str>,
+    video_state: wxlike_video::VideoState,
+    quic_addr: SocketAddr,
+    handle: HubHandle,
+    deps: Arc<HistoryDeps>,
+}
+
+async fn build_feature_app(
+    args: FeatureAppArgs<'_>,
+) -> anyhow::Result<(
+    Router,
+    Arc<wxlike_commerce::Commerce>,
+    Vec<tokio::task::JoinHandle<()>>,
+    Arc<crate::relations_mount::RelationsService>,
+)> {
+    let FeatureAppArgs {
+        opts,
+        platform,
+        secrets,
+        media_app,
+        media_service,
+        store,
+        content_pg,
+        commerce_pg,
+        video_state,
+        quic_addr,
+        handle,
+        deps,
+    } = args;
+    let trusted_proxy = crate::env::trusted_proxy_config_from_env()?;
+    // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
+    let (feature, commerce, workers, relations) = assemble_apps(AssembleAppsArgs {
+        platform,
+        db_path: opts.db_path.as_deref(),
+        secrets,
+        media_app,
+        media_service,
+        message_store: store,
+        content_pg,
+        commerce_pg,
+        video_state,
+    })
+    .await?;
+    let app = build_app(
+        opts.hub_id.clone(),
+        quic_addr,
+        platform.clone(),
+        handle,
+        deps,
+        feature,
+        trusted_proxy,
+    );
+    Ok((app, commerce, workers, relations))
+}
+
+/// #684 3B-3a：按消息后端装配 history 归档读端口、hub 归档写端口与 hub 本地 Store。
+///
+/// 返回四元组：
+/// 1. `history_archive`：history 处理器读端口（SQLite 包共享 [`Store`]，同步调用经
+///    spawn_blocking 卸到阻塞池，既有 SQLite 路径零回归；PG 为纯 async sqlx
+///    [`PgHistoryArchive`]，M037 `history_archive_*` 表）；
+/// 2. `archive_writer`：hub 写端口，仅 PG 模式为 `Some`（与读适配器共用同一
+///    `Arc<PgHistoryArchive>` 池），hub 内容帧写/撤回/重放/回执经它落 M037；
+/// 3. `hub_storage`：hub 的节点本地 Store，仅 SQLite 模式为 `Some`（legacy 归档写 +
+///    delivery_outbox）；PG 模式为 `None`，hub 不再把节点本地 SQLite 当归档真相，
+///    delivery_outbox 随之下线（持久投递由 mailbox 端口承担）；
+/// 4. `pg_archive`：共享 PG 归档池，仅 PG 模式为 `Some`，供 #684 3B-3g 的
+///    `PgArchiveMessageSearch`（M039 原生 ILIKE 投影）复用同一连接池；SQLite 为 `None`。
+///
+/// 收藏 / 视频 / 媒体等仍直接使用 `store`（见 `assemble_apps`），其 PG 化残留由
+/// [`crate::message_backend::pg_stack_blockers`] 诚实挂账；归档正文读写与全局消息
+/// 搜索在 PG 模式已闭环（搜索走 M039 投影，不再依赖节点本地 Tantivy/Store）。
+async fn build_history_archive(
+    message_backend: &crate::message_backend::MessageBackend,
+    store: Arc<Store>,
+) -> anyhow::Result<(
+    Arc<dyn HistoryArchivePort>,
+    Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    Option<Arc<Store>>,
+    Option<Arc<PgHistoryArchive>>,
+)> {
+    match message_backend {
+        crate::message_backend::MessageBackend::Sqlite => Ok((
+            Arc::new(SqliteHistoryArchive::new(store.clone())),
+            None,
+            Some(store),
+            None,
+        )),
+        crate::message_backend::MessageBackend::Postgres { url } => {
+            let pg = Arc::new(PgHistoryArchive::open(url).await?);
+            let adapter = Arc::new(PgHistoryArchiveAdapter::new(pg.clone()));
+            let reader: Arc<dyn HistoryArchivePort> = adapter.clone();
+            let writer: Arc<dyn wxlike_net::ArchiveWritePort> = adapter;
+            Ok((reader, Some(writer), None, Some(pg)))
+        }
+    }
+}
+
 /// 解析 stack 启动前置状态：secrets、消息后端守卫与消息存储/平台句柄。
 /// #682 PR2.4 B1 / #652 CRITICAL 1 的 fail-fast 守卫都保留在这里。
 async fn prepare_stack_runtime(
@@ -452,6 +668,8 @@ async fn prepare_stack_runtime(
         wxlike_content::PgFavoritesStore,
     )>,
     Option<String>,
+    crate::message_backend::MessageBackend,
+    Option<wxlike_video::PgVideo>,
 )> {
     let secrets = crate::env::resolve_stack_secrets(supplied_secrets)?;
     // #682 PR2.4 B1：content/favorites 无原生 PG action 分发，生产默认 fail-closed（见 helper）。
@@ -467,9 +685,27 @@ async fn prepare_stack_runtime(
         crate::message_backend::MessageBackend::Postgres { url } => Some(url.clone()),
         crate::message_backend::MessageBackend::Sqlite => None,
     };
+    // #684 3B-3c：视频域三表（watch_events/video_jobs/video_owners）原生 PG 仓储，
+    // 复用 message_backend 解析出的同一 PG URL；SQLite 后端返回 None 走本地 video.db。
+    let video_pg = match &message_backend {
+        crate::message_backend::MessageBackend::Postgres { url } => Some(
+            wxlike_video::PgVideo::connect(url)
+                .await
+                .map_err(|e| anyhow::anyhow!("video PG 连接失败: {e}"))?,
+        ),
+        crate::message_backend::MessageBackend::Sqlite => None,
+    };
     let (message_port, platform) =
         open_message_wiring(&message_backend, opts.db_path.as_deref(), &secrets).await?;
-    Ok((secrets, message_port, platform, content_pg, commerce_pg))
+    Ok((
+        secrets,
+        message_port,
+        platform,
+        content_pg,
+        commerce_pg,
+        message_backend,
+        video_pg,
+    ))
 }
 
 /// #683：启动公网 HTTP 与（可选的）嵌入式回环 admin 两个独立监听器。
@@ -599,10 +835,10 @@ async fn assemble_content_favorites(
 
 /// 各功能域的装配：装表（幂等）、拼路由、起清理作业。返回 [`FeatureApps`]
 /// 与 commerce 句柄（作业循环与 `/health` 还要用它）。
-async fn assemble_apps(
-    platform: &PlatformState,
-    db_path: Option<&str>,
-    secrets: &AppSecrets,
+struct AssembleAppsArgs<'a> {
+    platform: &'a PlatformState,
+    db_path: Option<&'a str>,
+    secrets: &'a AppSecrets,
     media_app: Router,
     media_service: Arc<wxlike_media::MediaService>,
     message_store: Arc<Store>,
@@ -610,17 +846,40 @@ async fn assemble_apps(
         wxlike_content::PgContentStore,
         wxlike_content::PgFavoritesStore,
     )>,
-    commerce_pg: Option<&str>,
+    commerce_pg: Option<&'a str>,
+    video_state: wxlike_video::VideoState,
+}
+
+async fn assemble_apps(
+    args: AssembleAppsArgs<'_>,
 ) -> anyhow::Result<(
     FeatureApps,
     Arc<wxlike_commerce::Commerce>,
     Vec<tokio::task::JoinHandle<()>>,
     Arc<crate::relations_mount::RelationsService>,
 )> {
+    let AssembleAppsArgs {
+        platform,
+        db_path,
+        secrets,
+        media_app,
+        media_service,
+        message_store,
+        content_pg,
+        commerce_pg,
+        video_state,
+    } = args;
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
-    let discover_bundle = discover_mount::assemble(platform, db_path, secrets).await?;
-    let mini_app = mini_mount::assemble(platform, db_path)?;
+    // #684 3B-3d：mini 控制面按后端切换——PG 模式走 MiniPgStore（M035 三表，
+    // 纯 async sqlx），SQLite/测试模式保留 JSON MiniService 零回归。
+    let mini_app = mini_mount::assemble_with_pg(platform, db_path, commerce_pg).await?;
+    // #684 3B-3e：服务目录订单/报价/幂等按后端切换——commerce_pg 是共享 PG URL
+    // （prepare_stack_runtime 由 message_backend 解析，PG 模式为 Some、SQLite 为 None），
+    // 传入后 catalog 装配 PgOrderStore（M036），None 时回退 sidecar FileStore。
+    // #684 3B-3f：PG 模式把 commerce_pg 同一连接串作为 discovery 持久事实库
+    // （M038）；Redis 临时态由 discover_mount 从 WXLIKE_REDIS_URL 解析。
+    let discover_bundle = discover_mount::assemble(platform, db_path, secrets, commerce_pg).await?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
         commerce_mount::assemble_with_secrets_and_pg(platform, db_path, commerce_pg, secrets)?;
@@ -649,6 +908,9 @@ async fn assemble_apps(
     // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
     // 句柄在 discover_bundle.discovery。
     let ai_mount = ai_mount::assemble(platform);
+    // #684 3B-3c：视频域路由。video_state 内的 VideoStore 已在 env 组合根按后端
+    // 挂好 PG 仓储（PG）或保持节点本地 SQLite（None）；对象二进制仍在本地/对象存储。
+    let video_app = wxlike_video::routes(video_state);
 
     // 作业句柄统一收集到 Stack 托管：shutdown 时在 WAL checkpoint 前 abort/收尾
     // （#636 P2），不再 drop 句柄让 worker detached 写库。
@@ -678,6 +940,7 @@ async fn assemble_apps(
             favorites: content_fav.favorites_router,
             search: content_fav.search_router,
             withdrawal: withdrawal_app,
+            video: video_app,
             commerce_handle: Arc::clone(&commerce),
         },
         commerce,

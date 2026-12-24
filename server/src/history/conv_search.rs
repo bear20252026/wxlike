@@ -90,7 +90,7 @@ fn validate_search_query(
 ///
 /// 游标是"本次实际扫描到的最旧消息 seq"（排他），中途达到 limit 也保留，
 /// 保证客户端翻页不重不漏；扫描页数到顶时同样保留游标以便续翻。
-fn scan_conv_messages(
+async fn scan_conv_messages(
     deps: &HistoryDeps,
     conv_id: &str,
     needle_lc: &str,
@@ -104,8 +104,9 @@ fn scan_conv_messages(
 
     loop {
         let (rows, next_before) = deps
-            .store
+            .archive
             .page_messages(conv_id, before, PAGE_SIZE as usize)
+            .await
             .map_err(|e| {
                 tracing::error!(error = %e, "conv search page failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
@@ -179,7 +180,8 @@ pub(crate) async fn search(
     // `.map(|s| s.ttl_ms).unwrap_or(0)` 那样把故障伪装成 ttl=0 而放行到期消息。
     let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
 
-    let (items, cursor) = scan_conv_messages(&deps, &conv_id, &needle_lc, ttl_ms, limit, before)?;
+    let (items, cursor) =
+        scan_conv_messages(&deps, &conv_id, &needle_lc, ttl_ms, limit, before).await?;
     let has_more = cursor.is_some();
     Ok(Json(serde_json::json!({
         "conv_id": conv_id,

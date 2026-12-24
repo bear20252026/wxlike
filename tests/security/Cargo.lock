@@ -5284,6 +5284,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
 ]
 
 [[package]]
@@ -5358,6 +5359,7 @@ dependencies = [
 name = "wxlike-message"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5424,6 +5426,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tracing",
  "wxlike-core",
@@ -5627,6 +5630,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tower-http",
  "tracing",
@@ -5673,6 +5677,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "wxlike-api",
@@ -5725,6 +5730,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tokio-util",
  "tracing",

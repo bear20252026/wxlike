@@ -27,56 +27,60 @@ fn logo() -> RgbaImage {
     })
 }
 
-#[test]
-fn four_styles_decode_with_and_without_logo() {
+#[tokio::test]
+async fn four_styles_decode_with_and_without_logo() {
     let (_clock, service) = service();
-    let card = service.create("alice", 60_000).unwrap();
+    let card = service.create("alice", 60_000).await.unwrap();
     let mark = logo();
     for style in CardStyle::ALL {
         assert!(contrast_ratio(style.colors().0, style.colors().1) >= 4.5);
         for with_logo in [false, true] {
             let png = service
                 .render(&card, style, with_logo.then_some(&mark))
+                .await
                 .unwrap();
             let texts = decode_strings(&png, 4_096).unwrap();
             assert_eq!(texts.len(), 1, "{} logo={with_logo}", style.label());
-            let profile = service.resolve(&texts[0]).unwrap();
+            let profile = service.resolve(&texts[0]).await.unwrap();
             assert_eq!(profile.user_id, "alice");
             assert_eq!(profile.card_id, card.card_id);
         }
     }
 }
 
-#[test]
-fn saved_png_reopens_and_scans() {
+#[tokio::test]
+async fn saved_png_reopens_and_scans() {
     let (_clock, service) = service();
-    let card = service.create("alice", 60_000).unwrap();
-    let png = service.render(&card, CardStyle::WarmSun, None).unwrap();
+    let card = service.create("alice", 60_000).await.unwrap();
+    let png = service
+        .render(&card, CardStyle::WarmSun, None)
+        .await
+        .unwrap();
     let path = std::env::temp_dir().join(format!("g07-card-{}.png", std::process::id()));
     std::fs::write(&path, &png).unwrap();
     let reopened = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
     let texts = decode_strings(&reopened, 4_096).unwrap();
-    assert_eq!(service.resolve(&texts[0]).unwrap().user_id, "alice");
+    assert_eq!(service.resolve(&texts[0]).await.unwrap().user_id, "alice");
 }
 
-#[test]
-fn rotation_and_revocation_invalidate_old_codes() {
+#[tokio::test]
+async fn rotation_and_revocation_invalidate_old_codes() {
     let (_clock, service) = service();
-    let old = service.create("alice", 60_000).unwrap();
-    let new = service.rotate("alice", 60_000).unwrap();
+    let old = service.create("alice", 60_000).await.unwrap();
+    let new = service.rotate("alice", 60_000).await.unwrap();
     assert_eq!(
-        service.resolve(&old.wire).unwrap_err(),
+        service.resolve(&old.wire).await.unwrap_err(),
         DiscoveryError::Expired
     );
-    assert_eq!(service.resolve(&new.wire).unwrap().user_id, "alice");
-    service.revoke_all("alice").unwrap();
+    assert_eq!(service.resolve(&new.wire).await.unwrap().user_id, "alice");
+    service.revoke_all("alice").await.unwrap();
     assert_eq!(
-        service.resolve(&new.wire).unwrap_err(),
+        service.resolve(&new.wire).await.unwrap_err(),
         DiscoveryError::Expired
     );
     assert_eq!(
-        service.revoke_all("alice").unwrap_err(),
+        service.revoke_all("alice").await.unwrap_err(),
         DiscoveryError::NotFound
     );
 }
@@ -105,10 +109,10 @@ fn assert_opaque_token(field: &str, value: &str) {
     );
 }
 
-#[test]
-fn card_payload_is_opaque_and_tamper_evident() {
+#[tokio::test]
+async fn card_payload_is_opaque_and_tamper_evident() {
     let (_clock, service) = service();
-    let card = service.create("alice", 60_000).unwrap();
+    let card = service.create("alice", 60_000).await.unwrap();
     let text = payload_text(&card.wire);
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let mut keys: Vec<&str> = value
@@ -135,7 +139,7 @@ fn card_payload_is_opaque_and_tamper_evident() {
     // 真该防的是"主体可识别信息被带进载荷"，那就用一条长得像手机号的主体 id 来验
     // ——随机十六进制不会恰好等于它，这才是可判定的。
     assert!(!text.contains("alice"), "名片载荷里出现了主体 id：{text}");
-    let phone_card = service.create("13800001111", 60_000).unwrap();
+    let phone_card = service.create("13800001111", 60_000).await.unwrap();
     let phone_text = payload_text(&phone_card.wire);
     assert!(
         !phone_text.contains("13800001111"),
@@ -147,18 +151,18 @@ fn card_payload_is_opaque_and_tamper_evident() {
     );
     let tampered = format!("{}x", card.wire);
     assert_eq!(
-        service.resolve(&tampered).unwrap_err(),
+        service.resolve(&tampered).await.unwrap_err(),
         DiscoveryError::InvalidArgument("card signature")
     );
 }
 
-#[test]
-fn expired_card_fails() {
+#[tokio::test]
+async fn expired_card_fails() {
     let (clock, service) = service();
-    let card = service.create("alice", 60_000).unwrap();
+    let card = service.create("alice", 60_000).await.unwrap();
     clock.advance(60_001);
     assert_eq!(
-        service.resolve(&card.wire).unwrap_err(),
+        service.resolve(&card.wire).await.unwrap_err(),
         DiscoveryError::Expired
     );
 }
@@ -207,8 +211,8 @@ impl MediaPort for FakeMedia {
 #[tokio::test]
 async fn friend_request_and_media_are_explicit_platform_calls() {
     let (_clock, service) = service();
-    let card = service.create("alice", 60_000).unwrap();
-    let profile = service.resolve(&card.wire).unwrap();
+    let card = service.create("alice", 60_000).await.unwrap();
+    let profile = service.resolve(&card.wire).await.unwrap();
     let requests = FakeFriendRequests {
         calls: Mutex::new(Vec::new()),
     };
@@ -231,7 +235,10 @@ async fn friend_request_and_media_are_explicit_platform_calls() {
         DiscoveryError::InvalidArgument("self friend request")
     );
 
-    let png = service.render(&card, CardStyle::InkGreen, None).unwrap();
+    let png = service
+        .render(&card, CardStyle::InkGreen, None)
+        .await
+        .unwrap();
     let media = FakeMedia {
         saved: Mutex::new(Vec::new()),
         shared: Mutex::new(Vec::new()),

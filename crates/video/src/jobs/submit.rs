@@ -165,4 +165,69 @@ impl VideoStore {
         )?;
         self.submit_reply(&job_id, owner, inserted == 1)
     }
+
+    /// 文件版提交（PG 后端）：哈希/rename 等本地文件操作与 SQLite 路径一致，
+    /// 只有配额闸门与 `video_jobs` 写入走 `PgVideo`。源字节仍落本地 pending 目录，
+    /// 转码产物也仍在本地对象目录——本切片只迁三表元数据，不迁二进制对象。
+    pub async fn submit_job_file_pg(
+        &self,
+        source: &Path,
+        owner: &str,
+        callback_url: Option<&str>,
+    ) -> anyhow::Result<JobSubmit> {
+        anyhow::ensure!(source.is_file(), "staged upload is missing");
+        let (job_id, size) = self.hash_file(source)?;
+        anyhow::ensure!(size > 0, "empty upload");
+        let url = self.resolve_callback(callback_url)?;
+        self.check_quota_pg(owner, size).await?;
+        let now = wxlike_core::types::now_ms() as i64;
+        let pg = self
+            .pg()
+            .ok_or_else(|| anyhow::anyhow!("PG 仓储未注入，无法走 PG 提交路径"))?;
+
+        if self.contains(&job_id) {
+            let result = self.ingested_from_meta(&job_id)?;
+            let result_json = serde_json::to_string(&result)?;
+            pg.record_ready_job(
+                &job_id,
+                owner,
+                size,
+                &result_json,
+                CallbackState::for_url(&url).as_str(),
+                url.as_deref(),
+                now,
+            )
+            .await?;
+            return self.submit_reply_pg(&job_id, owner, false).await;
+        }
+
+        self.write_pending_source_from_file(&job_id, source)?;
+        let inserted = pg
+            .enqueue_job(
+                &job_id,
+                owner,
+                size,
+                CallbackState::for_url(&url).as_str(),
+                url.as_deref(),
+                now,
+            )
+            .await?;
+        self.submit_reply_pg(&job_id, owner, inserted).await
+    }
+
+    /// PG 提交后的回读与公共视图裁剪，口径与同步 [`Self::submit_reply`] 一致。
+    async fn submit_reply_pg(
+        &self,
+        job_id: &str,
+        caller: &str,
+        newly_queued: bool,
+    ) -> anyhow::Result<JobSubmit> {
+        let job = self.job_async(job_id).await?.context("job row vanished")?;
+        let job = if job.owner == caller {
+            job
+        } else {
+            job.public_view_for(caller)
+        };
+        Ok(JobSubmit { job, newly_queued })
+    }
 }

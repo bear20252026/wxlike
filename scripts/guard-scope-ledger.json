@@ -13,7 +13,8 @@
       "crate": "wxlike-net",
       "manifest": "crates/net/Cargo.toml",
       "src": "crates/net/src",
-      "status": "covered"
+      "status": "covered",
+      "note": "tokio+rusqlite 生产 crate 已登记；#684 3B-3b 新增 sqlx 0.9 仅用于纯 async 的 offline_pg.rs（PG 离线队列），不引入 block_on/独立 Runtime/spawn_blocking，SQLite offline.rs 保持不变。"
     },
     {
       "crate": "wxlike-rtc",
@@ -90,7 +91,7 @@
       "manifest": "server/Cargo.toml",
       "src": "server/src",
       "status": "covered",
-      "note": "服务端 mount/handler 层（server/src/*_mount.rs 与 lib.rs）是 ADR-28 的主战场之一，server/src 本就在 SCAN_ROOTS；补登记以消掉未登记红。"
+      "note": "服务端 mount/handler 层（server/src/*_mount.rs 与 lib.rs）是 ADR-28 的主战场之一，server/src 本就在 SCAN_ROOTS；补登记以消掉未登记红。#684 3B-3d 新增 sqlx 0.9 仅用于纯 async 的 mini_pg.rs（M035 mini 控制面 apps/grants/installs PG 仓储），不引入 block_on/独立 Runtime/spawn_blocking；JSON MiniService 与 JsonMiniStore 保留给 SQLite/测试模式零回归。"
     }
   ]
 }

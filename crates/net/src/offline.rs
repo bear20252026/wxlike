@@ -43,7 +43,7 @@ impl Default for OfflineLimits {
 }
 
 /// 预算不足时的统一拒绝信息；调用方据此让投递任务保持 pending。
-fn budget_error(rows: usize, bytes: usize, limits: OfflineLimits) -> anyhow::Error {
+pub(crate) fn budget_error(rows: usize, bytes: usize, limits: OfflineLimits) -> anyhow::Error {
     anyhow::anyhow!(
         "offline queue budget exceeded: rows {rows}/{} bytes {bytes}/{}",
         limits.max_total_rows,
@@ -119,7 +119,7 @@ pub trait OfflineStore: Send + Sync + 'static {
 }
 
 /// 领取 token：每次 claim 一个，不按行复用。16 字节随机十六进制。
-fn claim_token() -> String {
+pub(crate) fn claim_token() -> String {
     use rand::RngCore as _;
     let mut bytes = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut bytes);

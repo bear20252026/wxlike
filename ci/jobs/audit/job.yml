@@ -226,6 +226,7 @@ jobs:
       - e2e
       - pg-migration
       - pg-integration
+      - redis-integration
       - performance
       - mobile-android
     if: always()

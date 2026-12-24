@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use wxlike_core::{Envelope, MsgId, Store};
+use wxlike_core::{Envelope, MsgId};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
@@ -15,7 +15,7 @@ use super::super::model::{
     one_message_visibility, parse_msg_id_hex, recall_target_authorize, secret_ttl_expired,
     ForwardBody, HistoryQuery, RecallBody, SearchQuery,
 };
-use super::super::{secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
+use super::super::{secret_ttl_or_fail_closed, HistoryArchivePort, HistoryAuth, HistoryDeps};
 use crate::history_archive;
 
 /// 5xx 的统一出口：底层错误（SQLite/邮箱/hub）的原文可能带文件路径、
@@ -61,8 +61,9 @@ pub(crate) async fn history_page(
     if page.is_empty() {
         // 老数据（镜像之前写入的）没有信箱行：退回归档分页，保证历史不丢
         let (rows, next) = deps
-            .store
+            .archive
             .page_messages(&conv_id, before, limit)
+            .await
             .map_err(internal)?;
         let messages: Vec<_> = rows
             .iter()
@@ -76,7 +77,7 @@ pub(crate) async fn history_page(
         })));
     }
 
-    let messages = history_archive::read_page(&deps.store, &conv_id, &page, ttl_ms).await?;
+    let messages = history_archive::read_page(&*deps.archive, &conv_id, &page, ttl_ms).await?;
     Ok(Json(serde_json::json!({
         "conv_id": conv_id,
         "messages": messages,
@@ -99,8 +100,8 @@ pub(crate) async fn history_page(
 /// 的 `recall` / `forward` / `one_message` 对未知 msg_id 一律回 4xx，再开一
 /// 处"收下但不做事"的入口会让 HTTP 面自己两套说法。拒绝的另一半好处是
 /// **不落库**：校验全在 `hub.submit` 之前，失败时一条消息也没写。
-pub(super) fn resolve_quote(
-    store: &Store,
+pub(super) async fn resolve_quote(
+    archive: &dyn HistoryArchivePort,
     conv_id: &str,
     raw: Option<&str>,
 ) -> Result<Option<MsgId>, (StatusCode, String)> {
@@ -109,8 +110,9 @@ pub(super) fn resolve_quote(
     };
     let id = parse_msg_id_hex("quote_of", raw)?;
     let key = id.to_vec();
-    let mut found = store
-        .by_msg_ids(std::slice::from_ref(&key))
+    let mut found = archive
+        .bodies_by_msg_ids(std::slice::from_ref(&key))
+        .await
         .map_err(internal)?;
     let Some(row) = found.remove(&key) else {
         return Err((StatusCode::NOT_FOUND, "quoted message not found".into()));
@@ -262,11 +264,16 @@ pub(super) fn send_error(error: anyhow::Error) -> SendHttpError {
 /// `seq`/`msg_id`/`sent_at_ms` 是服务端生成或派生的，不参与。语义与 hub 的
 /// `replay_matches` 分工：hub 防的是“同一 msg_id 换内容”的伪造帧；HTTP 这一层
 /// 防的是“同一幂等键换请求”的冲突，同时让同请求重试稳定返回原 msg_id。
-pub(super) fn http_send_replay(
+pub(super) async fn http_send_replay(
     deps: &HistoryDeps,
     env: &Envelope,
 ) -> Result<Option<MsgId>, (StatusCode, String)> {
-    let Some(stored) = deps.store.message_by_id(&env.msg_id).map_err(internal)? else {
+    let Some(stored) = deps
+        .archive
+        .message_by_id(&env.msg_id)
+        .await
+        .map_err(internal)?
+    else {
         return Ok(None);
     };
     let same = stored.envelope.conv_id == env.conv_id
@@ -319,7 +326,11 @@ pub(crate) async fn recall_message(
     // 归属裁决：消息必须存在、属于路径声明的会话、且作者为本人。旧实现只查作者，
     // 未核对消息 conv_id 与路径 conv_id，同作者可借 A 会话路径撤回 B 会话的 msg_id
     // （#654 HIGH history）。跨会话统一 404，不做存在性探针。
-    let stored = deps.store.message_by_id(&target).map_err(internal)?;
+    let stored = deps
+        .archive
+        .message_by_id(&target)
+        .await
+        .map_err(internal)?;
     recall_target_authorize(stored.as_ref(), &conv_id, &authed.user_id)?;
 
     let env = Envelope::recall(&conv_id, authed.user_id.clone(), target);
@@ -355,13 +366,14 @@ pub(crate) async fn forward_message(
         &authed.user_id,
         &body.idempotency_key,
         &body.msg_id,
-    )?;
+    )
+    .await?;
 
     // 转发与 send 共用同一套幂等派生：同一个 key 的第二次请求不能再生成新的
     // `sent_at_ms`，否则 hub 的完整 envelope 比较会把正常重试判成冲突。先回读
     // 已落库的转发，同请求直接返回原 msg_id；并发输掉的一方如实回 409，重试
     // 会回到已落库的那条。
-    if let Some(msg_id) = http_send_replay(&deps, &env)? {
+    if let Some(msg_id) = http_send_replay(&deps, &env).await? {
         return Ok(forward_ok(&to_conv, msg_id));
     }
     deps.hub
@@ -404,7 +416,7 @@ fn check_forward_access(
 }
 
 /// 取源消息（必须未撤回）并组装转发信封；`msg_id` 的派生与 send 共用一份。
-fn build_forward(
+async fn build_forward(
     deps: &HistoryDeps,
     from_conv: &str,
     to_conv: &str,
@@ -415,8 +427,9 @@ fn build_forward(
     let id = parse_msg_id_hex("msg_id", msg_id.trim())?;
     let key = id.to_vec();
     let mut found = deps
-        .store
-        .by_msg_ids(std::slice::from_ref(&key))
+        .archive
+        .bodies_by_msg_ids(std::slice::from_ref(&key))
+        .await
         .map_err(internal)?;
     let Some(row) = found.remove(&key) else {
         return Err((StatusCode::NOT_FOUND, "no such message".into()));
@@ -465,8 +478,9 @@ pub(crate) async fn one_message(
     let id = parse_msg_id_hex("msg_id", msg_id.trim())?;
     let key = id.to_vec();
     let mut found = deps
-        .store
-        .by_msg_ids(std::slice::from_ref(&key))
+        .archive
+        .bodies_by_msg_ids(std::slice::from_ref(&key))
+        .await
         .map_err(internal)?;
     let Some(row) = found.remove(&key) else {
         return Err((StatusCode::NOT_FOUND, "no such message".into()));
@@ -508,14 +522,15 @@ pub(crate) async fn search_messages(
     if needle.is_empty() {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "empty query".into()));
     }
-    let convs = allowed_convs(&deps.platform, &deps.store, &authed.user_id);
+    let convs = allowed_convs(&deps.platform, &*deps.archive, &authed.user_id).await;
     let limit = q.limit.unwrap_or(20).clamp(1, 100);
 
-    // index search (candidate generation) -> store truth (withdraw check +
-    // authoritative rendering). The index is a projection; the store rules.
+    // 候选生成（SQLite=Tantivy 本地索引；PG=M039 归档表 ILIKE 投影）-> 归档真相
+    // 裁决（撤回检查 + 权威正文渲染 + TTL/授权复核）。搜索端口只是投影，归档才是真相。
     let candidates = deps
         .search
-        .search(needle, &convs, limit)
+        .search_candidates(needle, &convs, limit)
+        .await
         .map_err(internal)?;
 
     let mut results = Vec::new();
@@ -524,13 +539,14 @@ pub(crate) async fn search_messages(
             continue; // re-check: the index could be stale relative to authz
         }
         if deps
-            .store
+            .archive
             .is_withdrawn_by_seq(&hit.conv_id, hit.seq)
+            .await
             .unwrap_or(true)
         {
             continue; // recalled rows never surface through search
         }
-        if let Ok(Some(row)) = deps.store.message_at(&hit.conv_id, hit.seq) {
+        if let Ok(Some(row)) = deps.archive.message_at(&hit.conv_id, hit.seq).await {
             let v = message_json(&row);
             // 消失消息到期后连搜索结果都不能出现（issue #15）：历史里已经
             // 过滤了，搜索漏掉的话"消失"就只完成了一半。

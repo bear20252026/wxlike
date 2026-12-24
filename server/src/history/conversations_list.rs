@@ -84,7 +84,7 @@ pub(crate) async fn list(
     let after = q.cursor.as_deref().and_then(decode_cursor);
 
     // 权限范围：只列调用者所在会话。
-    let allowed = allowed_convs(&deps.platform, &deps.store, &authed.user_id);
+    let allowed = allowed_convs(&deps.platform, &*deps.archive, &authed.user_id).await;
     if allowed.is_empty() {
         return Ok(Json(serde_json::json!({
             "conversations": [],

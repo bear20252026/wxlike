@@ -10,6 +10,8 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
+# #684 3B-3a：PG 历史归档仓储按 core::Store 同一 bincode 布局序列化 MsgBody。
+bincode = { workspace = true }
 # G03 原生 PG 仓储（issue #571 方向 2）：与 platform/ledger/admin 同版本同特性。
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 # #636 P2：SQLite 端口适配器用 spawn_blocking 把同步 rusqlite 调用卸到阻塞池，

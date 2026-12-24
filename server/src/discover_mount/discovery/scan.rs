@@ -8,7 +8,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::Value;
-use wxlike_discovery::crypto::MemoryNonceStore;
+use wxlike_discovery::crypto::NonceStore;
 use wxlike_discovery::qr::{QrScanner, ScanAction};
 use wxlike_discovery::DiscoveryError;
 
@@ -54,7 +54,7 @@ pub(super) async fn scan_payload(
 }
 
 fn scan_dispatch(
-    scanner: &QrScanner<Arc<MemoryNonceStore>>,
+    scanner: &QrScanner<Arc<dyn NonceStore>>,
     actor: &str,
     payload: &serde_json::Value,
     now_ms: i64,
@@ -131,7 +131,7 @@ pub(super) async fn scan_confirm(
 }
 
 fn confirm_dispatch(
-    scanner: &QrScanner<Arc<MemoryNonceStore>>,
+    scanner: &QrScanner<Arc<dyn NonceStore>>,
     actor: &str,
     payload: &serde_json::Value,
     now_ms: i64,

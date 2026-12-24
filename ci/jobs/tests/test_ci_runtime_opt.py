@@ -344,9 +344,12 @@ class PgMigrationDedupTest(unittest.TestCase):
         script = self.apply_script
         self.assertIn("set -euo pipefail", script)
         self.assertIn("ON_ERROR_STOP=1", script)
-        # M010-M030 迁移文件仍在路径中（不跳任何迁移，含补登的 M025/M029/M030）。
+        # M010-M039 迁移文件仍在路径中（不跳任何迁移，含补登的 M025/M029/M030）。
         # M012（G04/0002 media PG 兼容草案）已在 #683 退役，从脚本与本白名单同步移除；
-        # 编号保留在 migrations.json 作墓碑（连续、next_id=M033）。
+        # 编号保留为墓碑（永不复用）。M033 Offline / M034 video / M035 mini / M036 catalog /
+        # M037 history archive / M038 discovery / M039 message search 在本批次一并登记，
+        # registry next_id=M040；media 元数据由基线 #716 根迁移 0003_media_native.sql 覆盖，
+        # 不在此 proposals 轨道。
         migration_files = [
             "schema/proposals/G06/0001_ledger_commerce.sql",
             "schema/proposals/G02/0002_identity_pg_compat.sql",
@@ -368,6 +371,13 @@ class PgMigrationDedupTest(unittest.TestCase):
             "schema/proposals/G03/0003_message_device_local.sql",
             "schema/proposals/G06/0003_commerce_pg_alignment.sql",
             "schema/proposals/G02/0013_security_device_keys_pg.sql",
+            "schema/proposals/G03/0004_offline_message.sql",
+            "schema/proposals/G10/0001_video_pg.sql",
+            "schema/proposals/G08/0001_mini_pg.sql",
+            "schema/proposals/G07/0001_catalog_orders.sql",
+            "schema/proposals/G03/0004_history_archive_pg.sql",
+            "schema/proposals/G07/0002_discovery_facts.sql",
+            "schema/proposals/G03/0005_message_search_pg.sql",
             "schema/proposals/G00/0001_import_control.sql",
             "schema/proposals/G00/0002_import_compat_backfill.sql",
             "schema/proposals/G00/0003_import_run_lease.sql",

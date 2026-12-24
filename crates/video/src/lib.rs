@@ -23,6 +23,7 @@
 mod db;
 mod jobs;
 mod live;
+pub mod pg;
 pub mod policy;
 mod range;
 mod stats;
@@ -70,6 +71,7 @@ pub use http::{
 };
 pub use ingest::HLS_SECONDS;
 pub use media::{play_url, playlist_url, thumb_url, Ingested, Rendition, TranscodeInfo, VideoMeta};
+pub use pg::PgVideo;
 pub use probe::{Probe, ProbeFormat, ProbeStream};
 pub use rendition::{
     master_playlist, rendition_heights, select_rendition, usable_bandwidth, LADDER,

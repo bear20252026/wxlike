@@ -5,15 +5,16 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
-use wxlike_core::Store;
 use wxlike_message::MailMessage;
+
+use crate::history::HistoryArchivePort;
 
 type HistoryError = (StatusCode, String);
 const ARCHIVE_WAIT: Duration = Duration::from_secs(2);
 const ARCHIVE_RETRY: Duration = Duration::from_millis(50);
 
 pub(super) async fn read_page(
-    store: &Store,
+    archive: &dyn HistoryArchivePort,
     conv: &str,
     page: &[MailMessage],
     ttl_ms: u64,
@@ -22,7 +23,7 @@ pub(super) async fn read_page(
         .iter()
         .map(|m| hex::decode(&m.msg_id).map_err(invalid_archive))
         .collect::<Result<_, _>>()?;
-    let bodies = wait_for_bodies(store, &ids).await?;
+    let bodies = wait_for_bodies(archive, &ids).await?;
     let mut messages = Vec::with_capacity(page.len());
     for (message, id) in page.iter().zip(&ids) {
         let row = bodies.get(id).ok_or_else(archive_pending)?;
@@ -39,12 +40,15 @@ pub(super) async fn read_page(
 }
 
 async fn wait_for_bodies(
-    store: &Store,
+    archive: &dyn HistoryArchivePort,
     ids: &[Vec<u8>],
 ) -> Result<HashMap<Vec<u8>, StoredMessage>, HistoryError> {
     let deadline = tokio::time::Instant::now() + ARCHIVE_WAIT;
     loop {
-        let bodies = store.by_msg_ids(ids).map_err(invalid_archive)?;
+        let bodies = archive
+            .bodies_by_msg_ids(ids)
+            .await
+            .map_err(invalid_archive)?;
         if ids.iter().all(|id| bodies.contains_key(id)) {
             return Ok(bodies);
         }

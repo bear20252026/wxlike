@@ -27,6 +27,7 @@ directly.
 | C11 | `coverage`, `unwrap`, `image`, `e2e`, `performance` | yes | rust, contract or ci | Incremental security-path coverage; `unwrap` 作业保留 `scripts/count_unwraps.py --fail-on-increase --details` 全仓生产基线单向下降统计，新增 `unwrap()/expect()` 的硬阻断由 C2 clippy 生产目标 `clippy::unwrap_used`/`clippy::expect_used` 承担（根 workspace 在 `clippy` 作业，独立 `ui/src-tauri` workspace 在 C9 `desktop` 作业）；container image constraints and smoke; HTTP e2e (success/empty/param/unauthorized/timeout/cancel/restart) and measured latency/throughput budgets |
 | C12 | `pg-migration` | yes | rust | PostgreSQL 迁移冒烟与端口验收：`postgres:19.0` service container 上把 M010-M024 DDL 各连跑两次验幂等；M010 断言账本表/触发器/不可变表，M011-M018 断言身份/media 兼容视图、会话侧车回填与清理，M019-M022 断言消息/投递/关系 ACL/令牌序列号的表列索引并跑默认值与唯一约束冒烟，M023 断言导入控制表/状态 CHECK/CASCADE，M024 断言全量导入补齐的四张目标表；再跑 `pg_data_import_census.sh` 的快照形状普查（A1：快照 115 表 − 引擎账本 − 8 张现存 skip − `call_session` 运行期表 = 105 张计划表，`tables==verified==105` 且 skipped 为精确集合、理由非空）、`pg_data_import_full_shape.sh` 的空快照全量导入（105 表逐表回读 verified）、`pg_data_import_smoke.sh` 的 SQLite→COPY→摘要→续跑全链路、`import_ledger_wallets.py` 的 M013 回填链路和 `pg_restore_drill.sh` 的 pg_dump/psql 还原演练；最后在 `WXLIKE_TEST_PG_URL` 上跑 `domain::repo::` 的 `#[ignore]` PostgreSQL repo 测试。只证 DDL、导入与恢复在稳定版 PG 上成立，不代表 51 个旧 SQLite repo 已切 PG |
 | C12b | `pg-integration` | yes | rust | 聚焦的 PostgreSQL 真实跑测（issue #545 阶段 3）：`postgres:19.0` service 上经 `scripts/pg_apply_migrations.sh` 应用 M010-M024 方言迁移（幂等重跑）并以 `APPLY_ASSERTS=1` 回放 `pg_migration_asserts*.sql`，再用 `WXLIKE_TEST_PG_URL` 跑 `ci/jobs/build/pg_platform_tests.sh`（crates/platform 的 `postgres_`/`pg_` 测试，0 个测试执行即失败）。与重型 `pg-migration`（另含全量数据导入与 pg_dump/psql 恢复演练、条件 `rust && full_tier`）互补：本作业仅受 rust 域标志驱动，常规 crates 变更（含 push quick 层）也跑 |
+| C12c | `redis-integration` | yes | rust | 聚焦的 Redis 真实跑测（#684 Stage 3B-3f）：`redis:7-alpine` service 上以 `WXLIKE_TEST_REDIS_URL` 跑 `ci/jobs/build/redis_discovery_tests.sh`（固定 `--features redis --test redis_discovery_redis -- redis_ --test-threads=1`，覆盖 discovery presence/nearby 网格、摇一摇匹配、location_share 活跃会话、扫码 nonce；脚本严格校验 executed>0 / failed=0 / cargo rc=0，无 `|| true`）。与 PG 持久事实作业 `pg-integration` 互补，仅受 rust 域标志驱动，常规 crates/features/discovery 或 server 变更也跑 |
 | — | `gate` | yes | always | Aggregates all of the above. Failed/cancelled dependencies fail; skipped dependencies pass only when C0 selected them out |
 
 `C6` is deliberately split in two halves: the wasm job compiles every
@@ -194,8 +195,8 @@ fail-safe full：
 
 **仍运行**：`fmt`、改动包 `clippy`/`test`、`contract`、`audit-python`（纯 Python
 守卫，rust 或 ci 域）与 `audit-rust`（cargo 重审计，rust 域）、`unwrap`、
-`pg-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android` 等按既有域标志或
-无条件运行的作业，以及恒跑的 `gate`。
+`pg-integration`/`redis-integration`（rust 变更时）、`ui`/`web-v2`/`mobile-android`
+等按既有域标志或无条件运行的作业，以及恒跑的 `gate`。
 
 **为何安全**：行数与路径分类只决定“收窄范围”，不降低 `gate` 唯一必需检查；deep 作业
 被既有 `full_tier` AND 门显式跳过，并由 `gate.py::select_skips_job` 记为 path-selected

@@ -41,9 +41,16 @@ impl Signer {
 }
 
 /// 一次性 nonce 账本：签名只证明来源，重放由这里拦住。
+///
+/// 该端口保持**同步**：扫码器 [`crate::qr::QrScanner`] 在 `spawn_blocking` 内做
+/// 图像解码与签名校验，nonce 消费是其中的同步临界区；Redis 实现用同步客户端
+/// （`redis::Client::get_connection`）在阻塞线程内完成，不引入 block_on。
 pub trait NonceStore: Send + Sync {
     /// 首次出现返回 `true`；已消费、已过期或非法 nonce 返回 `false`。
     fn consume(&self, nonce: &str, expires_at_ms: i64, now_ms: i64) -> bool;
+
+    /// 清理过期 nonce（内存实现用；Redis 实现靠 TTL 自动过期，默认 no-op）。
+    fn prune(&self, _now_ms: i64) {}
 }
 
 #[derive(Debug, Default)]
@@ -75,6 +82,12 @@ impl NonceStore for MemoryNonceStore {
         seen.insert(nonce.to_owned(), expires_at_ms);
         true
     }
+
+    // 必须 override：经 `Arc<dyn NonceStore>` 动态分派时，若不实现会落到 trait
+    // 默认 no-op，导致 SQLite/内存 fallback 下过期 nonce 永不清理（回归）。
+    fn prune(&self, now_ms: i64) {
+        MemoryNonceStore::prune(self, now_ms);
+    }
 }
 
 // 组合根把同一份账本同时交给扫码器与后台清理循环，这里只做透传，
@@ -82,5 +95,9 @@ impl NonceStore for MemoryNonceStore {
 impl<T: NonceStore + ?Sized> NonceStore for std::sync::Arc<T> {
     fn consume(&self, nonce: &str, expires_at_ms: i64, now_ms: i64) -> bool {
         (**self).consume(nonce, expires_at_ms, now_ms)
+    }
+
+    fn prune(&self, now_ms: i64) {
+        (**self).prune(now_ms)
     }
 }
