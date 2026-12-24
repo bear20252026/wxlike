@@ -57,6 +57,13 @@ const SEND_THROTTLE_AT: usize = 20;
 const SINGLE_SENDER_ACCEPTED: usize = 19;
 const SINGLE_SENDER_REJECTED: usize = SINGLE_SENDER_BURST - SINGLE_SENDER_ACCEPTED;
 
+/// 两个用例各自起 4 worker 的 tokio runtime、两个独立文件库栈并同时发 50 路
+/// 阻塞 HTTP（rust test harness 默认并行跑同文件用例）。在 2~4 vCPU 的 Windows
+/// runner 上这会让服务端同步 SQLite/风控查询占满 worker，QUIC 驱动与客户端
+/// collector 超过 mq-hub 2s 投递超时，出现与 seq 语义无关的 `stream reset by peer`。
+/// 让两个重型用例串行执行，并在发送期给 runtime 留出调度余量。
+static SERIAL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn test_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
@@ -331,8 +338,9 @@ fn assert_contiguous(mut seqs: Vec<i64>, want: usize, label: &str) -> Vec<i64> {
     seqs
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
+    let _serial = SERIAL_TEST_LOCK.lock().await;
     // 5×10 并发层：120s 总超时兜底，任何卡死都变成明确失败而非占 runner 2h。
     tokio::time::timeout(
         Duration::from_secs(120),
@@ -404,8 +412,9 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
 /// 线程上直接阻塞 ureq 打同一 runtime 的 server，导致 CI 三平台 + coverage 死锁 2h，
 /// 见文件顶部教训与 HANG-ROOTCAUSE.md）。恢复 50 路真实并发；放行数确定性由服务端
 /// 原子 `RiskStore::check_and_record`（裁决+预留同一临界区）保证为 19，而非串行降级。
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() {
+    let _serial = SERIAL_TEST_LOCK.lock().await;
     // 60s 总超时兜底：任何死锁/长等待都在 1~2 分钟内变成明确失败。
     tokio::time::timeout(
         Duration::from_secs(60),
