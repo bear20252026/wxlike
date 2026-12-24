@@ -6,10 +6,16 @@
 //!
 //! 配置（与 `wxlike-server` 同一套风格，全走环境变量）：
 //!   WXLIKE_ADMIN_TOKEN        **必填**，缺失拒绝启动（读面令牌）
-//!   WXLIKE_ADMIN_BIND         默认 127.0.0.1:8090
+//!   WXLIKE_ADMIN_HTTP         嵌入式 admin 回环监听，默认 127.0.0.1:8090
+//!                             （旧 WXLIKE_ADMIN_BIND 仅兼容解析且同样强制回环）
 //!   WXLIKE_DB                 平台库（只读打开），默认 <数据目录>/wxlike/wxlike.db
-//!   WXLIKE_ADMIN_PLATFORM_TOKEN  转发用令牌，默认复用 WXLIKE_ADMIN_TOKEN
+//!   WXLIKE_ADMIN_PLATFORM_TOKEN  进程内平台域直调凭据（身份治理要求 Admin audience
+//!                             会话令牌；举报/审核直调校验平台静态 admin token），
+//!                             默认复用 WXLIKE_ADMIN_TOKEN
 //!   WXLIKE_ADMIN_REPORT_SLA_MS / WXLIKE_ADMIN_SESSION_TTL_MS / WXLIKE_ADMIN_SHUTDOWN_GRACE
+//!
+//! 生产形态下 admin 嵌入 `wxlike-server` 进程并由 server 托管回环监听器；本二进制
+//! 保留作账号管理 CLI 与本地调试入口。公网 router 不挂载任何 `/api/admin/*` 管理路由。
 //!
 //! 自检：`wxlike-admin --check` 打印解析后的配置（不打印令牌）后退出。
 
@@ -241,7 +247,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
         "[adminx] graceful shutdown 开始（排空上限 {}s）",
         cfg.shutdown_grace.as_secs()
     );
-    // 面板没有"在飞的写"要排空（写都转发给平台，由平台自己保证落库），
+    // 面板没有"在飞的写"要排空（直调平台领域 API 的结果由平台自己保证落库），
     // 这里只给监听器一个关闭窗口，让 keep-alive 连接自然断开。
     tokio::time::sleep(Duration::from_millis(50)).await;
     println!("[adminx] graceful shutdown 完成");
@@ -285,9 +291,9 @@ fn early_command(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-/// `--check`：只解析配置并验证两个库能打开，不绑定端口。
+/// `--check`：只解析配置并验证平台库/账号库状态，不绑定端口。
 fn check_config(cfg: &Config) -> ExitCode {
-    println!("wxlike-admin 配置自检（不绑定端口、不写库）");
+    println!("wxlike-admin 配置自检（不绑定端口）");
     print!("{}", cfg.describe());
     // 自检也验一遍平台库能不能只读打开：路径写错要在部署时就发现
     let read = match wxlike_admin::PlatformRead::open(&cfg.platform_db) {

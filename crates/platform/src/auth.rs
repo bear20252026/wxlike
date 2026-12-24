@@ -160,34 +160,23 @@ impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
     }
 }
 
-/// #245: admin-surface authentication as an extractor, not a line in
-/// the handler body. Axum runs extractors in parameter order, so
-/// putting `AdminAuth` before any `ApiJson` body extractor makes the
-/// token check happen first: an unauthenticated caller gets 403 and
-/// learns nothing about the body contract (field names, action enums),
-/// instead of a 422 that enumerates it. The actor rides along because
-/// every admin handler needs it for the audit trail anyway.
+/// 历史静态管理面提取器（#245）。**#683 R1 返工后 `Platform::router` 已不再
+/// 挂载任何 `/api/admin/*` 管理路由**（identity_admin/report/trust 管理面均已
+/// 收口到进程内直调 `AdminOpsDesk` / `ReportDesk` / `ModerationDesk`），本类型
+/// 仅保留为公开导出兼容，当前没有路由使用；新的管理面不得再挂载它。
 ///
-/// # 信任边界（#636 P2：仅文档说明，不引入不存在的校验）
-///
-/// 本提取器的授权凭据是**静态** `x-admin-token`（`Platform::admin_ok`）。
-/// `actor` 来自可选请求头 `x-admin-actor`，**只用于审计署名**：在静态 token
-/// 契约下平台无法密码学验证该头背后的账号身份，`sanitize_admin_actor` 只做
-/// 输入形状闸（去空白、限长、拒绝控制字符，防 CRLF/换行注入审计日志），它
-/// **不是身份认证**。任何持有静态 token 的调用方都能设置任意合法格式的署名；
-/// 真正的“署名不可伪造”需要按账号签发的签名管理员凭据（identity 域 Admin
-/// audience 会话，见 [`AdminAuthSession`] 与 G14）。因此 `actor` 不得用于授权
-/// 决策，只可写入审计日志。
+/// 历史信任边界：静态 `x-admin-token` 只证明持有共享令牌，`x-admin-actor` 只是
+/// 可伪造的审计署名，不能作为授权依据；真正按账号签发的凭据是 identity 域
+/// Admin audience 会话（见 [`AdminAuthSession`]），其校验在域函数内完成。
 pub struct AdminAuth {
     pub actor: String,
 }
 
-/// G02-09 治理面（identity_admin）的操作者凭证提取器：`x-admin-token` 头 =
-/// identity 域签发的 **Admin audience 会话令牌**（与 `AdminAuth` 的静态密钥是
-/// 两套口径，互不通用）。这里只做**提取**，不校验令牌——校验在域函数内的
-/// `authenticate_operator`（`session::authenticate(.., Audience::Admin)`，服务端
-/// 二次鉴权，失败即 401/403）。缺头/空值立即 401：不给调用方任何 body 契约
-/// 的探测面（与 `AdminAuth` 同一理由）。
+/// 历史 G02-09 治理面（identity_admin）操作者凭证提取器：`x-admin-token` 头 =
+/// identity 域签发的 **Admin audience 会话令牌**。**公网 `identity_admin` 路由已在
+/// #683 R1 移除**，本类型仅保留为公开导出兼容；当前嵌入式 admin 经进程内
+/// `AdminOpsDesk` 直调，并在域函数内用 `session::authenticate(.., Audience::Admin)`
+/// 做服务端二次鉴权。
 pub struct AdminAuthSession {
     pub token: String,
 }

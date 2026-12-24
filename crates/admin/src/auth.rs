@@ -1198,7 +1198,7 @@ pub struct Op {
     pub id: &'static str,
     pub capability: Capability,
     pub method: Method,
-    /// 平台端点路径模板，`{id}` 会被换成目标对象 id。
+    /// 进程内直调标签模板（不再对应公网 HTTP 路径），`{id}` 会被换成目标对象 id。
     pub path: &'static str,
     /// 是否需要路径里的目标 id。
     pub needs_target: bool,
@@ -1213,7 +1213,7 @@ pub const OPS: &[Op] = &[
         id: "report.triage",
         capability: Capability::Write,
         method: Method::Post,
-        path: "/api/admin/reports/{id}/triage",
+        path: "ReportDesk::triage_report/{id}",
         needs_target: true,
         needs_note: true,
         payload: "note",
@@ -1223,7 +1223,7 @@ pub const OPS: &[Op] = &[
         id: "report.act",
         capability: Capability::Destructive,
         method: Method::Post,
-        path: "/api/admin/reports/{id}/act",
+        path: "ReportDesk::act_on_report/{id}",
         needs_target: true,
         needs_note: true,
         payload: "action+note",
@@ -1233,7 +1233,7 @@ pub const OPS: &[Op] = &[
         id: "report.close",
         capability: Capability::Write,
         method: Method::Post,
-        path: "/api/admin/reports/{id}/close",
+        path: "ReportDesk::close_report/{id}",
         needs_target: true,
         needs_note: true,
         payload: "note",
@@ -1243,7 +1243,7 @@ pub const OPS: &[Op] = &[
         id: "report.reject",
         capability: Capability::Write,
         method: Method::Post,
-        path: "/api/admin/reports/{id}/reject",
+        path: "ReportDesk::reject_report/{id}",
         needs_target: true,
         needs_note: true,
         payload: "note",
@@ -1253,7 +1253,7 @@ pub const OPS: &[Op] = &[
         id: "moderation.release",
         capability: Capability::Write,
         method: Method::Post,
-        path: "/api/admin/moderation/{id}/release",
+        path: "ModerationDesk::release_moderated/{id}",
         needs_target: true,
         needs_note: false,
         payload: "empty",
@@ -1263,7 +1263,7 @@ pub const OPS: &[Op] = &[
         id: "moderation.reject",
         capability: Capability::Destructive,
         method: Method::Post,
-        path: "/api/admin/moderation/{id}/reject",
+        path: "ModerationDesk::reject_moderated/{id}",
         needs_target: true,
         needs_note: false,
         payload: "empty",
@@ -1273,7 +1273,7 @@ pub const OPS: &[Op] = &[
         id: "moderation.mode",
         capability: Capability::Destructive,
         method: Method::Put,
-        path: "/api/admin/moderation/mode",
+        path: "AdminOpsDesk::moderation_mode_direct",
         needs_target: false,
         needs_note: false,
         payload: "mode",
@@ -1374,11 +1374,18 @@ mod ops_catalog_tests {
     use super::*;
 
     #[test]
-    fn catalog_ids_are_unique_and_paths_are_platform_endpoints() {
+    fn catalog_ids_are_unique_and_paths_are_in_process_direct_desks() {
         let mut seen = std::collections::HashSet::new();
         for op in OPS {
             assert!(seen.insert(op.id), "操作 id 重复: {}", op.id);
-            assert!(op.path.starts_with("/api/admin/"), "{}", op.path);
+            assert!(
+                op.path.starts_with("ReportDesk::")
+                    || op.path.starts_with("ModerationDesk::")
+                    || op.path.starts_with("AdminOpsDesk::"),
+                "{} 必须标注进程内直调面，不能残留公网管理路径",
+                op.path
+            );
+            assert!(!op.path.starts_with("/api/admin/"), "{}", op.path);
             assert!(!op.description.is_empty());
             if op.needs_target {
                 assert!(op.path.contains("{id}"), "{} 需要 {{id}}", op.id);

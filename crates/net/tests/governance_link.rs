@@ -251,12 +251,14 @@ async fn disconnect_unknown_user_is_a_noop() {
 // 端到端：真实平台 + 真实 hub
 // ---------------------------------------------------------------------------
 
-/// 封禁命令从 HTTP 管理端点一路打到 hub 断连。这是装配面（`server`）将来
-/// 要串的那条链，这里用真实平台与真实 hub 钉住，而不是各层分别 mock。
+/// 封禁命令从嵌入式 admin 的进程内 `AdminOpsDesk` 一路打到 hub 断连。
+/// 公网 `/api/admin/identity/*` 已退役；这里用真实平台与真实 hub 钉住装配链。
 #[tokio::test]
 async fn end_to_end_admin_suspend_closes_live_hub_connection() {
     use wxlike_identity::{session, Audience};
-    use wxlike_platform::{ChannelGovernanceSink, GovernanceDisconnect, Platform, PlatformOptions};
+    use wxlike_platform::{
+        AdminOpsDesk, ChannelGovernanceSink, GovernanceDisconnect, Platform, PlatformOptions,
+    };
 
     // 平台（文件库：治理端口的第二条连接才有）。
     let dir = std::env::temp_dir().join(format!(
@@ -275,7 +277,8 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
     let platform = Platform::open_with(Some(&path_str), opts).unwrap();
     let (sink, mut cmds) = ChannelGovernanceSink::new();
     platform.set_governance_sink(Arc::new(sink));
-    let app = Platform::router(platform.shared());
+    let state = platform.shared();
+    let app = Platform::router(state.clone());
 
     let hub = hub().await;
     let hub_handle = hub.handle();
@@ -357,15 +360,9 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
     hello_v3(&mut peer, &victim, "e2e-dev-1").await;
     assert_eq!(hub.handle().conn_count(&victim).await, 1);
 
-    let (status, receipt) = admin_http(
-        &app,
-        "POST",
-        &format!("/api/admin/identity/users/{victim}/suspend"),
-        Some(json!({"reason": "spam", "actor": "ops"})),
-        &grant.access_token,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let receipt = state
+        .admin_suspend_direct(&grant.access_token, &victim, "spam", None, "ops", "")
+        .expect("embedded admin direct suspend");
     assert!(
         receipt["sessions_revoked"].as_u64().unwrap() >= 1,
         "封禁应撤销会话: {receipt}"
@@ -399,34 +396,6 @@ async fn http(
     if let Some(t) = bearer {
         b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
-    let req = b
-        .body(match body {
-            Some(v) => Body::from(v.to_string()),
-            None => Body::empty(),
-        })
-        .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    let body = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
-    });
-    (status, body)
-}
-
-/// 管理端请求：`x-admin-token` = Admin 会话令牌。
-async fn admin_http(
-    app: &Router,
-    method: &str,
-    path: &str,
-    body: Option<serde_json::Value>,
-    operator_token: &str,
-) -> (StatusCode, serde_json::Value) {
-    let mut b = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json");
-    b = b.header("x-admin-token", operator_token);
     let req = b
         .body(match body {
             Some(v) => Body::from(v.to_string()),

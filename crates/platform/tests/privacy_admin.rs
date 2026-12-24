@@ -1,4 +1,4 @@
-//! M-07：管理端隐私作业端点（导出 / 注销 / 终态 / 产物）。
+//! M-07：嵌入式 admin 隐私作业直调面的验收（导出 / 注销 / 终态 / 产物）。
 //!
 //! 审计原文的病灶是"合规请求显示完成，但既没有导出产物、也没有真的删数据"。
 //! 这里钉住的是**执行面**，不是响应措辞：
@@ -9,20 +9,18 @@
 //!    产物是每个域的清点摘要；
 //! 3. 鉴权：用户令牌进不来（受众分离）；别人的作业是 404（作业 id 不是探测面）。
 //!
-//! 走真 axum 路由 + 内存平台：`run_account_jobs` 直接推进 worker，状态因此确定。
+//! 走嵌入式 admin 的 `AdminOpsDesk` 进程内直调面；公网 `/api/admin/identity/*`
+//! 已退役。内存平台 + `run_account_jobs` 直接推进 worker，状态因此确定。
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{header, HeaderMap, Request, StatusCode};
-use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use axum::http::StatusCode;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use tower::ServiceExt as _;
 
 use wxlike_identity::{session, Audience};
-use wxlike_platform::{AvatarAsset, MediaAssetError, MediaAssetPort, PlatformState};
+use wxlike_platform::{AdminOpsDesk, AvatarAsset, MediaAssetError, MediaAssetPort, PlatformState};
 
 use common::{app, call, platform, req, signup};
 
@@ -67,28 +65,6 @@ impl MediaAssetPort for AdminExportAssets {
     }
 }
 
-fn admin_req(method: &str, path: &str, body: Option<Value>, token: &str) -> Request<Body> {
-    let b = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-admin-token", token)
-        .header("x-admin-actor", "ops-root");
-    b.body(match body {
-        Some(v) => Body::from(v.to_string()),
-        None => Body::empty(),
-    })
-    .unwrap()
-}
-
-async fn raw(app: &axum::Router, r: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
-    let resp = app.clone().oneshot(r).await.unwrap();
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, bytes.to_vec())
-}
-
 /// 经 identity 域签发 Admin audience 会话（与生产 adminx 的信任模型一致）。
 fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
     let now = wxlike_core::types::now_ms() as i64;
@@ -131,68 +107,35 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     let admin = admin_session(&st, &ops);
 
     // 1) 发起：回执是域侧作业 handle，不是"已完成"。
-    let (status, view) = call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/identity/users/{alice}/privacy/export"),
-            Some(json!({"reason": "本人申请导出", "actor": "ops-root", "trace": "t-1"})),
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{view}");
+    let view = st
+        .admin_privacy_start_direct(&admin, &alice, "export", "ops-root", "本人申请导出", "t-1")
+        .expect("start export");
     assert_eq!(view["kind"], "export", "{view}");
     assert_eq!(view["status"], "queued", "{view}");
     assert_eq!(view["download_ready"], false, "{view}");
     let job = view["job_id"].as_str().unwrap().to_string();
 
     // 2) 还没跑：产物 409，不返回空壳。
-    let (status, body) = call(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{alice}/privacy/jobs/{job}/artifact"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let err = st
+        .admin_privacy_artifact_direct(&admin, &alice, &job)
+        .await
+        .expect_err("artifact before worker must fail");
+    assert_eq!(err.status, StatusCode::CONFLICT, "{err:?}");
 
     // 3) worker 真的打包。
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
-    let (status, done) = call(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{alice}/privacy/jobs/{job}"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{done}");
+    let done = st
+        .admin_privacy_job_direct(&admin, &alice, &job)
+        .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
     assert_eq!(done["download_ready"], true, "{done}");
     assert!(done["bytes"].as_i64().unwrap() > 0, "{done}");
 
     // 4) 产物原文：就是这个人的导出文档；凭据列不许出现。
-    let (status, headers, bytes) = raw(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{alice}/privacy/jobs/{job}/artifact"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers.get(header::CONTENT_TYPE).unwrap(),
-        "application/json"
-    );
+    let bytes = st
+        .admin_privacy_artifact_direct(&admin, &alice, &job)
+        .await
+        .expect("privacy artifact");
     let doc: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(doc["user_id"], alice, "{doc}");
     assert!(doc["scopes"].is_array(), "{doc}");
@@ -203,30 +146,16 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
 
     // 5) 别人的作业：404（作业 id 不是存在性探测面）。
     let (bob, _) = signup(&app, "bob").await;
-    let (status, _) = call(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{bob}/privacy/jobs/{job}"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    let err = st
+        .admin_privacy_job_direct(&admin, &bob, &job)
+        .expect_err("other user's job must 404");
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
 
     // 6) 普通用户令牌进不来（受众分离）。
-    let (status, _) = call(
-        &app,
-        req(
-            "GET",
-            &format!("/api/admin/identity/users/{alice}/privacy/jobs/{job}"),
-            None,
-            Some(&alice_token),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let err = st
+        .admin_privacy_job_direct(&alice_token, &alice, &job)
+        .expect_err("user token must be rejected");
+    assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
@@ -240,17 +169,9 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     let admin = admin_session(&st, &ops);
 
     // 发起注销：当场撤销全部会话。
-    let (status, view) = call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/identity/users/{bob}/privacy/delete"),
-            Some(json!({"reason": "本人注销", "actor": "ops-root", "trace": "t-2"})),
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{view}");
+    let view = st
+        .admin_privacy_start_direct(&admin, &bob, "delete", "ops-root", "本人注销", "t-2")
+        .expect("start delete");
     assert_eq!(view["kind"], "delete", "{view}");
     assert!(view["revoked_sessions"].as_u64().unwrap() >= 1, "{view}");
     let job = view["job_id"].as_str().unwrap().to_string();
@@ -260,49 +181,23 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     // 清理前没有产物。
-    let (status, body) = call(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{bob}/privacy/jobs/{job}/artifact"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let err = st
+        .admin_privacy_artifact_direct(&admin, &bob, &job)
+        .await
+        .expect_err("artifact before worker must fail");
+    assert_eq!(err.status, StatusCode::CONFLICT, "{err:?}");
 
     // worker 清数据 → done + 每域清点摘要。
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
-    let (status, done) = call(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{bob}/privacy/jobs/{job}"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{done}");
+    let done = st
+        .admin_privacy_job_direct(&admin, &bob, &job)
+        .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
 
-    let (status, _, bytes) = raw(
-        &app,
-        admin_req(
-            "GET",
-            &format!("/api/admin/identity/users/{bob}/privacy/jobs/{job}/artifact"),
-            None,
-            &admin,
-        ),
-    )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "{}",
-        String::from_utf8_lossy(&bytes)
-    );
+    let bytes = st
+        .admin_privacy_artifact_direct(&admin, &bob, &job)
+        .await
+        .expect("delete summary artifact");
     let summary: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(summary.is_array(), "注销产物是每域清点摘要: {summary}");
 }
@@ -313,18 +208,11 @@ async fn admin_privacy_endpoints_refuse_a_non_admin_operator() {
     let app = app(st.clone());
     let (carol, token) = signup(&app, "carol").await;
 
-    // 拿用户令牌冒充 x-admin-token：受众不对，401。
-    let (status, body) = call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/identity/users/{carol}/privacy/export"),
-            Some(json!({"reason": "试试", "actor": "carol", "trace": "t-3"})),
-            &token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    // 拿用户令牌冒充管理端令牌：受众不对，401。
+    let err = st
+        .admin_privacy_start_direct(&token, &carol, "export", "carol", "试试", "t-3")
+        .expect_err("user token must be rejected");
+    assert_eq!(err.status, StatusCode::UNAUTHORIZED, "{err:?}");
     assert!(
         st.run_account_jobs().await.unwrap() == 0,
         "拒绝时不该排作业"

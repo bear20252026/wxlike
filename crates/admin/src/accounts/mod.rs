@@ -845,7 +845,7 @@ mod tests {
             op: "report.triage".into(),
             capability: "write".into(),
             target: "abc".into(),
-            upstream: "POST /api/admin/reports/abc/triage".into(),
+            upstream: "POST ReportDesk::triage_report/abc".into(),
             status: OpStatus::Ok,
             detail: "{\"state\":\"triaged\"}".into(),
             mfa: true,

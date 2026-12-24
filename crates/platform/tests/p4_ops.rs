@@ -393,13 +393,12 @@ fn report_lifecycle_and_illegal_transition() {
     assert!(p.report_queue(None, 10).unwrap().is_empty());
 }
 
-/// 审核拒绝端点（POST /api/admin/moderation/{id}/reject）的真面验收：
-/// 此前根 workspace 里没有任何用例打这条路由（放行有、拒绝无），#245 把
-/// 它的鉴权改成 AdminAuth 提取器后，C11 安全路径覆盖闸量到这条 handler
-/// 的改动行 0 命中。这里补齐：挂起一条 → 无/错令牌 403 → 对令牌 204
-/// 且队列清空 → 同一 id 再拒绝 404。
+/// 旧 `POST /api/admin/moderation/{id}/reject` 已从公网 router 退役；管理端
+/// 拒绝动作改走嵌入式 admin 进程内 `ModerationDesk::reject_moderated`。
+/// 本用例同时钉住：路由不能再被误挂到公网（带/不带旧令牌都 404），以及
+/// 直调拒绝会清队列、同一 id 再拒绝返回 false。
 #[tokio::test]
-async fn admin_moderation_reject_endpoint() {
+async fn admin_moderation_reject_route_is_retired_and_direct_desk_works() {
     let opts = wxlike_platform::PlatformOptions {
         session_ttl_ms: 60_000,
         pbkdf2_rounds: 1_000,
@@ -416,40 +415,34 @@ async fn admin_moderation_reject_endpoint() {
     let router = app(state.clone());
     let path = format!("/api/admin/moderation/{queued}/reject");
 
-    // 无令牌 / 错令牌：提取器先于 handler 拦截
+    // 旧公网管理路由已退役：无论带不带历史令牌都必须 404。
     let (st, _) = call(&router, req("POST", &path, None, None)).await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "无令牌必须 403");
+    assert_eq!(st, StatusCode::NOT_FOUND, "无令牌也应 404（路由已退役）");
     let (st, _) = call(
         &router,
-        req_with("POST", &path, None, &[("x-admin-token", "nope")]),
+        req_with("POST", &path, None, &[("x-admin-token", "s3cret")]),
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN, "错令牌必须 403");
+    assert_eq!(st, StatusCode::NOT_FOUND, "带旧令牌也不能进公网管理面");
     assert_eq!(
         state.moderation_queue(10).unwrap().len(),
         1,
         "被拦下不能动队列"
     );
 
-    // 对令牌：204，队列清空
-    let (st, _) = call(
-        &router,
-        req_with("POST", &path, None, &[("x-admin-token", "s3cret")]),
-    )
-    .await;
-    assert_eq!(st, StatusCode::NO_CONTENT, "拒绝成功应为 204");
+    // 直调拒绝：清队列；同一 id 再拒绝返回 false。
+    assert!(
+        state.reject_moderated(&queued, "mod-alice").unwrap(),
+        "首次拒绝应命中"
+    );
     assert!(
         state.moderation_queue(10).unwrap().is_empty(),
         "拒绝后队列应为空"
     );
-
-    // 同一 id 再拒绝：404
-    let (st, _) = call(
-        &router,
-        req_with("POST", &path, None, &[("x-admin-token", "s3cret")]),
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "已拒绝的 id 再拒绝应为 404");
+    assert!(
+        !state.reject_moderated(&queued, "mod-alice").unwrap(),
+        "已拒绝的 id 再拒绝应返回 false"
+    );
 }
 
 /// issue #5：**已启用 2FA 之后重新 enroll 必须先证明身份**。

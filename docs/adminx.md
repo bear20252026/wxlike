@@ -61,18 +61,16 @@
 ——从活着的平台问出 `mode=pre_review`，经 adminx 切换，再问一次，必须变成
 `post_review`。如果哪天有人把直调改成直接写库，这条一定红。
 
-顺带的收益：所有处置都带上 `x-admin-actor: <后台账号名>`，平台的审计日志因此能落到
+顺带的收益：所有处置都把操作者名作为参数传给进程内平台领域 API，平台的审计日志因此能落到
 **具体的人**，而不是一个匿名的 `admin`。
 
-> **信任边界（#636 P2，务必知悉）**：`x-admin-actor` 是 adminx 在 MFA 核验后
-> **转发**给平台的审计署名头。平台侧 `/api/admin/*` 的 `AdminAuth` 提取器只校验
-> 静态 `x-admin-token`（`Platform::admin_ok`），**无法密码学验证 `x-admin-actor`
-> 的身份**；`sanitize_admin_actor` 仅做去空白 / 限长 / 拒控制字符的输入形状闸，
-> 防日志注入，**不是认证**。任何持有静态 token 的调用方都能设置任意合法格式的
-> 署名，因此该头只能用于审计留痕，**不能作为授权依据**。要做到“署名不可伪造”，
-> 必须改用按账号签发的签名管理员凭据（identity 域 Admin audience 会话，见
-> `crates/platform/src/auth.rs` 的 `AdminAuthSession` 与 G14）；在那之前不要在
-> 文档或 UI 上宣称 `x-admin-actor` 已被平台验真。
+> **信任边界（#683 R1 返工后）**：公网 `/api/admin/*` 管理路由已全部移除，平台侧不再有
+> 静态 `AdminAuth` / `x-admin-token` / `x-admin-actor` 管理 HTTP 提取链路。嵌入式 admin 在
+> 自身回环监听器上完成会话、MFA、角色与 step-up 准入后，把已认证操作者名作为参数传给进程内
+> 领域 API（`AdminOpsDesk` / `ReportDesk` / `ModerationDesk` / G14 端口）用于审计署名；该署名
+> 来自 admin 会话而不是客户端请求头，**不是平台侧的授权凭据**。身份治理/隐私直调仍要求
+> identity 域签发的 Admin audience 会话令牌做平台侧二次鉴权（`AdminOpsDesk`），静态读面令牌
+> 会被拒成 401；不能把操作者署名当作授权依据。
 
 ---
 
@@ -103,31 +101,32 @@ wxlike-admin account totp-confirm --name ops --code 123456
 | `WXLIKE_ADMIN_MASTER_KEY_FILE` | PG 运行时必填（与 KEY 二选一） | 无 | H-13：master key 文件路径。显式配置但文件不存在 → **拒绝启动**；Unix 下文件必须是 `0600` |
 | `WXLIKE_ADMIN_HTTP` | 否 | `127.0.0.1:8090` | **#683 嵌入式正式变量**：server 进程内 admin 独立回环监听。只接受 `127.0.0.1`/`[::1]`，非回环（`0.0.0.0`、`[::]`、局域网/公网 IP）启动即拒绝；`off`/`disabled`/`0` 仅本地开发可关闭管理面 |
 | `WXLIKE_ADMIN_BIND` | 否（兼容旧变量） | `127.0.0.1:8090` | 旧独立进程时期的监听变量，现仅作兼容解析（`WXLIKE_ADMIN_HTTP` 优先）；同样经回环硬校验，**不再支持改成 `0.0.0.0` 对外**。新部署一律用 `WXLIKE_ADMIN_HTTP` |
-| `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否（身份治理必填） | 复用 `WXLIKE_ADMIN_TOKEN`，仅限 `/api/admin/reports` | 平台 `x-admin-token`。身份治理端点必须使用 identity 签发的 Admin audience 会话令牌，**不能复用静态读面令牌**；只有旧 reports 写面允许沿用默认值 |
+| `WXLIKE_ADMIN_PLATFORM_TOKEN` | 否（身份治理必填） | 复用 `WXLIKE_ADMIN_TOKEN` | 进程内平台治理/领域 API 直调凭据。身份治理/隐私直调（`AdminOpsDesk`）必须使用 identity 签发的 Admin audience 会话令牌，**不能复用静态读面令牌**（静态令牌会被拒成 401）；举报/审核 ops 直调仍校验平台静态 admin token |
 | `WXLIKE_ADMIN_REPORT_SLA_MS` | 否 | 86 400 000 | 工单超时口径（`overdue` 用它算） |
 | `WXLIKE_ADMIN_SESSION_TTL_MS` | 否 | 28 800 000（8 h） | 后台会话时长 |
 | `WXLIKE_ADMIN_SHUTDOWN_GRACE` | 否 | 10 | 关闭排空上限（秒） |
 | `WXLIKE_ADMIN_LOG` / `RUST_LOG` | 否 | `info` | 日志过滤 |
 
 `wxlike-admin --check` 打印解析后的配置（**不打印令牌**）并验三件事：平台库能只读打开、
-必需表齐不齐、账号库可写。不绑端口、不写业务库，适合放进部署流水线。
+必需表齐不齐、账号库可写。不绑端口、不改平台业务库（账号库按其配置路径检查/初始化），适合放进部署流水线。
 
-### 3.1 平台侧接线（#683 PR1 已落地）
+### 3.1 平台侧接线（#683 R1 返工后）
 
-早期独立进程时期，`server/src/lib.rs` 组装 `PlatformOptions` 时未接 `admin_token`，
-真实部署里 `/api/admin/*` 曾一律 403（`admin_ok()` 在未配置时恒 false），2026-10-20
-端到端冒烟照出过 `403 admin endpoint unavailable`。**#683 PR1 已在 server 组合根
-（`server/src/stack/mod.rs` + `server/src/admin_mount.rs`）完成接线**：嵌入式 admin 复用
-server 已打开的同一个 `PlatformState`，`WXLIKE_ADMIN_TOKEN` 同时作为 admin 读面令牌与
-server `/metrics` 的 `x-admin-token`，admin 监听器由 `admin_mount::start_with_config`
-单独 `axum::serve`，绝不 merge 进公网 `build_app` router。
+早期独立进程时期，`server` 曾通过公网 `/api/admin/*` 管理路由承载后台处置；这些路由已在
+#683 R1 从 `Platform::router` 全部移除（`identity_admin` 模块删除，`report`/`trust` 只保留
+用户路由 `/api/reports`、`/api/moderation/check`），回归测试对旧管理路径在任意凭据下一律断言
+404。**#683 PR1 已落地**的嵌入式装配（`server/src/stack/mod.rs` + `server/src/admin_mount.rs`）
+让 admin 复用 server 已打开的同一个 `PlatformState`：管理处置从 admin 监听器进程内直调平台
+公开领域 API（`AdminOpsDesk` / `ReportDesk` / `ModerationDesk` / G14 端口），不再经公网
+HTTP 管理面转发。`WXLIKE_ADMIN_TOKEN` 同时作为 admin 读面令牌与 server `/metrics` 的
+`x-admin-token`；admin 监听器由 `admin_mount::start_with_config` 单独 `axum::serve`，
+绝不 merge 进公网 `build_app` router。
 
-变量名与 admin 读面令牌**故意同名**，但语义只对 `/api/admin/reports` 这套旧
-`AdminAuth` 成立：身份治理端点要的是 identity 签发的 Admin audience 会话令牌，
-静态读面令牌打过去仍是 401。生产部署应由运维显式设置
-`WXLIKE_ADMIN_PLATFORM_TOKEN` 为会话令牌，不要依赖“复用读面令牌”的默认值。
-嵌入式 admin 的 `AdminSession` 提取器走 `wxlike_api::SessionResolver`（只产出
-`Audience::Admin`），再叠 admin 自己的 MFA/角色/step-up 闸门。
+凭据口径：身份治理/隐私直调要求 identity 域签发的 **Admin audience 会话令牌**
+（`AdminOpsDesk` 服务端二次鉴权），静态读面令牌打过去仍是 401；举报/审核 ops 直调按平台
+静态 admin token 校验。生产部署应由运维显式设置 `WXLIKE_ADMIN_PLATFORM_TOKEN` 为对应凭据，
+不要仅依赖“复用读面令牌”的默认值。嵌入式 admin 的 `AdminSession` 提取器走
+`wxlike_api::SessionResolver`（只产出 `Audience::Admin`），再叠 admin 自己的 MFA/角色/step-up 闸门。
 
 
 **启动即失败的两类情况**（都刻意为之，宁可起不来也不要起一个空看板）：
@@ -171,7 +170,7 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 |---|---|---|
 | `WXLIKE_ADMIN_TOKEN` | **是** | admin 读面令牌（兼 server `/metrics` 的 `x-admin-token`）。缺失或全空白 → server 启动 fail-fast |
 | `WXLIKE_ADMIN_HTTP` | 否（默认回环） | 嵌入式 admin 监听，默认 `127.0.0.1:8090`；非回环地址启动即拒绝；`off` 仅本地开发关闭 |
-| `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（身份治理）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；静态令牌打 `/api/admin/identity/*` 治理端点一律 401，不能复用 `WXLIKE_ADMIN_TOKEN` |
+| `WXLIKE_ADMIN_PLATFORM_TOKEN` | **是（身份治理）** | 必须是 identity 域签发的 **Admin audience 会话令牌**（PR #453）；身份治理/隐私直调（`AdminOpsDesk`）下静态令牌一律 401，不能复用 `WXLIKE_ADMIN_TOKEN` |
 | `WXLIKE_ADMIN_MASTER_KEY` | **是（生产）** | H-13：32 字节 hex master key；缺失时退回同目录 key 文件，生产不应依赖该默认 |
 
 两条部署约束：
@@ -182,12 +181,13 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
    `PlatformState`（同一库/连接与内存态），admin 仍只读平台库、只写自己的
    独立 `admin` schema（共享 PgPool）。容器内 8090 仅回环可达，主机/浏览器访问走 SSH 隧道、堡垒机或同命名空间
    反代；**不要**把 8090 映射到 `0.0.0.0`。旧 `WXLIKE_ADMIN_BIND` 仅兼容解析且同样强制回环。
-2. **平台令牌不是读面令牌**。`WXLIKE_ADMIN_PLATFORM_TOKEN` 是 admin 写操作使用的
-   `x-admin-token`；平台侧治理端点要的是 identity 域签发的 Admin audience 会话
-   （`crates/platform/src/identity_admin.rs`）。静态 `WXLIKE_ADMIN_TOKEN` 只被
-   `/api/admin/reports` 那套 `AdminAuth` 接受，打治理端点会 401。仓库目前没有专门
-   签发 Admin 会话的 CLI，签发途径由 identity 域/集成方提供
-   （构造方式见 `crates/admin/tests/g02_09_live_evidence.rs`）。
+2. **平台令牌不是读面令牌**。`WXLIKE_ADMIN_PLATFORM_TOKEN` 是 admin 进程内写操作
+   直调使用的平台凭据；身份治理/隐私直调（`AdminOpsDesk`）要的是 identity 域签发的
+   Admin audience 会话令牌，静态 `WXLIKE_ADMIN_TOKEN` 只被读面与举报/审核 ops 的静态
+   admin token 校验接受，打身份治理域会 401。公网 `/api/admin/*` 治理路由已全部移除。
+   仓库目前没有专门签发 Admin 会话的 CLI，签发途径由 identity 域/集成方提供
+   （构造方式见 `crates/platform/tests/governance_admin.rs` 与
+   `crates/admin/tests/g02_09_live_evidence.rs`）。
 
 > 旧独立容器冒烟 `containers/admin/smoke.sh` 已随目录删除；嵌入式 admin 的进程内装配与
 > 回环/失败关闭由 `server/tests/admin_embed.rs` 覆盖（含非回环拒绝、端口与公网 router 分离）。
@@ -211,7 +211,7 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 | `GET /api/reports/{id}` | 单张工单（含完整流转历史） |
 | `GET /api/moderation?limit=&offset=` | 先审后发挂起队列（只读；处置走 §4.3） |
 | `GET /api/oplog?actor=&op=&status=&from=&limit=&offset=` | adminx 自己的操作留痕 |
-| `GET /api/ops` | 写操作目录（id / 能力 / 上游路径 / 载荷 / 说明） |
+| `GET /api/ops` | 写操作目录（id / 能力 / 进程内直调面 / 载荷 / 说明） |
 
 ### 4.2 会话面（登录令牌）
 
@@ -229,20 +229,20 @@ env_file），且**不映射 8090 端口**；`docker-compose.yml`（dev）同样
 请求体：`{"target": "<对象 id>", "note": "依据", "action": <处置>, "mode": <模式>}`。
 响应：`{op, capability, target, actor, result(平台原样回显), logged}`。
 
-| op id | 能力 | 需要 target | 上游 |
+| op id | 能力 | 需要 target | 进程内直调面 |
 |---|---|---|---|
-| `report.triage` | write | 是 | `POST /api/admin/reports/{id}/triage` |
-| `report.close` | write | 是 | `POST /api/admin/reports/{id}/close` |
-| `report.reject` | write | 是 | `POST /api/admin/reports/{id}/reject` |
-| `report.act` | **destructive** | 是 | `POST /api/admin/reports/{id}/act` |
-| `moderation.release` | write | 是 | `POST /api/admin/moderation/{id}/release` |
-| `moderation.reject` | **destructive** | 是 | `POST /api/admin/moderation/{id}/reject` |
-| `moderation.mode` | **destructive** | 否 | `PUT /api/admin/moderation/mode` |
+| `report.triage` | write | 是 | `ReportDesk::triage_report/{id}` |
+| `report.close` | write | 是 | `ReportDesk::close_report/{id}` |
+| `report.reject` | write | 是 | `ReportDesk::reject_report/{id}` |
+| `report.act` | **destructive** | 是 | `ReportDesk::act_on_report/{id}` |
+| `moderation.release` | write | 是 | `ModerationDesk::release_moderated/{id}` |
+| `moderation.reject` | **destructive** | 是 | `ModerationDesk::reject_moderated/{id}` |
+| `moderation.mode` | **destructive** | 否 | `AdminOpsDesk::moderation_mode_direct` |
 
 > #684：旧 `wallet.reconcile`（`POST /api/admin/reconcile`）已随旧 platform 钱包栈
 > 物理删除；唯一账本的后台对账走 commerce 动作面 `commerce.reconcile.run`
 > （`POST /api/v1/commerce/actions/reconcile.run`，server 组合根，admin audience），
-> 不再经过嵌入式 admin 的 `/api/op/*` 转发目录。
+> 不再经过嵌入式 admin 的 `/api/op/*` 目录。
 
 直调失败同样一律 502，并**保留平台的结论**：409（非法流转）、404（对象不存在）、
 401/403（平台令牌不对，消息里直接点名 `WXLIKE_ADMIN_PLATFORM_TOKEN`）。
@@ -297,8 +297,8 @@ action = "cmd.<命令 id>"   target = 请求路径   detail = "status=200 method
 totp_generate_secret, totp_verify, random_hex}`。**不在 adminx 重写一遍**——两套参数、
 两套容差只在出事时才会暴露。
 
-账号名只收 ASCII `[A-Za-z0-9-_.@]`：它会被写进 `x-admin-actor` 头发给平台，
-头值里出现换行就是请求走私，出现不可见字符就是审计造假。有专门用例打这个形状。
+账号名只收 ASCII `[A-Za-z0-9-_.@]`：它会作为 actor 参数传给进程内平台领域 API 并写入审计，
+出现换行/不可见字符就是审计注入或伪造。有专门用例打这个形状。
 
 ---
 
@@ -329,8 +329,8 @@ conn.pragma_update(None, "query_only", "ON")?;                   // 第二层
 | 列 | 含义 |
 |---|---|
 | `at_ms / account_id / actor / op / capability / target` | 谁、什么时候、对什么做了哪条操作 |
-| `upstream` | 真正发给平台的方法 + 路径（没发出去的行这里是空） |
-| `status` | `ok` / `denied`（角色不足、没 MFA、参数非法）/ `upstream_error`（平台 4xx 5xx）/ `transport_error`（没连上平台） |
+| `upstream` | 进程内直调标签（方法 + 直调面/方法；不再发 HTTP，没执行出门的行这里是空） |
+| `status` | `ok` / `denied`（角色不足、没 MFA、参数非法）/ `upstream_error`（平台域 4xx 5xx）/ `transport_error`（没连上平台/未装配平台句柄） |
 | `mfa` | 这次会话验过码没有 |
 | `detail` | 平台原样回显（超 2048 字符带 `…(截断)` 标记）或拒绝原因 |
 
@@ -448,9 +448,9 @@ cargo clippy -p wxlike-admin --all-targets -- -D warnings
 
 ## 14. 手工验收清单（这台机器验不了的，留给部署的人逐条打勾）
 
-1. [ ] **§3.1 那一行接上之后**：`superadmin` 带 MFA 的会话分诊一张真工单，
-   `GET /api/admin/reports?state=triaged` 能看到它，且 `handler` 是后台账号名；
-   `/api/oplog` 出现 `status:"ok"`；
+1. [ ] `superadmin` 带 MFA 的会话分诊一张真工单后，在 admin 回环监听器的
+   `GET /api/reports?state=triaged` 能看到它，且 `handler` 是后台账号名；
+   `/api/oplog` 出现 `status:"ok"`（旧公网 `/api/admin/reports` 路由已移除）；
 2. [ ] 审核模式经后台切 `post_review` 后，正在跑的 `wxlike-server` 行为真的变了
    （这条在自动化里已用内存态证明，真部署再确认一次）；
 3. [ ] 浏览器里填令牌 → 看板数字与 `wxlike-server` 的 `/metrics` 不矛盾；不填令牌时

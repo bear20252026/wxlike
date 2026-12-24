@@ -117,6 +117,8 @@ Cargo.lock                      # 各轨道都会改，合并时以 main 为准�
 > compose 服务"部署形态已退场。admin 现嵌入 `wxlike-server` 进程，经 `WXLIKE_ADMIN_HTTP`
 > （默认 `127.0.0.1:8090`，强制回环、不并入公网 router）提供服务并共享 `PlatformState`；
 > 独立 `containers/admin/` 镜像与 compose `adminx` 服务已删除，旧 `WXLIKE_ADMIN_BIND` 仅兼容。
+> **2026-12-24（#683 R1 返工）**：公网 `/api/admin/*` 管理路由已从 `Platform::router` 全部移除，
+> 管理处置只走嵌入式 admin 的进程内领域 API 直调。
 > 详见 [`adminx.md`](adminx.md) §3.2 与 [`architecture-boundaries.md`](architecture-boundaries.md) §3。
 
 ### 2026-10-20（轨道开工前，留作对照）

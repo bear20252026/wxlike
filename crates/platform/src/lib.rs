@@ -33,7 +33,6 @@ mod facade;
 mod friends;
 mod groups;
 mod groups_admin;
-mod identity_admin;
 mod inbox;
 mod keys;
 mod live;
@@ -134,8 +133,9 @@ pub use crate::domain::sessions::SessionRow;
 pub struct PlatformOptions {
     pub session_ttl_ms: u64,
     pub pbkdf2_rounds: u32,
-    /// 管理端点令牌（`x-admin-token`）。`None` = 管理面关闭：P6 的 adminx
-    /// 接手前，对账/审核/举报处置只能由进程内调用，不能从公网打。
+    /// 静态平台管理令牌。`None` = 管理校验关闭。公网 `Platform::router` 不再
+    /// 挂载 `/api/admin/*` 管理路由；该令牌现供嵌入式 admin 进程内 ops 直调与
+    /// server 受保护运维端点（`/metrics` 等）做 `admin_ok` 校验。
     pub admin_token: Option<String>,
     /// 举报工单 SLA（超时进看板）。
     pub report_sla_ms: u64,
@@ -629,7 +629,6 @@ impl Platform {
             .merge(devices::routes())
             .merge(relations::routes())
             .merge(groups_admin::routes())
-            .merge(identity_admin::routes())
             .merge(communities::routes())
             .merge(notification::routes())
             .merge(recovery::routes())

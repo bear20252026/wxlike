@@ -4,9 +4,10 @@
 //! 但既没有导出产物，也没有真的删数据。修法只有一条——**完成必须有域侧
 //! 终态做前提**，所以这里把"发起作业 / 复读终态 / 取产物"做成显式端口：
 //!
-//! * 生产实现 [`DirectPrivacyPort`] 转发到平台的管理端隐私端点
-//!   （`/api/admin/identity/users/{id}/privacy/*`，与身份治理同一套
-//!   `x-admin-token` + `x-admin-actor` 信任模型）；
+//! * 生产实现 [`DirectPrivacyPort`] 进程内直调平台隐私域（`AdminOpsDesk`），
+//!   公网 `/api/admin/identity/*` 路由已随 #683 R1 移除；身份治理/隐私直调
+//!   仍用 identity 域签发的 Admin audience 会话令牌做平台侧二次鉴权，操作者名
+//!   作为参数传入用于审计；
 //! * 作业与产物都由平台域的 worker 产生（导出打包、注销清理都在域事务里），
 //!   adminx 不复制这些规则，也不自行落"完成"；
 //! * 测试实现 [`FixturePrivacyPort`] 只用于让状态机可确定推进，**不是**生产路径。

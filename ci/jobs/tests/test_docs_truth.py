@@ -45,7 +45,7 @@ class CurrentDocTruthTest(unittest.TestCase):
         text = (ROOT / "docs/adminx.md").read_text(encoding="utf-8")
         self.assertIn("身份治理必填", text)
         self.assertIn("不能复用静态读面令牌", text)
-        self.assertIn("只有旧 reports 写面允许沿用默认值", text)
+        self.assertIn("举报/审核 ops 直调仍校验平台静态 admin token", text)
 
     def test_p5_audio_is_not_claimed_device_verified(self):
         text = (ROOT / "docs/p5-report.md").read_text(encoding="utf-8")

@@ -17,6 +17,7 @@ impl AdminAccess for Platform {
 /// Governance 门面的审核队列切片。
 pub trait ModerationDesk {
     fn set_moderation_mode(&self, mode: wxlike_moderation::Mode);
+    fn moderation_mode(&self) -> wxlike_moderation::Mode;
     fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>>;
     fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>>;
     fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool>;
@@ -25,6 +26,10 @@ pub trait ModerationDesk {
 impl ModerationDesk for Platform {
     fn set_moderation_mode(&self, mode: wxlike_moderation::Mode) {
         Platform::set_moderation_mode(self, mode)
+    }
+
+    fn moderation_mode(&self) -> wxlike_moderation::Mode {
+        Platform::moderation_mode(self)
     }
 
     fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>> {

@@ -1,14 +1,14 @@
-//! G02-09 账户治理 HTTP 面的验收测试（集成请求 REQ-G00-governance-http-mount）。
+//! G02-09 账户治理直调面的验收测试（嵌入式 admin 的 `AdminOpsDesk` 进程内门面）。
 //!
-//! 走真实 axum 路由（tower::oneshot）+ **文件库**平台：治理镜像端口的第二条
-//! 连接只有文件库才有（`domain::governance`），所以这里的断言覆盖镜像列的
-//! 真实落库。Admin 操作者令牌经 sidecar 连接用 identity 域 API 签发
-//! （`Audience::Admin`，与生产 adminx 的信任模型一致）。
+//! 文件库平台 + 真治理域：治理镜像端口的第二条连接只有文件库才有
+//! （`domain::governance`），所以这里的断言覆盖镜像列的真实落库。Admin 操作者
+//! 令牌经 sidecar 连接用 identity 域 API 签发（`Audience::Admin`，与生产 adminx
+//! 的信任模型一致）；公网 `/api/admin/identity/*` 已退役（另一条回归断言 404）。
 //!
 //! 钉住的验收面：
 //! 1. 封禁 → 回执形状/会话撤销非零/users 镜像落库/旧令牌失效/再登录 403；
 //! 2. 解封恢复访问，重复解封幂等（already=true）；
-//! 3. 普通用户令牌进不来（受众分离）、缺头 401；
+//! 3. 普通用户令牌进不来（受众分离）、空/错令牌 401；
 //! 4. 临时封禁到期惰性恢复（不依赖后台清扫）；
 //! 5. 群治理 freeze/unfreeze 回执 + 幂等重放；
 //! 6. 元数据视图白名单投影 + 跨域计数（群数/举报数）。
@@ -20,10 +20,10 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use wxlike_identity::{session, Audience};
-use wxlike_platform::{Platform, PlatformOptions};
+use wxlike_platform::{AdminOpsDesk, Platform, PlatformOptions, PlatformState};
 
 /// 文件库平台（tempfile 目录随测试进程清理）。
-fn file_platform() -> (Router, String) {
+fn file_platform() -> (Router, PlatformState, String) {
     let dir = std::env::temp_dir().join(format!(
         "wxlike-gov-test-{}-{}",
         std::process::id(),
@@ -38,7 +38,7 @@ fn file_platform() -> (Router, String) {
         ..Default::default()
     };
     let platform = Platform::open_with(Some(&path), opts).unwrap().shared();
-    (Platform::router(platform), path)
+    (Platform::router(platform.clone()), platform, path)
 }
 
 /// sidecar 连接：与平台主库同文件（治理端口外的第三条连接，仅测试用）。
@@ -111,14 +111,6 @@ fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Re
     .unwrap()
 }
 
-/// 管理端请求：x-admin-token = Admin 会话令牌（非 Bearer）。
-fn admin_req(path: &str, body: Value, operator_token: &str) -> Request<Body> {
-    let mut r = req("POST", path, Some(body), None);
-    r.headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    r
-}
-
 async fn register(app: &Router, name: &str) -> String {
     let (status, body) = call(
         app,
@@ -154,7 +146,7 @@ async fn login(app: &Router, name: &str) -> Result<String, StatusCode> {
 
 #[tokio::test]
 async fn suspend_revokes_sessions_blocks_login_and_mirrors() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-victim").await;
     let operator_id = register(&app, "gov-operator").await;
     let conn = sidecar(&path);
@@ -163,16 +155,9 @@ async fn suspend_revokes_sessions_blocks_login_and_mirrors() {
     // 封禁前的正常访问。
     let victim_tok = login(&app, "gov-victim").await.expect("victim login");
 
-    let (status, receipt) = call(
-        &app,
-        admin_req(
-            &format!("/api/admin/identity/users/{victim}/suspend"),
-            json!({"reason": "spam", "actor": "ops", "trace": "t-1"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "suspend: {receipt}");
+    let receipt = platform
+        .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "t-1")
+        .expect("suspend");
     assert_eq!(receipt["already"], false, "首次封禁非幂等命中: {receipt}");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
     let revoked = receipt["sessions_revoked"].as_u64().unwrap();
@@ -207,50 +192,29 @@ async fn suspend_revokes_sessions_blocks_login_and_mirrors() {
 
 #[tokio::test]
 async fn unsuspend_restores_access_and_replays_idempotently() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-unsus").await;
     let operator_id = register(&app, "gov-operator2").await;
     let conn = sidecar(&path);
     let operator_token = admin_session(&conn, &operator_id);
 
-    let target = format!("/api/admin/identity/users/{victim}");
-    let (status, r1) = call(
-        &app,
-        admin_req(
-            &format!("{target}/suspend"),
-            json!({"reason": "review", "actor": "ops"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{r1}");
+    let r1 = platform
+        .admin_suspend_direct(&operator_token, &victim, "review", None, "ops", "")
+        .expect("suspend");
+    assert_eq!(r1["after"]["state"], "suspended", "{r1}");
 
-    let (status, r2) = call(
-        &app,
-        admin_req(
-            &format!("{target}/unsuspend"),
-            json!({"reason": "cleared", "actor": "ops"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "unsuspend: {r2}");
+    let r2 = platform
+        .admin_unsuspend_direct(&operator_token, &victim, "cleared", "ops", "")
+        .expect("unsuspend");
     assert_eq!(r2["after"]["state"], "active", "{r2}");
 
     // 访问恢复。
     login(&app, "gov-unsus").await.expect("解封后应能登录");
 
     // 重复解封：幂等命中（already=true），不产生二次效果。
-    let (status, r3) = call(
-        &app,
-        admin_req(
-            &format!("{target}/unsuspend"),
-            json!({"reason": "cleared", "actor": "ops"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{r3}");
+    let r3 = platform
+        .admin_unsuspend_direct(&operator_token, &victim, "cleared", "ops", "")
+        .expect("idempotent unsuspend");
     assert_eq!(r3["already"], true, "重复解封应幂等命中: {r3}");
 
     // 镜像列收敛到解封态。
@@ -266,7 +230,7 @@ async fn unsuspend_restores_access_and_replays_idempotently() {
 
 #[tokio::test]
 async fn suspend_requires_admin_audience() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-noadmin-target").await;
     let intruder = register(&app, "gov-intruder").await;
     let conn = sidecar(&path);
@@ -283,33 +247,26 @@ async fn suspend_requires_admin_audience() {
         wxlike_core::types::now_ms() as i64,
     )
     .unwrap();
-    let (status, body) = call(
-        &app,
-        admin_req(
-            &format!("/api/admin/identity/users/{victim}/suspend"),
-            json!({"reason": "abuse", "actor": "intruder"}),
-            &grant.access_token,
-        ),
-    )
-    .await;
+    let err = platform
+        .admin_suspend_direct(&grant.access_token, &victim, "abuse", None, "intruder", "")
+        .expect_err("普通用户令牌进不来");
     assert_eq!(
-        status,
+        err.status,
         StatusCode::UNAUTHORIZED,
-        "普通用户令牌进不来: {body}"
+        "普通用户令牌进不来: {err:?}"
     );
 
-    // 缺头 → 401，且不暴露 body 契约。
-    let (status, body) = call(
-        &app,
-        req(
-            "POST",
-            &format!("/api/admin/identity/users/{victim}/suspend"),
-            Some(json!({"reason": "abuse", "actor": "x"})),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "缺头应 401: {body}");
+    // 空/错令牌 → 401，且不改变目标状态。
+    for token in ["", "not-an-admin-session"] {
+        let err = platform
+            .admin_suspend_direct(token, &victim, "abuse", None, "x", "")
+            .expect_err("空/错令牌不能通过域鉴权");
+        assert_eq!(
+            err.status,
+            StatusCode::UNAUTHORIZED,
+            "token={token:?}: {err:?}"
+        );
+    }
 
     // 目标状态未被上述任何尝试改动。
     let state: String = conn
@@ -327,23 +284,16 @@ async fn suspend_requires_admin_audience() {
 
 #[tokio::test]
 async fn temporary_suspend_expires_lazily() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-temp").await;
     let operator_id = register(&app, "gov-operator3").await;
     let conn = sidecar(&path);
     let operator_token = admin_session(&conn, &operator_id);
 
     let until = wxlike_core::types::now_ms() as i64 + 8_000;
-    let (status, receipt) = call(
-        &app,
-        admin_req(
-            &format!("/api/admin/identity/users/{victim}/suspend"),
-            json!({"reason": "cooldown", "actor": "ops", "until_ms": until}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let receipt = platform
+        .admin_suspend_direct(&operator_token, &victim, "cooldown", Some(until), "ops", "")
+        .expect("temporary suspend");
     assert_eq!(receipt["after"]["suspended_until_ms"], until, "{receipt}");
 
     // 到期前登录被拒（登录链路自身要几百毫秒，到期窗口留 8s，避免慢机器上
@@ -364,7 +314,7 @@ async fn temporary_suspend_expires_lazily() {
 
 #[tokio::test]
 async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let _owner = register(&app, "gov-owner").await;
     let operator_id = register(&app, "gov-operator4").await;
     let conn = sidecar(&path);
@@ -385,72 +335,74 @@ async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
     assert_eq!(status, StatusCode::OK, "create group: {body}");
     let group_id = body["group_id"].as_str().unwrap().to_string();
 
-    let target = format!("/api/admin/identity/groups/{group_id}/govern");
-    let freeze_body = json!({"reason": "raided", "actor": "ops", "action": "freeze"});
-
-    let (status, r1) = call(
-        &app,
-        admin_req(&target, freeze_body.clone(), &operator_token),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "freeze: {r1}");
+    let r1 = platform
+        .admin_govern_group_direct(
+            &operator_token,
+            &group_id,
+            "freeze",
+            "raided",
+            "ops",
+            "",
+            None,
+        )
+        .expect("freeze");
     assert_eq!(r1["after"]["state"], "frozen", "{r1}");
 
     // 幂等重放：同一动作再来一次 → already=true。
-    let (status, r2) = call(&app, admin_req(&target, freeze_body, &operator_token)).await;
-    assert_eq!(status, StatusCode::OK, "{r2}");
+    let r2 = platform
+        .admin_govern_group_direct(
+            &operator_token,
+            &group_id,
+            "freeze",
+            "raided",
+            "ops",
+            "",
+            None,
+        )
+        .expect("idempotent freeze");
     assert_eq!(r2["already"], true, "重复 freeze 应幂等: {r2}");
 
-    let (status, r3) = call(
-        &app,
-        admin_req(
-            &target,
-            json!({"reason": "review done", "actor": "ops", "action": "unfreeze"}),
+    let r3 = platform
+        .admin_govern_group_direct(
             &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "unfreeze: {r3}");
+            &group_id,
+            "unfreeze",
+            "review done",
+            "ops",
+            "",
+            None,
+        )
+        .expect("unfreeze");
     assert_eq!(r3["after"]["state"], "active", "{r3}");
 
     // 未知动作 → 422，稳定分类。
-    let (status, body) = call(
-        &app,
-        admin_req(
-            &target,
-            json!({"reason": "x", "actor": "ops", "action": "detonate"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "未知动作: {body}");
+    let err = platform
+        .admin_govern_group_direct(&operator_token, &group_id, "detonate", "x", "ops", "", None)
+        .expect_err("unknown action");
+    assert_eq!(
+        err.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "未知动作: {err:?}"
+    );
 }
 
 #[tokio::test]
 async fn device_and_group_current_views_are_read_from_the_server() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-current").await;
     let operator_id = register(&app, "gov-operator-view").await;
     let conn = sidecar(&path);
     let operator_token = admin_session(&conn, &operator_id);
 
     // 设备视图：管理端自己那台设备；不能把 identity_key 带出来。
-    let mut get_device = req(
-        "GET",
-        "/api/admin/identity/devices/device-admin0001",
-        None,
-        None,
-    );
-    get_device
-        .headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    let (status, device) = call(&app, get_device).await;
-    assert_eq!(status, StatusCode::OK, "device view: {device}");
+    let device = platform
+        .admin_device_view_direct(&operator_token, "device-admin0001")
+        .expect("device view");
     assert_eq!(device["device_id"], "device-admin0001", "{device}");
     assert_eq!(device["user_id"], operator_id, "{device}");
     assert!(!device.to_string().contains("identity_key"), "{device}");
 
-    // 群视图：创建后读 active，冻结后同一 GET 必须读到 frozen。
+    // 群视图：创建后读 active，冻结后同一读取必须读到 frozen。
     let owner = register(&app, "gov-current-owner").await;
     let owner_tok = login(&app, "gov-current-owner").await.unwrap();
     let (status, body) = call(
@@ -466,48 +418,34 @@ async fn device_and_group_current_views_are_read_from_the_server() {
     assert_eq!(status, StatusCode::OK, "create group: {body}");
     let group_id = body["group_id"].as_str().unwrap().to_string();
 
-    let mut get_group = req(
-        "GET",
-        &format!("/api/admin/identity/groups/{group_id}"),
-        None,
-        None,
-    );
-    get_group
-        .headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    let (status, group) = call(&app, get_group).await;
-    assert_eq!(status, StatusCode::OK, "group view: {group}");
+    let group = platform
+        .admin_group_view_direct(&operator_token, &group_id)
+        .expect("group view");
     assert_eq!(group["group_id"], group_id, "{group}");
     assert_eq!(group["state"], "active", "{group}");
     assert_eq!(group["owner_uid"], owner, "{group}");
 
-    let (status, r) = call(
-        &app,
-        admin_req(
-            &format!("/api/admin/identity/groups/{group_id}/govern"),
-            json!({"reason": "current-state", "actor": "ops", "action": "freeze"}),
+    let r = platform
+        .admin_govern_group_direct(
             &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "freeze: {r}");
-    let mut get_group_after = req(
-        "GET",
-        &format!("/api/admin/identity/groups/{group_id}"),
-        None,
-        None,
-    );
-    get_group_after
-        .headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    let (status, group) = call(&app, get_group_after).await;
-    assert_eq!(status, StatusCode::OK, "group view after freeze: {group}");
+            &group_id,
+            "freeze",
+            "current-state",
+            "ops",
+            "",
+            None,
+        )
+        .expect("freeze");
+    assert_eq!(r["after"]["state"], "frozen", "{r}");
+    let group = platform
+        .admin_group_view_direct(&operator_token, &group_id)
+        .expect("group view after freeze");
     assert_eq!(group["state"], "frozen", "{group}");
 }
 
 #[tokio::test]
 async fn metadata_view_is_whitelist_projection_with_counts() {
-    let (app, path) = file_platform();
+    let (app, platform, path) = file_platform();
     let victim = register(&app, "gov-viewed").await;
     let _reporter = register(&app, "gov-reporter").await;
     let _owner = register(&app, "gov-gowner").await;
@@ -543,17 +481,9 @@ async fn metadata_view_is_whitelist_projection_with_counts() {
     .await;
     assert_eq!(status, StatusCode::OK, "group: {body}");
 
-    let mut get_view = req(
-        "GET",
-        &format!("/api/admin/identity/users/{victim}"),
-        None,
-        None,
-    );
-    get_view
-        .headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    let (status, view) = call(&app, get_view).await;
-    assert_eq!(status, StatusCode::OK, "view: {view}");
+    let view = platform
+        .admin_user_view_direct(&operator_token, &victim)
+        .expect("user metadata view");
     assert_eq!(view["user_id"], victim, "{view}");
     assert_eq!(view["state"], "active", "{view}");
     assert_eq!(view["group_count"], 1, "{view}");

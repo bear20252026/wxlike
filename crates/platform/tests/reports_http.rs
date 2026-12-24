@@ -1,46 +1,27 @@
-//! 举报工单 HTTP 面：提交、自查、管理端队列与流转。
+//! 用户举报 HTTP 面 + 嵌入式 admin 管理直调面契约。
 //!
-//! 状态机本身（`wxlike_report`）和库层方法（`Platform::triage_report` 等）
-//! 已有测试，但**接口层几乎没测**——覆盖率只有 55%，缺的正是这里。
+//! 状态机本身（`wxlike_report`）和库层方法（`ReportDesk::*`）已有测试，但接口层
+//! 容易出的错是：**越权可见**（别人的工单出现在我的列表里）、**错误码不对**
+//! （非法流转给 500 而不是 409），以及**管理路由重新漏挂到公网**。
 //!
-//! 接口层最容易出的错不是状态机算错，而是：**权限没接上**（未配令牌也放行）、
-//! **越权可见**（别人的工单出现在我的列表里）、**错误码不对**（非法流转给 500
-//! 而不是 409，客户端无法区分"你操作错了"和"服务炸了"）。
+//! 公网只保留 `/api/reports` 的提交/自查；`/api/admin/reports*` 已退役，管理端
+//! 举报处置经嵌入式 admin 进程内 `ReportDesk` 直调。
 
 mod common;
 
-use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
-use serde_json::{json, Value};
-use wxlike_platform::{Platform, PlatformOptions};
+use axum::http::StatusCode;
+use serde_json::json;
+use wxlike_platform::{Platform, PlatformOptions, ReportDesk};
+use wxlike_report::{Action, State};
 
 const ADMIN_TOKEN: &str = "s3cret";
 
-fn platform_with_admin() -> wxlike_platform::PlatformState {
+fn platform_with_admin() -> Platform {
     Platform::in_memory_with(PlatformOptions {
         session_ttl_ms: 60_000,
         pbkdf2_rounds: 1_000,
         admin_token: Some(ADMIN_TOKEN.into()),
         ..Default::default()
-    })
-    .unwrap()
-    .shared()
-}
-
-/// 管理端请求：`x-admin-token` 与 `x-admin-actor` 是两条独立的头，
-/// 前者是凭据、后者只用于审计留痕。
-fn admin_req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Request<Body> {
-    let mut b = Request::builder()
-        .method(method)
-        .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header("x-admin-actor", "mod-alice");
-    if let Some(t) = token {
-        b = b.header("x-admin-token", t);
-    }
-    b.body(match body {
-        Some(v) => Body::from(v.to_string()),
-        None => Body::empty(),
     })
     .unwrap()
 }
@@ -68,7 +49,8 @@ async fn report_as(app: &axum::Router, token: &str, target: &str) -> String {
 
 #[tokio::test]
 async fn a_report_is_visible_only_to_its_reporter() {
-    let app = Platform::router(platform_with_admin());
+    let p = platform_with_admin().shared();
+    let app = Platform::router(p.clone());
     let (_alice, alice) = common::signup(&app, "alice").await;
     let (bob_id, bob) = common::signup(&app, "bob").await;
 
@@ -93,139 +75,109 @@ async fn a_report_is_visible_only_to_its_reporter() {
 }
 
 #[tokio::test]
-async fn admin_queue_is_closed_without_the_right_token() {
-    let app = Platform::router(platform_with_admin());
+async fn public_admin_report_routes_are_retired() {
+    let p = platform_with_admin().shared();
+    let app = Platform::router(p.clone());
     let (_alice, alice) = common::signup(&app, "alice").await;
     let (bob_id, _bob) = common::signup(&app, "bob").await;
     report_as(&app, &alice, &bob_id).await;
 
-    // 无令牌 / 错令牌都 403，且**不泄露**队列里有几条
-    for token in [None, Some("wrong")] {
-        let (status, _) =
-            common::call(&app, admin_req("GET", "/api/admin/reports", None, token)).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "token={token:?}");
+    // 旧 `/api/admin/reports*` 不得再出现在公网 router：无论带不带管理令牌都 404。
+    for token in [None, Some(ADMIN_TOKEN), Some("wrong")] {
+        for (method, path) in [
+            ("GET", "/api/admin/reports".to_string()),
+            ("POST", "/api/admin/reports/t-1/triage".to_string()),
+            ("POST", "/api/admin/reports/t-1/act".to_string()),
+            ("POST", "/api/admin/reports/t-1/close".to_string()),
+            ("POST", "/api/admin/reports/t-1/reject".to_string()),
+        ] {
+            let r = common::req(method, &path, Some(json!({"note": "x"})), None);
+            let mut r = r;
+            if let Some(t) = token {
+                r.headers_mut().insert("x-admin-token", t.parse().unwrap());
+            }
+            let (status, body) = common::call(&app, r).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{method} {path} token={token:?} 必须 404，实际：{body}"
+            );
+        }
     }
 
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "GET",
-            "/api/admin/reports?state=open",
-            None,
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    // 管理端队列是 `{ queue: [{ ticket, overdue }] }`：外面多一层是为了
-    // 让"是否超 SLA"跟着工单一起返回，前端不用自己算。
-    let queue = body["queue"].as_array().cloned().unwrap_or_default();
-    assert_eq!(queue.len(), 1, "{body}");
-    assert!(queue[0]["ticket"]["id"].is_string(), "{body}");
+    // 用户侧路由仍保留；管理端通过进程内 `ReportDesk` 读取队列。
+    let queue = p.report_queue(Some("open"), 50).unwrap();
+    assert_eq!(queue.len(), 1);
+    let (status, _) =
+        common::call(&app, common::req("GET", "/api/reports", None, Some(&alice))).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
-async fn lifecycle_over_http_moves_through_every_state() {
-    let app = Platform::router(platform_with_admin());
+async fn lifecycle_direct_moves_through_every_state() {
+    let p = platform_with_admin().shared();
+    let app = Platform::router(p.clone());
     let (_alice, alice) = common::signup(&app, "alice").await;
     let (bob_id, _bob) = common::signup(&app, "bob").await;
     let id = report_as(&app, &alice, &bob_id).await;
 
     // 分诊
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/triage"),
-            Some(json!({"note": "受理"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["state"], "triaged");
-    assert_eq!(body["history"][0]["actor"], "mod-alice", "审计要记到具体人");
+    let ticket = p.triage_report(&id, "mod-alice", "受理").unwrap();
+    assert_eq!(ticket.state, State::Triaged);
+    assert_eq!(
+        ticket.handler.as_deref(),
+        Some("mod-alice"),
+        "审计要记到具体人"
+    );
 
-    // 处置：`action` 是**平铺**的（`Action` 是内部标签枚举，这就是它的原生形状）
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": "warn", "note": "警告一次"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["state"], "actioned");
+    // 处置
+    let ticket = p
+        .act_on_report(&id, "mod-alice", Action::Warn, "警告一次")
+        .unwrap();
+    assert_eq!(ticket.state, State::Actioned);
 
     // 关闭
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/close"),
-            Some(json!({"note": "已通知举报人"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["state"], "closed");
-    assert_eq!(body["history"].as_array().map(Vec::len), Some(3));
+    let ticket = p.close_report(&id, "mod-alice", "已通知举报人").unwrap();
+    assert_eq!(ticket.state, State::Closed);
+    assert_eq!(ticket.history.len(), 3);
 
-    // 终态之后不能再改判
-    let (status, _) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/reject"),
-            Some(json!({"note": "改判"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
+    // 终态之后不能再改判：稳定 4xx。
+    let err = p
+        .reject_report(&id, "mod-alice", "改判")
+        .expect_err("终态后的非法流转必须是错误");
     assert!(
-        status.is_client_error(),
-        "终态后的非法流转必须是 4xx（客户端要能区分「操作错了」与「服务炸了」），拿到 {status}"
+        err.status().is_client_error(),
+        "终态后的非法流转必须是 4xx（客户端要能区分「操作错了」与「服务炸了」），拿到 {}: {err:?}",
+        err.status()
     );
 
     // 队列里已经没有它了
-    let (_, body) = common::call(
-        &app,
-        admin_req("GET", "/api/admin/reports", None, Some(ADMIN_TOKEN)),
-    )
-    .await;
-    assert_eq!(body["queue"].as_array().map(Vec::len), Some(0), "{body}");
+    let queue = p.report_queue(None, 50).unwrap();
+    assert!(queue.is_empty(), "{queue:?}");
 }
 
 #[tokio::test]
 async fn acting_before_triage_is_a_client_error_not_a_500() {
-    let app = Platform::router(platform_with_admin());
+    let p = platform_with_admin().shared();
+    let app = Platform::router(p.clone());
     let (_alice, alice) = common::signup(&app, "alice").await;
     let (bob_id, _bob) = common::signup(&app, "bob").await;
     let id = report_as(&app, &alice, &bob_id).await;
 
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": "ban", "note": "跳过分诊"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
+    let err = p
+        .act_on_report(&id, "mod-alice", Action::Ban, "跳过分诊")
+        .expect_err("未分诊直接处置应当失败");
     assert!(
-        status.is_client_error(),
-        "未分诊直接处置应当是 4xx，实际 {status}: {body}"
+        err.status().is_client_error(),
+        "未分诊直接处置应当是 4xx，实际 {}: {err:?}",
+        err.status()
     );
 }
 
 #[tokio::test]
 async fn unknown_reason_is_422() {
-    let app = Platform::router(platform_with_admin());
+    let p = platform_with_admin().shared();
+    let app = Platform::router(p.clone());
     let (_alice, alice) = common::signup(&app, "alice").await;
     let (bob_id, _bob) = common::signup(&app, "bob").await;
 
@@ -245,138 +197,4 @@ async fn unknown_reason_is_422() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-}
-
-/// 建一张已分诊的工单（处置的前置状态）。
-async fn triaged_ticket(app: &axum::Router, alice: &str, bob_id: &str) -> String {
-    let id = report_as(app, alice, bob_id).await;
-    let (status, body) = common::call(
-        app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/triage"),
-            Some(json!({"note": "受理"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    id
-}
-
-/// `action` 的两种形状：**平铺是规范形状**，旧的嵌套仍然接受。
-///
-/// 为什么要留旧形状：`ActBody { action: Action }` 直接 derive 出来的就是嵌套的
-/// `{"action": {"action": "warn"}}`，已经有调用方按那个形状发了。一次格式
-/// 调整就把他们打断，是最没必要的一种破坏。缺 `action` 仍然一律 422——
-/// "默默按 warn 处理"是最坏的兜底。
-#[tokio::test]
-async fn act_accepts_flat_and_legacy_nested_shapes_but_not_a_missing_action() {
-    let app = Platform::router(platform_with_admin());
-    let (alice_id, alice) = common::signup(&app, "alice").await;
-    let (bob_id, _bob) = common::signup(&app, "bob").await;
-    let _ = alice_id;
-
-    // 1) 平铺 + mute 的额外字段
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": "mute", "duration_ms": 60_000, "note": "禁言一分钟"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "平铺形状必须能用：{body}");
-    assert_eq!(body["state"], "actioned");
-
-    // 2) 旧嵌套形状仍然接受
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": {"action": "warn"}, "note": "旧客户端"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "旧的嵌套形状要向后兼容：{body}");
-
-    // 3) 缺 action：422，且错误里要说清可选值
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"note": "忘了写 action"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    let text = body.to_string();
-    assert!(
-        text.contains("缺少 action") && text.contains("warn"),
-        "错误要说清「缺了什么」并列出可选值：{body}"
-    );
-
-    // 4) 不认识的 action：也是 422，不是 500
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": "explode", "note": "不存在"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        body.to_string().contains("action 不合法"),
-        "未知 action 要说「不合法」，不是让调用方猜：{body}"
-    );
-
-    // 5) action 是数字：只报一条错，不要拼接两段 serde 内部错误
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": 42, "note": "写错类型"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    let text = body.to_string();
-    assert!(
-        !text.contains("flat=") && !text.contains("nested="),
-        "不该把两段 serde 内部错误拼给调用方：{body}"
-    );
-
-    // 6) action 是对象但漏了 tag：要明确告诉他"要么补 tag，要么改平铺"
-    let id = triaged_ticket(&app, &alice, &bob_id).await;
-    let (status, body) = common::call(
-        &app,
-        admin_req(
-            "POST",
-            &format!("/api/admin/reports/{id}/act"),
-            Some(json!({"action": {"duration_ms": 60_000}, "note": "漏了 tag"})),
-            Some(ADMIN_TOKEN),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(
-        body.to_string().contains("平铺"),
-        "漏 tag 时要指出正确写法：{body}"
-    );
 }

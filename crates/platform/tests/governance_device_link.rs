@@ -1,8 +1,9 @@
 //! G02-09 设备侧联动的平台层验收：`dispatch` 真的把断连命令投给注入的
 //! [`GovernanceDeviceSink`]（此前只落日志留痕）。
 //!
-//! 用 [`ChannelGovernanceSink`] 作真实桥：命令从 HTTP 治理端点一路走到通道，
-//! 后台任务再把它交给 hub（hub 侧的断连验收见 net 的 `governance_link`）。
+//! 用 [`ChannelGovernanceSink`] 作真实桥：命令从嵌入式 admin 直调面（进程内
+//! `AdminOpsDesk`，不再经公网 HTTP）走到通道，后台任务再把它交给 hub（hub 侧
+//! 的断连验收见 net 的 `governance_link`）。
 //! 本文件只钉一件事：**平台确实投递了正确的命令**，且没装配 sink 时降级为
 //! 留痕而不是丢事件。
 
@@ -16,11 +17,15 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
 use wxlike_identity::{session, Audience};
-use wxlike_platform::{ChannelGovernanceSink, GovernanceDisconnect, Platform, PlatformOptions};
+use wxlike_platform::{
+    AdminOpsDesk, ChannelGovernanceSink, GovernanceDisconnect, Platform, PlatformOptions,
+    PlatformState,
+};
 
 /// 文件库平台 + 已装配的通道 sink（返回命令接收端供断言）。
 fn platform_with_sink() -> (
     Router,
+    PlatformState,
     String,
     tokio::sync::mpsc::UnboundedReceiver<GovernanceDisconnect>,
 ) {
@@ -40,7 +45,8 @@ fn platform_with_sink() -> (
     let platform = Platform::open_with(Some(&path), opts).unwrap();
     let (sink, rx) = ChannelGovernanceSink::new();
     platform.set_governance_sink(Arc::new(sink));
-    (Platform::router(platform.shared()), path, rx)
+    let state = platform.shared();
+    (Platform::router(state.clone()), state, path, rx)
 }
 
 /// 与平台主库同文件的第三条连接（仅测试用）。
@@ -112,13 +118,6 @@ fn req(method: &str, path: &str, body: Option<Value>, token: Option<&str>) -> Re
     .unwrap()
 }
 
-fn admin_req(path: &str, body: Value, operator_token: &str) -> Request<Body> {
-    let mut r = req("POST", path, Some(body), None);
-    r.headers_mut()
-        .insert("x-admin-token", operator_token.parse().unwrap());
-    r
-}
-
 async fn register(app: &Router, name: &str) -> String {
     let (status, body) = call(
         app,
@@ -161,7 +160,7 @@ async fn next_cmd(
 
 #[tokio::test]
 async fn suspend_pushes_user_disconnect_command() {
-    let (app, path, mut rx) = platform_with_sink();
+    let (app, platform, path, mut rx) = platform_with_sink();
     let victim = register(&app, "link-victim").await;
     let operator_id = register(&app, "link-operator").await;
     let conn = sidecar(&path);
@@ -170,39 +169,27 @@ async fn suspend_pushes_user_disconnect_command() {
     // 先造一个会话：sessions_revoked > 0 才会触发断连命令。
     login(&app, "link-victim").await;
 
-    let (status, receipt) = call(
-        &app,
-        admin_req(
-            &format!("/api/admin/identity/users/{victim}/suspend"),
-            json!({"reason": "spam", "actor": "ops"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let receipt = platform
+        .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .expect("embedded admin direct suspend");
+    assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
 
     assert_eq!(next_cmd(&mut rx).await, GovernanceDisconnect::User(victim));
 }
 
 #[tokio::test]
 async fn device_revoke_pushes_device_command() {
-    let (app, path, mut rx) = platform_with_sink();
+    let (app, platform, path, mut rx) = platform_with_sink();
     let victim = register(&app, "link-dev-victim").await;
     let operator_id = register(&app, "link-dev-operator").await;
     let conn = sidecar(&path);
     let operator_token = admin_session(&conn, &operator_id);
     ensure_device(&conn, &victim, "dev-victim-1");
 
-    let (status, receipt) = call(
-        &app,
-        admin_req(
-            "/api/admin/identity/devices/dev-victim-1/revoke",
-            json!({"reason": "lost", "actor": "ops"}),
-            &operator_token,
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{receipt}");
+    let receipt = platform
+        .admin_revoke_device_direct(&operator_token, "dev-victim-1", "lost", "ops", "")
+        .expect("embedded admin direct revoke device");
+    assert_eq!(receipt["after"]["state"], "revoked", "{receipt}");
 
     // 设备撤销的第一个命令就是精确的按设备打击（事件顺序见 identity 域）。
     assert_eq!(
@@ -216,23 +203,27 @@ async fn device_revoke_pushes_device_command() {
 
 #[tokio::test]
 async fn idempotent_suspend_replay_does_not_redisconnect() {
-    let (app, path, mut rx) = platform_with_sink();
+    let (app, platform, path, mut rx) = platform_with_sink();
     let victim = register(&app, "link-idem").await;
     let operator_id = register(&app, "link-idem-operator").await;
     let conn = sidecar(&path);
     let operator_token = admin_session(&conn, &operator_id);
     login(&app, "link-idem").await;
 
-    let target = format!("/api/admin/identity/users/{victim}/suspend");
-    let body = json!({"reason": "spam", "actor": "ops"});
-    let (status, first) = call(&app, admin_req(&target, body.clone(), &operator_token)).await;
-    assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(next_cmd(&mut rx).await, GovernanceDisconnect::User(victim));
+    let first = platform
+        .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .expect("first direct suspend");
+    assert!(!first["already"].as_bool().unwrap_or(false), "{first}");
+    assert_eq!(
+        next_cmd(&mut rx).await,
+        GovernanceDisconnect::User(victim.clone())
+    );
 
     // 幂等命中：sessions_revoked == 0，不该再产出断连命令（避免把刚重连的
     // 用户又踢下线）。
-    let (status, second) = call(&app, admin_req(&target, body, &operator_token)).await;
-    assert_eq!(status, StatusCode::OK, "{second}");
+    let second = platform
+        .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .expect("idempotent direct suspend");
     assert_eq!(second["already"], true, "{second}");
     assert!(
         tokio::time::timeout(Duration::from_millis(500), rx.recv())

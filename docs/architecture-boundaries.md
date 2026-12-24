@@ -172,22 +172,21 @@
   缺失 server 启动 fail-fast）、`WXLIKE_ADMIN_HTTP`（嵌入式正式监听变量，强制回环）、
   旧 `WXLIKE_ADMIN_BIND`（仅兼容解析，同样强制回环，不得改 `0.0.0.0`）、
   admin 独立 PG `admin` schema（根迁移 `migrations/0002_admin_native.sql`，复用共享 PgPool）、
-  `WXLIKE_ADMIN_PLATFORM_TOKEN`、`WXLIKE_PLATFORM_URL`（默认 `http://127.0.0.1:8099`）。
+  `WXLIKE_ADMIN_PLATFORM_TOKEN`（进程内平台治理/领域 API 直调凭据）。
   嵌入式下平台库句柄由组合根对齐到 server 的持久 `WXLIKE_DB`，admin PG schema 在
   `migrations/0002_admin_native.sql`。
 - 三条不可动摇边界（[`adminx.md`](adminx.md) 第 1 节）：
   1. **adminx 不写平台库**：`crates/admin/src/read/mod.rs::strict_read_only_path_blocks_writes` /
      `fallback_path_also_blocks_writes`（`SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON`）；
-  2. **业务规则不在后台**：工单状态机用 `wxlike-report::Ticket`，审核判定走平台端点；
+  2. **业务规则不在后台**：工单状态机用 `wxlike-report::Ticket`，审核判定走平台公开领域 API（进程内直调）；
   3. **没有 MFA 就不能写**：`crates/admin/src/rbac.rs::authorize` 一处生效（RBAC + MFA）。
 - HTTP 面：`crates/admin/src/http/mod.rs`、`crates/admin/src/web.rs`；G14 运营闭环在
   `crates/admin/src/g14/`（`commerce` / `identity` / `jobs_privacy` / `publishing` 等）。
-- 写操作落点：嵌入式下 admin 经共享 `PlatformState` 复用 server 平台句柄（`App::open_with_platform`）；
-  独立 `wxlike-admin` 二进制的旧转发路径仍指向 `wxlike-server` 的 `/api/admin/*`：
-  - `crates/platform/src/identity_admin.rs::routes`（`/api/admin/identity/users/{id}/suspend`、
-    `devices/{id}/revoke`、`groups/{id}/govern`、`privacy/...` 等）；
-  - `crates/platform/src/groups_admin.rs::routes`；
-  - server 侧运维面令牌校验见 `server/src/feature_apps.rs`（`/metrics` 等 `x-admin-token`）。
+- 写操作落点：嵌入式下 admin 经共享 `PlatformState` 复用 server 平台句柄（`App::open_with_platform`），
+  进程内直调平台公开领域 API（`AdminOpsDesk` / `ReportDesk` / `ModerationDesk` / G14 端口）。
+  **#683 R1 起公网 `Platform::router` 不再挂载任何 `/api/admin/*` 管理路由**
+  （`identity_admin` 模块已删除，`report`/`trust` 管理路由已移除），回归测试对旧管理路径一律断言 404；
+  server 侧运维面令牌校验见 `server/src/feature_apps.rs`（`/metrics` 等 `x-admin-token`）。
 
 ### 3.2 旧 admin 入口核查（本轮只记录，不改代码）
 

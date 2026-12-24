@@ -55,19 +55,18 @@ curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/moderation/check \
   -d '{"text":"加我微信 带你刷单"}'
 # {"outcome":"hold","labels":["ad"],"severity":"review"}
 
-# 4) 举报 → 分诊 → 处置 → 结案（管理面需 x-admin-token，见 WXLIKE_ADMIN_TOKEN）
+# 4) 举报（用户面保留）与后台处置
 curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/reports \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"target_kind":"user","target_id":"<uid>","reason":"spam","detail":"刷屏"}'
-curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/admin/reports/<tid>/triage \
-  -H 'x-admin-token: s3cret' -H 'content-type: application/json' -d '{"note":"受理"}'
-curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/admin/reports/<tid>/act \
-  -H 'x-admin-token: s3cret' -H 'content-type: application/json' \
-  -d '{"action":"mute","duration_ms":3600000,"note":"禁言1小时"}'
-# 注：`action` 是平铺的（内部标签枚举的原生形状）。旧写法
-# `{"action":{"action":"mute",...}}` 仍然接受，但新代码请用平铺。
-curl -s --noproxy '*' -X POST http://127.0.0.1:8099/api/admin/reports/<tid>/close \
-  -H 'x-admin-token: s3cret' -H 'content-type: application/json' -d '{"note":"已通知"}'
+
+# 管理处置已不再挂公网 /api/admin/*（#683 R1 起旧管理路由一律 404）。
+# 改走嵌入式 admin 回环监听器 `POST http://127.0.0.1:8090/api/op/{op}`
+# （需 admin 会话 + MFA/step-up；op 目录见 GET /api/ops）：
+#   {"target":"<tid>","note":"受理"}          -> report.triage
+#   {"target":"<tid>","action":"mute",...}     -> report.act（destructive）
+#   {"target":"<tid>","note":"已通知"}          -> report.close / report.reject
+# 详细字段与审计语义见 docs/adminx.md §4.3；旧的公网 HTTP action-body 解析已随 handler 删除。
 ```
 
 ### 2.2 账本守恒与对账

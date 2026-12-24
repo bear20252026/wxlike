@@ -35,8 +35,9 @@ pub struct Config {
     pub accounts_db: PathBuf,
     /// 读面令牌：`Authorization: Bearer <token>`。
     pub token: String,
-    /// 转发到平台管理面时用的 `x-admin-token`。默认与 [`Config::token`] 相同，
-    /// 但允许分开配——轮换后台登录令牌时不该被迫同时轮换平台令牌。
+    /// 进程内平台治理/领域 API 直调使用的凭据（身份治理要求 identity 签发的
+    /// Admin audience 会话令牌；举报/审核直调校验平台静态 admin token）。默认与
+    /// [`Config::token`] 相同，但允许分开配。
     pub platform_token: String,
     pub bind: String,
     pub report_sla_ms: u64,
@@ -77,8 +78,8 @@ pub enum ConfigError {
     )]
     MissingToken,
     #[error(
-        "WXLIKE_DB 不能是 \":memory:\"：adminx 是独立进程，内存库只对 wxlike-server 自己可见，\
-         读到的永远是空。请指向平台真的 SQLite 文件。"
+        "WXLIKE_DB 不能是 \":memory:\"：嵌入式 admin 复用 server 的平台句柄，内存库只对单个连接可见，\
+         后台/其他连接读到的永远是空。请指向平台真的 SQLite 文件。"
     )]
     InMemoryPlatformDb,
     #[error("环境变量 {0} 的值无法解析：{1}")]
@@ -270,7 +271,7 @@ mod tests {
 
     #[test]
     fn in_memory_platform_db_is_refused() {
-        // 独立进程读内存库 = 永远读到空表，这是"看着能用、结果全空"的教科书样本
+        // 嵌入式 admin 读内存库 = 永远读到空表，这是"看着能用、结果全空"的教科书样本
         let err =
             resolve(&[("WXLIKE_ADMIN_TOKEN", "t0ken"), ("WXLIKE_DB", ":memory:")]).unwrap_err();
         assert!(matches!(err, ConfigError::InMemoryPlatformDb), "{err}");
