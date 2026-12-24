@@ -369,39 +369,31 @@ impl Commerce {
             )));
         }
         let now = self.now();
-        if self.pg.is_some() {
-            return self.request_merchant_refund_pg(
-                actor,
-                order_id,
-                amount_cents,
-                reason,
-                idem,
-                order.order.amount_cents,
-                now,
-            );
-        }
-        self.request_merchant_refund_sqlite(
+        let req = RefundRequestParams {
             actor,
             order_id,
             amount_cents,
             reason,
             idem,
-            order.order.amount_cents,
+            order_amount: order.order.amount_cents,
             now,
-        )
+        };
+        if self.pg.is_some() {
+            return self.request_merchant_refund_pg(&req);
+        }
+        self.request_merchant_refund_sqlite(&req)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn request_merchant_refund_pg(
-        &self,
-        actor: &str,
-        order_id: &str,
-        amount_cents: i64,
-        reason: &str,
-        idem: &str,
-        order_amount: i64,
-        now: i64,
-    ) -> Result<RefundRequest> {
+    fn request_merchant_refund_pg(&self, req: &RefundRequestParams<'_>) -> Result<RefundRequest> {
+        let RefundRequestParams {
+            actor,
+            order_id,
+            amount_cents,
+            reason,
+            idem,
+            order_amount,
+            now,
+        } = *req;
         let pg = self.pg.as_ref().ok_or(CommerceError::NotFound)?;
         pg.block_on(async {
             let mut tx = pg.pool.begin().await?;
@@ -409,7 +401,7 @@ impl Commerce {
                 tx.commit().await?;
                 return Ok(existing);
             }
-            let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
+            let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::bigint FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
             if sum.saturating_add(amount_cents) > order_amount {
                 return Err(commerce_over_cap(sum, amount_cents, order_amount));
             }
@@ -422,17 +414,19 @@ impl Commerce {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn request_merchant_refund_sqlite(
         &self,
-        actor: &str,
-        order_id: &str,
-        amount_cents: i64,
-        reason: &str,
-        idem: &str,
-        order_amount: i64,
-        now: i64,
+        req: &RefundRequestParams<'_>,
     ) -> Result<RefundRequest> {
+        let RefundRequestParams {
+            actor,
+            order_id,
+            amount_cents,
+            reason,
+            idem,
+            order_amount,
+            now,
+        } = *req;
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(existing) = load_refund_by_idem_sqlite(&tx, idem)? {
@@ -703,6 +697,16 @@ impl Commerce {
         }
         conn.query_row("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE id=?1", [diff_id], recon_from_sqlite).map_err(Into::into)
     }
+}
+
+struct RefundRequestParams<'a> {
+    actor: &'a str,
+    order_id: &'a str,
+    amount_cents: i64,
+    reason: &'a str,
+    idem: &'a str,
+    order_amount: i64,
+    now: i64,
 }
 
 fn commerce_over_cap(sum: i64, amount: i64, order_amount: i64) -> CommerceError {

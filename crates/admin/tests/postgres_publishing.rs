@@ -54,17 +54,17 @@ fn postgres_publishing_domain_state_machine_and_command_ledger() {
     );
 
     domain
-        .upsert_service(
-            "svc-pg",
-            "PG 服务",
-            "tools",
-            "[]",
-            true,
-            "keyref:pg",
-            1,
-            1_700_000_000_200,
-            "pg-ops",
-        )
+        .upsert_service(&wxlike_publishing::ServiceConfigInput {
+            id: "svc-pg",
+            title: "PG 服务",
+            category: "tools",
+            regions: "[]",
+            enabled: true,
+            key_ref: "keyref:pg",
+            version: 1,
+            at: 1_700_000_000_200,
+            actor: "pg-ops",
+        })
         .expect("upsert service PG");
     assert!(domain.service("svc-pg").expect("load service PG").is_some());
 

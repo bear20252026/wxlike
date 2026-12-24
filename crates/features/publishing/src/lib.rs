@@ -113,6 +113,19 @@ pub struct ReleaseRecord {
     pub updated_at: i64,
 }
 
+/// 服务配置写入参数（避免长参数列表）。
+pub struct ServiceConfigInput<'a> {
+    pub id: &'a str,
+    pub title: &'a str,
+    pub category: &'a str,
+    pub regions: &'a str,
+    pub enabled: bool,
+    pub key_ref: &'a str,
+    pub version: i64,
+    pub at: i64,
+    pub actor: &'a str,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ServiceRecord {
     pub service_id: String,
@@ -329,22 +342,10 @@ impl PublishingDomain {
         ).ok())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn upsert_service(
-        &self,
-        id: &str,
-        title: &str,
-        category: &str,
-        regions: &str,
-        enabled: bool,
-        key_ref: &str,
-        version: i64,
-        at: i64,
-        actor: &str,
-    ) -> Result<()> {
+    pub fn upsert_service(&self, input: &ServiceConfigInput<'_>) -> Result<()> {
         self.lock().execute(
             "INSERT INTO service_config (service_id,title,category,regions,enabled,key_ref,version,updated_at,updated_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(service_id) DO UPDATE SET title=excluded.title,category=excluded.category,regions=excluded.regions,enabled=excluded.enabled,key_ref=excluded.key_ref,version=excluded.version,updated_at=excluded.updated_at,updated_by=excluded.updated_by",
-            params![id, title, category, regions, i64::from(enabled), key_ref, version, at, actor],
+            params![input.id, input.title, input.category, input.regions, i64::from(input.enabled), input.key_ref, input.version, input.at, input.actor],
         )?;
         Ok(())
     }
