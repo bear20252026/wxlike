@@ -8,7 +8,7 @@
 //! * 旧 `/api/qr/tickets/*` secret 流已按口径收敛到 `/api/qr/login*`，旧路径 404；
 //! * 认证态 devices：注册 204、列表脱敏（不回推送 token/会话密钥字段）、跨用户
 //!   下线 404、本人下线 204 且会话失效、推送占位可删；
-//! * 认证态 keys：publish 204、own 200、self claim 200、重复认领耗尽 404、
+//! * 认证态 keys：publish 204、own 200、self claim 200、耗尽返回 200 空 OTK 列表、
 //!   陌生人无关系 404、风控限流 429；
 //! * 认证态 recovery：2FA 已启用时签发恢复码 412；reset 错误码记失败、正确码成功清账。
 //!
@@ -420,7 +420,8 @@ async fn keys_publish_own_claim_self_drained_and_stranger_404() {
     let (alice, alice_tok) = signup(&app, "alice").await;
     let (bob, bob_tok) = signup(&app, "bob").await;
 
-    let bundle = Crypto::new(Device::new()).bundle(&alice);
+    // 只发布 1 把 OTK：第一次认领即耗尽，才能覆盖耗尽分支。
+    let bundle = Crypto::new(Device::new()).bundle_limited(&alice, 1);
 
     // publish → 204。
     let (status, body) = send(
