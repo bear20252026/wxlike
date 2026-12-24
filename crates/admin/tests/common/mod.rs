@@ -167,7 +167,7 @@ pub fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Ar
 pub async fn serve_platform(p: PlatformState) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&p);
+    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&p, None);
     let app = Platform::router(p.clone()).merge(relations);
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;

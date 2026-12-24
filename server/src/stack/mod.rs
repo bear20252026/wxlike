@@ -893,7 +893,11 @@ async fn assemble_apps(
     // #684 3B-2f：关系域（好友/群/群管理/陌生人与可见性）。装配时把关系事实
     // 端口与群缓存清理钩子注入 platform，供存活域与治理联动复用；服务句柄透出
     // 给 Stack 供集成测试调用建群/禁言 seam。
-    let (relations_app, relations_service) = crate::relations_mount::assemble(platform);
+    // #684 3B-5：PG 模式从共享 PG 后端注入原生异步关系仓储；SQLite 模式为 None，
+    // 既有同步双后端 seam 继续兜底。
+    let relations_pg = crate::relations_mount::open_relations_pg(commerce_pg).await?;
+    let (relations_app, relations_service) =
+        crate::relations_mount::assemble(platform, relations_pg);
     // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
     let content_fav = assemble_content_favorites(
         platform,

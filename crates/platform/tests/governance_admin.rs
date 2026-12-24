@@ -40,7 +40,7 @@ fn file_platform() -> (Router, PlatformState, String) {
     let platform = Platform::open_with(Some(&path), opts).unwrap().shared();
     // #684 3B-2f：POST /api/groups 等关系路由已迁到 server relations_mount，裸
     // Platform::router 不再承载；这里 merge 真实挂载以保留群治理用例的建群前置。
-    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&platform);
+    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&platform, None);
     let router = Platform::router(platform.clone()).merge(relations);
     (router, platform, path)
 }

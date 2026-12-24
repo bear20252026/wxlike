@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use wxlike_platform::{ApiError, Platform, PlatformError, PlatformState, RelationFacts};
+use wxlike_relations::{PgRelationsRepo, RelationsPgRepo};
 
 use domain::groups::GroupCacheEntry;
 
@@ -74,14 +75,26 @@ pub struct RelationsService {
     pub(crate) group_cache: Arc<Mutex<HashMap<String, GroupCacheEntry>>>,
     /// 建群提交后故障注入开关（仅测试置位；生产恒 false）。
     pub(crate) fault_after_group_create: AtomicBool,
+    /// 原生异步 PG 关系仓储（#684 3B-5）。PG 模式由组合根从共享 PG 后端注入；
+    /// SQLite / 测试模式为 `None`，既有同步双后端 seam 继续兜底。
+    pub(crate) pg_repo: Option<Arc<dyn RelationsPgRepo>>,
 }
 
 impl RelationsService {
     pub fn new(platform: PlatformState) -> Arc<Self> {
+        Self::with_pg(platform, None)
+    }
+
+    /// 带原生异步 PG 仓储的构造入口（组合根 PG 模式使用）。
+    pub fn with_pg(
+        platform: PlatformState,
+        pg_repo: Option<Arc<dyn RelationsPgRepo>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             platform,
             group_cache: Arc::new(Mutex::new(HashMap::new())),
             fault_after_group_create: AtomicBool::new(false),
+            pg_repo,
         })
     }
 
@@ -217,8 +230,11 @@ impl RelationsServiceApi for RelationsService {
 /// 调用建群/禁言等同步 seam）。同时把群缓存失效钩子注册到 `Platform`：治理事件
 /// （`CacheClear{scope:"group"}`）与账户注销等存活 platform 路径调用
 /// `Platform::invalidate_group` 时，会清掉本挂载持有的同一份缓存，避免双轨缓存。
-pub fn assemble(platform: &PlatformState) -> (Router, Arc<RelationsService>) {
-    let service = RelationsService::new(platform.clone());
+pub fn assemble(
+    platform: &PlatformState,
+    pg_repo: Option<Arc<dyn RelationsPgRepo>>,
+) -> (Router, Arc<RelationsService>) {
+    let service = RelationsService::with_pg(platform.clone(), pg_repo);
     let cache = Arc::clone(&service.group_cache);
     platform.set_group_cache_clear_hook(Arc::new(move |group_id: &str| {
         cache
@@ -242,6 +258,20 @@ pub fn assemble(platform: &PlatformState) -> (Router, Arc<RelationsService>) {
         .with_state(state);
     let router = wxlike_platform::Platform::apply_request_layers(router, platform.clone());
     (router, service)
+}
+
+/// PG 模式下从共享 PG URL 构造原生异步关系仓储；SQLite / 未给 URL 返回 `None`。
+///
+/// 复用组合根解析出的共享 PG 连接串（与 content / commerce 同一后端），不另造
+/// 解析；仓储内部持共享 `PgPool`，在 server 主 tokio runtime 上原生异步执行。
+pub async fn open_relations_pg(
+    pg_url: Option<&str>,
+) -> wxlike_relations::PgRelResult<Option<Arc<dyn RelationsPgRepo>>> {
+    let Some(url) = pg_url else {
+        return Ok(None);
+    };
+    let repo = PgRelationsRepo::open(url).await?;
+    Ok(Some(Arc::new(repo)))
 }
 
 /// 把返回 [`PlatformError`] 的同步服务调用移到阻塞池（ADR-28）。

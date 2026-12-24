@@ -133,3 +133,19 @@ RFC #571 方向 3 针对的结构性矛盾是：同一套关系域规则（拉�
 | 阶段 3 分层与异步耦合 | `server/src/commerce_mount.rs` 后台 sweep 循环具名化为 `commerce_sweep_loop`（行为等价，消除 `unbounded_spawn_loop` 文本雷达命中）；新增只读静态守卫 `scripts/wallet_layering_guard.py` 锁定 platform→commerce→ledger 单向分层与 commerce worker 固定 `spawn_blocking`/单 spawn 约束；platform legacy 钱包与 commerce 复式总账合并仍为独立 RFC 级迁移，未在本批实施 |
 
 **本批明确未做 / 后续**：platform legacy `wallets/ledger/redpackets` 并入 `wxlike-ledger`（资金语义/schema 级迁移，未动）；`platform→commerce` 目标边尚未接线；`friends()` 好友列表的平台方言 JOIN 与 `contact_log` 同步仍在平台；`status`/`moments`/`video_feed` 内容专属受众与状态规则保留；方向 2（`crates/message/**` 端口、PG 信箱与 `conversations` 设备本地语义、server `start_stack`）仍由并行线负责。
+
+---
+
+## 9. 2026-12-24 3B-5：关系域原生异步 PG 仓储（进行中，分支 `batch/684-3b5-relations`，base `842816e9`）
+
+#684 3B-5 把关系域面向 PG 的数据访问层从「平台 `StorageConnection`/`StorageDialect` 双后端 SQL」逐步迁到 `wxlike-relations` crate 内的原生异步 sqlx 仓储：
+
+- **新增 PG 仓储层**：`crates/features/relations/src/pg/`（`port.rs` 异步 trait [`RelationsPgRepo`]、`store.rs` [`PgRelationsRepo`]、`error.rs`）。共享 server 主 tokio runtime，`$1/$2` 原生异步查询；不 `block_on`、不持独立 runtime、不 `spawn_blocking`。SQL 谓词、方向、排序、0 行语义与既有 SQLite 直连 / 平台双后端路径逐字对齐。
+- **组合根注入**：`server/src/relations_mount/mod.rs` 的 `RelationsService` 持有可选 `Option<Arc<dyn RelationsPgRepo>>`；`open_relations_pg` 从共享 PG 后端（`commerce_pg` 同一连接串）构造仓储，SQLite / 测试模式为 `None`。`server/src/stack/mod.rs` 在 PG 模式注入该仓储。
+- **PG 集成测试**：`crates/features/relations/tests/postgres_relations.rs`（env-gated `WXLIKE_TEST_PG_URL`，early-return 跳过；拉黑幂等/方向、好友申请状态机、好友互易/备注、陌生人请求箱与开关、并发接受幂等），已纳入 `ci/jobs/build/pg_platform_tests.sh` 的 `PG-RELATIONS-TESTS` 自动发现段。
+
+**本批明确残留（后续切片）**：
+- HTTP handlers 与 `relations_mount/domain` 的编排（事务、幂等、风险闸门、资料富化、邮箱投影、群缓存失效、审计/事件）仍走既有同步双后端 seam；尚未逐处理器改为直接 `.await` PG 仓储。`relations_mount/repo/*` 同步适配仍被该 seam 使用，故本批未删除。
+- 群 / 群管理（建群、成员、禁言、审批、邀请、公告、@提及）读写尚未下沉到 PG 仓储 trait；本批 PG trait 覆盖好友申请 / 好友关系 / 拉黑 / 陌生人请求箱与开关。
+- platform 内跨域只读消费方（keys/status/profile_visibility/call/read 等经 `RelationFacts` 端口）与注销级联、治理消费仍为同步 seam；不在身份域（`identity_mount` / `features/identity` / platform identity）改动范围。
+- 旧 SQLite 直连路径继续服务本 crate 富命令与 SQLite 单测；PG 为生产路径，SQLite 不作为生产第二实现。

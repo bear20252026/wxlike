@@ -27,6 +27,7 @@ pub mod friend;
 pub mod friend_read;
 pub mod governance;
 pub mod group;
+pub mod pg;
 pub mod port;
 pub mod prefs;
 pub mod stranger;

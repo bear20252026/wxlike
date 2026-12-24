@@ -12,3 +12,8 @@ thiserror = { workspace = true }
 rusqlite = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
+# 原生 PostgreSQL 仓储（#684 3B-5）：共享 server tokio runtime，$1/$2 原生异步查询，
+# 不持独立 runtime、不包 spawn_blocking。rusqlite 路径继续服务本 crate 富命令与 SQLite 单测。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+async-trait = { workspace = true }
+tokio = { workspace = true }

@@ -73,9 +73,10 @@ FAVORITES_LOG_FILE=""
 CONTENT_LOG_FILE=""
 MEDIA_LOG_FILE=""
 IDENTITY_LOG_FILE=""
+RELATIONS_LOG_FILE=""
 VIDEO_LOG_FILE=""
 BIN_TMP_DIRS=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}" "${IDENTITY_LOG_FILE:-}" "${VIDEO_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}" "${IDENTITY_LOG_FILE:-}" "${RELATIONS_LOG_FILE:-}" "${VIDEO_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -436,6 +437,29 @@ IDENTITY_LOG_FILE="$(mktemp -t pg-identity-tests.XXXXXX.log)"
 run_test_segment "PG-IDENTITY-TESTS" "wxlike-identity" "postgres_" \
   "${IDENTITY_LOG_FILE}" "${IDENTITY_BINS[@]}"
 echo "PG-IDENTITY-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 8) wxlike-relations 原生 PG 仓储集成测试（#684 3B-5）：自动发现
+#    crates/features/relations/tests/postgres_*.rs，filter `postgres_`。
+#    缺 WXLIKE_TEST_PG_URL 时测试内部 early-return；CI 已注入并迁移，
+#    run_test_segment 要求 executed>0。
+# ---------------------------------------------------------------------------
+RELATIONS_BINS=()
+for test_file in crates/features/relations/tests/postgres_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    RELATIONS_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#RELATIONS_BINS[@]}" -eq 0 ]]; then
+  echo "PG-RELATIONS-TESTS: FAILURE no crates/features/relations/tests/postgres_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+RELATIONS_LOG_FILE="$(mktemp -t pg-relations-tests.XXXXXX.log)"
+run_test_segment "PG-RELATIONS-TESTS" "wxlike-relations" "postgres_" \
+  "${RELATIONS_LOG_FILE}" "${RELATIONS_BINS[@]}"
+echo "PG-RELATIONS-TESTS: OK"
 
 # ---------------------------------------------------------------------------
 # 9) wxlike-video 原生 PG 仓储集成测试（#684 3B-3c）：自动发现
