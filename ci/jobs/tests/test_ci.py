@@ -519,6 +519,7 @@ class WorkspaceImpactTest(unittest.TestCase):
                 "crates/features/commerce/Cargo.toml",
                 "crates/features/identity/Cargo.toml",
                 "crates/features/media/Cargo.toml",
+                "crates/features/publishing/Cargo.toml",
                 "crates/features/relations/Cargo.toml",
                 "crates/features/security/Cargo.toml",
                 "crates/ffi/Cargo.toml",

@@ -276,7 +276,7 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL
 ### 4. 测试（真实域，不再以 fixture 通过验收）
 
 - admin 单测与 `g14_03_publishing` / `g14_04_commerce` 全部改用真实 `Commerce::sandbox_in_memory()` 状态机与真实 `PublishingDomain`（真实 PG 走同一 API）；`g14_04` 的支付订单、卡券、退款、对账差异均由真实域创建，断言覆盖真实账簿 `verify_books()`、退款回执、重复审批幂等、真实 reconciliation exception/journal。
-- 新增 `crates/features/commerce/tests/postgres_backoffice.rs`（纳入 CI `pg_platform_tests.sh` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡。
+- 新增 `crates/features/commerce/tests/postgres_commerce_backoffice.rs`（匹配 CI `pg_platform_tests.sh` 的 `postgres_commerce_*.rs` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡；新增 `crates/admin/tests/postgres_publishing.rs`（匹配 `postgres_*.rs` 自动发现）在 PostgreSQL `publishing` schema 验证审核/服务配置/发行状态机/可见性与发布命令台账。
 - 更新 `crates/admin/tests/postgres_admin.rs`：断言 admin schema 不再存在 9 张旧表；根迁移 0005/0006 由 `scripts/pg_apply_root_migrations.sh` 自动应用。
 
 ### 5. 显式 blocking（不在本批伪装完成）
