@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::Value;
+use wxlike_identity::pg_identity::IdentityStorePort;
 use wxlike_identity::qr_rate;
 use wxlike_identity::sms_cooldown::{self, SMS_COOLDOWN_SWEEP_LIMIT, SMS_RESEND_COOLDOWN_MS};
 use wxlike_identity::sqlport::SqlExec;
@@ -26,6 +27,10 @@ pub(super) struct IdentityState {
     /// `wxlike_api::AppSecrets`）。延迟到短信 handler 才走 dev 兜底/非 dev panic，
     /// 保持与旧实现一致：未触碰短信路径的进程/测试不会在装配期崩溃。
     pub(super) pepper: Arc<String>,
+    /// #684 3B-5：身份域原生 async PG 持久化端口（devices / prekey_bundles /
+    /// captcha / recovery_codes）。PG 后端由组合根从共享平台 PG 池构造注入；
+    /// SQLite 测试画像为 `None`，其同步路径仍经既有平台门面。
+    pub(super) store: Option<Arc<dyn IdentityStorePort>>,
 }
 
 /// 扫码建票默认有效期 120s；可用环境变量 `WXLIKE_QR_TTL_MS` 覆盖（正数生效）。

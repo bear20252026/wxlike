@@ -7326,6 +7326,7 @@ dependencies = [
 name = "wxlike-identity"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -7333,6 +7334,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
  "wxlike-core",
  "wxlike-platform",

@@ -22,6 +22,7 @@ pub mod consent;
 pub mod device;
 pub mod governance;
 pub mod login_challenge;
+pub mod pg_identity;
 pub mod preferences;
 pub mod sms_channel;
 pub mod sms_cooldown;

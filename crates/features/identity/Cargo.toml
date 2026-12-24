@@ -14,6 +14,11 @@ sha2 = { workspace = true }
 rand = { workspace = true }
 hex = { workspace = true }
 hmac = "0.12"
+# #684 3B-5：身份域原生 async PostgreSQL 持久化端口（`pg_identity`）。
+# 与 wxlike-security / wxlike-message 同一 sqlx 0.9 / runtime-tokio / rustls / postgres
+# 特性组合；池由 server 组合根注入，本 crate 不自建 runtime、不 block_on。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+async-trait = "0.1"
 
 # #684 3B-2b：identity 测试的 PostgreSQL parity 复用 platform 的同步 `Db` 门面与
 # `StorageSqlExec` 适配器（`WXLIKE_TEST_PG_URL` env-gated）。仅测试目标使用；

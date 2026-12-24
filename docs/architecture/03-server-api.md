@@ -676,6 +676,7 @@ flowchart LR
 | 诚实 501 | `server/src/mini_mount.rs:334-340` | 包体下载 501 | 诚实占位 |
 | 诚实 501 | `server/src/identity_mount.rs:461` | 短信供应商缺失→`501 SMS_CHANNEL_NOT_CONFIGURED`，不回显验证码 | fail-closed，正确 |
 | 已装配（原诚实 501） | `server/src/identity_mount/sms.rs::keys_rotate` | #684 3B-2a 起 PG 原生 async（事务内 `FOR UPDATE`+epoch CAS，写 `security_rotation` 审计）/SQLite 同步域函数；400/404/409/500 分类，不回显内部细节 | 不再 501 |
+| 原生 async PG 端口 | `crates/features/identity/src/pg_identity.rs`（`IdentityStorePort` + `PgIdentityStore`） | #684 3B-5：devices / prekey_bundles / captcha / recovery_codes 四张表的读写迁入原生 async sqlx 共享 `PgPool`，`#[async_trait]` 端口由 server 组合根经共享平台 PG 池注入 `IdentityState.store`；认领在事务内 `SELECT ... FOR UPDATE` 回写 OTK，并发只领一次。SQLite 仅保留测试边界，不构成生产第二实现；PG 测试经 `WXLIKE_TEST_PG_URL` env-gated（`server/tests/postgres_identity_pg_store.rs`） | 后续：devices/keys/recovery HTTP handler 的编排（会话聚合、关系闸门、TOTP、argon2、审计）仍经既有平台门面 offload，待随编排端口继续收敛 |
 | 诚实 501 | `server/src/routes/dev.rs:54-62` | TURN 未配 secret→鉴权后 501 | 正确 |
 | 诚实 503 | `server/src/ai_mount.rs:185` | 无供应商→`503 DEPENDENCY_UNAVAILABLE`，不返回样例 | 正确 |
 | 诚实 503 | `server/src/identity_mount.rs:519-569` | 限流存储不可用→`503 RATE_LIMIT_UNAVAILABLE`，不退化内存表 | fail-closed，正确 |

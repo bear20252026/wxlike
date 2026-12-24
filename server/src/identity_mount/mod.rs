@@ -37,6 +37,7 @@ use std::sync::Arc;
 use axum::routing::{get, post};
 use axum::Router;
 use wxlike_api::AppSecrets;
+use wxlike_identity::pg_identity::{IdentityStorePort, PgIdentityStore};
 use wxlike_platform::{storage::StorageConnection, PlatformState};
 
 use support::{spawn_qr_counter_sweeper, IdentityState};
@@ -128,9 +129,16 @@ pub fn assemble_with_secrets(
     // 建票计数表后台低频清理（45s 一轮，限量删过期桶）；多实例各自运行也幂等安全。
     spawn_qr_counter_sweeper(platform.clone());
 
+    // #684 3B-5：从共享平台 PG 池构造身份域原生 async 持久化端口；SQLite 画像
+    // 返回 None（同步路径仍经既有平台门面）。池复用同一 `PgPool`，不另建 runtime。
+    let store: Option<Arc<dyn IdentityStorePort>> = platform
+        .postgres_pool()
+        .map(|pg| Arc::new(PgIdentityStore::from_pool(pg.pool().clone())));
+
     let state = IdentityState {
         platform: platform.clone(),
         pepper: Arc::new(secrets.identity_pepper.clone()),
+        store,
     };
     let router = Router::new()
         // 登录方式清单（公开，供登录页渲染）。
