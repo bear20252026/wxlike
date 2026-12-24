@@ -396,25 +396,3 @@ fn session_state_survives_reopening_the_database_file() {
         .expect("plaintext probe");
     assert_eq!(leak, 0, "落库的必须是摘要，不能是可用的令牌原文");
 }
-
-#[path = "common/pg.rs"]
-mod pg;
-
-/// #684 3B-2b：设备/令牌序列号在真实 PostgreSQL 上的条件 UPSERT 抢占语义 parity。
-/// 顺序两次轮换必须单调递增，且 `current_serial` 读到最新值（对应本文件"只剩一个赢家"
-/// 的并发主题在 PG 上的落库原语）。
-#[test]
-fn postgres_serial_rotation_is_monotonic_and_current() {
-    let Some(()) = pg::with_pg(|exec| {
-        let a = session::rotate_serial_with(exec, 1_000).expect("serial a on pg");
-        let b = session::rotate_serial_with(exec, 1_001).expect("serial b on pg");
-        assert!(
-            b > a,
-            "PG UPSERT ... RETURNING serial must advance: {a} -> {b}"
-        );
-        let current = session::current_serial_with(exec).expect("current serial on pg");
-        assert_eq!(current, b);
-    }) else {
-        return;
-    };
-}

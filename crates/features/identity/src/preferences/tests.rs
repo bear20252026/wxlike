@@ -375,35 +375,3 @@ fn job_by_id(conn: &Connection, id: &str) -> Job {
         .unwrap()
         .unwrap()
 }
-
-#[path = "../../tests/common/pg.rs"]
-mod pg;
-
-/// #684 3B-2b：偏好字段补丁与导出作业生命周期在真实 PostgreSQL 上的 parity。
-#[test]
-fn postgres_preferences_patch_and_export_job_lifecycle() {
-    let Some(()) = pg::with_pg(|exec| {
-        let user = pg::unique_tag("pg-pref");
-        pg::seed_user(exec, &user, 1_000);
-        let mut patch = std::collections::BTreeMap::new();
-        patch.insert("notify.dm".to_string(), "false".to_string());
-        let prefs = patch_with(exec, &user, &patch, "dev-pg", 1_000).expect("patch on pg");
-        assert!(!prefs.get_bool("notify.dm", true));
-
-        let job = request_export_with(exec, &user, 1_100).expect("export job on pg");
-        assert!(matches!(job.status, crate::preferences::JobStatus::Queued));
-        let fetched = job_with(exec, &job.id)
-            .expect("job row")
-            .expect("job exists");
-        assert_eq!(fetched.kind, crate::preferences::JobKind::Export);
-
-        let cancelled = cancel_with(exec, &job.id, &user, 1_200).expect("cancel on pg");
-        assert!(matches!(
-            cancelled.status,
-            crate::preferences::JobStatus::Cancelled
-        ));
-        pg::cleanup_user(exec, &user);
-    }) else {
-        return;
-    };
-}

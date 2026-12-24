@@ -1,8 +1,8 @@
 //! G02-03 多设备密钥分发 —— 原生 async PostgreSQL 仓储（#684 3B-2a）。
 //!
-//! 与 [`super::device_keys`]（rusqlite 同步实现）语义逐字对齐：
+//! 与 [`crate::device_keys`]（rusqlite 同步实现）语义逐字对齐：
 //!
-//! * 发布/轮换前共用 [`super::device_keys::validate`]（结构 + 验签 + 归属）；
+//! * 发布/轮换前共用 `crate::device_keys::validate`（结构 + 验签 + 归属）；
 //! * 轮换要求设备已有活跃密钥行（不存在 → [`SecError::NotFound`]），身份公钥
 //!   必须变化（不变 → [`SecError::Conflict`]），`epoch + 1` 并写 `security_rotation`
 //!   审计；
@@ -12,7 +12,7 @@
 //!
 //! 本模块**只做原生 async sqlx**：池由 server 经 `wxlike_platform::PgStorage`
 //! 注入，函数内不建 tokio Runtime、不 `block_on`、不 `spawn_blocking`。SQLite
-//! 后端仍走 [`super::device_keys::rotate`] 同步域函数，由 server 经既有阻塞框架
+//! 后端仍走 [`crate::device_keys::rotate`] 同步域函数，由 server 经既有阻塞框架
 //! 绑定执行。
 
 use sqlx::PgPool;
@@ -25,7 +25,7 @@ use crate::{Result, SecError};
 
 /// 发布/续期一台设备的密钥包（PG）。返回当前 `epoch`。
 ///
-/// 与 SQLite [`super::device_keys::publish`] 同语义：新设备插入 epoch=0；
+/// 与 SQLite [`crate::device_keys::publish`] 同语义：新设备插入 epoch=0；
 /// 活跃行同身份只合并 OTK、不抬 epoch；身份变化必须走 [`rotate_pg`]。
 /// 已撤销行（`revoked_at IS NOT NULL`）在插入分支经 `ON CONFLICT DO UPDATE`
 /// 复活（与 SQLite 一致）。
@@ -94,7 +94,7 @@ pub async fn publish_pg(
 
 /// 轮换设备身份密钥（PG）：`epoch + 1`，事务内更新设备行并写审计。
 ///
-/// 错误分类（与 SQLite [`super::device_keys::rotate`] 一致，HTTP 层映射状态码）：
+/// 错误分类（与 SQLite [`crate::device_keys::rotate`] 一致，HTTP 层映射状态码）：
 /// * 包结构/验签/归属失败 → [`SecError::BadInput`] / [`SecError::Crypto`]（400）；
 /// * 设备不存在或已撤销 → [`SecError::NotFound`]（404）；
 /// * 身份公钥未变化，或并发 CAS 失败 → [`SecError::Conflict`]（409）；
@@ -177,7 +177,7 @@ pub async fn rotate_pg(
     Ok(next)
 }
 
-/// 当前代次（不存在 → `None`）。与 SQLite [`super::device_keys::epoch_of`] 同口径，
+/// 当前代次（不存在 → `None`）。与 SQLite [`crate::device_keys::epoch_of`] 同口径，
 /// 不滤 revoked（运维/测试读取历史代次）。
 pub async fn epoch_of_pg(pool: &PgPool, user: &str, device_id: &str) -> Result<Option<u64>> {
     let row: Option<(i64,)> = sqlx::query_as(

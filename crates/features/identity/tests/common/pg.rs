@@ -88,6 +88,6 @@ pub fn cleanup_user(exec: &dyn SqlExec, user_id: &str) {
         "DELETE FROM identity_job WHERE user_id = ?1",
         "DELETE FROM identity_user WHERE user_id = ?1",
     ] {
-        let _ = exec.exec(sql, &[uid.clone()]);
+        let _ = exec.exec(sql, std::slice::from_ref(&uid));
     }
 }
