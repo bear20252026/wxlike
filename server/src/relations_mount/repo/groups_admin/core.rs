@@ -304,8 +304,8 @@ mod pg_tests {
         lock_join_request_status, mute_until, set_all_muted, set_join_approval,
         upsert_announcement, upsert_member_mute,
     };
-    use crate::storage::{params, StorageConnection, StorageProfile};
-    use crate::Db;
+    use wxlike_platform::storage::{params, StorageConnection, StorageProfile};
+    use wxlike_platform::Db;
 
     const PREFIX: &str = "pgtest-adm-";
 

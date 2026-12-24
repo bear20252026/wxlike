@@ -79,7 +79,7 @@ async fn reset(State(s): State<IdentityState>, body: Bytes) -> Result<Response, 
         // 失败要计数、成功要清空（issue #19）：`?` 让失败直接返回而不记录是旧 bug，
         // 这里显式 match，保证无效恢复码可被限流、重置成功才清账。
         match p.reset_password_with_code(&reg.name, &reg.recovery_code, &reg.new_password) {
-            Ok(()) => {
+            Ok(_) => {
                 p.risk_clear(Action::Login, &key).map_err(ApiError::from)?;
                 Ok(StatusCode::NO_CONTENT)
             }

@@ -216,8 +216,8 @@ mod pg_tests {
         insert_block, message_gate, requests_in, requests_out, set_allow_strangers,
         shared_group_ids, upsert_request,
     };
-    use crate::storage::{params, StorageConnection, StorageProfile};
-    use crate::Db;
+    use wxlike_platform::storage::{params, StorageConnection, StorageProfile};
+    use wxlike_platform::Db;
     use wxlike_relations::port::MessageGate;
 
     const PREFIX: &str = "pgtest-rel-";

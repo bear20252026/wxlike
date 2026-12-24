@@ -109,7 +109,7 @@ impl Db {
     /// （SQLite 互斥锁 / PG 池连接）在闭包返回时释放，不跨 await。
     pub fn with_identity_exec<T>(
         &self,
-        f: impl FnOnce(&dyn wxlike_identity::sqlport::SqlExec) -> T,
+        f: impl for<'a> FnOnce(&'a (dyn wxlike_identity::sqlport::SqlExec + 'a)) -> T,
     ) -> T {
         let conn = self.acquire();
         let exec = crate::storage::sql_port::StorageSqlExec(&conn);

@@ -774,13 +774,14 @@ mod tests {
     use wxlike_platform::storage::params;
     use wxlike_platform::Platform;
 
-    fn sqlite_platform() -> Platform {
-        Platform::in_memory_with(wxlike_platform::PlatformOptions {
+    fn sqlite_platform() -> RelationsService {
+        let platform = Platform::in_memory_with(wxlike_platform::PlatformOptions {
             session_ttl_ms: 60_000,
             pbkdf2_rounds: 1_000,
             ..Default::default()
         })
-        .expect("open in-memory sqlite platform")
+        .expect("open in-memory sqlite platform");
+        RelationsService::new(std::sync::Arc::new(platform))
     }
 
     /// #652 评审 should-fix：事务内管理员复查矩阵——owner/admin 放行，普通成员与
@@ -810,19 +811,19 @@ mod tests {
         p.db()
             .with_tx(|c| -> Result<()> {
                 assert_eq!(
-                    Platform::assert_manager_in_tx(c, &gid, &owner)?.as_str(),
+                    RelationsService::assert_manager_in_tx(c, &gid, &owner)?.as_str(),
                     ROLE_OWNER
                 );
                 assert_eq!(
-                    Platform::assert_manager_in_tx(c, &gid, &admin)?.as_str(),
+                    RelationsService::assert_manager_in_tx(c, &gid, &admin)?.as_str(),
                     ROLE_ADMIN
                 );
-                let err = Platform::assert_manager_in_tx(c, &gid, &member).unwrap_err();
+                let err = RelationsService::assert_manager_in_tx(c, &gid, &member).unwrap_err();
                 assert!(
                     format!("{err:?}").contains("Forbidden"),
                     "plain member must be Forbidden: {err:?}"
                 );
-                let err = Platform::assert_manager_in_tx(c, &gid, "outsider").unwrap_err();
+                let err = RelationsService::assert_manager_in_tx(c, &gid, "outsider").unwrap_err();
                 assert!(
                     format!("{err:?}").contains("Forbidden"),
                     "non-member must be Forbidden: {err:?}"
@@ -968,6 +969,8 @@ mod pg_concurrency_tests {
     use wxlike_platform::storage::StorageConnection;
     use wxlike_platform::Platform;
 
+    use crate::relations_mount::RelationsService;
+
     static PG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
     /// 持有 `PG_ENV_LOCK` 直到测试函数结束。`open_pg` 返回时 guard 不能 drop，否则
@@ -975,14 +978,14 @@ mod pg_concurrency_tests {
     /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
     /// open_pg()` 无需改动。
     struct PgTestEnv {
-        platform: Platform,
+        service: RelationsService,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl std::ops::Deref for PgTestEnv {
-        type Target = Platform;
-        fn deref(&self) -> &Platform {
-            &self.platform
+        type Target = RelationsService;
+        fn deref(&self) -> &RelationsService {
+            &self.service
         }
     }
 
@@ -1002,7 +1005,7 @@ mod pg_concurrency_tests {
         let platform = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
             .expect("open PG platform");
         Some(PgTestEnv {
-            platform,
+            service: RelationsService::new(Arc::new(platform)),
             _guard: guard,
         })
     }
@@ -1081,8 +1084,10 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
-                    .expect("open worker PG platform");
+                let worker = RelationsService::new(Arc::new(
+                    Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+                        .expect("open worker PG platform"),
+                ));
                 worker.add_members(&gid, &owner, &[uid])
             }));
         }
@@ -1152,8 +1157,10 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
-                    .expect("open worker PG platform");
+                let worker = RelationsService::new(Arc::new(
+                    Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+                        .expect("open worker PG platform"),
+                ));
                 worker.remove_member(&gid, &owner, &target)
             }));
         }
@@ -1220,8 +1227,10 @@ mod pg_concurrency_tests {
             let owner = owner.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
-                    .expect("open worker PG platform");
+                let worker = RelationsService::new(Arc::new(
+                    Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+                        .expect("open worker PG platform"),
+                ));
                 match op {
                     "revoke" => worker
                         .set_group_admin(&owner, &gid, &target, false)

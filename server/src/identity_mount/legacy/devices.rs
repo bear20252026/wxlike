@@ -52,7 +52,9 @@ async fn list(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Resp
     };
     // `device_views` 用当前会话 token 标记 `current`；缺凭据时 actor 已在上面拒绝，
     // 这里仅作防御性空串兜底。
-    let token = Authed::bearer_from(&headers).unwrap_or_default();
+    let token = Authed::bearer_from(&headers)
+        .unwrap_or_default()
+        .to_string();
     let views: Vec<DeviceView> = platform_call_api(&s.platform, move |p| {
         p.device_views(&me, &token).map_err(ApiError::from)
     })

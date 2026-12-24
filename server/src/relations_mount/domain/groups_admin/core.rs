@@ -654,6 +654,8 @@ mod tests {
     use wxlike_platform::Platform;
     use wxlike_relations::account_purge::purge_account_relations_via;
 
+    use crate::relations_mount::RelationsService;
+
     /// 本地 `cargo test --lib` 多线程并行时，多个 postgres_ 用例共用进程级
     /// WXLIKE_STORAGE/WXLIKE_PG_URL 环境变量；CI 以 `--test-threads=1` 运行，
     /// 这里再加进程内锁保证本地并行也不互相踩踏（#652）。
@@ -664,14 +666,14 @@ mod tests {
     /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
     /// open_pg()` 无需改动。
     struct PgTestEnv {
-        platform: Platform,
+        service: RelationsService,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
 
     impl std::ops::Deref for PgTestEnv {
-        type Target = Platform;
-        fn deref(&self) -> &Platform {
-            &self.platform
+        type Target = RelationsService;
+        fn deref(&self) -> &RelationsService {
+            &self.service
         }
     }
 
@@ -691,7 +693,7 @@ mod tests {
         let platform = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
             .expect("open PG platform");
         Some(PgTestEnv {
-            platform,
+            service: RelationsService::new(Arc::new(platform)),
             _guard: guard,
         })
     }
@@ -742,8 +744,10 @@ mod tests {
             let cand = cand.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
-                    .expect("open worker PG platform");
+                let worker = RelationsService::new(Arc::new(
+                    Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+                        .expect("open worker PG platform"),
+                ));
                 worker.decide_join_request(&gid, &owner, &cand, approve)
             }));
         }
@@ -834,8 +838,10 @@ mod tests {
             let barrier = barrier.clone();
             handles.push(std::thread::spawn(move || {
                 barrier.wait();
-                let worker = Platform::open_with(None, wxlike_platform::PlatformOptions::default())
-                    .expect("open worker PG platform");
+                let worker = RelationsService::new(Arc::new(
+                    Platform::open_with(None, wxlike_platform::PlatformOptions::default())
+                        .expect("open worker PG platform"),
+                ));
                 worker.db().with_tx(|c| {
                     purge_account_relations_via(&StorageSqlExec(c), &uid)
                         .map_err(|e| PlatformError::Storage(format!("purge: {e}")))

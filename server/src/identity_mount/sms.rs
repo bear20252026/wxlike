@@ -329,7 +329,7 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
 // ---------------------------------------------------------------------------
 
 /// 解析后的轮换请求：device_id/reason 非空，bundle 反序列化为 [`PreKeyBundle`]。
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct RotateRequest {
     device_id: String,
     reason: String,

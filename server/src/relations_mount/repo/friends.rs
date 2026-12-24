@@ -274,8 +274,8 @@ mod pg_tests {
         accept_request, changes, changes_head, ensure_friend, friends, incoming_requests,
         insert_request, log, request_by_pair,
     };
-    use crate::storage::{params, StorageConnection, StorageProfile};
-    use crate::Db;
+    use wxlike_platform::storage::{params, StorageConnection, StorageProfile};
+    use wxlike_platform::Db;
 
     const PREFIX: &str = "pgtest-fr-";
 

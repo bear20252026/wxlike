@@ -357,8 +357,8 @@ mod pg_tests {
         members_page, meta_of, remember_idempotent, rename_group, role_of, set_member_role,
         set_visibility, summary,
     };
-    use crate::storage::{params, StorageConnection, StorageProfile};
-    use crate::Db;
+    use wxlike_platform::storage::{params, StorageConnection, StorageProfile};
+    use wxlike_platform::Db;
 
     const PREFIX: &str = "pgtest-grp-";
 

@@ -360,7 +360,9 @@ mod mobile_target_tests {
     /// 手机号专用限流本身。
     #[test]
     fn phone_lookup_is_throttled_on_the_dedicated_user_key() {
-        let p = Platform::in_memory().expect("in-memory platform");
+        let p = crate::relations_mount::RelationsService::new(std::sync::Arc::new(
+            Platform::in_memory().expect("in-memory platform"),
+        ));
         // 阈值取运行配置，避免硬编码。未注册手机号每次都返回统一 NotFound
         // （防枚举），但 gate 在查库前、record 在未命中后都计数；连刷到阈值后
         // 必须在查库前转成 RateLimited，而不是继续返回 NotFound。
@@ -383,7 +385,9 @@ mod mobile_target_tests {
     /// 三种目标互斥：一个都不给 / 给多个都归 Required（handler 映射 400）。
     #[test]
     fn target_must_be_exactly_one() {
-        let p = Platform::in_memory().expect("in-memory platform");
+        let p = crate::relations_mount::RelationsService::new(std::sync::Arc::new(
+            Platform::in_memory().expect("in-memory platform"),
+        ));
         assert!(matches!(
             p.resolve_friend_target("alice", None, None, None),
             Err(FriendTargetError::Required)
