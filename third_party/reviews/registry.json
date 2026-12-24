@@ -460,11 +460,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "6bf60b9343ce54465200ed29aa5da1396ec6b52c2aa12b0ae4a24f0b610f25f3",
+      "local_sha256": "32bbfc414b7d146bf485cdbd83f43eab446149bbb4b65973053b0ef7927150bf",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-schema.md",
       "used_by": "identity_session_token / identity_token_serial / identity_retry 三张表的列形状",
-      "updated_at": "2026-12-20",
-      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/store/types/types.go 的凭据/会话/令牌列语义；本文件是本项目自有 identity 域模块（SCHEMA 常量与 migrate 幂等建表），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 59babb44（2026-12-07，origin/main）：新增 pub mod sms_channel、pub mod qr_rate 声明并在 migrate 中接线 qr_rate::migrate(conn)（+3 行），属本项目自有功能演进；按当前文件字节同步 local_sha256 与 updated_at。2026-12-20 #671：ct_eq 改为委托 wxlike_core::secure::constant_time_eq（消除长度短路），仅本地常量时间比较实现收口，未改 adapted 的令牌表列语义；按当前文件字节再次同步 local_sha256 与 updated_at。"
+      "updated_at": "2026-12-24",
+      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/store/types/types.go 的凭据/会话/令牌列语义；本文件是本项目自有 identity 域模块（SCHEMA 常量与 migrate 幂等建表），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 59babb44（2026-12-07，origin/main）：新增 pub mod sms_channel、pub mod qr_rate 声明并在 migrate 中接线 qr_rate::migrate(conn)（+3 行），属本项目自有功能演进；按当前文件字节同步 local_sha256 与 updated_at。2026-12-20 #671：ct_eq 改为委托 wxlike_core::secure::constant_time_eq（消除长度短路），仅本地常量时间比较实现收口，未改 adapted 的令牌表列语义；按当前文件字节再次同步 local_sha256 与 updated_at。2026-12-24 #684 3B-2：新增 `extern crate self as wxlike_identity;`（+3 行）以让 src 内联单测按包名引用自身 crate；不改 adapted 的令牌表列语义，按当前文件字节同步 local_sha256 与 updated_at。"
     }
   ]
 }
