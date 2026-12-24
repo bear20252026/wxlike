@@ -751,7 +751,7 @@ pub(in crate::domain) fn disable_totp_step(
 /// 按归一化手机号查活跃用户 id（手机号加好友解析入口）。
 ///
 /// 只查 `deleted_at IS NULL` 的账号；注销账号不参与好友查找。
-pub(in crate::domain) fn find_id_by_phone(
+pub fn find_id_by_phone(
     c: &StorageConnection<'_>,
     phone: &str,
 ) -> Result<Option<String>> {
