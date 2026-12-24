@@ -1,6 +1,6 @@
 {
   "schema": "wxlike.authz-matrix.v1",
-  "generated_from": "crates/platform/src",
+  "generated_from": "crates/platform/src + server/src/relations_mount/http",
   "routes": [
     {
       "method": "POST",
@@ -143,6 +143,42 @@
       "scope": "self",
       "tests": [
         "audit_surfaces_do_not_leak_secrets"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/blocks",
+      "handler": "list_blocks",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/blocks/{uid}",
+      "handler": "unblock",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "blocking_hides_stranger_messages"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/blocks/{uid}",
+      "handler": "block",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "blocking_hides_stranger_messages"
       ]
     },
     {
@@ -695,6 +731,472 @@
       ]
     },
     {
+      "method": "GET",
+      "path": "/api/friends",
+      "handler": "list_friends",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends/changes",
+      "handler": "changes",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests",
+      "handler": "create_request",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends/requests/incoming",
+      "handler": "incoming",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/friends/requests/outgoing",
+      "handler": "outgoing",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests/{req_id}/accept",
+      "handler": "accept",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "friend_request",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/friends/requests/{req_id}/decline",
+      "handler": "decline",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "friend_request",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/friends/{user_id}",
+      "handler": "remove_friend",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/friends/{user_id}",
+      "handler": "patch_friend_meta",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/friends/{user_id}/remark",
+      "handler": "set_remark",
+      "module": "server/src/relations_mount/http/friends.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups",
+      "handler": "create_group",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "duplicate_group_create_is_idempotent"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/join/{token}",
+      "handler": "join_by_token",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "invite_token",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/mine",
+      "handler": "my_groups",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}",
+      "handler": "group_info",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "other_users_group_info_is_denied"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}",
+      "handler": "rename_group",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "group_rename_owner_success_and_audit",
+        "group_rename_member_forbidden",
+        "group_rename_outsider_and_missing_are_404",
+        "group_rename_invalid_name_rejected"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/admins/{uid}",
+      "handler": "set_admin",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "admin_and_member_cannot_manage_admins",
+        "owner_grants_and_revokes_admin",
+        "non_member_actor_and_target_are_404",
+        "cannot_change_owner_role_and_bad_role_is_400"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/announcement",
+      "handler": "get_announcement",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "other_users_group_info_is_denied"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/announcement",
+      "handler": "set_announcement",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/approval",
+      "handler": "set_approval",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/dissolve",
+      "handler": "dissolve",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/invites",
+      "handler": "create_invite",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/join-approval",
+      "handler": "get_join_approval",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "join_approval_get_is_member_readable"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/join-requests",
+      "handler": "list_join_requests",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/join-requests/{uid}/approve",
+      "handler": "approve_join",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/join-requests/{uid}/reject",
+      "handler": "reject_join",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/leave",
+      "handler": "leave",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "left_member_loses_access"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/members",
+      "handler": "list_members",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "other_users_group_info_is_denied"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/members",
+      "handler": "add_members",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "plain_member_cannot_add_members"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/groups/{group_id}/members/{user_id}",
+      "handler": "remove_member",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "manager",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/mention-all",
+      "handler": "mention_all",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "manager",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/mentions",
+      "handler": "list_mentions",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "mention_is_persisted_and_pulled_incrementally",
+        "duplicate_mention_is_idempotent",
+        "mention_all_persists_for_every_member"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/groups/{group_id}/mentions",
+      "handler": "record_mentions",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "member",
+      "tests": [
+        "non_member_and_unknown_target_are_rejected",
+        "mention_is_persisted_and_pulled_incrementally",
+        "duplicate_mention_is_idempotent"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/groups/{group_id}/mute-all",
+      "handler": "get_all_mute",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/mute-all",
+      "handler": "set_all_mute",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/groups/{group_id}/mute/{uid}",
+      "handler": "clear_mute",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/mute/{uid}",
+      "handler": "set_mute",
+      "module": "server/src/relations_mount/http/groups_admin.rs",
+      "auth": "user",
+      "object": "user",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/remark-mine",
+      "handler": "remark_mine",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/groups/{group_id}/visibility",
+      "handler": "set_visibility",
+      "module": "server/src/relations_mount/http/groups.rs",
+      "auth": "user",
+      "object": "group",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
       "method": "POST",
       "path": "/api/live/ingest/authorize",
       "handler": "authorize_ingest",
@@ -1103,6 +1605,30 @@
     },
     {
       "method": "GET",
+      "path": "/api/settings/strangers",
+      "handler": "get_stranger_setting",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "PUT",
+      "path": "/api/settings/strangers",
+      "handler": "set_stranger_setting",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/api/statuses",
       "handler": "list_statuses",
       "module": "crates/platform/src/status.rs",
@@ -1202,6 +1728,54 @@
       "path": "/api/statuses/{id}/react",
       "handler": "react",
       "module": "crates/platform/src/status.rs",
+      "auth": "user",
+      "object": "object",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/stranger/messages",
+      "handler": "send_stranger_message",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "blocking_hides_stranger_messages"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/stranger/requests",
+      "handler": "list_stranger_requests",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "endpoint",
+      "scope": "self",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/stranger/requests/{id}/accept",
+      "handler": "accept_stranger_request",
+      "module": "server/src/relations_mount/http/relations.rs",
+      "auth": "user",
+      "object": "object",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/stranger/requests/{id}/decline",
+      "handler": "decline_stranger_request",
+      "module": "server/src/relations_mount/http/relations.rs",
       "auth": "user",
       "object": "object",
       "scope": "owner",

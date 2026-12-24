@@ -20,8 +20,8 @@ use wxlike_platform::{AccountFundsGate, Platform, PlatformOptions, PlatformState
 // #684 3B-2f：关系域 HTTP 编排与服务层已迁到 server relations_mount。
 // 平台集成测试经 dev-dep 复用真实挂载（dev 边不参与生产分层守卫）。
 use wxlike_server::relations_mount::{
-    assemble, FriendRequests, GroupMembership, GroupModeration, RelationsService,
-    RelationsServiceApi, SocialGraph, SocialRelations,
+    assemble, FriendRequests, GroupMembership, GroupModeration, RelationsService, SocialGraph,
+    SocialRelations,
 };
 
 pub fn platform() -> PlatformState {

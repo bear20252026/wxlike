@@ -24,9 +24,6 @@ use wxlike_admin::{App, Config, PlatformRead};
 use wxlike_platform::{
     AuditTrail, GovernanceGate, Platform, PlatformOptions, PlatformState, ReportDesk,
 };
-// #684 3B-2f：admin 测试经 dev-dep 复用 server 关系挂载；建群走公开服务桥接 trait。
-use wxlike_server::relations_mount::RelationsServiceApi;
-
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const ADMIN_TOKEN: &str = "read-token-0123456789abcdef";
