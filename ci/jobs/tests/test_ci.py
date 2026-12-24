@@ -143,16 +143,19 @@ class PathSelectionTest(unittest.TestCase):
         # A3：packages 是反向依赖闭包——media 被 server 依赖，server 一并进入。
         # #684 3B-2f：platform/net/admin 集成测试经 dev-dep 复用 server 关系挂载；
         # selector 有意把 dev 边纳入反向图，闭包经 server 反向扩展到这些测试
-        # crate，再经其正常反向依赖扩散到 push/rtc（与下方 net/wire 闭包同口径）。
+        # crate，再经其正常反向依赖扩散到 push/rtc/sqlstore，并经 platform 的测试 dev 边
+        # 扩大到 identity（与下方 net/wire 闭包同口径）。
         self.assertEqual(
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
                 "crates/features/media/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )
@@ -185,16 +188,18 @@ class PathSelectionTest(unittest.TestCase):
         self.assertEqual(result["platforms"], ["ubuntu-latest"])
         self.assertTrue(result["small_change"])
         # A3：12 个 media 源文件仍映射到 media 包，闭包追加反向依赖 server；
-        # #684 3B-2f 后 dev 测试边使闭包同样扩展到 platform/net/admin/push/rtc。
+        # #684 3B-2f 后 dev 测试边使闭包同样扩展到 platform/net/admin/push/rtc/sqlstore/identity。
         self.assertEqual(
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
                 "crates/features/media/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )
@@ -384,16 +389,19 @@ class PathSelectionTest(unittest.TestCase):
         self.assertTrue(result["targets"]["rust"])
         self.assertFalse(result["targets"]["ui"])
         # #684 3B-2f：platform/net/admin 测试经 dev-dep 依赖 server，server 的
-        # 反向闭包（含 dev 边）扩展到这些 crate 及其正常反向依赖 push/rtc；
+        # 反向闭包（含 dev 边）扩展到这些 crate 及其正常反向依赖 push/rtc/sqlstore/identity；
         # targets 仍只选 rust（不触发 ui）。
         self.assertEqual(
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
+                "crates/features/media/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )
@@ -404,7 +412,7 @@ class PathSelectionTest(unittest.TestCase):
         # 反向依赖者」闭包。media 被 server 依赖，故 server/Cargo.toml 进入。
         # #684 3B-2f 后 platform/net/admin 测试经 dev-dep 复用 server 关系挂载，
         # dev 边被 selector 纳入，闭包经 server 反向扩展到这些测试 crate 及
-        # 其正常反向依赖 push/rtc（与 net/wire 闭包同口径）。
+        # 其正常反向依赖 push/rtc/sqlstore/identity（与 net/wire 闭包同口径）。
         result = select_targets.classify(
             ["crates/features/media/src/lib.rs"], self.policy
         )
@@ -413,26 +421,31 @@ class PathSelectionTest(unittest.TestCase):
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
                 "crates/features/media/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )
         self.assertFalse(result["workspace_full"])
         # server 作为顶层二进制，其反向依赖者来自测试 dev-dep（platform/net/admin）
-        # 及它们的正常反向依赖（push/rtc）；闭包不再只有 server 自己。
+        # 及它们的正常反向依赖（push/rtc/sqlstore/identity）；闭包不再只有 server 自己。
         server = select_targets.classify(["server/src/main.rs"], self.policy)
         self.assertEqual(
             server["packages"],
             [
                 "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
+                "crates/features/media/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )
