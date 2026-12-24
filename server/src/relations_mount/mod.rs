@@ -3,17 +3,17 @@
 //! 本挂载把原 `crates/platform` 中承载关系域 HTTP 编排与同步领域/仓储适配的
 //! 18 个文件整体收敛到 server 侧：
 //!
-//! * [`http`]：`/api/friends*`、`/api/groups*`、`/api/relations*`（blocks /
+//! * `http`：`/api/friends*`、`/api/groups*`、`/api/relations*`（blocks /
 //!   陌生人 / 可见性）路由，路径、字段、鉴权与错误码语义与旧 `Platform::router`
 //!   中的 merge 保持一致；
-//! * [`domain`]：好友 / 群 / 群管理 / 陌生人与可见性的同步编排（事务、幂等、
+//! * `domain`：好友 / 群 / 群管理 / 陌生人与可见性的同步编排（事务、幂等、
 //!   进程内群成员缓存、审计、系统事件）；
-//! * [`repo`]：以 `&StorageConnection` 为入参的 SQL 适配，SQLite 与 PostgreSQL
+//! * `repo`：以 `&StorageConnection` 为入参的 SQL 适配，SQLite 与 PostgreSQL
 //!   走同一 `StorageSqlExec` / `StorageConnection` 双后端路径；
-//! * [`facade`]：原 `wxlike_platform::facade::social` 中 5 个关系门面 trait，
+//! * `facade`：原 `wxlike_platform::facade::social` 中 5 个关系门面 trait，
 //!   由 [`RelationsService`] 实现，供 server 内其它挂载与 hub 注入使用。
 //!
-//! 同步 DB 调用统一经 [`offload`] / [`offload_api`] 进入阻塞池（ADR-28 形态，
+//! 同步 DB 调用统一经 `offload` / `offload_api` 进入阻塞池（ADR-28 形态，
 //! 与 platform 旧 `offload` 一致），不在 async handler 内持连接锁；不引入
 //! `block_on` / 独立 runtime。
 
@@ -45,7 +45,7 @@ pub(crate) struct RelationsState {
 }
 
 /// `Authed` 在 platform 侧只对 `Arc<Platform>` 状态实现；关系域路由状态是
-/// [`RelationsState`]（携带 `platform` + `RelationsService`）。这里经本地状态
+/// `RelationsState`（携带 `platform` + `RelationsService`）。这里经本地状态
 /// 类型桥接其提取：委托回 `Arc<Platform>` 实现，鉴权语义保持单一来源。
 impl axum::extract::FromRequestParts<RelationsState> for wxlike_platform::auth::Authed {
     type Rejection = ApiError;
@@ -102,7 +102,7 @@ impl std::ops::Deref for RelationsService {
 
 /// 关系服务的公开同步 seam：供 server 集成测试与其它组合根 crate（如
 /// `crates/platform` 集成测试经 dev-dep 复用本挂载）直接驱动群生命周期、
-/// 成员缓存读与入群审批。HTTP 生产路径走 [`http`] 与 [`offload`]；本 trait
+/// 成员缓存读与入群审批。HTTP 生产路径走 `http` 与 `offload`；本 trait
 /// 只把 `domain` 层已实现的同步方法透出，不重写任何规则。
 ///
 /// `domain` 模块是 crate 内可见（`pub(crate) mod domain`），外部测试 crate 无法
@@ -263,7 +263,7 @@ where
     }
 }
 
-/// [`offload`] 的 `ApiError` 版本：给返回 `ApiError` 的 HTTP 处理器用。
+/// `offload` 的 `ApiError` 版本：给返回 `ApiError` 的 HTTP 处理器用。
 pub(crate) async fn offload_api<T, F>(state: &RelationsState, f: F) -> Result<T, ApiError>
 where
     F: FnOnce(&RelationsService) -> Result<T, ApiError> + Send + 'static,

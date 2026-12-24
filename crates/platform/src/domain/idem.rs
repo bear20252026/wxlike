@@ -3,7 +3,7 @@
 //! 占位生命周期判定（`Fresh` / `Replay` / `Conflict` / `InFlight`）、租约
 //! 过期接管与失败分类集中在本模块；SQL 全部走
 //! [`crate::domain::repo::wallet_idem`]（通用幂等表的唯一 SQL 实现）。
-//! 业务处理器（建群/加人等）只负责在拿到 [`Claim`] 后执行动作，不再内嵌
+//! 业务处理器（建群/加人等）只负责在拿到 `Claim` 后执行动作，不再内嵌
 //! 多分支分类，也不允许再写第二份状态机。
 //!
 //! 表名由调用方传入（[`IDEM_TABLE_GENERIC`]）；历史钱包专用 `wallet_idem` 表
@@ -108,7 +108,7 @@ pub(crate) fn idem_claim(
     }
 }
 
-/// 事务内幂等守卫：执行占位并把 [`Claim`] 分类转成处理器可直接返回的结果。
+/// 事务内幂等守卫：执行占位并把 `Claim` 分类转成处理器可直接返回的结果。
 ///
 /// * `Ok(None)`：`Fresh`，处理器继续执行业务写；
 /// * `Ok(Some(value))`：命中同键同参的已完成请求，处理器直接回放返回；
@@ -157,7 +157,7 @@ pub(crate) fn idem_gc(port: &StorageConnection<'_>, table: &str, cutoff: i64) ->
     repo_gc(port, table, cutoff)
 }
 
-/// 纯分类结果：直接给出 [`Claim`]，或提示调用方对租约过期的 `in_progress`
+/// 纯分类结果：直接给出 `Claim`，或提示调用方对租约过期的 `in_progress`
 /// 行执行条件接管 SQL（接管是动作，不放进纯函数）。
 enum ClaimDecision {
     Claim(Claim),

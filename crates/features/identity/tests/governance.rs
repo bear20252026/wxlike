@@ -443,7 +443,7 @@ fn postgres_governance_suspend_blocks_and_unsuspend_restores() {
              VALUES(?1, 1, 0, 9999999999999, 'pg-test', 'pg-actor', 1000) \
              ON CONFLICT (user_id) DO UPDATE SET suspended = 1, disabled = 0, \
              suspended_until_ms = 9999999999999, updated_at = 1000",
-            &[uid.clone()],
+            std::slice::from_ref(&uid),
         )
         .expect("seed suspended governance row on pg");
 

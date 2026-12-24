@@ -31,7 +31,9 @@ use wxlike_platform::{AccountRecovery, AccountSessions, Platform, PlatformOption
 use wxlike_risk::Action;
 use wxlike_server::identity_mount;
 
-const PEER: ConnectInfo<SocketAddr> = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321)));
+fn peer() -> ConnectInfo<SocketAddr> {
+    ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 54321)))
+}
 
 async fn send(
     app: &Router,
@@ -40,7 +42,7 @@ async fn send(
     body: Option<Value>,
     token: Option<&str>,
 ) -> (StatusCode, Value) {
-    let mut builder = Request::builder().method(method).uri(uri).extension(PEER);
+    let mut builder = Request::builder().method(method).uri(uri).extension(peer());
     if let Some(t) = token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
     }
@@ -78,7 +80,7 @@ async fn send_bytes(app: &Router, method: &str, uri: &str, raw: &[u8]) -> Status
     let request = Request::builder()
         .method(method)
         .uri(uri)
-        .extension(PEER)
+        .extension(peer())
         .header(header::CONTENT_TYPE, "application/json")
         .body(Body::from(raw.to_vec()))
         .expect("build request");

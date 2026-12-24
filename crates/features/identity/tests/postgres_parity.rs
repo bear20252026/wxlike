@@ -176,7 +176,8 @@ fn postgres_refresh_rotation_and_replay_rejected() {
         assert_eq!(r.sid, grant.sid);
         assert!(!r.refresh_token.is_empty());
         // 宽限窗口（120s）之外重放旧令牌：必须按重放吊销整链。
-        let replay = refresh::rotate_outcome_with(exec, &raw, 2_300).expect("replay outcome");
+        let replay_at = 2_000 + refresh::REFRESH_GRACE_MS + 1;
+        let replay = refresh::rotate_outcome_with(exec, &raw, replay_at).expect("replay outcome");
         assert!(matches!(replay, RotateOutcome::Rejected(_)));
         pg::cleanup_user(exec, &user);
     }) else {

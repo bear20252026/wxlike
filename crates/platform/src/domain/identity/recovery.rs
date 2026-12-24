@@ -21,7 +21,7 @@
 //! * 一次性（`used`）+ 5 分钟过期，重放无效；
 //! * 恢复码用 argon2id（与密码同强度），且重置后立即失效。
 //!
-//! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::identity::repo::recovery`]。
+//! **领域层**：本模块只含业务规则与类型，SQL 一律走 `crate::domain::identity::repo::recovery`。
 
 use crate::error::{PlatformError, Result};
 use crate::validate;

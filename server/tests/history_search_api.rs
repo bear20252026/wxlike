@@ -17,6 +17,7 @@ struct TestStack {
     http: String,
     quic: std::net::SocketAddr,
     platform: std::sync::Arc<wxlike_platform::Platform>,
+    relations: std::sync::Arc<wxlike_server::relations_mount::RelationsService>,
     hub: wxlike_net::HubHandle,
 }
 
@@ -29,6 +30,7 @@ async fn boot() -> TestStack {
             http: format!("http://{}", stack.http_addr),
             quic: stack.quic_addr,
             platform: stack.platform.clone(),
+            relations: stack.relations.clone(),
             hub: stack.hub.clone(),
         }
     }
