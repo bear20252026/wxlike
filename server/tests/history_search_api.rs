@@ -17,6 +17,7 @@ struct TestStack {
     http: String,
     quic: std::net::SocketAddr,
     platform: std::sync::Arc<wxlike_platform::Platform>,
+    relations: std::sync::Arc<wxlike_server::relations_mount::RelationsService>,
     hub: wxlike_net::HubHandle,
 }
 
@@ -29,6 +30,7 @@ async fn boot() -> TestStack {
             http: format!("http://{}", stack.http_addr),
             quic: stack.quic_addr,
             platform: stack.platform.clone(),
+            relations: stack.relations.clone(),
             hub: stack.hub.clone(),
         }
     }
@@ -237,7 +239,7 @@ async fn history_denies_outsiders() {
 
     // a group mallory was never added to behaves the same
     let group = stack
-        .platform
+        .relations
         .create_group(&alice, "g", std::slice::from_ref(&bob))
         .unwrap();
     send_text(&alice_c, &group, vec![bob.clone()], "group secret").await;

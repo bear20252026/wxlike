@@ -5,8 +5,9 @@ use std::sync::Arc;
 use wxlike_core::Envelope;
 use wxlike_core::Store;
 use wxlike_net::HubHandle;
+// #684 3B-2f：好友/拉黑/禁言/群成员事实经 Platform 关系事实端口（rel_* 助手）。
 use wxlike_platform::{
-    AccountDevices, GovernanceGate, GroupModeration, MessagingPrefs, PlatformState, SocialGraph,
+    AccountDevices, GovernanceGate, MessagingPrefs, PlatformState, RelationFacts,
 };
 
 use crate::env::sidecar_dir;
@@ -142,7 +143,7 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     }
 
     async fn muted(&self, group: &str, user: &str) -> bool {
-        match self.0.is_muted(group, user) {
+        match self.0.rel_is_muted(group, user) {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!(group, user, "policy mute lookup failed (fail-open): {err}");
@@ -226,7 +227,7 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
             return true;
         }
         // 不变式 9：非好友需对方接受过陌生人请求（接受→正常会话）
-        self.0.stranger_accepted(from, to).unwrap_or(false)
+        self.0.rel_stranger_accepted(from, to).unwrap_or(false)
     }
 }
 
@@ -249,6 +250,6 @@ struct PlatformMembership(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_net::Membership for PlatformMembership {
     async fn members_of(&self, conv_id: &str) -> anyhow::Result<Option<Vec<String>>> {
-        Ok(self.0.cached_members(conv_id)?)
+        Ok(self.0.cached_group_members(conv_id)?)
     }
 }

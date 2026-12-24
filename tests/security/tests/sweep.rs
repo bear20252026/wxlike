@@ -113,14 +113,10 @@ async fn unauth_sweep_rejects_every_private_route() {
 async fn public_routes_do_not_demand_a_session() {
     let app = common::app(common::platform());
 
-    for (method, path, body) in [("POST", "/api/captcha", Some(json!({"purpose": "login"})))] {
-        let (status, resp) = common::call(&app, common::req(method, path, body, None)).await;
-        assert_ne!(
-            status,
-            StatusCode::UNAUTHORIZED,
-            "{method} {path} 被矩阵标为公开却要求登录：{status} {resp}"
-        );
-    }
+    // `POST /api/captcha` 已随 #684 3B-2 迁至 server `identity_mount`（公开
+    // 挑战形状由 `server/tests/identity_mount_devices_keys.rs` 覆盖）；本独立
+    // security workspace 只挂 `Platform::router`，该路由已不在此挂载，故不再
+    // 硬编码断言（否则只会得到空心的 404 != 401）。
 
     let (status, resp) = common::call(
         &app,

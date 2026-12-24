@@ -1,0 +1,93 @@
+//! #684 3B-2b：identity 域 PostgreSQL parity 共享夹具（集成测试与内联单测共用）。
+//!
+//! 约定（与 platform `WXLIKE_TEST_PG_URL` env-gated 模式一致）：
+//!
+//! * 仅当 `WXLIKE_TEST_PG_URL` 非空时才连真实 PG；未设置时 [`with_pg`] 返回 `None`，
+//!   调用方测试在开头 `let Some(()) = pg::with_pg(...) else { return; };` 直接跳过，
+//!   不使用忽略属性、允许属性或 CI 容错开关。
+//! * 复用 platform 的同步 `Db` 门面与 `StorageSqlExec` 适配器：identity 域 `*_with`
+//!   端口函数与 SQLite 测试走同一个 [`wxlike_identity::sqlport::SqlExec`] trait，
+//!   只是后端从 `SqliteExec` 换成 PG。
+//! * identity 测试代码本身不写异步阻塞调用、不新建独立 tokio runtime；PG 连接池的
+//!   runtime 由 `wxlike_platform::Db` 内部持有（与 platform 自身 PG 测试同一夹具）。
+//!
+//! 前置条件：PG 库已按 `ci/jobs/build/pg_platform_tests.sh` 迁移到最新 schema
+//! （G02/G05 等），`Db::open_profile(Postgres)` 会校验必需对象。
+
+use wxlike_identity::sqlport::{SqlExec, SqlParam};
+use wxlike_platform::storage::StorageProfile;
+use wxlike_platform::Db;
+
+/// 读取 PG DSN；空串视为未设置。
+pub fn pg_url() -> Option<String> {
+    std::env::var("WXLIKE_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// 打开一个已迁移的 PG 后端 `Db`。调用方须先确认 [`pg_url`] 为 `Some`。
+pub fn open_db() -> Db {
+    let url = pg_url().expect("pg url checked before open");
+    Db::open_profile(StorageProfile::Postgres { url }, None).expect("open pg db")
+}
+
+/// 在 PG 执行器上运行一段 identity 域脚本；`WXLIKE_TEST_PG_URL` 缺失时返回 `None`。
+///
+/// 闭包内全部走 `&dyn SqlExec`，与 SQLite 测试里的 `SqliteExec(&conn)` 同一端口。
+/// 闭包返回值 `T` 会被原样带回（测试通常返回 `()`）。
+pub fn with_pg<T>(f: impl for<'a> FnOnce(&'a (dyn SqlExec + 'a)) -> T) -> Option<T> {
+    // 必须先确认 env 存在再连库：缺 `WXLIKE_TEST_PG_URL` 时在此静默返回 `None`，
+    // 由调用方 early-return 跳过；绝不能走到 `open_db()` 内的 expect 而在无 PG 的
+    // 主测试 job 里 panic。
+    pg_url()?;
+    let db = open_db();
+    Some(db.with_identity_exec(|exec| f(exec)))
+}
+
+/// 生成进程内唯一的测试前缀，避免持久 PG 上重复运行互相干扰。
+pub fn unique_tag(prefix: &str) -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{}-{nanos}", std::process::id())
+}
+
+/// 种 identity 根账户行（`identity_device` / `identity_refresh` 等外键指向它）。
+/// 重复运行时唯一 tag 保证不冲突；`ON CONFLICT` 仅为防御性幂等。
+pub fn seed_user(exec: &dyn SqlExec, user_id: &str, now: i64) {
+    exec.exec(
+        "INSERT INTO identity_user(user_id, name, pw_hash, created_at) \
+         VALUES(?1, ?2, ?3, ?4) \
+         ON CONFLICT (user_id) DO NOTHING",
+        &[
+            SqlParam::Text(user_id.to_string()),
+            SqlParam::Text(format!("pg-{user_id}")),
+            SqlParam::Text("test-pw-hash".to_string()),
+            SqlParam::Int(now),
+        ],
+    )
+    .expect("seed identity_user on pg");
+}
+
+/// 按外键依赖顺序尽力清理一个测试用户的 identity 行。
+///
+/// 唯一 tag 已保证不与其它运行冲突，这里只做回收；某张表在目标 schema 上不存在或
+/// 约束顺序不同都不应让测试失败，因此错误被显式忽略（测试内的尽力清理，而非 CI 容错）。
+pub fn cleanup_user(exec: &dyn SqlExec, user_id: &str) {
+    let uid = SqlParam::Text(user_id.to_string());
+    for sql in [
+        "DELETE FROM identity_refresh WHERE user_id = ?1",
+        "DELETE FROM identity_device WHERE user_id = ?1",
+        "DELETE FROM identity_session_meta WHERE user_id = ?1",
+        "DELETE FROM sessions WHERE user_id = ?1",
+        "DELETE FROM identity_user_governance WHERE user_id = ?1",
+        "DELETE FROM identity_consent WHERE user_id = ?1",
+        "DELETE FROM identity_pref WHERE user_id = ?1",
+        "DELETE FROM identity_job WHERE user_id = ?1",
+        "DELETE FROM identity_user WHERE user_id = ?1",
+    ] {
+        let _ = exec.exec(sql, std::slice::from_ref(&uid));
+    }
+}

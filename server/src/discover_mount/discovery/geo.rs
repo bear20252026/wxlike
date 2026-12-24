@@ -6,7 +6,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use wxlike_discovery::geo::{DistanceBand, NearbyPeer, NearbyRelation, PresenceView, Visibility};
-use wxlike_platform::{PlatformState, SocialGraph};
+// #684 3B-2f：好友/拉黑事实经 Platform 关系事实端口（rel_* 助手）访问。
+use wxlike_platform::{PlatformState, RelationFacts};
 
 use crate::mount_common::{actor_or_response, authed_json, err_response};
 

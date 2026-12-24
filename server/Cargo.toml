@@ -49,6 +49,10 @@ wxlike-content = { path = "../crates/features/content" }
 # G02：身份域（登录挑战/扫码/会话）与安全域（隐私纯函数评估）首次进组合根
 wxlike-identity = { path = "../crates/features/identity" }
 wxlike-security = { path = "../crates/features/security" }
+# #684 3B-2f：关系域挂载复用 wxlike-relations 规则（RelExec/MessageGate 等）
+# 与 wxlike-persistence 的 UsersRepo/BackendUsersRepo 适配，避免在 server 重写规则。
+wxlike-relations = { path = "../crates/features/relations" }
+wxlike-persistence = { path = "../crates/persistence" }
 # 与 crates/mq 同款：关掉默认特性里的 `nkeys`（NKey 认证），
 # 避免 ed25519-dalek 2 → curve25519-dalek 4（RUSTSEC-2026-0620）进依赖图。
 async-nats = { version = "0.50", optional = true, default-features = false, features = [
@@ -114,6 +118,10 @@ http-body-util = "0.1"
 # G06/N7：回调单一效果取证要用独立连接裸 SQL 数分录/outbox 行数
 wxlike-ledger = { path = "../crates/ledger" }
 rusqlite = { workspace = true }
+# #684 3B-2a：PG 集成测试用 sqlx::PgPool 直连测试库做种子/断言/并发域调用
+# （与平台 PgStorage 内部 runtime 解耦，测试不自建 Runtime）；特性与
+# wxlike-platform/wxlike-commerce 对齐。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 # P3 ADR-8: the WS-gateway test is a real browser-shaped client
 tokio-tungstenite = "0.24"
 futures-util = "0.3"

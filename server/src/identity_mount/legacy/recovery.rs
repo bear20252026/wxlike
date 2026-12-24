@@ -1,0 +1,94 @@
+//! `/api/captcha`、`/api/recovery/code`、`/api/recovery/reset`：人机挑战、
+//! 一次性恢复码签发与密码重置。
+//!
+//! 语义与原 platform handler 等价：
+//! * `POST /api/captcha` 公开，返回 `{challenge_id,question,expires_in_ms}`；
+//! * `POST /api/recovery/code` 需会话；账号已开 2FA 时返回 412，否则签发恢复码；
+//! * `POST /api/recovery/reset` 公开，先过登录风控（可带 captcha），成功清风控、
+//!   失败记一次失败计数（issue #19 的计数方向保持不变）。
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde_json::json;
+use wxlike_platform::{
+    AccountRecovery, AccountSecurity, ApiError, ResetBody, CAPTCHA_TTL_MS, RECOVERY_TTL_MS,
+};
+use wxlike_risk::Action;
+
+use crate::mount_common::actor_or_response;
+
+use super::super::support::{platform_call_api, IdentityState};
+
+pub(super) fn routes() -> Router<IdentityState> {
+    Router::new()
+        .route("/api/captcha", post(issue_captcha))
+        .route("/api/recovery/code", post(issue_recovery))
+        .route("/api/recovery/reset", post(reset))
+}
+
+/// 公开人机挑战：`{challenge_id, question, expires_in_ms}`。
+async fn issue_captcha(State(s): State<IdentityState>) -> Result<Response, ApiError> {
+    let (challenge_id, question) =
+        platform_call_api(&s.platform, |p| p.issue_captcha().map_err(ApiError::from)).await?;
+    Ok(Json(json!({
+        "challenge_id": challenge_id,
+        "question": question,
+        "expires_in_ms": CAPTCHA_TTL_MS,
+    }))
+    .into_response())
+}
+
+/// 会话鉴权：签发一次性恢复码；2FA 已启用时必须先带验证码（412）。
+async fn issue_recovery(
+    State(s): State<IdentityState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let me = match actor_or_response(&s.platform, &headers) {
+        Ok(me) => me,
+        Err(resp) => return Ok(*resp),
+    };
+    let code: String = platform_call_api(&s.platform, move |p| {
+        if p.totp_enabled(&me).map_err(ApiError::from)? {
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "totp code required to issue a recovery code",
+            ));
+        }
+        p.issue_recovery_code(&me).map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(json!({
+        "recovery_code": code,
+        "expires_in_ms": RECOVERY_TTL_MS,
+    }))
+    .into_response())
+}
+
+/// 公开密码重置：风控闸门 + 一次性恢复码校验；成功清计数、失败记计数。
+async fn reset(State(s): State<IdentityState>, body: Bytes) -> Result<Response, ApiError> {
+    let reg: ResetBody = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid recovery reset body"))?;
+    let status: StatusCode = platform_call_api(&s.platform, move |p| {
+        let key = format!("recovery:{}", reg.name);
+        p.risk_gate(Action::Login, &key, reg.captcha())
+            .map_err(ApiError::from)?;
+        // 失败要计数、成功要清空（issue #19）：`?` 让失败直接返回而不记录是旧 bug，
+        // 这里显式 match，保证无效恢复码可被限流、重置成功才清账。
+        match p.reset_password_with_code(&reg.name, &reg.recovery_code, &reg.new_password) {
+            Ok(_) => {
+                p.risk_clear(Action::Login, &key).map_err(ApiError::from)?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            Err(err) => {
+                p.risk_record(Action::Login, &key).map_err(ApiError::from)?;
+                Err(ApiError::from(err))
+            }
+        }
+    })
+    .await?;
+    Ok(status.into_response())
+}

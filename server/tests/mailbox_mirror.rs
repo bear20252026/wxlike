@@ -407,7 +407,7 @@ async fn group_fans_out_from_mailbox_members() {
     let (bob, tb) = register(&base, "bob");
 
     let group = stack
-        .platform
+        .relations
         .create_group(&alice, "team", std::slice::from_ref(&bob))
         .expect("group");
 

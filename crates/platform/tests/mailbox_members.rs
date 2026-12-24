@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{app, signup};
+use common::{app, signup, PlatformRelExt};
 use wxlike_message::OwnerType;
 use wxlike_platform::Platform;
 

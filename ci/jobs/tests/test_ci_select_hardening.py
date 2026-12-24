@@ -219,9 +219,23 @@ class ReverseDependencyClosureTest(unittest.TestCase):
         # ffi 仅被 server 的 dev-dependencies 引用；闭包必须包含 server，
         # 否则 quick 档只测 ffi 自身会漏掉 server 集成测试。
         result = select_targets.classify(["crates/ffi/src/lib.rs"], self.policy)
+        # #684 3B-2f：server 通过 dev-dep 关系挂载进入 platform/net/admin 的测试，
+        # platform 又反向经其正常/测试依赖扩散，闭包扩展为整个 server 依赖团。
         self.assertEqual(
             result["packages"],
-            ["crates/ffi/Cargo.toml", "server/Cargo.toml"],
+            [
+                "crates/admin/Cargo.toml",
+                "crates/features/identity/Cargo.toml",
+                "crates/features/media/Cargo.toml",
+                "crates/features/publishing/Cargo.toml",
+                "crates/ffi/Cargo.toml",
+                "crates/net/Cargo.toml",
+                "crates/platform/Cargo.toml",
+                "crates/push/Cargo.toml",
+                "crates/rtc/Cargo.toml",
+                "crates/sqlstore/Cargo.toml",
+                "server/Cargo.toml",
+            ],
         )
 
     def test_client_core_closure_covers_client_web_native_ffi(self):

@@ -12,7 +12,7 @@
 //!
 //! 终态（`ended` / `declined` / `canceled` / `missed`）上的任何动作都是
 //! 非法转移。非法转移在域层返回 [`PlatformError::Blocked`] + 哨兵
-//! [`ILLEGAL_TRANSITION_MARKER`]，handler 层据此映射成 HTTP 400（任务契约
+//! `ILLEGAL_TRANSITION_MARKER`，handler 层据此映射成 HTTP 400（任务契约
 //! 要求 400，而非平台默认的 409）。
 //!
 //! # 边界（诚实声明）

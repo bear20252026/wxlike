@@ -315,3 +315,39 @@ fn challenge_phone_normalization_and_resend_window() {
         Err(IdError::NotFound(_))
     ));
 }
+
+/// #684 3B-2b：二维码挑战刷新轮换与单次消费在真实 PostgreSQL 上的 parity。
+#[test]
+fn postgres_qr_challenge_refresh_rotates_and_single_use() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-qrlife");
+        let dev = format!("{user}-dev");
+        pg::seed_user(exec, &user, 1_000);
+        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).expect("create on pg");
+        wxlike_identity::qr_login::bind_with(
+            exec,
+            &wxlike_identity::qr_login::QrBindInput {
+                id: &ticket.id,
+                secret: "",
+                verifier: VERIFIER,
+                device_id: &dev,
+                platform: "desktop",
+                label: "pg",
+                ip_hint: "127.0.0.1",
+                now: 1_000,
+            },
+        )
+        .expect("bind on pg");
+        let rotated = wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_100)
+            .expect("refresh on pg");
+        assert_ne!(rotated.id, ticket.id, "刷新必须签发新挑战 id");
+        assert!(rotated.expires_at >= 1_100);
+        // 旧挑战已消费，再次刷新必须失败（单次使用）。
+        assert!(
+            wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_200).is_err()
+        );
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

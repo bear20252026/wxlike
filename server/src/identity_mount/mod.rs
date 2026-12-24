@@ -11,15 +11,20 @@
 //!   整段进 `spawn_blocking`（ADR-28），SQLite/PG 共用同一份域 SQL，async handler
 //!   不持连接锁跨 await。
 //!
-//! 说明：`/api/keys/rotate` 的域实现（`wxlike_security::device_keys::rotate`）已存在，
-//! 但服务端尚未装配 `security_device_key` 迁移与 `PreKeyBundle` 反序列化/验签，
-//! 且轮换要求设备已有密钥行；在该装配补齐前，路由真实存在、先做鉴权与参数校验，
-//! 再诚实回 501 `KEY_ROTATION_NOT_CONFIGURED`，不伪造轮换成功。
+//! 说明：`/api/keys/rotate` 已装配真实轮换（#684 3B-2a）：请求体解析为
+//! `PreKeyBundle`（反序列化失败 400），actor 只来自会话；PG 走原生 async
+//! `wxlike_security::device_keys_pg::rotate_pg`（事务内 `FOR UPDATE` + epoch CAS，
+//! 写 `security_rotation` 审计），SQLite 走既有同步 `wxlike_security::device_keys::rotate`
+//! 经阻塞框架执行。设备不存在→404、身份未变→409、验签/归属失败→400、存储故障→500，
+//! 不回显内部细节。PG 三表由 M032（`schema/proposals/G02/0013_security_device_keys_pg.sql`）
+//! 建立，SQLite 由 `wxlike_security::migrate` 幂等建表。
 //!
 //! 子模块按子域拆分：`sms`（登录方式/挑战/校验/重发/密钥轮换）、`qr`（扫码
 //! 建票/扫描/批准/绑定/刷新/轮询/兑换）、`refresh`（刷新令牌旋转）、`session`
-//! （隐私策略评估），共享状态与阻塞辅助在 `support`。公开路由路径、错误码与
-//! 鉴权行为与拆分前单文件版本 100% 等价。
+//! （隐私策略评估）、`legacy`（#684 3B-2 从 Platform::router 迁入的 devices/
+//! keys(publish/own/claim)/captcha/recovery 旧 identity HTTP 面），共享状态与
+//! 阻塞辅助在 `support`。公开路由路径、错误码与鉴权行为与拆分前单文件版本等价
+//! （旧 `/api/qr/tickets/*` secret 流按口径收敛到 `/api/qr/login*`，不在此保留）。
 
 // axum `Response` 本体超过 clippy `result_large_err` 的 128 字节阈值；本模块的
 // 阻塞 DB 辅助函数/闭包以 `Result<_, Response>` 为既有错误形状，错误只在鉴权/坏输入
@@ -36,6 +41,7 @@ use wxlike_platform::{storage::StorageConnection, PlatformState};
 
 use support::{spawn_qr_counter_sweeper, IdentityState};
 
+mod legacy;
 mod qr;
 mod refresh;
 mod session;
@@ -74,6 +80,11 @@ pub fn assemble_with_secrets(
             StorageConnection::Sqlite(conn) => {
                 wxlike_identity::migrate(&conn)
                     .map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
+                // #684 3B-2a：设备密钥三表（security_device_key/verify/rotation）
+                // 幂等建表，供 /api/keys/rotate 的 SQLite 路径调用
+                // wxlike_security::device_keys（与 PG M032 同语义）。
+                wxlike_security::migrate(&conn)
+                    .map_err(|e| anyhow::anyhow!("security migrate: {e}"))?;
             }
             StorageConnection::Postgres(pg) => {
                 // PG 身份 schema 由 scripts/pg_apply_migrations.sh 预应用，
@@ -100,6 +111,14 @@ pub fn assemble_with_secrets(
                 );
                 pg.execute_script(sms_cooldown_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg sms cooldown migrate: {e}"))?;
+
+                // M032 设备密钥轮换三表（#684 3B-2a）：正式 PG 迁移由
+                // scripts/pg_apply_migrations.sh 应用；这里幂等补跑，保证未跑
+                // 迁移脚本的本地/测试 PG 也能直接用 /api/keys/rotate（IF NOT EXISTS）。
+                let security_ddl =
+                    include_str!("../../../schema/proposals/G02/0013_security_device_keys_pg.sql");
+                pg.execute_script(security_ddl)
+                    .map_err(|e| anyhow::anyhow!("identity pg security migrate: {e}"))?;
                 tracing::info!("identity_mount: PostgreSQL identity schema ensured");
             }
             _ => {}
@@ -127,6 +146,9 @@ pub fn assemble_with_secrets(
         .route("/api/v1/identity/login/resend", post(login_resend))
         // 设备密钥轮换（会话鉴权）。
         .route("/api/keys/rotate", post(keys_rotate))
+        // #684 3B-2：从 Platform::router 迁入的 devices/keys(publish/own/claim)/
+        // captcha/recovery 旧 identity HTTP 面（会话鉴权 + 稳定错误码，不双挂）。
+        .merge(legacy::routes())
         // 桌面扫码登录：建票（PKCE 流入口）+ 桥碎片实际使用的带 challenge_id 路径。
         .route("/api/qr/login", post(qr_create))
         .route("/api/qr/login/scan", post(qr_scan))

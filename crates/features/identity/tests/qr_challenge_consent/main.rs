@@ -13,6 +13,9 @@ use wxlike_identity::{
 #[path = "../common/mod.rs"]
 mod common;
 
+#[path = "../common/pg.rs"]
+mod pg;
+
 use common::db;
 
 const DEV: &str = "device-qr0001";

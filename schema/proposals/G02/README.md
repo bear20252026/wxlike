@@ -12,7 +12,8 @@
 | `0004_identity_session_meta.sql` | G00-04 S3 / M016（已分配） | 无 | PG `identity_session_token` 补侧车四列 `auth_level` / `features` / `serial` / `issued_at` |
 | `identity.sql` | G02-01 / 05 / 06 / 07 | 11 张 `identity_*` | `sessions` 补列 `audience` |
 | `relations.sql` | G02-02 | `friend_tag` / `group_meta` / `relations_audit` | `friends` 补列 `starred` |
-| `security.sql` | G02-03 / 04 | `security_device_key` / `security_device_verify` / `security_rotation` | 无 |
+| `security.sql` | G02-03 / 04（SQLite 草稿） | `security_device_key` / `security_device_verify` / `security_rotation` | 无 |
+| `0013_security_device_keys_pg.sql` | G02-03 / 04 / M032（已分配，#684 3B-2a） | PG：`security_device_key` / `security_device_verify` / `security_rotation`（BIGSERIAL/BIGINT 毫秒，外键指向 `identity_user`） | 无 |
 | `governance.sql` | G02-09 | `identity_user_governance` / `identity_governance_audit` / `identity_governance_label` / `group_governance_audit` | `users` 补列 `suspended/disabled/suspended_until_ms`（G00 执行）；`group_meta` 补列 `frozen_at` |
 
 全部语句幂等（`IF NOT EXISTS`），两处补列必须先查 `PRAGMA table_info(...)` 再

@@ -53,6 +53,10 @@ async-trait = { workspace = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [dev-dependencies]
+# #684 3B-2f：friends/groups/relations 关系域 HTTP 编排已迁到 server relations_mount。
+# platform 集成测试经 dev-dep 复用真实挂载（dev 依赖不参与 dep_graph 生产分层守卫，
+# 与 platform 测试打真 hub 同一合法形态）；生产依赖方向仍是 server -> platform。
+wxlike-server = { path = "../../server" }
 wxlike-client = { path = "../client" }
 wxlike-cmd = { path = "../cmd" }
 # 集成测试要自己算当前验证码（`totp_now`），与生产依赖同一个版本

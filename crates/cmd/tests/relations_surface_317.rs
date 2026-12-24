@@ -3,8 +3,8 @@
 //! 与 `relations_surface.rs`（#316 第一批）同一套手法、同一个理由：
 //! 把"命令面 ↔ 服务端路由表"双向核对——端点逐段钉死、参数缺失先于
 //! 网络报错、危险操作的确认标注按 #315 规则落位。本批多跨一个文件：
-//! 备注/删除在 `crates/platform/src/friends.rs`，黑名单/隐私在
-//! `crates/platform/src/relations.rs`，两份路由表都要抽。
+//! 备注/删除在 `server/src/relations_mount/http/friends.rs`，黑名单/隐私在
+//! `server/src/relations_mount/http/relations.rs`，两份路由表都要抽。
 //!
 //! 验收里还有一条"黑名单/隐私生效后被屏蔽方不泄露信息"——那是**服务端**
 //! 语义（`is_blocked` 闸门在 platform 侧有自己的用例），命令面这一层
@@ -43,8 +43,8 @@ const BATCH_IDS: [&str; 7] = [
 fn platform_routes(file: &str, min: usize) -> Vec<(String, String)> {
     let src = workspace_file(file);
     let start = src
-        .find("pub fn routes() -> Router<PlatformState>")
-        .expect("platform 的 routes() 搬了家或改了签名：同步更新本测试");
+        .find("pub fn routes() -> Router<crate::relations_mount::RelationsState>")
+        .expect("relations_mount 的 routes() 搬了家或改了签名：同步更新本测试");
     let seg = &src[start..start + 3072];
     let body = &seg[..seg.find("\n}").expect("routes() 找不到函数尾")];
     // relations.rs 有跨行写法（`.route(\n "/api/…",\n post(…)`），
@@ -76,8 +76,11 @@ fn platform_routes(file: &str, min: usize) -> Vec<(String, String)> {
 }
 
 fn all_routes() -> Vec<(String, String)> {
-    let mut v = platform_routes("crates/platform/src/friends.rs", 9);
-    v.extend(platform_routes("crates/platform/src/relations.rs", 10));
+    let mut v = platform_routes("server/src/relations_mount/http/friends.rs", 9);
+    v.extend(platform_routes(
+        "server/src/relations_mount/http/relations.rs",
+        10,
+    ));
     v
 }
 
@@ -244,13 +247,13 @@ fn struct_fields(src: &str, marker: &str) -> Vec<String> {
 #[test]
 fn write_bodies_send_only_fields_the_server_accepts() {
     let handlers = workspace_file("crates/client/src/execute/handlers.rs");
-    let friends_src = workspace_file("crates/platform/src/friends.rs");
+    let friends_src = workspace_file("server/src/relations_mount/http/friends.rs");
     let remark_fields = struct_fields(&friends_src, "pub struct RemarkBody {");
     assert_eq!(remark_fields, vec!["remark"], "RemarkBody 字段变了");
     let seg = handler_segment(&handlers, "friend.remark.set");
     assert!(seg.contains("\"remark\""), "remark handler 没发 remark 键");
 
-    let relations_src = workspace_file("crates/platform/src/relations.rs");
+    let relations_src = workspace_file("server/src/relations_mount/http/relations.rs");
     let setting_fields = struct_fields(&relations_src, "struct StrangerSetting {");
     assert_eq!(setting_fields, vec!["allow"], "StrangerSetting 字段变了");
     let seg = handler_segment(&handlers, "friend.privacy.set");

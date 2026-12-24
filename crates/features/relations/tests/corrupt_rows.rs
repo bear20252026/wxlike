@@ -12,7 +12,6 @@
 //! 断言公开 API 一定失败，而不是"表现正常"。
 
 use rusqlite::Connection;
-use wxlike_relations::port::RelationsPort as _;
 use wxlike_relations::{friend, group, RelError};
 
 mod common;
@@ -122,15 +121,14 @@ fn corrupt_visibility_cannot_make_a_private_group_public() {
 fn corrupt_visibility_propagates_through_every_read_path() {
     let conn = db();
     group_with_visibility(&conn, "g1", "owner1", "");
-    let stranger = wxlike_relations::port::SqlRelations { conn: &conn };
     let err = group::groups_of(&conn, "owner1").expect_err("成员自己的群列表也不能撒谎");
     assert!(matches!(err, RelError::Corrupt(_)));
     let err = group::common_groups(&conn, "owner1", "owner1").expect_err("共同群同理");
     assert!(matches!(err, RelError::Corrupt(_)));
-    // 跨域端口同样不许把坏群当公开群交出去。
-    let err = stranger
-        .shared_groups("owner1", "owner1")
-        .expect_err("端口不能替坏群做默认值");
+    // 旧跨域端口的 shared_groups 就是转调 common_groups；端口删除后直接钉住
+    // 这条 fail-closed 传播：跨域只读路径同样不许把坏群当公开群交出去。
+    let err = group::common_groups(&conn, "owner1", "owner1")
+        .expect_err("跨域只读路径不能替坏群做默认值");
     assert!(matches!(err, RelError::Corrupt(_)));
 }
 

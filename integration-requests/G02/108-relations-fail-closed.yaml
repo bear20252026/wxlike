@@ -41,7 +41,9 @@ contract_change:
     additive。老客户端遇到未登记的 code 一律按未知错误处理，不会误判成成功。
 
 delegation_request:
-  file: crates/platform/src/groups.rs
+  # #684 3B-2f：关系域 HTTP 编排已从 crates/platform 迁入 server 挂载，
+  # 该路由现位于 relations_mount/http/groups.rs（set_visibility）。
+  file: server/src/relations_mount/http/groups.rs
   handler: PUT /api/groups/{group_id}/visibility
   now: 平台自己写一条 UPDATE group_meta ... 的 SQL
   wanted: 调 wxlike_relations::group::set_visibility(conn, actor, group_id, visibility, now)

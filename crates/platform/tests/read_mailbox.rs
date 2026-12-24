@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{app, req, signup};
+use common::{app, req, signup, PlatformRelExt};
 use serde_json::json;
 use wxlike_platform::{CommunityOps, MailboxRead};
 

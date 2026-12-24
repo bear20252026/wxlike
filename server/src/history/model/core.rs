@@ -3,7 +3,8 @@
 use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
 use wxlike_core::{MsgBody, MsgId, Store};
-use wxlike_platform::{ConversationAccess, GroupMembership, Platform};
+// #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
+use wxlike_platform::{ConversationAccess, Platform};
 
 /// May `user_id` read conversation `conv_id`? Direct chats: the caller must
 /// be one of the two id halves. Groups: platform membership. This check is
@@ -27,7 +28,7 @@ pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool
 pub const MAX_DIRECT_CONV_SCAN: usize = 500;
 
 pub fn allowed_convs(platform: &Platform, store: &Store, user_id: &str) -> Vec<String> {
-    let mut convs = platform.groups_of_user(user_id).unwrap_or_default();
+    let mut convs = platform.rel_groups_of_user(user_id).unwrap_or_default();
     if let Ok(all) = store.list_conversations() {
         for conv in all.into_iter().take(MAX_DIRECT_CONV_SCAN) {
             if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id) {

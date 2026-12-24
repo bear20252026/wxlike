@@ -253,3 +253,119 @@ BEGIN
             END IF;
     END;
 END $$;
+
+-- ---------------------------------------------------------------------------
+-- M032 多设备密钥分发（#684 3B-2a）：security_device_key /
+-- security_device_verify / security_rotation 三表、关键列类型、索引与外键。
+-- 只读断言，不灌数据（外键指向 identity_user，避免在通用断言库造用户）。
+-- ---------------------------------------------------------------------------
+DO $$
+DECLARE
+    missing text;
+BEGIN
+    SELECT string_agg(wanted.name, ', ' ORDER BY wanted.name) INTO missing
+    FROM (VALUES
+        ('security_device_key'), ('security_device_verify'), ('security_rotation')
+    ) AS wanted(name)
+    WHERE to_regclass('public.' || wanted.name) IS NULL;
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M032: 缺表: %', missing;
+    END IF;
+END $$;
+
+DO $$
+DECLARE
+    col_type text;
+    col_null text;
+BEGIN
+    -- security_device_key：device_id 主键、epoch BIGINT、时间 BIGINT 毫秒、revoked_at 可空。
+    SELECT data_type, is_nullable INTO col_type, col_null
+      FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'security_device_key'
+       AND column_name = 'epoch';
+    IF NOT FOUND OR col_type <> 'bigint' OR col_null <> 'NO' THEN
+        RAISE EXCEPTION 'M032: security_device_key.epoch 形状不符: type=% null=%', col_type, col_null;
+    END IF;
+
+    SELECT data_type, is_nullable INTO col_type, col_null
+      FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'security_device_key'
+       AND column_name = 'revoked_at';
+    IF NOT FOUND OR col_type <> 'bigint' OR col_null <> 'YES' THEN
+        RAISE EXCEPTION 'M032: security_device_key.revoked_at 必须是可空 BIGINT: type=% null=%', col_type, col_null;
+    END IF;
+
+    -- security_rotation：seq 为 BIGSERIAL（bigint 自增），epoch/at 为 NOT NULL BIGINT。
+    SELECT data_type, is_nullable INTO col_type, col_null
+      FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'security_rotation'
+       AND column_name = 'seq';
+    IF NOT FOUND OR col_type <> 'bigint' OR col_null <> 'NO' THEN
+        RAISE EXCEPTION 'M032: security_rotation.seq 必须是 NOT NULL BIGINT: type=% null=%', col_type, col_null;
+    END IF;
+
+    SELECT data_type, is_nullable INTO col_type, col_null
+      FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'security_rotation'
+       AND column_name = 'at';
+    IF NOT FOUND OR col_type <> 'bigint' OR col_null <> 'NO' THEN
+        RAISE EXCEPTION 'M032: security_rotation.at 必须是 NOT NULL BIGINT: type=% null=%', col_type, col_null;
+    END IF;
+END $$;
+
+DO $$
+DECLARE
+    missing text;
+BEGIN
+    SELECT string_agg(wanted.name, ', ' ORDER BY wanted.name) INTO missing
+    FROM (VALUES
+        ('idx_sdk_user'), ('idx_sdv_peer_device'),
+        ('idx_sr_device_at'), ('idx_sr_user_at')
+    ) AS wanted(name)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM pg_indexes
+        WHERE schemaname = 'public' AND indexname = wanted.name
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M032: 缺索引: %', missing;
+    END IF;
+END $$;
+
+DO $$
+DECLARE
+    missing text;
+BEGIN
+    -- 外键必须指向 M011 identity_user(user_id)（不能指向 users 兼容视图）。
+    SELECT string_agg(wanted.conname, ', ' ORDER BY wanted.conname) INTO missing
+    FROM (VALUES
+        ('security_device_key_user_id_fkey'),
+        ('security_device_verify_user_id_fkey'),
+        ('security_device_verify_peer_user_fkey'),
+        ('security_rotation_user_id_fkey')
+    ) AS wanted(conname)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM pg_constraint c
+        JOIN pg_namespace n ON n.oid = c.connamespace
+        WHERE n.nspname = 'public' AND c.conname = wanted.conname
+          AND c.contype = 'f'
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M032: 缺外键: %', missing;
+    END IF;
+END $$;
+
+-- security_device_verify 复合主键 (user_id, peer_device)。
+DO $$
+DECLARE
+    pk_cols text;
+BEGIN
+    SELECT string_agg(a.attname, ',' ORDER BY k.ord) INTO pk_cols
+      FROM pg_constraint c
+      CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+     WHERE c.conrelid = 'public.security_device_verify'::regclass
+       AND c.contype = 'p';
+    IF pk_cols IS DISTINCT FROM 'user_id,peer_device' THEN
+        RAISE EXCEPTION 'M032: security_device_verify 主键应为 (user_id,peer_device)，实际: %', pk_cols;
+    END IF;
+END $$;

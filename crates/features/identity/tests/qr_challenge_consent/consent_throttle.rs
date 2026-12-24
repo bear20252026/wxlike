@@ -234,3 +234,55 @@ fn throttle_locks_the_bucket_then_recovers() {
         Err(IdError::BadInput(_))
     ));
 }
+
+/// #684 3B-2b：同意版本化/用途范围与限流桶阻断在真实 PostgreSQL 上的 parity。
+#[test]
+fn postgres_consent_versioned_and_throttle_blocks() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-consent");
+        pg::seed_user(exec, &user, 1_000);
+        let receipt = wxlike_identity::consent::record_with(
+            exec,
+            &wxlike_identity::consent::ConsentRecordInput {
+                user_id: &user,
+                doc: "terms",
+                version: "1.0.0",
+                purpose: "signup",
+                locale: "zh-CN",
+                ip_hash: "iphash",
+                now: 1_000,
+            },
+        )
+        .expect("record consent on pg");
+        assert_eq!(receipt.version, "1.0.0");
+        assert!(
+            wxlike_identity::consent::has_accepted_with(exec, &user, "terms", "1.0.0")
+                .expect("has_accepted on pg")
+        );
+
+        // 限流桶：连续失败达到阈值后，第三次返回的状态必须带未来阻断时间。
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let bucket =
+            wxlike_identity::throttle::key_phone(&format!("+86139{:08}", nanos % 100_000_000));
+        let limit = wxlike_identity::throttle::Limit {
+            max_attempts: 3,
+            window_ms: 60_000,
+            block_ms: 60_000,
+        };
+        let mut last = None;
+        for _ in 0..3 {
+            last = Some(
+                wxlike_identity::throttle::record_failure_with(exec, &bucket, limit, 1_000)
+                    .expect("record failure on pg"),
+            );
+        }
+        let status = last.expect("three failure records");
+        assert!(status.blocked_until > 1_000, "达到阈值后必须在 PG 上阻断");
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

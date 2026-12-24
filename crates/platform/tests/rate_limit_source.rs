@@ -8,7 +8,7 @@
 //! - `trust_proxy == false`（默认）：**只看连接对端 IP**，转发头完全不读；
 //! - `trust_proxy == true`：部署在受信反向代理后面，才采信 `x-forwarded-for` 首段。
 //!
-//! 这三条用例把两种部署分别钉住，再加"恢复入口失败也计数"。
+//! 这两条用例把两种部署分别钉住。
 
 mod common;
 
@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::net::SocketAddr;
 use tower::ServiceExt as _;
 
-use common::{app, call, platform};
+use common::{app, platform};
 use wxlike_platform::{Platform, PlatformOptions};
 
 /// 带自定义头 + 可选 ConnectInfo 的请求。
@@ -71,18 +71,6 @@ fn opts(trust_proxy: bool) -> PlatformOptions {
         trust_proxy,
         ..Default::default()
     }
-}
-
-/// 从 "7 + 3 = ?" 里算出答案（测试专用：模拟用户读题）。
-fn solve(question: &str) -> String {
-    let cleaned: String = question
-        .chars()
-        .filter(|c| c.is_ascii_digit() || *c == '+')
-        .collect();
-    let mut parts = cleaned.split('+');
-    let a: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    let b: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
-    (a + b).to_string()
 }
 
 /// **直连部署**：改 `x-forwarded-for` 不能换到新的限流桶。
@@ -188,96 +176,4 @@ async fn behind_a_trusted_proxy_the_forwarded_header_is_the_bucket() {
         assert_eq!(st, StatusCode::OK, "第 {i} 次注册：{body}");
     }
     assert!(challenged, "同一个转发头攒到阈值必须要求人机校验");
-}
-
-/// 恢复入口：**失败也要计数**。
-///
-/// 原来是 `?` 提前返回，`risk_record` 只在成功后调用——于是无效恢复码可以
-/// 无限猜，而真的重置成功反而给这个账号攒了一次"失败"。
-/// 现在失败也记：第 5 次起先要过人机校验（阈值 login_fail_challenge_at = 5）。
-#[tokio::test]
-async fn wrong_recovery_codes_accumulate_failures() {
-    let state = platform();
-    let router = app(state.clone());
-
-    let (st, _) = call_with_peer(
-        &router,
-        req_with_peer(
-            "POST",
-            "/api/register",
-            Some(json!({"name": "carol", "password": "pw"})),
-            &[],
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-
-    // 前 4 次错误恢复码：普通的"码不对"
-    for i in 0..4 {
-        let (st, body) = call(
-            &router,
-            common::req(
-                "POST",
-                "/api/recovery/reset",
-                Some(json!({
-                    "name": "carol",
-                    "recovery_code": "000000",
-                    "new_password": "whatever",
-                })),
-                None,
-            ),
-        )
-        .await;
-        assert!(
-            st == StatusCode::UNAUTHORIZED || st == StatusCode::FORBIDDEN,
-            "第 {i} 次错误恢复码应该是码不对而不是风控：{st} {body}"
-        );
-    }
-
-    // 第 5 次：失败计数攒够了，先要过人机校验
-    let (st, _) = call(
-        &router,
-        common::req(
-            "POST",
-            "/api/recovery/reset",
-            Some(json!({
-                "name": "carol",
-                "recovery_code": "000000",
-                "new_password": "whatever",
-            })),
-            None,
-        ),
-    )
-    .await;
-    assert_eq!(
-        st,
-        StatusCode::PRECONDITION_REQUIRED,
-        "错误恢复码必须积累失败计数"
-    );
-
-    // 过人机校验之后这次仍然因为码错而被拒（不是被风控挡住）
-    let (_, challenge) = call(&router, common::req("POST", "/api/captcha", None, None)).await;
-    let id = challenge["challenge_id"].as_str().unwrap().to_string();
-    let answer = solve(challenge["question"].as_str().unwrap());
-    let (st, _) = call(
-        &router,
-        common::req(
-            "POST",
-            "/api/recovery/reset",
-            Some(json!({
-                "name": "carol",
-                "recovery_code": "000000",
-                "new_password": "whatever",
-                "captcha_id": id,
-                "captcha_answer": answer,
-            })),
-            None,
-        ),
-    )
-    .await;
-    assert!(
-        st == StatusCode::UNAUTHORIZED || st == StatusCode::FORBIDDEN,
-        "过了风控但码还是错的：{st}"
-    );
 }

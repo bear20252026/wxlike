@@ -238,9 +238,10 @@ impl Platform {
         // existing/nonexistent 响应不可区分：这是反枚举的关键顺序。
         let actor = viewer.ok_or(PlatformError::Unauthorized)?;
         let profile = self.profile_of(target)?;
-        let is_friend = self.are_friends(actor, target).unwrap_or(false);
+        // #684 3B-2f：好友/同群事实经关系事实端口（server RelationsService 注入）。
+        let is_friend = self.rel_are_friends(actor, target).unwrap_or(false);
         let shared_group = !self
-            .shared_group_ids(actor, target)
+            .rel_shared_group_ids(actor, target)
             .unwrap_or_default()
             .is_empty();
         let access = decide_profile_access(Some(actor), target, is_friend, shared_group);

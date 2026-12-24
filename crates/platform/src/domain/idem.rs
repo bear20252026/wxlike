@@ -3,7 +3,7 @@
 //! 占位生命周期判定（`Fresh` / `Replay` / `Conflict` / `InFlight`）、租约
 //! 过期接管与失败分类集中在本模块；SQL 全部走
 //! [`crate::domain::repo::wallet_idem`]（通用幂等表的唯一 SQL 实现）。
-//! 业务处理器（建群/加人等）只负责在拿到 [`Claim`] 后执行动作，不再内嵌
+//! 业务处理器（建群/加人等）只负责在拿到 `Claim` 后执行动作，不再内嵌
 //! 多分支分类，也不允许再写第二份状态机。
 //!
 //! 表名由调用方传入（[`IDEM_TABLE_GENERIC`]）；历史钱包专用 `wallet_idem` 表
@@ -21,7 +21,8 @@ use super::repo::wallet_idem::{
 ///
 /// 原 `domain::wallet::request_hash` 随旧钱包栈删除迁到此处：建群/加人等
 /// 通用幂等写与钱包无关，指纹纯函数不应留在将被删除的钱包域里。
-pub(crate) fn request_hash(parts: &[&str]) -> String {
+/// #684 3B-2f：关系域建群/加人幂等迁入 server 后复用，提升为 `pub`。
+pub fn request_hash(parts: &[&str]) -> String {
     use sha2::Digest as _;
     let mut hasher = sha2::Sha256::new();
     for part in parts {
@@ -39,7 +40,8 @@ pub(crate) const IDEMPOTENCY_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 ///
 /// 旧钱包专用 `wallet_idem` 表随 #684 钱包栈删除；`repo::wallet_idem` 里的
 /// SQL 实现仍被本通用状态机复用（表名由调用方传入），故保留该仓储模块。
-pub(crate) const IDEM_TABLE_GENERIC: &str = "idempotency";
+/// #684 3B-2f：关系域幂等表名常量供 server 挂载复用，提升为 `pub`。
+pub const IDEM_TABLE_GENERIC: &str = "idempotency";
 
 /// 事务内幂等占位的判定结果。
 pub(crate) enum Claim {
@@ -54,9 +56,10 @@ pub(crate) enum Claim {
 }
 
 /// 幂等键上下文：客户端 `Idempotency-Key` + 影响结果的参数指纹。
-pub(crate) struct IdemCtx<'a> {
-    pub(crate) key: &'a str,
-    pub(crate) request_hash: &'a str,
+/// #684 3B-2f：server 关系挂载的 HTTP 层构造该上下文，提升为 `pub`（字段同 pub）。
+pub struct IdemCtx<'a> {
+    pub key: &'a str,
+    pub request_hash: &'a str,
 }
 
 /// 占位租约：`in_progress` 行超过该时长未完成，允许后来者条件接管。
@@ -105,12 +108,14 @@ pub(crate) fn idem_claim(
     }
 }
 
-/// 事务内幂等守卫：执行占位并把 [`Claim`] 分类转成处理器可直接返回的结果。
+/// 事务内幂等守卫：执行占位并把 `Claim` 分类转成处理器可直接返回的结果。
 ///
 /// * `Ok(None)`：`Fresh`，处理器继续执行业务写；
 /// * `Ok(Some(value))`：命中同键同参的已完成请求，处理器直接回放返回；
 /// * `Err(_)`：异参冲突或上一笔仍在进行，事务回滚、不执行业务写。
-pub(crate) fn idem_guard(
+///
+/// #684 3B-2f：server 关系挂载建群幂等复用，提升为 `pub`。
+pub fn idem_guard(
     port: &StorageConnection<'_>,
     table: &str,
     user_id: &str,
@@ -136,7 +141,8 @@ pub(crate) fn idem_guard(
 }
 
 /// 业务成功后在**同一事务**内把占位行置为 `done` 并回写首次响应。
-pub(crate) fn idem_complete(
+/// #684 3B-2f：server 关系挂载复用，提升为 `pub`。
+pub fn idem_complete(
     port: &StorageConnection<'_>,
     table: &str,
     user_id: &str,
@@ -151,7 +157,7 @@ pub(crate) fn idem_gc(port: &StorageConnection<'_>, table: &str, cutoff: i64) ->
     repo_gc(port, table, cutoff)
 }
 
-/// 纯分类结果：直接给出 [`Claim`]，或提示调用方对租约过期的 `in_progress`
+/// 纯分类结果：直接给出 `Claim`，或提示调用方对租约过期的 `in_progress`
 /// 行执行条件接管 SQL（接管是动作，不放进纯函数）。
 enum ClaimDecision {
     Claim(Claim),

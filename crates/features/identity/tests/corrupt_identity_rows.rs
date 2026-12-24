@@ -311,3 +311,48 @@ fn unknown_qr_state_strings_are_all_rejected_on_read() {
         );
     }
 }
+
+#[path = "common/pg.rs"]
+mod pg;
+
+/// #684 3B-2b：失败封闭面在真实 PostgreSQL 上的 parity——错误 verifier 兑换必须被拒，
+/// 不能折成"看着还行"的会话（对应本文件 SQLite 坏行用例的同一语义）。
+#[test]
+fn postgres_qr_exchange_wrong_verifier_rejected() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-corrupt");
+        let dev = format!("{user}-dev");
+        pg::seed_user(exec, &user, 1_000);
+        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).expect("create on pg");
+        wxlike_identity::qr_login::bind_with(
+            exec,
+            &wxlike_identity::qr_login::QrBindInput {
+                id: &ticket.id,
+                secret: "",
+                verifier: "0123456789abcdef0123456789abcdef0123456789ab",
+                device_id: &dev,
+                platform: "desktop",
+                label: "pg",
+                ip_hint: "127.0.0.1",
+                now: 1_000,
+            },
+        )
+        .expect("bind on pg");
+        wxlike_identity::qr_login::scan_with(exec, &ticket.secret, &user, 1_100)
+            .expect("scan on pg");
+        wxlike_identity::qr_login::approve_with(exec, &ticket.id, &user, 1_200)
+            .expect("approve on pg");
+        let wrong = wxlike_identity::qr_login::exchange_with(
+            exec,
+            &ticket.id,
+            "wrong-verifier-value-padded-to-the-min-length-xx",
+            wxlike_identity::Audience::User,
+            "127.0.0.1",
+            1_300,
+        );
+        assert!(wrong.is_err(), "错误 verifier 必须在 PG 上被拒绝");
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

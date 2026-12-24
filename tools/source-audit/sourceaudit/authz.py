@@ -92,17 +92,31 @@ class Route:
     auth: str
 
 
-def scan_routes(root: Path) -> list[Route]:
-    """扫 `crates/platform/src/**/*.rs` 里的生产 `.route(...)`。
+AUTHZ_SCAN_ROOTS = (
+    "crates/platform/src",
+    "server/src/relations_mount/http",
+)
 
+
+def scan_routes(root: Path) -> list[Route]:
+    """扫平台及已迁出 feature 挂载里的生产 `.route(...)`。
+
+    #684 3B-2f：friends/groups/groups_admin/relations 路由从 platform 迁到
+    `server/src/relations_mount/http`，路由扫描必须跟随源码迁移，否则矩阵
+    只能删除这些端点的授权证据（关系域仍要接受同一套路由 ↔ 矩阵核对）。
     `#[cfg(test)]` 标注的测试项/模块先按 Rust 词法剥掉：测试里用
     `Router::new().route(...)` 造夹具不是生产路由，不能计入矩阵核对。
     """
     routes: list[Route] = []
-    sources = [
-        (path, _strip_cfg_test_items(read_text(path)))
-        for path in sorted((root / "crates/platform/src").rglob("*.rs"))
-    ]
+    sources = []
+    for scan_root in AUTHZ_SCAN_ROOTS:
+        base = root / scan_root
+        if not base.is_dir():
+            continue
+        sources.extend(
+            (path, _strip_cfg_test_items(read_text(path)))
+            for path in sorted(base.rglob("*.rs"))
+        )
     macro_defs: dict[str, str] = {}
     for _, text in sources:
         macro_defs.update(_macro_definitions(text))

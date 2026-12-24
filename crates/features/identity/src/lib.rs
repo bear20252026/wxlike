@@ -12,6 +12,10 @@
 //! * 错误与日志不出现 token、密码、验证码、手机号明文；
 //! * 失败封闭：任何"看起来像授权"的中间态（已扫码、已同意）都不等于会话。
 
+// 内联单测与 `tests/common/pg.rs`（被 src 模块经 `#[path]` 引入 lib test crate）按
+// 包名引用自身；Rust 2018 需显式自别名才能在 crate 内解析 `wxlike_identity::…`。
+extern crate self as wxlike_identity;
+
 use rand::RngCore as _;
 
 pub mod consent;

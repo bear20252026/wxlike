@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use wxlike_core::custom_kind;
 use wxlike_core::{Envelope, MsgBody, Store};
-use wxlike_platform::GroupModeration;
+// #684 3B-2f：禁言/建群 seam 随关系域迁入 server 挂载，经 Stack.relations 调用。
+use wxlike_server::relations_mount::GroupModeration;
 use wxlike_server::{start_stack, StackOptions};
 use wxlike_transport_client::Client;
 
@@ -194,7 +195,6 @@ async fn blocked_users_direct_messages_never_arrive() {
 async fn muted_members_group_frames_are_dropped() {
     let stack = boot().await;
     let http = format!("http://{}", stack.http_addr);
-    let platform = stack.platform.clone();
 
     // 注册 owner + loud + fan，建群拉人
     let reg = |name: &str| -> (String, String) {
@@ -291,7 +291,7 @@ async fn muted_members_group_frames_are_dropped() {
     let env = next_text(&fan_c, "post-mute frame").await.unwrap();
     assert!(matches!(&env.body, MsgBody::Text(t) if t == "解禁了"));
     assert!(
-        !platform.is_muted(&group, &loud).unwrap(),
+        !stack.relations.is_muted(&group, &loud).unwrap(),
         "expiry is time-based"
     );
 }
@@ -392,13 +392,13 @@ async fn redpackets_from_muted_members_are_also_gated() {
     };
     let (owner, owner_tok) = reg("owner");
     let (loud, loud_tok) = reg("loud");
-    // 平台 seam 建群（create_group 不要求好友关系）
+    // 关系挂载 seam 建群（create_group 不要求好友关系）
     let group = stack
-        .platform
+        .relations
         .create_group(&owner, "rp", std::slice::from_ref(&loud))
         .unwrap();
     stack
-        .platform
+        .relations
         .set_member_mute(&group, &owner, &loud, wxlike_core::types::now_ms() + 5_000)
         .unwrap();
 

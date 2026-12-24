@@ -1,12 +1,9 @@
-//! 跨域只读端口：聊天/推送/搜索从这里问关系，**不许**自己查关系表。
+//! 跨域只读查询与关系权限位模型：聊天/推送/搜索从这里问关系，**不许**自己查关系表。
 //!
-//! 一个 trait + 一个 SQL 实现。聊天域（G03）拿到 [`RelationsPort`] 之后，
-//! 关系表结构怎么变都与它无关；反过来，本 crate 也不关心消息怎么存。
-//! 这条边界就是"不拷贝对方业务算法"的落地方式。
+//! 消息闸门 [`message_gate_via`] 与权限位模型 [`Acs`] 是跨域复用的唯一入口：
+//! 聊天域（G03）只调这些函数，关系表结构怎么变都与它无关；反过来，本 crate
+//! 也不关心消息怎么存。这条边界就是"不拷贝对方业务算法"的落地方式。
 
-use rusqlite::Connection;
-
-use crate::group::{self, Role};
 use crate::{exec::RelExec, friend, RelError, Result};
 
 /// 一条消息能否发给对方。
@@ -20,47 +17,13 @@ pub enum MessageGate {
     Blocked,
 }
 
-/// 借源边界：权限位的**语义**来自 Tinode，"谁来问"这件事来自本域。
-///
-/// 本 trait 只做跨域只读查询；权限位怎么算出来的请看下面的 [`Acs`]。
-pub trait RelationsPort {
-    fn are_friends(&self, a: &str, b: &str) -> Result<bool>;
-    fn is_blocked(&self, by: &str, target: &str) -> Result<bool>;
-    fn may_message(&self, from: &str, to: &str) -> Result<MessageGate>;
-    fn shared_groups(&self, a: &str, b: &str) -> Result<Vec<String>>;
-    fn member_ids(&self, group_id: &str) -> Result<Vec<String>>;
-    fn role_of(&self, group_id: &str, user: &str) -> Result<Option<Role>>;
-
-    /// 关系域的权限位判定：`actor` 相对 `target` 手里到底有哪些位。
-    ///
-    /// 聊天/搜索域**不许**自己把 `friends`/`blocks` 两张表翻译成"能不能看、
-    /// 能不能加"——那正是本 crate 之外会长出第二套规则的地方。这里给出唯一的
-    /// 判定入口，返回值已经是 `given & want` 的累积权限。
-    fn acs_toward(&self, actor: &str, target: &str) -> Result<Acs> {
-        crate::friend::acs_toward(self.conn(), actor, target)
-    }
-
-    /// `actor` 能不能把 `target` 加进来（加好友 / 拉进群都问这一条）。
-    fn may_add(&self, actor: &str, target: &str) -> Result<bool> {
-        crate::friend::may_add(self.conn(), actor, target)
-    }
-
-    /// 借源实现的默认实现要拿连接，这里由实现者给出。
-    fn conn(&self) -> &Connection;
-}
-
-/// 直接读真实关系表的实现（平台在请求作用域里构造，开销只有一次借用）。
-pub struct SqlRelations<'a> {
-    pub conn: &'a Connection,
-}
-
 /// 消息发送闸门的唯一决策：任一侧拉黑 → [`MessageGate::Blocked`]；发给自己
 /// （多端同步）或互为好友 → [`MessageGate::Allowed`]；其余非好友 →
 /// [`MessageGate::StrangerRequest`]。
 ///
-/// 经 [`RelExec`] 端口执行：rusqlite 直连（[`SqlRelations`]）与平台
-/// `StorageSqlExec`（SQLite/PG 双后端）共用同一份判定与查询顺序，避免两条
-/// 路径各抄一遍 if/else。顺序刻意为「拉黑 → 自己/好友 → 陌生人」：被拉黑时
+/// 经 [`RelExec`] 端口执行：rusqlite 直连与平台 `StorageSqlExec`
+/// （SQLite/PG 双后端）共用同一份判定与查询顺序，避免两条路径各抄一遍
+/// if/else。顺序刻意为「拉黑 → 自己/好友 → 陌生人」：被拉黑时
 /// 不暴露好友关系线索。`allow_strangers`（陌生人开关）**不在**本闸门内——它在
 /// 实际发起陌生人请求的发送流程里单独强制，闸门只做分类。
 pub fn message_gate_via<E: RelExec + ?Sized>(
@@ -75,39 +38,6 @@ pub fn message_gate_via<E: RelExec + ?Sized>(
         return Ok(MessageGate::Allowed);
     }
     Ok(MessageGate::StrangerRequest)
-}
-
-impl RelationsPort for SqlRelations<'_> {
-    fn conn(&self) -> &Connection {
-        self.conn
-    }
-
-    fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
-        friend::are_friends(self.conn, a, b)
-    }
-
-    fn is_blocked(&self, by: &str, target: &str) -> Result<bool> {
-        friend::is_blocked(self.conn, by, target)
-    }
-
-    fn may_message(&self, from: &str, to: &str) -> Result<MessageGate> {
-        message_gate_via(self.conn, from, to)
-    }
-
-    fn shared_groups(&self, a: &str, b: &str) -> Result<Vec<String>> {
-        Ok(group::common_groups(self.conn, a, b)?
-            .into_iter()
-            .map(|g| g.id)
-            .collect())
-    }
-
-    fn member_ids(&self, group_id: &str) -> Result<Vec<String>> {
-        group::members(self.conn, group_id)
-    }
-
-    fn role_of(&self, group_id: &str, user: &str) -> Result<Option<Role>> {
-        group::role_of(self.conn, group_id, user)
-    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -624,23 +554,31 @@ fn apply_segment(acc: Acs, sign: u8, upd: Acs) -> Result<Acs> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::group::{self, Visibility};
+    use crate::group::{self, Role, Visibility};
     use crate::testing::db;
 
     #[test]
     fn gate_allows_friends_and_blocks_blocked() {
         let conn = db();
-        let port = SqlRelations { conn: &conn };
         assert_eq!(
-            port.may_message("u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").unwrap(),
             MessageGate::StrangerRequest
         );
         friend::send(&conn, "u1", "u2", "", 1_000).unwrap();
         friend::send(&conn, "u2", "u1", "", 1_100).unwrap();
-        assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Allowed);
-        assert_eq!(port.may_message("u1", "u1").unwrap(), MessageGate::Allowed);
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::Allowed
+        );
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u1").unwrap(),
+            MessageGate::Allowed
+        );
         friend::block(&conn, "u2", "u1", 1_200).unwrap();
-        assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Blocked);
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::Blocked
+        );
     }
 
     #[test]
@@ -677,9 +615,11 @@ mod tests {
             MessageGate::Blocked
         );
 
-        // 与 SqlRelations 端口默认实现输出一致（同一个决策函数）。
-        let port = SqlRelations { conn: &conn };
-        assert_eq!(port.may_message("u1", "u2").unwrap(), MessageGate::Blocked);
+        // 旧端口默认实现就是转调本函数；端口删除后这里直接钉住同一输出。
+        assert_eq!(
+            message_gate_via(&conn, "u1", "u2").unwrap(),
+            MessageGate::Blocked
+        );
     }
 
     #[test]
@@ -694,11 +634,19 @@ mod tests {
             1_000,
         )
         .unwrap();
-        let port = SqlRelations { conn: &conn };
-        assert_eq!(port.shared_groups("u1", "u2").unwrap(), vec![g.id.clone()]);
-        assert_eq!(port.member_ids(&g.id).unwrap().len(), 2);
-        assert_eq!(port.role_of(&g.id, "u1").unwrap(), Some(Role::Owner));
-        assert!(port.shared_groups("u1", "u9").unwrap().is_empty());
+        // 旧端口方法是下面三个直接函数的薄封装；端口删除后断言逐条保留。
+        let shared: Vec<String> = group::common_groups(&conn, "u1", "u2")
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(shared, vec![g.id.clone()]);
+        assert_eq!(group::members(&conn, &g.id).unwrap().len(), 2);
+        assert_eq!(
+            group::role_of(&conn, &g.id, "u1").unwrap(),
+            Some(Role::Owner)
+        );
+        assert!(group::common_groups(&conn, "u1", "u9").unwrap().is_empty());
     }
 }
 

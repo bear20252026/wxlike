@@ -109,7 +109,8 @@ impl Platform {
                 .ok_or(PlatformError::BadInput("malformed direct conversation"))?;
             return Ok(a == user || b == user);
         }
-        if let Some(members) = self.cached_members(conv)? {
+        // #684 3B-2f：群成员缓存经关系事实端口（server RelationsService 注入）。
+        if let Some(members) = self.rel_cached_group_members(conv)? {
             return Ok(members.iter().any(|m| m == user));
         }
         // 频道：先看是不是频道，再按社群成员判定

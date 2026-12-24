@@ -80,6 +80,7 @@ impl Platform {
     }
 
     /// 登记会话属主（建群 / 建频道时调用）。幂等。
+    /// #684 3B-2f：关系域建群路径迁入 server 后仍需登记属主，提升为 `pub`。
     pub(crate) fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
         let name = match kind {
             wxlike_message::OwnerType::Direct => "direct",
@@ -105,7 +106,8 @@ impl Platform {
             };
             return a == user_id || b == user_id;
         }
-        self.is_member(conv_id, user_id).unwrap_or(false)
+        // #684 3B-2f：群成员判定经关系事实端口（server RelationsService 注入）。
+        self.rel_is_group_member(conv_id, user_id).unwrap_or(false)
     }
 
     /// 调用者是不是这个会话的参与者（AUTHZ-012 / #230）。
@@ -250,7 +252,16 @@ fn participant_on_port(
         OwnerType::Direct => {
             direct_participants(conv).is_some_and(|(a, b)| a == user_id || b == user_id)
         }
-        OwnerType::Group => crate::domain::repo::groups::role_of(port, conv, user_id)?.is_some(),
+        OwnerType::Group => {
+            // #684 3B-2f：群成员角色查询随关系域迁入 `wxlike-relations`；经平台
+            // `StorageSqlExec` 走 `RelExec` 端口，`RelError` 经 `PlatformError::from`
+            // 原样传播（查错 fail-closed，不吞错），与已删 `repo::groups::role_of`
+            // 的 SQL / 非成员 None / 错误传播语义逐字等价。
+            let exec = crate::storage::sql_port::StorageSqlExec(port);
+            wxlike_relations::group::group_member_role_via(&exec, conv, user_id)
+                .map_err(crate::error::PlatformError::from)?
+                .is_some()
+        }
         OwnerType::Channel => channel_participant_on_port(port, conv, user_id)?,
     };
     if allowed {

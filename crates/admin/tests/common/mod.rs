@@ -24,7 +24,6 @@ use wxlike_admin::{App, Config, PlatformRead};
 use wxlike_platform::{
     AuditTrail, GovernanceGate, Platform, PlatformOptions, PlatformState, ReportDesk,
 };
-
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const ADMIN_TOKEN: &str = "read-token-0123456789abcdef";
@@ -82,7 +81,10 @@ pub fn seed(p: &PlatformState) -> Seed {
     let bob = p.register("bob", "pw").unwrap();
     let carol = p.register("carol", "pw").unwrap();
     let dave = p.register("dave", "pw").unwrap();
-    let group = p
+    // #684 3B-2f：建群编排迁到 server relations_mount；admin 测试经 dev-dep
+    // 复用真实 RelationsService（dev 边不参与 dep_graph 生产分层守卫），保留建群
+    // 副作用（成员信箱快照 / 审计 / owner_kind），不另写 SQL 占位。
+    let group = wxlike_server::relations_mount::RelationsService::new(p.clone())
         .create_group(&alice, "研发大群", &[bob.clone(), carol])
         .unwrap();
     // 命令审计的形状（`audit_mw.rs`）：action = "cmd.<id>"
@@ -158,11 +160,17 @@ pub fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Ar
 }
 
 /// 起一个真的平台 HTTP 服务，返回 base URL。
+///
+/// #684 3B-2f：关系域路由（/api/groups*、/api/friends*、blocks 等）已迁到
+/// server `relations_mount`；这里把真实挂载 merge 进平台路由，admin 审计/只读
+/// 用例打到的就是线上同一套关系 HTTP 面。
 pub async fn serve_platform(p: PlatformState) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let (relations, _relations_service) = wxlike_server::relations_mount::assemble(&p);
+    let app = Platform::router(p.clone()).merge(relations);
     tokio::spawn(async move {
-        let _ = axum::serve(listener, Platform::router(p)).await;
+        let _ = axum::serve(listener, app).await;
     });
     // 等监听真正可用（第一次 connect 成功即可，别用固定 sleep）
     for _ in 0..100 {

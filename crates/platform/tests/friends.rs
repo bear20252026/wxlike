@@ -5,12 +5,11 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{app, call, platform, req, signup, Recorder};
+use common::{app, call, platform, req, signup, PlatformRelExt, Recorder};
 use serde_json::json;
 use std::sync::Arc;
 use wxlike_core::MsgKind;
-use wxlike_platform::FriendRequests;
-use wxlike_platform::{Platform, PlatformState, SocialGraph, SocialRelations};
+use wxlike_platform::{Platform, PlatformState};
 
 async fn scene() -> (PlatformState, Recorder) {
     let state = platform();

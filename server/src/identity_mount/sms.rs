@@ -9,9 +9,14 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 use wxlike_api::client_ip::TrustedClientIp;
+use wxlike_core::e2ee::PreKeyBundle;
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
-use wxlike_platform::{AccountSessions, PlatformError, SessionPair};
+use wxlike_platform::storage::StorageConnection;
+use wxlike_platform::{AccountSessions, PlatformError, PlatformState, SessionPair};
+use wxlike_security::device_keys;
+use wxlike_security::device_keys_pg;
+use wxlike_security::SecError;
 
 use crate::mount_common::{actor_or_response, err_response, parse_json};
 
@@ -323,8 +328,76 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
 // 设备密钥轮换
 // ---------------------------------------------------------------------------
 
-/// `POST /api/keys/rotate`（会话鉴权）：校验 actor 与请求形状；服务端密钥库装配
-/// 补齐前诚实 501，不伪造轮换代次。
+/// 解析后的轮换请求：device_id/reason 非空，bundle 反序列化为 [`PreKeyBundle`]。
+#[derive(Clone, Debug)]
+struct RotateRequest {
+    device_id: String,
+    reason: String,
+    bundle: PreKeyBundle,
+}
+
+/// 解析 `/api/keys/rotate` 请求体；缺字段/类型错/bundle 反序列化失败统一回 400，
+/// 不回显内部细节。验签与归属在域层（`device_keys::validate`）继续 fail-closed。
+fn parse_rotate_request(payload: &Value) -> Result<RotateRequest, Response> {
+    let Some(device_id) = require_str(payload, "device_id") else {
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
+    };
+    let Some(reason) = require_str(payload, "reason") else {
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
+    };
+    let Some(bundle_value) = payload.get("bundle") else {
+        return Err(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"));
+    };
+    let bundle: PreKeyBundle = serde_json::from_value(bundle_value.clone())
+        .map_err(|_| err_response(StatusCode::BAD_REQUEST, "BAD_INPUT"))?;
+    Ok(RotateRequest {
+        device_id: device_id.to_string(),
+        reason: reason.to_string(),
+        bundle,
+    })
+}
+
+/// 安全域错误 → 稳定 HTTP 状态码 + 分类码（不回显 sqlx/rusqlite/验签内部细节）。
+fn map_rotate_error(e: &SecError) -> Response {
+    let (status, code) = match e {
+        // 包结构/验签/归属失败都是客户端坏输入（400）。
+        SecError::BadInput(_) | SecError::Crypto(_) => (StatusCode::BAD_REQUEST, "BAD_INPUT"),
+        SecError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+        SecError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
+        // 存储/序列化/坏代次/内部错误一律 500，不把驱动细节回给客户端。
+        SecError::Forbidden(_)
+        | SecError::Corrupted(_)
+        | SecError::Db(_)
+        | SecError::Pg(_)
+        | SecError::Json(_)
+        | SecError::Io(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    };
+    err_response(status, code)
+}
+
+/// SQLite 后端同步轮换段：在阻塞线程内取原生 rusqlite 连接调用既有域函数
+/// （[`device_keys::rotate`]）。不新增 runtime/block_on；PG 路径不走这里。
+fn rotate_sqlite_blocking(
+    platform: &PlatformState,
+    actor: &str,
+    req: &RotateRequest,
+    now: i64,
+) -> Result<u64, SecError> {
+    let conn = platform.db().acquire();
+    let StorageConnection::Sqlite(guard) = conn else {
+        return Err(SecError::Forbidden("sqlite backend required"));
+    };
+    device_keys::rotate(&guard, actor, &req.device_id, &req.bundle, &req.reason, now)
+}
+
+/// `POST /api/keys/rotate`（会话鉴权）：actor 只来自平台 sessions 表；解析
+/// device_id/reason/bundle 为 [`PreKeyBundle`]（坏输入 400），按后端分派：
+///
+/// * PG：原生 async [`device_keys_pg::rotate_pg`]（事务内 `FOR UPDATE` + epoch
+///   CAS，写 `security_rotation` 审计），在 async handler 直接 await，不经过阻塞池；
+/// * SQLite：既有同步 [`device_keys::rotate`] 经 `spawn_blocking` + 连接守卫执行。
+///
+/// 成功回 200 + 新 epoch；错误分类 400/404/409/500，不回显内部细节。
 pub(super) async fn keys_rotate(
     State(s): State<IdentityState>,
     headers: HeaderMap,
@@ -337,22 +410,137 @@ pub(super) async fn keys_rotate(
     let Some(payload) = parse_json(&body) else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    if require_str(&payload, "device_id").is_none() || require_str(&payload, "reason").is_none() {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
-    }
-    let Some(bundle) = payload.get("bundle") else {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    let req = match parse_rotate_request(&payload) {
+        Ok(req) => req,
+        Err(response) => return response,
     };
-    if !bundle.is_object() {
-        return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
+    let now = now_ms();
+
+    // 直接取廉价的后端池句柄（内部 Arc），不在 async 上下文获取任何同步锁。
+    let pg_pool = s.platform.db().postgres_pool();
+
+    let result = if let Some(pool) = pg_pool {
+        device_keys_pg::rotate_pg(
+            pool.pool(),
+            &actor,
+            &req.device_id,
+            &req.bundle,
+            &req.reason,
+            now,
+        )
+        .await
+    } else {
+        let platform = s.platform.clone();
+        let actor = actor.clone();
+        let req = req.clone();
+        let ran = tokio::task::spawn_blocking(move || {
+            rotate_sqlite_blocking(&platform, &actor, &req, now)
+        })
+        .await;
+        match ran {
+            Ok(result) => result,
+            Err(_) => Err(SecError::Forbidden("rotation blocking task failed")),
+        }
+    };
+
+    match result {
+        Ok(epoch) => (
+            StatusCode::OK,
+            Json(json!({
+                "device_id": req.device_id,
+                "epoch": epoch,
+                "rotated": true
+            })),
+        )
+            .into_response(),
+        Err(e) => map_rotate_error(&e),
     }
-    let _ = actor;
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        Json(json!({
-            "error": "KEY_ROTATION_NOT_CONFIGURED",
-            "message": "服务端设备密钥轮换装配未就绪（security_device_key 迁移/PreKeyBundle 验签）；未执行任何轮换"
-        })),
-    )
-        .into_response()
+}
+
+#[cfg(test)]
+mod rotate_tests {
+    use super::*;
+    use wxlike_core::e2ee::Device;
+
+    fn valid_payload() -> Value {
+        let bundle = Device::new().bundle("u1");
+        json!({
+            "device_id": "dev-a",
+            "reason": "reinstall",
+            "bundle": serde_json::to_value(bundle).expect("serialize bundle"),
+        })
+    }
+
+    #[test]
+    fn parse_rotate_request_accepts_valid_bundle() {
+        let req = parse_rotate_request(&valid_payload()).expect("valid request");
+        assert_eq!(req.device_id, "dev-a");
+        assert_eq!(req.reason, "reinstall");
+        assert_eq!(req.bundle.user_id, "u1");
+    }
+
+    #[test]
+    fn parse_rotate_request_rejects_missing_or_bad_fields() {
+        // 缺 device_id / reason / bundle、bundle 非对象、bundle 缺必填字段。
+        let bad_payloads = [
+            json!({"reason": "r", "bundle": {}}),
+            json!({"device_id": "d", "bundle": {}}),
+            json!({"device_id": "d", "reason": "r"}),
+            json!({"device_id": "d", "reason": "r", "bundle": "not-an-object"}),
+            json!({"device_id": "d", "reason": "r", "bundle": {}}),
+            json!({"device_id": "", "reason": "r", "bundle": {}}),
+        ];
+        for bad in bad_payloads {
+            let response = parse_rotate_request(&bad).expect_err("bad payload must be rejected");
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "payload={bad}");
+        }
+    }
+
+    #[test]
+    fn map_rotate_error_classifies_status_codes() {
+        assert_eq!(
+            map_rotate_error(&SecError::BadInput("x")).status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            map_rotate_error(&SecError::Crypto(
+                wxlike_core::e2ee::CryptoError::UnverifiedBundle
+            ))
+            .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            map_rotate_error(&SecError::NotFound("x")).status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            map_rotate_error(&SecError::Conflict("x")).status(),
+            StatusCode::CONFLICT
+        );
+        // 存储/内部错误一律 500，不回显细节。
+        assert_eq!(
+            map_rotate_error(&SecError::Forbidden("x")).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        assert_eq!(
+            map_rotate_error(&SecError::Corrupted("x")).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        let json_err = serde_json::from_str::<Value>("{").expect_err("bad json");
+        assert_eq!(
+            map_rotate_error(&SecError::Json(json_err)).status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+
+    #[test]
+    fn forged_bundle_signature_maps_to_bad_input() {
+        let mut bundle = Device::new().bundle("u1");
+        bundle.signature = String::new();
+        let crypto_err = bundle
+            .verify_signature()
+            .expect_err("empty signature must fail verification");
+        let response = map_rotate_error(&SecError::Crypto(crypto_err));
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
 }

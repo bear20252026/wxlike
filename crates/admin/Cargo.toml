@@ -60,6 +60,10 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 # 集成测试里对独立平台 HTTP 夹具发请求；生产面已改进程内直调，不再依赖 ureq。
 ureq = { version = "3", features = ["json"] }
+# #684 3B-2f：admin 集成测试的 live 平台服务要挂真实关系路由（/api/groups*），
+# seed 建群走 RelationsService。生产依赖方向是 server -> admin（组合根内嵌 admin）；
+# 这里仅在测试目标上以 dev-dep 反向复用 server 挂载，dev 边不参与 dep_graph 生产分层守卫。
+wxlike-server = { path = "../../server" }
 # 测试里要**生成**当前动态码（平台只在库里验码，不导出造码函数）。
 # totp-rs 不是新增第三方代码：wxlike-platform 已用同一个主版本。
 totp-rs = { version = "5", default-features = false, features = ["gen_secret"] }

@@ -152,15 +152,18 @@ impl<T: ToParam> ToParam for Option<T> {
 }
 
 /// `params![a, b, c]`：后端中立，替代 `rusqlite::params!`。
+///
+/// #684 3B-2f：宏由 server `relations_mount` 等下游 crate 经
+/// `wxlike_platform::storage::params` 复用，因此展开必须走 `storage` 的公开
+/// 再导出路径（`port` 本身仍是 `pub(crate)`）。
+#[macro_export]
 macro_rules! params {
     ($($value:expr),* $(,)?) => {
-        $crate::storage::port::Params::new(vec![
-            $($crate::storage::port::ToParam::to_param(&$value)),*
+        $crate::storage::Params::new(vec![
+            $($crate::storage::ToParam::to_param(&$value)),*
         ])
     };
 }
-
-pub(crate) use params;
 
 impl rusqlite::ToSql for Param {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
@@ -662,7 +665,7 @@ impl<T: FromStorage> FromStorage for Option<T> {
 }
 
 /// `query_row` 没有命中时用 `NotFound` 表达；`.optional()` 把它折成 `None`。
-pub(crate) trait OptionalExt<T> {
+pub trait OptionalExt<T> {
     fn optional(self) -> Result<Option<T>>;
 }
 

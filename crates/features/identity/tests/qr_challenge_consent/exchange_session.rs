@@ -241,3 +241,59 @@ fn qr_intermediate_states_are_not_a_session() {
         0
     );
 }
+
+/// #684 3B-2b：扫码兑换在真实 PostgreSQL 上采用批准者设备并只开一条会话的 parity。
+#[test]
+fn postgres_qr_exchange_adopts_device_and_single_use() {
+    let Some(()) = pg::with_pg(|exec| {
+        let user = pg::unique_tag("pg-exch");
+        let dev = format!("{user}-dev");
+        pg::seed_user(exec, &user, 1_000);
+        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).expect("create on pg");
+        wxlike_identity::qr_login::bind_with(
+            exec,
+            &wxlike_identity::qr_login::QrBindInput {
+                id: &ticket.id,
+                secret: "",
+                verifier: VERIFIER,
+                device_id: &dev,
+                platform: "desktop",
+                label: "pg",
+                ip_hint: "127.0.0.1",
+                now: 1_000,
+            },
+        )
+        .expect("bind on pg");
+        wxlike_identity::qr_login::scan_with(exec, &ticket.secret, &user, 1_100)
+            .expect("scan on pg");
+        wxlike_identity::qr_login::approve_with(exec, &ticket.id, &user, 1_200)
+            .expect("approve on pg");
+        let grant = wxlike_identity::qr_login::exchange_with(
+            exec,
+            &ticket.id,
+            VERIFIER,
+            wxlike_identity::Audience::User,
+            "127.0.0.1",
+            1_300,
+        )
+        .expect("exchange on pg");
+        assert!(!grant.access_token.is_empty());
+        let device = wxlike_identity::device::get_with(exec, &dev)
+            .expect("device query")
+            .expect("device adopted on pg");
+        assert_eq!(device.user_id, user);
+        // 同一挑战只能兑换一次。
+        assert!(wxlike_identity::qr_login::exchange_with(
+            exec,
+            &ticket.id,
+            VERIFIER,
+            wxlike_identity::Audience::User,
+            "127.0.0.1",
+            1_400
+        )
+        .is_err());
+        pg::cleanup_user(exec, &user);
+    }) else {
+        return;
+    };
+}

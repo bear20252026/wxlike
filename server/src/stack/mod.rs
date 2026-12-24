@@ -25,6 +25,9 @@ use hub::{build_hub, drain_governance_disconnects, HubSink};
 /// A running stack: one QUIC hub + one HTTP router over one SQLite file.
 pub struct Stack {
     pub platform: PlatformState,
+    /// #684 3B-2f：关系域服务层（好友/群/群管理/陌生人）。集成测试经它调用
+    /// 建群/禁言等同步 seam；生产 HTTP 走 `relations_mount` 路由。
+    pub relations: Arc<crate::relations_mount::RelationsService>,
     pub store: Arc<Store>,
     /// G06/N7：支付/账本域句柄。集成测试用它创建意图、签名回调、独立 SQL 取证。
     pub commerce: Arc<wxlike_commerce::Commerce>,
@@ -390,7 +393,7 @@ pub async fn start_stack_with_secrets(
     // 经 build_app 顶层 Extension 层注入全部路由供 TrustedClientIp 提取器读取。
     let trusted_proxy = crate::env::trusted_proxy_config_from_env()?;
     // #295 / G06 / G07：各域在自己的 assemble 里装表、拼路由、起清理作业。
-    let (feature, commerce, workers) = assemble_apps(
+    let (feature, commerce, workers, relations) = assemble_apps(
         &platform,
         opts.db_path.as_deref(),
         &secrets,
@@ -417,6 +420,7 @@ pub async fn start_stack_with_secrets(
     let hub_lease = hub.leak();
     Ok(Stack {
         platform,
+        relations,
         store,
         commerce,
         hub: handle,
@@ -611,6 +615,7 @@ async fn assemble_apps(
     FeatureApps,
     Arc<wxlike_commerce::Commerce>,
     Vec<tokio::task::JoinHandle<()>>,
+    Arc<crate::relations_mount::RelationsService>,
 )> {
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
@@ -626,6 +631,10 @@ async fn assemble_apps(
     ));
     // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
     let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
+    // #684 3B-2f：关系域（好友/群/群管理/陌生人与可见性）。装配时把关系事实
+    // 端口与群缓存清理钩子注入 platform，供存活域与治理联动复用；服务句柄透出
+    // 给 Stack 供集成测试调用建群/禁言 seam。
+    let (relations_app, relations_service) = crate::relations_mount::assemble(platform);
     // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
     let content_fav = assemble_content_favorites(
         platform,
@@ -664,6 +673,7 @@ async fn assemble_apps(
             discovery: discover_bundle.discovery.router,
             ai: ai_mount.router,
             identity: identity_app,
+            relations: relations_app,
             content: content_fav.content_router,
             favorites: content_fav.favorites_router,
             search: content_fav.search_router,
@@ -672,6 +682,7 @@ async fn assemble_apps(
         },
         commerce,
         workers,
+        relations_service,
     ))
 }
 

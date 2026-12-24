@@ -26,7 +26,8 @@ use crate::storage::{OptionalExt as _, PgRef, StorageConnection, StorageDialect}
 /// SQLite 实现。SQL 与 `domain::users` / `domain::security` 里的既有语句
 /// 逐字一致；迁移调用点时先换端口，再换 SQL。
 /// 这个用户 id 在 `users` 表里存在吗（不区分注销状态，调用方各自再判）。
-pub(in crate::domain) fn user_exists(c: &StorageConnection<'_>, user_id: &str) -> Result<bool> {
+/// #684 3B-2f：server 关系挂载复用，提升为 `pub`。
+pub fn user_exists(c: &StorageConnection<'_>, user_id: &str) -> Result<bool> {
     Ok(c.query_row(
         "SELECT 1 FROM users WHERE id = ?1",
         crate::storage::params![user_id],
@@ -36,7 +37,7 @@ pub(in crate::domain) fn user_exists(c: &StorageConnection<'_>, user_id: &str) -
     .is_some())
 }
 
-pub(in crate::domain) struct SqliteUsersRepo<'a> {
+pub struct SqliteUsersRepo<'a> {
     conn: &'a Connection,
 }
 
@@ -258,7 +259,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
 
 /// PostgreSQL 实现。物理表是 `identity_user`，不是 `users` 视图；写路径
 /// 不依赖视图触发器，读路径也不依赖视图的列别名。
-pub(in crate::domain) struct PostgresUsersRepo<'a> {
+pub struct PostgresUsersRepo<'a> {
     pg: PgRef<'a>,
 }
 
@@ -567,13 +568,14 @@ impl UsersRepo for PostgresUsersRepo<'_> {
 
 /// 按 `Db` 后端选择 `users` 实现：SQLite 走旧守卫，PostgreSQL 走
 /// `PostgresUsersRepo`。domain 只认这一层，不再直接构造 `SqliteUsersRepo`。
-pub(in crate::domain) enum BackendUsersRepo<'a> {
+/// #684 3B-2f：server 关系挂载好友目标解析复用，提升为 `pub`。
+pub enum BackendUsersRepo<'a> {
     Sqlite(SqliteUsersRepo<'a>),
     Postgres(PostgresUsersRepo<'a>),
 }
 
 impl<'a> BackendUsersRepo<'a> {
-    pub(in crate::domain) fn new(conn: &'a StorageConnection<'_>) -> Result<Self> {
+    pub fn new(conn: &'a StorageConnection<'_>) -> Result<Self> {
         Ok(match crate::storage::backend_ref(conn)? {
             crate::storage::BackendRef::Sqlite(c) => Self::Sqlite(SqliteUsersRepo::new(c)),
             crate::storage::BackendRef::Postgres(p) => Self::Postgres(PostgresUsersRepo::new(p)),
@@ -749,7 +751,7 @@ pub(in crate::domain) fn disable_totp_step(
 /// 按归一化手机号查活跃用户 id（手机号加好友解析入口）。
 ///
 /// 只查 `deleted_at IS NULL` 的账号；注销账号不参与好友查找。
-pub(in crate::domain) fn find_id_by_phone(
+pub fn find_id_by_phone(
     c: &StorageConnection<'_>,
     phone: &str,
 ) -> Result<Option<String>> {
@@ -944,9 +946,15 @@ mod tests {
         assert!(consume_totp_step(&conn, "pg-totp-u1", 101).expect("next step wins"));
 
         assert!(confirm_totp_step(&conn, "pg-totp-u1", 102).expect("confirm consumes"));
-        assert!(repo.totp_enabled("pg-totp-u1").unwrap(), "confirm 后必须启用");
+        assert!(
+            repo.totp_enabled("pg-totp-u1").unwrap(),
+            "confirm 后必须启用"
+        );
         assert!(disable_totp_step(&conn, "pg-totp-u1", 103).expect("disable consumes"));
-        assert!(!repo.totp_enabled("pg-totp-u1").unwrap(), "disable 后必须关闭");
+        assert!(
+            !repo.totp_enabled("pg-totp-u1").unwrap(),
+            "disable 后必须关闭"
+        );
 
         cleanup();
     }

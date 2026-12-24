@@ -9,7 +9,7 @@ use crate::storage::{StorageConnection, StorageDialect, StorageRow};
 use wxlike_identity::qr_login::{QrExec, QrKind, QrParam, QrValue};
 use wxlike_relations::exec::{RelExec, RelKind, RelParam, RelValue};
 
-pub(crate) struct StorageSqlExec<'a, 'b>(pub(crate) &'b StorageConnection<'a>);
+pub struct StorageSqlExec<'a, 'b>(pub &'b StorageConnection<'a>);
 
 fn param(p: &QrParam) -> Param {
     match p {

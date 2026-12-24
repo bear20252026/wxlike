@@ -14,7 +14,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::{app, call, platform, req, signup};
+use common::{app, call, platform, req, signup, PlatformRelExt};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
 use wxlike_platform::PlatformState;

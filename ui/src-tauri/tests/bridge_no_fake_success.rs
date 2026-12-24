@@ -5,15 +5,14 @@
 //! 凭据。写得出成功信封的地方，都必须同时给出"那件事真在服务端发生了"的证据。
 //!
 //! 四条口径与判据：
-//! 1. `identity.qr_login.cancel`：只停本地轮询不算取消。判据 = 撤销后再查一次票据
-//!    状态，必须 `REJECTED`；做不到就报错并保留本地轮询，绝不回 `cancelled: true`。
-//!    "做不到"这件事本身已经在服务端核实过：唯一的撤销面 `POST /api/qr/tickets
-//!    /{id}/reject` 要求调用者 = **扫码那一侧**的账号（
-//!    `crates/features/identity/src/qr_login.rs::decide`：必须处在 `scanned` 且
-//!    `scanned_by == 调用者`），而回查用的 `GET /api/qr/tickets/{id}` 又要求调用者
-//!    = **创建者**（`crates/platform/src/qr_login.rs::ticket_state`）。所以桌面这条
-//!    会话只有在"自己扫了自己建的票"这一种形状下才有权撤销；没扫过的票没有任何
-//!    可撤销端点 ⇒ `NOT_IMPLEMENTED`（服务端没挂撤销面）/链路不通 ⇒ `OFFLINE`。
+//! 1. `identity.qr_login.cancel`：只停本地轮询不算取消。#684 Stage 3B-2 后桌面
+//!    统一走 `/api/qr/login`（PKCE）：取消打 `POST /api/qr/login/{id}/reject`，
+//!    该面要求**扫码者会话**且票据处于 `scanned`（服务端
+//!    `crates/features/identity/src/qr_login/exchange.rs::reject_with`）；有本地
+//!    verifier 时再 `GET /api/qr/login/{id}?verifier=` 回查必须是 `rejected`。
+//!    做不到（未扫码 / 不是扫码者 / 链路不通）就报错并保留本地轮询，绝不回
+//!    `cancelled: true`。桌面创建者在未扫码阶段没有创建者撤票端点，故未扫码
+//!    取消稳定报 `NOT_IMPLEMENTED`（需手机侧操作），链路不通报 `OFFLINE`。
 //! 2. `identity.session.logout` / `identity.qr_login.switch_account`：必须真的调
 //!    `POST /api/logout`，并且**回查**旧凭据再打 `/api/me` 拿到 401 才算撤销；
 //!    撤销没生效时本地会话原样保留（抹掉一张还生效的凭据只会让人失去重试机会）。
@@ -356,7 +355,10 @@ async fn an_unreachable_logout_reports_offline_and_keeps_the_session() {
         "Connection Failed",
         "Connect error",
     ] {
-        assert!(!text.contains(leaked), "OFFLINE 信封不得泄漏 {leaked}：{reply}");
+        assert!(
+            !text.contains(leaked),
+            "OFFLINE 信封不得泄漏 {leaked}：{reply}"
+        );
     }
     assert_eq!(
         handle.state::<AppState>().auth_token().as_deref(),
@@ -453,7 +455,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-/// 记路的 QR mock：只用来造"撤销面拒绝 / 路由没挂 / 回查不是 REJECTED"这几类
+/// 记路的 QR mock：只用来造"撤销面拒绝 / 路由没挂 / 回查不是 rejected"这几类
 /// 真服务端不会给的响应形状，并把桥按顺序打出来的每个请求记下来——
 /// "缺 id 时到底有没有发过撤销请求"这种判据只能这么证。
 #[derive(Clone)]
@@ -494,14 +496,14 @@ async fn mock_reject(
     State(mock): State<MockQr>,
     Path(ticket): Path<String>,
 ) -> (StatusCode, Json<Value>) {
-    mock.note("POST", format!("/api/qr/tickets/{ticket}/reject"));
+    mock.note("POST", format!("/api/qr/login/{ticket}/reject"));
     let status =
         StatusCode::from_u16(mock.reject_status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (status, Json(json!({ "error": mock.reject_msg })))
 }
 
-async fn mock_ticket_state(State(mock): State<MockQr>, Path(ticket): Path<String>) -> Json<Value> {
-    mock.note("GET", format!("/api/qr/tickets/{ticket}"));
+async fn mock_poll(State(mock): State<MockQr>, Path(ticket): Path<String>) -> Json<Value> {
+    mock.note("GET", format!("/api/qr/login/{ticket}"));
     Json(json!({ "state": mock.ticket_state }))
 }
 
@@ -523,69 +525,95 @@ fn qr_mock(mock: MockQr) -> (String, MockQr) {
             // 这种判据就没法写了。
             .route("/", axum::routing::get(|| async { "mock qr is up" }))
             .route(
-                "/api/qr/tickets/{ticket_id}/reject",
+                "/api/qr/login/{ticket_id}/reject",
                 axum::routing::post(mock_reject),
             )
-            .route(
-                "/api/qr/tickets/{ticket_id}",
-                axum::routing::get(mock_ticket_state),
-            )
+            .route("/api/qr/login/{ticket_id}", axum::routing::get(mock_poll))
             .fallback(mock_anything)
             .with_state(mock.clone()),
     );
     (base, mock)
 }
 
+/// 测试用 PKCE verifier（64 字符 unreserved，满足服务端 43..=128 校验）。
+const TEST_QR_VERIFIER: &str = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
+
 /// 服务端那张票的当前状态（独立凭据视角，绕开桥，免得自己查自己）。
-fn server_ticket_state(probe: &AppState, ticket: &str) -> String {
+/// 新契约轮询必须带本地 verifier。
+fn server_qr_state(probe: &AppState, qr_id: &str, verifier: &str) -> String {
+    let path = format!("/api/qr/login/{qr_id}?verifier={verifier}");
     probe
-        .raw_json("GET", &format!("/api/qr/tickets/{ticket}"), None)
-        .unwrap_or_else(|e| panic!("回查票据 {ticket} 的状态失败：{e}"))["state"]
+        .raw_json("GET", &path, None)
+        .unwrap_or_else(|e| panic!("回查票据 {qr_id} 的状态失败：{e}"))["state"]
         .as_str()
         .unwrap_or_default()
         .to_string()
 }
 
-/// 直接对服务端建一张票（不经过桥，所以不会起轮询线程）。
-fn raw_create_ticket(probe: &AppState) -> (String, String) {
+/// 直接对服务端建一张票并完成 bind（不经过桥，所以不会起轮询线程）。
+/// 返回 `(qr_id, secret, verifier)`；verifier 由测试本地生成并用于后续轮询。
+fn raw_create_qr_login(probe: &AppState) -> (String, String, String) {
     let created = probe
-        .raw_json("POST", "/api/qr/tickets", Some(&json!({})))
-        .expect("真服务端建票必须成功（/api/qr/tickets 未挂载 = 夹具坏了）");
-    let ticket = created["ticket_id"]
+        .raw_json(
+            "POST",
+            "/api/qr/login",
+            Some(&json!({ "device_id": "desk-test", "platform": "desktop" })),
+        )
+        .expect("真服务端建票必须成功（/api/qr/login 未挂载 = 夹具坏了）");
+    let qr_id = created["qr_id"]
         .as_str()
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| panic!("建票响应没有 ticket_id：{created}"))
-        .to_string();
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            created["ticket"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| panic!("建票响应没有 qr_id/ticket：{created}"));
     let secret = created["secret"]
         .as_str()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| panic!("建票响应没有 secret：{created}"))
         .to_string();
-    (ticket, secret)
+    let verifier = TEST_QR_VERIFIER.to_string();
+    probe
+        .raw_json(
+            "POST",
+            &format!("/api/qr/login/{qr_id}/bind"),
+            Some(&json!({
+                "secret": secret,
+                "verifier": verifier,
+                "device_id": "desk-test",
+                "platform": "desktop",
+                "label": "测试桌面",
+            })),
+        )
+        .expect("bind 必须成功（verifier/device_id/platform 合法）");
+    (qr_id, secret, verifier)
 }
 
-/// ①取消后回查票据状态必须是已撤销（不是 PENDING/CREATED/SCANNED）。
+/// ①取消后回查票据状态必须是 rejected（不是 pending/scanned/approved）。
 ///
-/// 撤销面只认扫码那一侧的账号（见 `revoke_qr_ticket` 的注释），所以要造出
-/// "这条会话真有权撤销"的形状，唯一办法是让同一账号既建票又扫自己的票——
-/// 这正是本条测试顺便证明的另一半：**权限形状不对时桥就该报错**。
+/// 新契约 reject 只认扫码者会话且票据处于 scanned，所以要造出"这条会话真有权
+/// 撤销"的形状：同一账号既建票（raw create+bind）又扫自己的票，再经桥 cancel。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_qr_login_leaves_the_ticket_rejected_on_the_server() {
     let (http, _quic, _platform) = stack().await;
     let (_app, handle, token) = signed_in(&http, "q_cancel_ok");
     let desk = AppState::new(&http);
     desk.set_auth_token(&token);
-    let (ticket, secret) = raw_create_ticket(&desk);
+    let (ticket, secret, verifier) = raw_create_qr_login(&desk);
     desk.raw_json(
         "POST",
-        &format!("/api/qr/tickets/{ticket}/scan"),
+        "/api/qr/login/scan",
         Some(&json!({ "secret": secret })),
     )
-    .expect("同一账号扫自己的票：把票据推到唯一可撤销的那一档");
+    .expect("同一账号扫自己的票：把票据推到唯一可撤销的 scanned 档");
     assert_eq!(
-        server_ticket_state(&desk, &ticket),
-        "SCANNED",
-        "夹具先把票推到 SCANNED，否则这条测试证不了撤销"
+        server_qr_state(&desk, &ticket, &verifier),
+        "scanned",
+        "夹具先把票推到 scanned，否则这条测试证不了撤销"
     );
 
     let reply = call(
@@ -596,28 +624,36 @@ async fn cancelled_qr_login_leaves_the_ticket_rejected_on_the_server() {
     let data = ok_data(&reply, "取消扫码登录（这条会话有权撤销）");
     assert_eq!(data["cancelled"], json!(true), "{reply}");
     assert_eq!(data["server_revoked"], json!(true), "{reply}");
-    assert_eq!(data["state"], json!("REJECTED"), "{reply}");
+    assert_eq!(data["state"], json!("rejected"), "{reply}");
 
-    // 判据本体：桥说已撤销，服务端那张票就必须真的已是撤销。
-    let now = server_ticket_state(&desk, &ticket);
-    assert_eq!(now, "REJECTED", "取消后服务端状态必须已是撤销，实际 {now}");
+    // 判据本体：桥说已撤销，服务端那张票就必须真的已是 rejected。
+    let now = server_qr_state(&desk, &ticket, &verifier);
+    assert_eq!(
+        now, "rejected",
+        "取消后服务端状态必须已是 rejected，实际 {now}"
+    );
     // 撤销真挡住登录：手机侧再也批不了这张票。
-    let approve = desk.raw_json("POST", &format!("/api/qr/tickets/{ticket}/approve"), None);
+    let approve = desk.raw_json(
+        "POST",
+        &format!("/api/qr/login/{ticket}/approve"),
+        Some(&json!({})),
+    );
     assert!(
         approve.is_err(),
         "已撤销的票据不能再被批准，实际：{approve:?}"
     );
 }
 
-/// ②-无权：桌面自建的票还没人扫 ⇒ 服务端没有任何可撤销面 ⇒ 报错并说"未撤销、
-/// 需手机侧操作"，绝不回 `cancelled: true`（停本地轮询拦不住手机点"同意"）。
+/// ②-无权：桌面自建的票还没人扫 ⇒ reject 面 409（需扫码者会话且票据处于
+/// scanned）⇒ 报错并说"未撤销、需手机侧操作"，绝不回 `cancelled: true`
+/// （停本地轮询拦不住手机点"同意"）。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qr_cancel_without_a_scanner_reports_not_revoked_instead_of_cancelled() {
     let (http, _quic, _platform) = stack().await;
     let (_app, handle, token) = signed_in(&http, "q_cancel_noauth");
     let desk = AppState::new(&http);
     desk.set_auth_token(&token);
-    let (ticket, _secret) = raw_create_ticket(&desk);
+    let (ticket, _secret, verifier) = raw_create_qr_login(&desk);
 
     let reply = call(
         &handle,
@@ -633,10 +669,10 @@ async fn qr_cancel_without_a_scanner_reports_not_revoked_instead_of_cancelled() 
         !reply.to_string().contains("cancelled"),
         "不许把没撤销报成已取消：{reply}"
     );
-    // 实话要与现实一致：服务端那张票确实还在原处。
+    // 实话要与现实一致：服务端那张票确实还在原处（pending）。
     assert_eq!(
-        server_ticket_state(&desk, &ticket),
-        "CREATED",
+        server_qr_state(&desk, &ticket, &verifier),
+        "pending",
         "撤销没生效时服务端状态不许被说成变了"
     );
 }
@@ -647,7 +683,7 @@ async fn qr_cancel_without_a_scanner_reports_not_revoked_instead_of_cancelled() 
 /// "别人扫了但不是你"需要两条凭据同时出现在桥里。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qr_cancel_surfaces_a_refusing_server_as_error_not_cancelled() {
-    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "SCANNED"));
+    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "scanned"));
     let (app, handle) = boot();
     let state = AppState::new(mock.as_str());
     state.set_auth_token("tk-creator");
@@ -656,22 +692,22 @@ async fn qr_cancel_surfaces_a_refusing_server_as_error_not_cancelled() {
     let reply = call(
         &handle,
         "identity.qr_login.cancel",
-        json!({ "ticket_id": "tk-42" }),
+        json!({ "ticket_id": "tk-42", "verifier": TEST_QR_VERIFIER }),
     );
     let err = error(&reply, "服务端拒绝撤销的取消", "NOT_IMPLEMENTED");
     let msg = err["message"].as_str().unwrap_or_default();
     assert!(msg.contains("403"), "要把服务端的拒绝原样带回来：{reply}");
-    assert!(msg.contains("SCANNED"), "要给出回查到的状态：{reply}");
+    assert!(msg.contains("scanned"), "要给出回查到的状态：{reply}");
     assert!(
         !reply.to_string().contains("cancelled"),
         "不许把没撤销报成已取消：{reply}"
     );
-    // 报错之前确实发了撤销请求并回查过（不是"没做就说没做"）。
+    // 报错之前确实发了撤销请求，并在拒绝后用 verifier 回查过（不是"没做就说没做"）。
     assert_eq!(
         seen.calls(),
         vec![
-            "POST /api/qr/tickets/tk-42/reject".to_string(),
-            "GET /api/qr/tickets/tk-42".to_string()
+            "POST /api/qr/login/tk-42/reject".to_string(),
+            "GET /api/qr/login/tk-42".to_string()
         ],
         "撤销 + 回查两次都要真的打出去"
     );
@@ -703,10 +739,10 @@ async fn qr_cancel_against_an_unreachable_server_is_retryable_and_not_cancelled(
 
 /// ③-缺关键参数：没有票据 id（参数没给/空串/全空白）且桥内也没有进行中的票据
 /// ⇒ VALIDATION，而且**一条 HTTP 都不许发**——旧形状是 `unwrap_or_default()`
-/// 拿空串当 id 去 `/api/qr/tickets//reject` 走一圈再回成功。
+/// 拿空串当 id 去 `/api/qr/login//reject` 走一圈再回成功。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn qr_cancel_without_a_ticket_id_never_touches_the_revoke_endpoint() {
-    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "SCANNED"));
+    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "scanned"));
     let (app, handle) = boot();
     let state = AppState::new(mock.as_str());
     state.set_auth_token("tk-creator");
@@ -736,7 +772,7 @@ async fn qr_cancel_without_a_ticket_id_never_touches_the_revoke_endpoint() {
 /// ③-空串不许顶替有效 id：点名参数优先取到的那张票才是撤销目标。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn blank_ticket_id_never_becomes_the_revoke_target() {
-    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "SCANNED"));
+    let (mock, seen) = qr_mock(MockQr::new(403, "not the scanning account", "scanned"));
     let (app, handle) = boot();
     let state = AppState::new(mock.as_str());
     state.set_auth_token("tk-creator");
@@ -745,20 +781,20 @@ async fn blank_ticket_id_never_becomes_the_revoke_target() {
     let reply = call(
         &handle,
         "identity.qr_login.cancel",
-        json!({ "challenge_id": "tk-A", "ticket_id": "" }),
+        json!({ "challenge_id": "tk-A", "ticket_id": "", "verifier": TEST_QR_VERIFIER }),
     );
     error(&reply, "空 ticket_id 不许顶替有效 id", "NOT_IMPLEMENTED");
     assert_eq!(
         seen.calls(),
         vec![
-            "POST /api/qr/tickets/tk-A/reject".to_string(),
-            "GET /api/qr/tickets/tk-A".to_string()
+            "POST /api/qr/login/tk-A/reject".to_string(),
+            "GET /api/qr/login/tk-A".to_string()
         ],
         "{reply}"
     );
     for call_log in seen.calls() {
         assert!(
-            !call_log.contains("tickets//") && !call_log.contains("tickets/%20"),
+            !call_log.contains("/api/qr/login//") && !call_log.contains("/api/qr/login/%20"),
             "撤销请求打到了空票据 id：{call_log}"
         );
     }

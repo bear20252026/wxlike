@@ -24,7 +24,8 @@
 //!
 //! 未覆盖边界：真实短信供应商投递（本构建 `UnconfiguredSmsSender` fail-closed，不回显
 //! 验证码）；手机端 scan/approve 的 Bearer 鉴权 HTTP 路径（本测试用端口播种批准状态，
-//! 兑换→签发→刷新的 HTTP 链路仍是真实 handler 与 PG）；`/api/keys/rotate` 仍诚实 501。
+//! 兑换→签发→刷新的 HTTP 链路仍是真实 handler 与 PG）。`/api/keys/rotate` 的 PG 链路
+//! 由 `server/tests/pg_security_keys.rs` 单独覆盖。
 
 use axum::body::Body;
 use axum::extract::ConnectInfo;

@@ -426,10 +426,13 @@ impl GroupMembership for PlatformMembership {
     fn is_member(&self, conversation: &str, user: &str) -> wxlike_commerce::Result<bool> {
         // 查库失败的具体原因只落日志，不透给调用方；域内会统一映射为
         // MEMBERSHIP_UNAVAILABLE（失败关闭，不猜成员）。
-        self.0.is_member(conversation, user).map_err(|err| {
-            tracing::warn!(%err, "commerce 群成员查询失败");
-            CommerceError::MembershipUnavailable
-        })
+        // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
+        self.0
+            .rel_is_group_member(conversation, user)
+            .map_err(|err| {
+                tracing::warn!(%err, "commerce 群成员查询失败");
+                CommerceError::MembershipUnavailable
+            })
     }
 }
 

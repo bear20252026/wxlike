@@ -23,7 +23,6 @@
 //! 库同文件）；内存库没有第二条连接可开——联动显式跳过并落日志，内存平台
 //! 是测试/单进程演示形态，治理镜像本就没有跨进程读者。
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::Connection;
@@ -118,14 +117,19 @@ impl GovernanceDeviceSink for ChannelGovernanceSink {
     }
 }
 
+/// 群成员缓存清理回调（#684 3B-2f 后缓存归 server `relations_mount` 持有）。
+type GroupCacheClearHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// 平台联动端口的连接与缓存句柄。由 [`crate::Platform::open_with`] 装配。
 pub(crate) struct GovernanceLinks {
     /// 独立连接（文件库才有）。`None` = 内存库或 PG profile。
     sidecar: Option<Mutex<Connection>>,
     /// PG 后端共享的池。PG profile 下治理镜像/跨域计数走池上的一条连接。
     pg: Option<Arc<crate::storage::PostgresPool>>,
-    /// 与 `Platform::group_cache` 共享的同一把缓存（Arc 化后的字段本身）。
-    group_cache: Arc<Mutex<HashMap<String, crate::domain::groups::GroupCacheEntry>>>,
+    /// 群成员缓存清理钩子（#684 3B-2f 后缓存归 server `relations_mount` 持有）。
+    /// 治理 `CacheClear{scope:"group"}` 与账户注销联动经此回调清掉挂载侧缓存；
+    /// `None`（未装配关系挂载，如纯 platform 单测）时清理事件仅留痕。
+    group_cache_clear: Mutex<Option<GroupCacheClearHook>>,
     /// 设备侧联动句柄（断 WS/QUIC 泵）。`None` = 本进程没跑 hub（测试 /
     /// 嵌入式 / 未装配），断连事件只留痕。
     device_sink: Mutex<Option<Arc<dyn GovernanceDeviceSink>>>,
@@ -136,7 +140,6 @@ impl GovernanceLinks {
     pub(crate) fn open(
         path: Option<&str>,
         pg: Option<Arc<crate::storage::PostgresPool>>,
-        group_cache: Arc<Mutex<HashMap<String, crate::domain::groups::GroupCacheEntry>>>,
     ) -> crate::error::Result<Self> {
         let sidecar = match path {
             Some(p) => {
@@ -153,9 +156,17 @@ impl GovernanceLinks {
         Ok(Self {
             sidecar,
             pg,
-            group_cache,
+            group_cache_clear: Mutex::new(None),
             device_sink: Mutex::new(None),
         })
+    }
+
+    /// 注入关系域群缓存清理钩子（由 server `relations_mount::assemble` 调用）。
+    pub(crate) fn set_group_cache_clear_hook(&self, hook: GroupCacheClearHook) {
+        *self
+            .group_cache_clear
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
     pub(crate) fn set_device_sink(&self, sink: Option<Arc<dyn GovernanceDeviceSink>>) {
@@ -246,11 +257,16 @@ impl GovernanceLinks {
         }
     }
 
-    fn clear_group_cache(&self, key: &str) {
-        self.group_cache
+    /// 清群成员缓存：委托给 server 关系挂载注入的钩子；未注入时 no-op。
+    pub(crate) fn clear_group_cache(&self, key: &str) {
+        let hook = self
+            .group_cache_clear
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(key);
+            .clone();
+        if let Some(hook) = hook {
+            hook(key);
+        }
     }
 
     fn revoke_sessions(&self, user_id: &str, count: u64) {

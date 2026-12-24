@@ -42,7 +42,9 @@ use wxlike_content::{
     RelationGraph,
 };
 use wxlike_media::MediaService;
-use wxlike_platform::{AdminAccess, PlatformState, ReportDesk, SocialGraph, SocialRelations};
+// #684 3B-2f：关系事实经 Platform 注入的 RelationFacts 端口（rel_* 助手）访问，
+// 不再直接依赖已迁入 relations_mount 的 SocialGraph/SocialRelations trait。
+use wxlike_platform::{AdminAccess, PlatformState, RelationFacts, ReportDesk};
 
 use crate::mount_common::{err_response, parse_json};
 use crate::platform_sessions::PlatformSessions;
@@ -405,20 +407,15 @@ impl RelationGraph for PlatformRelationGraph {
     }
 
     fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
-        // 分组可见性：取作者好友列表中该好友的分组标签。查询失败或无分组均返回 None
+        // 分组可见性：经关系事实端口取该好友的分组标签。查询失败或无分组均返回 None
         // （content 可见性里 None != 受众分组，天然保守隐藏）。
-        let friends = match self.platform.friends(owner) {
-            Ok(friends) => friends,
+        match self.platform.rel_friend_group(owner, friend) {
+            Ok(group) => group,
             Err(err) => {
                 tracing::warn!("content relation friend_group 查询失败，按无分组处理: {err}");
-                return None;
+                None
             }
-        };
-        friends
-            .into_iter()
-            .find(|f| f.friend_id == friend)
-            .map(|f| f.friend_group)
-            .filter(|group| !group.is_empty())
+        }
     }
 
     fn blocked_either(&self, a: &str, b: &str) -> bool {

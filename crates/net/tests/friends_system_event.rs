@@ -16,7 +16,9 @@ use tower::ServiceExt as _;
 use wxlike_core::{Envelope, MsgKind};
 use wxlike_mq::{memory::MemoryMq, memory::MemoryRoutes, MqRouter};
 use wxlike_net::{run_mq_hub, HubHandle};
-use wxlike_platform::{Platform, PlatformOptions, SocialGraph, SocialRelations};
+use wxlike_platform::{Platform, PlatformOptions};
+// #684 3B-2f：关系域门面 trait 与挂载已迁到 server relations_mount。
+use wxlike_server::relations_mount::{assemble, SocialGraph, SocialRelations};
 use wxlike_transport_client::Client;
 
 /// Adapts the hub handle to the platform's event sink.
@@ -67,7 +69,8 @@ async fn friend_request_reaches_online_peer_through_hub() {
     .unwrap()
     .shared();
     platform.set_event_sink(Arc::new(HubSink(hub.handle())));
-    let app = Platform::router(platform.clone());
+    let (relations, relations_svc) = assemble(&platform);
+    let app = Platform::router(platform.clone()).merge(relations);
 
     // two accounts in the platform data plane
     let (_, reply) = post_json(
@@ -164,8 +167,8 @@ async fn friend_request_reaches_online_peer_through_hub() {
     assert_eq!(accepted.sender, bob);
 
     // and both sides now agree they are friends, straight from SQLite
-    assert!(platform.are_friends(&alice, &bob).unwrap());
-    assert!(platform.are_friends(&bob, &alice).unwrap());
+    assert!(relations_svc.are_friends(&alice, &bob).unwrap());
+    assert!(relations_svc.are_friends(&bob, &alice).unwrap());
 }
 
 #[tokio::test]
@@ -176,7 +179,8 @@ async fn friend_event_for_offline_peer_is_parked_not_dropped() {
         .unwrap();
     let platform = Platform::in_memory().unwrap().shared();
     platform.set_event_sink(Arc::new(HubSink(hub.handle())));
-    let app = Platform::router(platform.clone());
+    let (relations, relations_svc) = assemble(&platform);
+    let app = Platform::router(platform.clone()).merge(relations);
 
     let (_, reply) = post_json(
         &app,
@@ -222,7 +226,7 @@ async fn friend_event_for_offline_peer_is_parked_not_dropped() {
     assert_eq!(got.kind, MsgKind::System);
     assert_eq!(got.sender, alice);
     assert_eq!(
-        platform.friends(&alice).unwrap().len(),
+        relations_svc.friends(&alice).unwrap().len(),
         0,
         "request is not a friendship"
     );
