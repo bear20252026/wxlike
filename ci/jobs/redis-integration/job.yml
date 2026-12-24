@@ -1,0 +1,56 @@
+jobs:
+  # issue #684 Stage 3B-3f：discovery 临时态（presence/nearby 网格、摇一摇匹配、
+  # nonce/限流、location_share 活跃会话）Redis 后端真实跑测。
+  #
+  # 与 pg-integration（PG 持久事实：opt-in/blocklist/geo reports/contact QR 卡片）互补：
+  # 本作业只依赖 rust 域标志，常规 crates/features/discovery 或 server 变更也跑。
+  # 真实 Redis 只在 GitHub Actions services 容器里跑；本机云主机无 redis/cargo。
+  # 测试二进制 server/tests/redis_discovery_redis.rs 为 `#![cfg(feature = "redis")]`，
+  # 必须经 `--features redis` 编译；ci/jobs/build/redis_discovery_tests.sh 严格校验
+  # executed>0 / failed=0 / cargo rc=0，0 执行或编译失败一律红（无 `|| true`）。
+  redis-integration:
+    name: redis-integration
+    needs: [select]
+    if: needs.select.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      redis:
+        # 与 docker-compose.yml / containers/server/compose.prod.yml 同一固定版本（digest 钉死）。
+        image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      WXLIKE_TEST_REDIS_URL: redis://localhost:6379/0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - name: 等 Redis 就绪
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if bash -c 'exec 3<>/dev/tcp/localhost/6379' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "redis did not become ready" >&2
+          exit 1
+      - name: toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ runner.os }}-redis-integration-${{ env.RUSTUP_TOOLCHAIN }}
+      - name: discovery Redis 后端测试（真实 Redis，WXLIKE_TEST_REDIS_URL）
+        run: bash ci/jobs/build/redis_discovery_tests.sh

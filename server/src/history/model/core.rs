@@ -2,9 +2,11 @@
 
 use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
-use wxlike_core::{MsgBody, MsgId, Store};
+use wxlike_core::{MsgBody, MsgId};
 // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
 use wxlike_platform::{ConversationAccess, Platform};
+
+use super::super::HistoryArchivePort;
 
 /// May `user_id` read conversation `conv_id`? Direct chats: the caller must
 /// be one of the two id halves. Groups: platform membership. This check is
@@ -27,13 +29,27 @@ pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool
 /// 会话，更旧的直聊不进搜索范围（history 与实时投递不受影响）。
 pub const MAX_DIRECT_CONV_SCAN: usize = 500;
 
-pub fn allowed_convs(platform: &Platform, store: &Store, user_id: &str) -> Vec<String> {
+pub async fn allowed_convs(
+    platform: &Platform,
+    archive: &dyn HistoryArchivePort,
+    user_id: &str,
+) -> Vec<String> {
     let mut convs = platform.rel_groups_of_user(user_id).unwrap_or_default();
-    if let Ok(all) = store.list_conversations() {
-        for conv in all.into_iter().take(MAX_DIRECT_CONV_SCAN) {
-            if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id) {
-                convs.push(conv.id);
+    // 与旧实现 `if let Ok(all) = store.list_conversations()` 一致：归档会话列表
+    // 故障时不阻断群聊可见性（群成员由 platform 权威裁决），仅跳过直聊补全。
+    match archive.list_conversations().await {
+        Ok(all) => {
+            for conv in all.into_iter().take(MAX_DIRECT_CONV_SCAN) {
+                if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id) {
+                    convs.push(conv.id);
+                }
             }
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                "allowed_convs: list archive conversations failed; direct convs skipped"
+            );
         }
     }
     convs.sort();

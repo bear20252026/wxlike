@@ -54,10 +54,9 @@ fn app_with_catalog(platform: &wxlike_platform::PlatformState) -> Router {
     ));
     let service = Arc::new(MiniService::open(dir.join("mini-state.json")).unwrap());
     service.upsert_app(sample_app()).unwrap();
-    mini_mount::router(Arc::new(AppState {
-        service,
-        platform: platform.clone(),
-    }))
+    // JSON 后端（SQLite/测试模式）：AppState::json 包成 MiniStore trait 对象，
+    // HTTP 行为与重构前一致。
+    mini_mount::router(Arc::new(AppState::json(service, platform.clone())))
 }
 
 fn rand_suffix() -> u64 {

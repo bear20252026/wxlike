@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 
@@ -19,14 +19,14 @@ const POI_MAX_RESULTS: u32 = 50;
 const MAX_NAME_BYTES: usize = 128;
 
 /// 坐标系必须随坐标一起传递；不同坐标系不得静默混用。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CoordSystem {
     Wgs84,
     Gcj02,
     Bd09,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coord {
     pub lat: f64,
     pub lng: f64,
@@ -46,7 +46,7 @@ impl Coord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SharePrecision {
     Exact,
     Approx100m,
@@ -77,7 +77,7 @@ pub struct ShareSession {
     pub state: ShareState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ShareState {
     Active,
     Stopped,
@@ -152,31 +152,158 @@ pub trait NavigationPort: Send + Sync {
     async fn open(&self, target: &NavigationTarget) -> Result<()>;
 }
 
-struct SessionRecord {
-    conversation_id: String,
-    host: String,
-    members: BTreeSet<String>,
-    joined: BTreeSet<String>,
-    expires_at_ms: i64,
-    interval_ms: i64,
-    precision: SharePrecision,
-    background_limited: bool,
-    state: ShareState,
-    seq: u64,
+/// 会话持久/缓存记录（Redis JSON 或内存）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRecord {
+    pub conversation_id: String,
+    pub host: String,
+    pub members: BTreeSet<String>,
+    pub joined: BTreeSet<String>,
+    pub expires_at_ms: i64,
+    pub interval_ms: i64,
+    pub precision: SharePrecision,
+    pub background_limited: bool,
+    pub state: ShareState,
+    pub seq: u64,
 }
 
-struct PositionRecord {
-    coord: Coord,
-    accuracy_m: f32,
-    seq: u64,
-    updated_at_ms: i64,
+/// 单个成员的最新位置记录。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PositionRecord {
+    pub coord: Coord,
+    pub accuracy_m: f32,
+    pub seq: u64,
+    pub updated_at_ms: i64,
+}
+
+/// 位置共享活跃会话与位置的临时态端口（Redis 实现；内存实现仅用于测试/dev fallback）。
+#[async_trait]
+pub trait LocationShareStore: Send + Sync {
+    async fn session_put(&self, id: &str, session: SessionRecord, ttl_ms: i64) -> Result<()>;
+    async fn session_get(&self, id: &str) -> Result<Option<SessionRecord>>;
+    async fn session_remove(&self, id: &str) -> Result<()>;
+    async fn session_find_active_by_host(
+        &self,
+        host: &str,
+        now_ms: i64,
+    ) -> Result<Option<SessionRecord>>;
+
+    async fn position_put(
+        &self,
+        session_id: &str,
+        user: &str,
+        position: PositionRecord,
+        ttl_ms: i64,
+    ) -> Result<()>;
+    async fn position_get(&self, session_id: &str, user: &str) -> Result<Option<PositionRecord>>;
+    async fn positions_list(&self, session_id: &str) -> Result<Vec<(String, PositionRecord)>>;
+    async fn position_remove(&self, session_id: &str, user: &str) -> Result<()>;
+    async fn positions_remove(&self, session_id: &str) -> Result<()>;
+}
+
+/// 内存位置共享存储：仅用于单测与显式 dev/test fallback。
+#[derive(Default)]
+pub struct MemoryLocationShareStore {
+    sessions: Mutex<HashMap<String, SessionRecord>>,
+    positions: Mutex<HashMap<String, HashMap<String, PositionRecord>>>,
+}
+
+#[async_trait]
+impl LocationShareStore for MemoryLocationShareStore {
+    async fn session_put(&self, id: &str, session: SessionRecord, _ttl_ms: i64) -> Result<()> {
+        let Ok(mut sessions) = self.sessions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        sessions.insert(id.to_owned(), session);
+        Ok(())
+    }
+
+    async fn session_get(&self, id: &str) -> Result<Option<SessionRecord>> {
+        let Ok(sessions) = self.sessions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(sessions.get(id).cloned())
+    }
+
+    async fn session_remove(&self, id: &str) -> Result<()> {
+        let Ok(mut sessions) = self.sessions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        sessions.remove(id);
+        Ok(())
+    }
+
+    async fn session_find_active_by_host(
+        &self,
+        host: &str,
+        now_ms: i64,
+    ) -> Result<Option<SessionRecord>> {
+        let Ok(sessions) = self.sessions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(sessions
+            .values()
+            .find(|s| s.host == host && s.state == ShareState::Active && s.expires_at_ms > now_ms)
+            .cloned())
+    }
+
+    async fn position_put(
+        &self,
+        session_id: &str,
+        user: &str,
+        position: PositionRecord,
+        _ttl_ms: i64,
+    ) -> Result<()> {
+        let Ok(mut positions) = self.positions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        positions
+            .entry(session_id.to_owned())
+            .or_default()
+            .insert(user.to_owned(), position);
+        Ok(())
+    }
+
+    async fn position_get(&self, session_id: &str, user: &str) -> Result<Option<PositionRecord>> {
+        let Ok(positions) = self.positions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(positions.get(session_id).and_then(|m| m.get(user)).cloned())
+    }
+
+    async fn positions_list(&self, session_id: &str) -> Result<Vec<(String, PositionRecord)>> {
+        let Ok(positions) = self.positions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(positions
+            .get(session_id)
+            .map(|m| m.iter().map(|(u, p)| (u.clone(), p.clone())).collect())
+            .unwrap_or_default())
+    }
+
+    async fn position_remove(&self, session_id: &str, user: &str) -> Result<()> {
+        let Ok(mut positions) = self.positions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        if let Some(session_positions) = positions.get_mut(session_id) {
+            session_positions.remove(user);
+        }
+        Ok(())
+    }
+
+    async fn positions_remove(&self, session_id: &str) -> Result<()> {
+        let Ok(mut positions) = self.positions.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        positions.remove(session_id);
+        Ok(())
+    }
 }
 
 pub struct LocationShareService<C: Clock, L: PlatformLocationPort> {
     clock: C,
     platform: L,
-    sessions: Mutex<HashMap<String, SessionRecord>>,
-    positions: Mutex<HashMap<String, HashMap<String, PositionRecord>>>,
+    store: Arc<dyn LocationShareStore>,
 }
 
 /// [`LocationShareService::start`] 的全部入参：发起人、会话、成员、TTL、
@@ -191,16 +318,25 @@ pub struct LocationShareStartInput<'a> {
 }
 
 impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
+    /// 纯内存装配（单测/演示/显式 dev fallback）。
     pub fn new(clock: C, platform: L) -> Self {
+        Self::with_store(
+            clock,
+            platform,
+            Arc::new(MemoryLocationShareStore::default()),
+        )
+    }
+
+    /// 注入后端存储（生产组合根：Redis）。
+    pub fn with_store(clock: C, platform: L, store: Arc<dyn LocationShareStore>) -> Self {
         Self {
             clock,
             platform,
-            sessions: Mutex::new(HashMap::new()),
-            positions: Mutex::new(HashMap::new()),
+            store,
         }
     }
 
-    pub fn start(&self, input: LocationShareStartInput<'_>) -> Result<ShareSession> {
+    pub async fn start(&self, input: LocationShareStartInput<'_>) -> Result<ShareSession> {
         let LocationShareStartInput {
             host,
             conversation_id,
@@ -229,13 +365,11 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
         let interval_ms = interval_ms
             .unwrap_or(DEFAULT_INTERVAL_MS)
             .clamp(MIN_INTERVAL_MS, DEFAULT_TTL_MS);
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        if sessions
-            .values()
-            .any(|s| s.host == host && s.state == ShareState::Active && s.expires_at_ms > now_ms)
+        if self
+            .store
+            .session_find_active_by_host(host, now_ms)
+            .await?
+            .is_some()
         {
             return Err(DiscoveryError::Conflict("active share session"));
         }
@@ -253,26 +387,30 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
             seq: 0,
         };
         let view = session_view(&id, &record);
-        sessions.insert(id.clone(), record);
+        self.store.session_put(&id, record, ttl_ms).await?;
         Ok(ShareSession { id, ..view })
     }
 
     /// 显式加入才可读位置；会话成员由 G03 的会话授权集传入。
-    pub fn join(&self, actor: &str, session_id: &str) -> Result<ShareSession> {
+    pub async fn join(&self, actor: &str, session_id: &str) -> Result<ShareSession> {
         let now_ms = self.clock.now_ms();
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = active_session(&mut sessions, session_id, now_ms)?;
+        let mut record = self
+            .store
+            .session_get(session_id)
+            .await?
+            .ok_or(DiscoveryError::NotFound)?;
+        ensure_active(&record, now_ms)?;
         if !record.members.contains(actor) {
             return Err(DiscoveryError::Forbidden);
         }
         record.joined.insert(actor.to_owned());
-        Ok(session_view(session_id, record))
+        self.store
+            .session_put(session_id, record.clone(), session_ttl(&record, now_ms))
+            .await?;
+        Ok(session_view(session_id, &record))
     }
 
-    pub fn update(
+    pub async fn update(
         &self,
         actor: &str,
         session_id: &str,
@@ -287,20 +425,16 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
             return Err(DiscoveryError::InvalidArgument("accuracy"));
         }
         let now_ms = self.clock.now_ms();
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = active_session(&mut sessions, session_id, now_ms)?;
+        let mut record = self
+            .store
+            .session_get(session_id)
+            .await?
+            .ok_or(DiscoveryError::NotFound)?;
+        ensure_active(&record, now_ms)?;
         if !record.joined.contains(actor) {
             return Err(DiscoveryError::Forbidden);
         }
-        let mut positions = self
-            .positions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let session_positions = positions.entry(session_id.to_owned()).or_default();
-        if let Some(previous) = session_positions.get(actor) {
+        if let Some(previous) = self.store.position_get(session_id, actor).await? {
             if now_ms - previous.updated_at_ms < record.interval_ms {
                 return Err(DiscoveryError::RateLimited);
             }
@@ -315,42 +449,44 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
             updated_at_ms: now_ms,
             stale: false,
         };
-        session_positions.insert(
-            actor.to_owned(),
-            PositionRecord {
-                coord,
-                accuracy_m,
-                seq: record.seq,
-                updated_at_ms: now_ms,
-            },
-        );
+        self.store
+            .session_put(session_id, record.clone(), session_ttl(&record, now_ms))
+            .await?;
+        self.store
+            .position_put(
+                session_id,
+                actor,
+                PositionRecord {
+                    coord,
+                    accuracy_m,
+                    seq: record.seq,
+                    updated_at_ms: now_ms,
+                },
+                record.interval_ms * STALE_INTERVALS,
+            )
+            .await?;
         Ok(view)
     }
 
-    pub fn latest(&self, reader: &str, session_id: &str) -> Result<Vec<PositionView>> {
+    pub async fn latest(&self, reader: &str, session_id: &str) -> Result<Vec<PositionView>> {
         let now_ms = self.clock.now_ms();
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = active_session(&mut sessions, session_id, now_ms)?;
+        let record = self
+            .store
+            .session_get(session_id)
+            .await?
+            .ok_or(DiscoveryError::NotFound)?;
+        ensure_active(&record, now_ms)?;
         if !record.joined.contains(reader) {
             return Err(DiscoveryError::Forbidden);
         }
         let interval_ms = record.interval_ms;
         let members: BTreeSet<String> = record.joined.clone();
-        let positions = self
-            .positions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let Some(session_positions) = positions.get(session_id) else {
-            return Ok(Vec::new());
-        };
-        Ok(session_positions
-            .iter()
-            .filter(|(user, _)| members.contains(*user))
+        let positions = self.store.positions_list(session_id).await?;
+        Ok(positions
+            .into_iter()
+            .filter(|(user, _)| members.contains(user))
             .map(|(user, position)| PositionView {
-                user_id: user.clone(),
+                user_id: user,
                 coord: position.coord,
                 accuracy_m: position.accuracy_m,
                 seq: position.seq,
@@ -360,71 +496,56 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
             .collect())
     }
 
-    pub fn leave(&self, actor: &str, session_id: &str) -> Result<()> {
+    pub async fn leave(&self, actor: &str, session_id: &str) -> Result<()> {
         if actor.is_empty() {
             return Err(DiscoveryError::Unauthorized);
         }
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = sessions
-            .get_mut(session_id)
+        let mut record = self
+            .store
+            .session_get(session_id)
+            .await?
             .ok_or(DiscoveryError::NotFound)?;
         if actor == record.host {
             return Err(DiscoveryError::InvalidArgument("host must stop session"));
         }
         record.joined.remove(actor);
-        drop(sessions);
-        self.positions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .get_mut(session_id)
-            .map(|positions| positions.remove(actor));
+        let ttl_ms = session_ttl(&record, self.clock.now_ms());
+        self.store.session_put(session_id, record, ttl_ms).await?;
+        self.store.position_remove(session_id, actor).await?;
         Ok(())
     }
 
     /// 群成员被移除或权限撤销：立即清掉位置并禁止继续读写。
-    pub fn remove_member(&self, host: &str, session_id: &str, member: &str) -> Result<()> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = sessions
-            .get_mut(session_id)
+    pub async fn remove_member(&self, host: &str, session_id: &str, member: &str) -> Result<()> {
+        let mut record = self
+            .store
+            .session_get(session_id)
+            .await?
             .ok_or(DiscoveryError::NotFound)?;
         if record.host != host {
             return Err(DiscoveryError::Forbidden);
         }
         record.joined.remove(member);
         record.members.remove(member);
-        drop(sessions);
-        self.positions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .get_mut(session_id)
-            .map(|positions| positions.remove(member));
+        let ttl_ms = session_ttl(&record, self.clock.now_ms());
+        self.store.session_put(session_id, record, ttl_ms).await?;
+        self.store.position_remove(session_id, member).await?;
         Ok(())
     }
 
-    pub fn stop(&self, host: &str, session_id: &str) -> Result<()> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = sessions
-            .get_mut(session_id)
+    pub async fn stop(&self, host: &str, session_id: &str) -> Result<()> {
+        let mut record = self
+            .store
+            .session_get(session_id)
+            .await?
             .ok_or(DiscoveryError::NotFound)?;
         if record.host != host {
             return Err(DiscoveryError::Forbidden);
         }
         record.state = ShareState::Stopped;
         record.joined.clear();
-        drop(sessions);
-        self.positions
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .remove(session_id);
+        self.store.session_put(session_id, record, 0).await?;
+        self.store.positions_remove(session_id).await?;
         Ok(())
     }
 
@@ -451,18 +572,15 @@ impl<C: Clock, L: PlatformLocationPort> LocationShareService<C, L> {
     }
 }
 
-fn active_session<'a>(
-    sessions: &'a mut HashMap<String, SessionRecord>,
-    session_id: &str,
-    now_ms: i64,
-) -> Result<&'a mut SessionRecord> {
-    let record = sessions
-        .get_mut(session_id)
-        .ok_or(DiscoveryError::NotFound)?;
+fn ensure_active(record: &SessionRecord, now_ms: i64) -> Result<()> {
     if record.state != ShareState::Active || record.expires_at_ms <= now_ms {
         return Err(DiscoveryError::Expired);
     }
-    Ok(record)
+    Ok(())
+}
+
+fn session_ttl(record: &SessionRecord, now_ms: i64) -> i64 {
+    (record.expires_at_ms - now_ms).max(1)
 }
 
 fn session_view(id: &str, record: &SessionRecord) -> ShareSession {

@@ -8,17 +8,22 @@ use axum::extract::FromRequestParts;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
-use wxlike_core::Store;
 use wxlike_net::HubHandle;
 use wxlike_platform::{AccountSessions, Authed, PlatformState};
 
+mod archive_port;
 mod conv_search;
 mod conversations_list;
 mod handlers;
 mod model;
+mod search_port;
 
+pub use archive_port::{HistoryArchivePort, PgHistoryArchiveAdapter, SqliteHistoryArchive};
 use handlers::{
     forward_message, history_page, one_message, recall_message, search_messages, send_message,
+};
+pub use search_port::{
+    MessageSearchCandidate, MessageSearchPort, PgArchiveMessageSearch, TantivyMessageSearch,
 };
 
 pub(crate) use model::secret_ttl_expired;
@@ -46,11 +51,15 @@ pub use model::{
 };
 
 /// Shared by the history/search handlers (they need the platform for
-/// authorization and the store for the rows).
+/// authorization and the archive port for the rows).
 pub struct HistoryDeps {
     pub platform: PlatformState,
-    pub store: Arc<Store>,
-    /// history 读路径的后端中立端口。SQLite 下端口背后是组合根打开的共享
+    /// 历史归档正文/消息查询的后端中立端口（#684 3B-3a）。SQLite 后端为
+    /// `SqliteHistoryArchive`（包组合根打开的共享 `core::Store`）；PG 后端为
+    /// [`PgHistoryArchiveAdapter`]（纯 async sqlx，多实例共享 PG 归档表）。
+    /// history 读路径不再直接持有节点本地 `wxlike_core::Store`。
+    pub archive: Arc<dyn HistoryArchivePort>,
+    /// history 读路径的后端中立信箱端口。SQLite 下端口背后是组合根打开的共享
     /// `MessageStore`（同一 Arc 实例）；PG 下为 `PgMessageStore` 原生端口，由
     /// 组合根按 `WXLIKE_STORAGE` 装配（见 [`crate::message_backend`]）。
     /// 覆盖 fetch/游标/ack/unread 与 conversations；hub 写路径在 stack 装配期
@@ -58,10 +67,12 @@ pub struct HistoryDeps {
     pub message_port: Arc<dyn wxlike_message::MessageStorePort>,
     /// 发送走 hub 的入站路径（与 QUIC 帧同一条），不另写一套。
     pub hub: HubHandle,
-    /// P3 ADR-22: read-only Tantivy replica over the mailbox (a projection —
-    /// visibility is always re-checked against the store; the writer lives in
-    /// the background indexer thread).
-    pub search: std::sync::Arc<wxlike_search::SearchIndex>,
+    /// 全局消息搜索的后端中立端口（#684 3B-3g）。SQLite 后端为
+    /// [`TantivyMessageSearch`]（节点本地 Tantivy 索引，写侧挂 SQLite Store
+    /// AppendListener，既有路径零回归）；PG 后端为 [`PgArchiveMessageSearch`]
+    /// （M039 归档表 `search_text` 原生 ILIKE 投影，跨实例共享，不依赖节点本地
+    /// Store/Tantivy）。端口只产候选，撤回/TTL/可见性仍由 handler 经 `archive` 复核。
+    pub search: Arc<dyn MessageSearchPort>,
     /// G05/图片 ingress：发送 `kind:"image"` 前用它校验 media 对象存在且
     /// `owner == 发送者`。`None` 表示媒体平面未装配（发送图片诚实回 501）。
     pub media: Option<Arc<wxlike_media::MediaService>>,

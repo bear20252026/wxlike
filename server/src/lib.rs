@@ -39,6 +39,8 @@ pub mod media_mount;
 pub mod message_backend;
 /// G08/D6：小程序域的组合根装配（目录/授权/安装落盘，install 与包体下载诚实阻塞）。
 pub mod mini_mount;
+/// #684 3B-3d：小程序控制面（apps/grants/installs）原生 PostgreSQL 仓储（M035）。
+pub mod mini_pg;
 /// G08：小程序真实域面（目录搜索/包检视/验签/容器沙箱启动），dispatch 进
 /// wxlike-miniapps / wxlike-container / wxlike-dpage，收口「测而未接」。
 pub mod mini_runtime;
@@ -70,10 +72,15 @@ pub use history::{
     allowed_convs, authorize_conv, history_routes, message_json, message_json_with_seq,
     HistoryAuth, HistoryDeps, MAX_DIRECT_CONV_SCAN,
 };
+pub use history::{
+    HistoryArchivePort, MessageSearchCandidate, MessageSearchPort, PgArchiveMessageSearch,
+    PgHistoryArchiveAdapter, TantivyMessageSearch,
+};
 pub use stack::{start_stack, start_stack_with_secrets, Stack, StackOptions};
 
 // 既有 `*_mount.rs` 经 `crate::non_empty_env` / `crate::sidecar_dir` 引用这两个根级函数；
-// `history_archive.rs`（既有文件，不改动）经 `super::message_json_with_seq` /
-// `super::secret_ttl_expired` 引用根级名字。`pub(crate)` 不新增对外导出。
+// `history_archive.rs`（#684 3B-3a 起经 `HistoryArchivePort` 读归档正文）仍经
+// `super::message_json_with_seq` / `super::secret_ttl_expired` 引用根级名字。
+// `pub(crate)` 不新增对外导出。
 pub(crate) use env::{non_empty_env, sidecar_dir};
 pub(crate) use history::secret_ttl_expired;

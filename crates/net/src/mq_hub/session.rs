@@ -603,36 +603,26 @@ async fn handle_receipt(
     if env.msg_id != NO_MSG_ID && state.seen.lock().await.check_and_insert(env.msg_id) {
         return Ok(());
     }
-    let Some(store) = &state.storage else {
-        eprintln!("[mq-hub] receipt without archival storage, dropping");
-        return Ok(());
-    };
     let Some(target) = env.refers_to() else {
         eprintln!("[mq-hub] receipt without refers_to, dropping");
         return Ok(());
     };
-    let original = match store.message_by_id(&target) {
-        Ok(Some(original)) => original,
-        Ok(None) => {
-            eprintln!("[mq-hub] receipt for an unknown message, dropping");
-            return Ok(());
-        }
-        Err(err) => {
-            // 存储查询失败：撤回 seen 占位，允许客户端重试，避免重试黑洞。
-            state.seen.lock().await.remove(env.msg_id);
-            return Err(err);
-        }
+    // 归档归属校验：PG 走归档写端口（与 hub 写同一 M037 池），SQLite 走 legacy Store。
+    let Some(original_env) =
+        super::archive_dispatch::receipt_original_env(state, env, target).await?
+    else {
+        return Ok(());
     };
-    if original.envelope.conv_id != env.conv_id {
+    if original_env.conv_id != env.conv_id {
         eprintln!(
             "[mq-hub] receipt conv {} does not own message {} (conv {}), dropping",
             env.conv_id,
             hex::encode(target),
-            original.envelope.conv_id
+            original_env.conv_id
         );
         return Ok(());
     }
-    if original.envelope.sender == env.sender {
+    if original_env.sender == env.sender {
         eprintln!("[mq-hub] author cannot receipt their own message, dropping");
         return Ok(());
     }
@@ -641,8 +631,7 @@ async fn handle_receipt(
     } else if let Some(members) = members {
         members.iter().any(|member| member == &env.sender)
     } else {
-        original
-            .envelope
+        original_env
             .to
             .iter()
             .any(|recipient| recipient == &env.sender)
@@ -657,7 +646,7 @@ async fn handle_receipt(
     }
     // 作者从归档行取，收件人只留作者；`env.to` 被完全忽略。
     let mut directed = env.clone();
-    directed.to = vec![original.envelope.sender];
+    directed.to = vec![original_env.sender];
     if let Err(err) = route_envelope(state, &directed, true).await {
         // 路由失败：撤回 seen 占位，客户端重试时不会被去重吞掉。
         state.seen.lock().await.remove(env.msg_id);
@@ -674,20 +663,9 @@ pub(super) async fn handle_recall(
     if env.msg_id != NO_MSG_ID && state.seen.lock().await.check_and_insert(env.msg_id) {
         return Ok(());
     }
-    let permitted = match (&state.storage, env.refers_to()) {
-        (Some(store), Some(target)) => match store.withdraw(&target, &env.conv_id, &env.sender) {
-            Ok(permitted) => permitted,
-            Err(err) => {
-                // 存储失败：撤回 seen 占位，允许客户端重试。
-                state.seen.lock().await.remove(env.msg_id);
-                return Err(err);
-            }
-        },
-        // 没有权威存储就无法确认"frame 是不是 sender 自己写的"：fail closed，
-        // 不转发。以前这里是放行，等于让任意成员撤回别人的消息（M-03）。
-        (None, _) => false,
-        (Some(_), None) => false,
-    };
+    // 撤回裁决：PG 走归档写端口（M037，作者绑定 WHERE），SQLite 走 legacy Store；
+    // 无权威存储时 fail closed，不转发（历史上曾放行，等于任意成员可撤回他人消息，M-03）。
+    let permitted = super::archive_dispatch::recall_permitted(state, env, env.refers_to()).await?;
     // 只有归档裁决通过后才动信箱副本：否则"无 store + 有 mailbox"的部署里，
     // 未授权撤回会先把信箱里的副本删掉，再被拒绝——留下一半副作用。
     if permitted {
@@ -765,7 +743,11 @@ async fn replay_content(
 ) -> anyhow::Result<()> {
     let msg_key = hex::encode(env.msg_id);
     let recipients = content_recipients(env, members);
-    if let Some(store) = &state.storage {
+    if let Some(writer) = &state.archive_writer {
+        // PG 端口后端：重放冲突校验走 M037；节点本地 delivery_outbox 随
+        // storage=None 停用，持久投递由 mailbox 端口负责。
+        super::guards::check_replay_port(writer.as_ref(), env).await?;
+    } else if let Some(store) = &state.storage {
         check_replay(store, env)?;
         store.ensure_deliveries(&msg_key, &recipients)?;
     }

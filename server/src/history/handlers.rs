@@ -170,7 +170,7 @@ pub(crate) async fn send_message(
         return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()).into());
     }
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub。
-    let quote = resolve_quote(&deps.store, &conv_id, body.quote_of.as_deref())?;
+    let quote = resolve_quote(&*deps.archive, &conv_id, body.quote_of.as_deref()).await?;
     let to = direct_recipients(&conv_id, &authed.user_id);
     // 三个 build_* 返回同一错误类型；match 臂内不各自 `?`，统一在 match 后传播，
     // 避免每个臂各计一个 `?` 决策点（探针扁平计数），语义不变。
@@ -191,7 +191,7 @@ pub(crate) async fn send_message(
         .map(str::to_string);
     if let Some(key) = idempotency_key.as_deref() {
         env.msg_id = idempotent_msg_id(key, &authed.user_id, &conv_id);
-        if let Some(msg_id) = http_send_replay(&deps, &env)? {
+        if let Some(msg_id) = http_send_replay(&deps, &env).await? {
             return Ok(send_ok(&conv_id, msg_id));
         }
     }
@@ -201,7 +201,7 @@ pub(crate) async fn send_message(
         // 比较上输给 sent_at_ms。这里回读一次已落库的原消息：请求字段一致就按
         // 成功重放返回，不一致仍然 409。
         if idempotency_key.is_some() && error.is::<wxlike_net::mq_hub::QuoteReplayConflict>() {
-            if let Some(msg_id) = http_send_replay(&deps, &env)? {
+            if let Some(msg_id) = http_send_replay(&deps, &env).await? {
                 return Ok(send_ok(&conv_id, msg_id));
             }
         }

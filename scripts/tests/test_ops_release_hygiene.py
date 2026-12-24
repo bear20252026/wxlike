@@ -5,9 +5,9 @@
 
 1. ``scripts/pg_apply_migrations.sh`` 的 M017 测试 fixture 必须是 CI 专用
    显式 opt-in（``APPLY_FIXTURES=1``），默认/生产路径绝不向任意 DATABASE_URL
-   灌测试假数据；同时 M025 与 M027-M032 必须在脚本中被应用且幂等。
-2. ``schema/registry/migrations.json`` 必须登记 M027-M032（M025 已在），
-   ``next_id`` 前进到 M033，且每个 module 文件真实存在。
+   灌测试假数据；同时 M025 与 M027-M039 必须在脚本中被应用且幂等。
+2. ``schema/registry/migrations.json`` 必须登记 M027-M039（M025 已在），
+   ``next_id`` 前进到 M040，且每个 module 文件真实存在。
 3. 根 ``Dockerfile`` 运行时阶段与 ``containers/server/Dockerfile`` 对齐
    （trixie 同 digest、sqlite3+tini、--only-upgrade 定向补丁、STOPSIGNAL/
    tini ENTRYPOINT、10001 非 root、/health 探针），同时保留根镜像自己的
@@ -47,6 +47,13 @@ REQUIRED_MIGRATIONS = {
     "M030": "schema/proposals/G03/0003_message_device_local.sql",
     "M031": "schema/proposals/G06/0003_commerce_pg_alignment.sql",
     "M032": "schema/proposals/G02/0013_security_device_keys_pg.sql",
+    "M033": "schema/proposals/G03/0004_offline_message.sql",
+    "M034": "schema/proposals/G10/0001_video_pg.sql",
+    "M035": "schema/proposals/G08/0001_mini_pg.sql",
+    "M036": "schema/proposals/G07/0001_catalog_orders.sql",
+    "M037": "schema/proposals/G03/0004_history_archive_pg.sql",
+    "M038": "schema/proposals/G07/0002_discovery_facts.sql",
+    "M039": "schema/proposals/G03/0005_message_search_pg.sql",
 }
 
 
@@ -110,10 +117,13 @@ class MigrationsRegistryTest(unittest.TestCase):
         self.assertIsInstance(migrations, list)
         ids = [m["id"] for m in migrations]
         self.assertEqual(len(ids), len(set(ids)), "迁移 id 不得重复")
-        for mid in ("M025", "M027", "M028", "M029", "M030", "M031", "M032"):
+        for mid in (
+            "M025", "M027", "M028", "M029", "M030", "M031", "M032",
+            "M033", "M034", "M035", "M036", "M037", "M038", "M039",
+        ):
             self.assertIn(mid, ids)
-        # M027-M032 已补登记，next_id 前进到 M033。
-        self.assertEqual(self.data["next_id"], "M033")
+        # 整合预演：M001-M039 连续登记，next_id 前进到 M040。
+        self.assertEqual(self.data["next_id"], "M040")
 
     def test_registered_modules_exist_and_fields_complete(self) -> None:
         for entry in self.data["migrations"]:
@@ -194,6 +204,105 @@ class CiCallSiteOptInTest(unittest.TestCase):
             self.assertIn("scripts/pg_apply_migrations.sh", text, f"{job_path} 必须调用共享脚本")
             self.assertIn('APPLY_FIXTURES: "1"', text, f"{job_path} 必须显式开启 CI fixture")
             self.assertIn('APPLY_ASSERTS: "1"', text, f"{job_path} 必须显式开启迁移断言")
+
+
+class SearchBackendSplitStaticTest(unittest.TestCase):
+    """#684 3B-3g：消息搜索 PG 原生闭环 + SQLite/Tantivy 兼容路径静态不回归。
+
+    本守卫零 cargo/零 PG，只钉住组合根后端分裂、handler 走端口、PG 仓储原生查询，
+    以及新增 env-gated 测试的反作弊形状（缺 URL 早退、无 #[ignore]、覆盖契约场景）。
+    真实 PG 行为由 pg-integration job 的 postgres_ 测试验证。
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.stack = (ROOT / "server/src/stack/mod.rs").read_text(encoding="utf-8")
+        cls.search_port = (ROOT / "server/src/history/search_port.rs").read_text(encoding="utf-8")
+        cls.core = (ROOT / "server/src/history/handlers/core.rs").read_text(encoding="utf-8")
+        cls.env = (ROOT / "server/src/env.rs").read_text(encoding="utf-8")
+        cls.pg_archive = (
+            ROOT / "crates/message/src/pg_history_archive.rs"
+        ).read_text(encoding="utf-8")
+        cls.msg_test = (
+            ROOT / "crates/message/tests/postgres_message_search.rs"
+        ).read_text(encoding="utf-8")
+        cls.srv_test = (
+            ROOT / "server/tests/postgres_message_search.rs"
+        ).read_text(encoding="utf-8")
+
+    def test_composition_root_selects_search_by_backend(self) -> None:
+        # SQLite 臂：仍由 build_search 建节点本地 Tantivy 并包成 TantivyMessageSearch。
+        # rustfmt 可能把实参换行，用 \s* 容忍空白/换行，钉住「Tantivy 包 build_search」装配关系。
+        self.assertRegex(
+            self.stack,
+            r"TantivyMessageSearch::new\(\s*build_search\(",
+            "SQLite 模式必须保留 Tantivy+Store 搜索兼容路径（零回归）",
+        )
+        # PG 臂：走 M039 归档投影，不建本地 Tantivy。
+        self.assertIn(
+            "PgArchiveMessageSearch::new(pg)",
+            self.stack,
+            "PG 模式必须装配 PgArchiveMessageSearch（M039 原生 ILIKE 投影）",
+        )
+        self.assertIn("Arc<dyn MessageSearchPort>", self.stack)
+
+    def test_handler_uses_backend_neutral_search_port(self) -> None:
+        self.assertIn(
+            "search_candidates(needle, &convs, limit)",
+            self.core,
+            "search_messages handler 必须经 MessageSearchPort 取候选",
+        )
+        self.assertNotIn(
+            ".search(needle, &convs, limit)",
+            self.core,
+            "handler 不得再直接调用 Tantivy SearchIndex::search（PG 模式无本地索引）",
+        )
+
+    def test_search_port_defines_both_backends(self) -> None:
+        self.assertIn("pub trait MessageSearchPort", self.search_port)
+        self.assertIn("struct TantivyMessageSearch", self.search_port)
+        self.assertIn("struct PgArchiveMessageSearch", self.search_port)
+        self.assertIn("impl MessageSearchPort for TantivyMessageSearch", self.search_port)
+        self.assertIn("impl MessageSearchPort for PgArchiveMessageSearch", self.search_port)
+
+    def test_pg_repository_uses_native_archive_projection(self) -> None:
+        self.assertIn("pub async fn search_messages", self.pg_archive)
+        self.assertIn("search_text ILIKE", self.pg_archive)
+        self.assertIn("ESCAPE", self.pg_archive)
+        self.assertIn("escape_like_pattern", self.pg_archive)
+        # 撤回行在 SQL 层排除，且投影列在撤回时清空。
+        self.assertIn("withdrawn = FALSE", self.pg_archive)
+        self.assertIn("search_text = ''", self.pg_archive)
+
+    def test_sqlite_tantivy_path_remains_in_env(self) -> None:
+        self.assertIn("pub(crate) fn build_search", self.env)
+        self.assertIn("struct SearchIndexer", self.env)
+        self.assertIn("SQLite 消息后端使用", self.env)
+
+    def test_pg_search_tests_are_env_gated_without_ignore(self) -> None:
+        for label, text in (("message", self.msg_test), ("server", self.srv_test)):
+            self.assertIn("WXLIKE_TEST_PG_URL", text, f"{label} 测试必须 env-gated")
+            self.assertIn("return;", text, f"{label} 测试缺 URL 时必须 early-return")
+            self.assertNotIn("#[ignore]", text, f"{label} 测试禁止 #[ignore]（缺 URL 早退而非忽略）")
+            self.assertRegex(
+                text,
+                r"async fn postgres_[A-Za-z0-9_]+\s*\(",
+                f"{label} 测试必须有 postgres_ 前缀函数（CI 自动发现）",
+            )
+
+    def test_pg_search_tests_cover_required_contract(self) -> None:
+        required_msg = [
+            "matches_case_insensitive_and_chinese",
+            "respects_limit",
+            "excludes_withdrawn",
+            "enforces_visible_conversations",
+            "escapes_like_wildcards",
+            "cross_instance_visibility",
+        ]
+        for name in required_msg:
+            self.assertIn(name, self.msg_test, f"message PG 搜索测试缺契约场景: {name}")
+        self.assertIn("cross_instance_candidate_and_archive_adjudication", self.srv_test)
+        self.assertIn("filters_limit_chinese_and_escapes", self.srv_test)
 
 
 if __name__ == "__main__":

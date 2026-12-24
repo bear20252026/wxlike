@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use wxlike_core::Envelope;
-use wxlike_core::Store;
 use wxlike_net::HubHandle;
 // #684 3B-2f：好友/拉黑/禁言/群成员事实经 Platform 关系事实端口（rel_* 助手）。
 use wxlike_platform::{
@@ -18,7 +17,13 @@ use crate::stack::StackOptions;
 pub(crate) async fn build_hub(
     opts: &StackOptions,
     router: wxlike_mq::MqRouter,
-    store: &Arc<Store>,
+    // 节点本地归档 Store：仅 SQLite 模式注入（delivery_outbox 与 legacy 归档写）。
+    // PG 模式传 `None`——归档正文真相改由 `archive_writer`（M037 原生 PG 端口）承担，
+    // hub 不再把节点本地 SQLite 作为 PG 归档写入者。
+    storage: Option<Arc<wxlike_core::Store>>,
+    // #684 3B-3a 写侧闭环：PG 模式注入与 history 读共用同一池的 PG 归档写端口；
+    // SQLite 模式传 `None`，hub 回退 `storage` 的同步 Store 归档（零回归）。
+    archive_writer: Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
     // W1d：hub 写路径只依赖后端中立端口。SQLite 默认由组合根把共享
     // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源）；
     // PG 模式由组合根传 `PgMessageStore` 的原生端口，hub 无需按后端分支改动。
@@ -31,7 +36,8 @@ pub(crate) async fn build_hub(
         opts.quic_bind,
         router,
         wxlike_net::MqHubOptions {
-            storage: Some(store.clone()),
+            storage,
+            archive_writer,
             // 信箱：读扩散的唯一真相。SQLite 下端口背后是与 platform/history 同源的
             // 共享 `MessageStore`（序列号分配 `UPDATE … RETURNING` 原子，WAL +
             // busy_timeout 下并发写安全）；PG 下为原生 async 端口实现。

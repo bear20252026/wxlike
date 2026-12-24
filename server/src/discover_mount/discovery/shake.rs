@@ -29,7 +29,7 @@ pub(super) async fn shake_start(
     let sampled_at_ms = payload["sampled_at_ms"]
         .as_i64()
         .unwrap_or_else(|| wxlike_core::types::now_ms() as i64);
-    discovery_reply(state.shake.start(&actor, MotionSample { magnitude_g, sampled_at_ms }).map(|ticket| {
+    discovery_reply(state.shake.start(&actor, MotionSample { magnitude_g, sampled_at_ms }).await.map(|ticket| {
         serde_json::json!({"ticket_id": ticket.id, "expires_at_ms": ticket.expires_at_ms})
     }))
 }
@@ -48,6 +48,7 @@ pub(super) async fn shake_join(
         state
             .shake
             .join(&actor, &ticket_id)
+            .await
             .map(|id| serde_json::json!({"proposal_id": id})),
     )
 }
@@ -62,7 +63,7 @@ pub(super) async fn shake_ticket(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match state.shake.ticket_for(&actor, &ticket_id) {
+    match state.shake.ticket_for(&actor, &ticket_id).await {
         Ok(Some(ticket)) => (StatusCode::OK, Json(serde_json::json!({
             "ticket_id": ticket.id, "user_id": ticket.user_id, "expires_at_ms": ticket.expires_at_ms,
         }))).into_response(),
@@ -85,6 +86,7 @@ pub(super) async fn shake_cancel(
         state
             .shake
             .cancel(&actor, &ticket_id)
+            .await
             .map(|()| serde_json::json!({"cancelled": true})),
     )
 }
@@ -99,7 +101,7 @@ pub(super) async fn shake_confirm(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    discovery_reply(state.shake.confirm(&actor, &proposal_id).map(|outcome| match outcome {
+    discovery_reply(state.shake.confirm(&actor, &proposal_id).await.map(|outcome| match outcome {
         MatchOutcome::Pending { needs_host, needs_guest } => serde_json::json!({
             "state": "pending", "needs_host": needs_host, "needs_guest": needs_guest,
         }),

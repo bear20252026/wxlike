@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -128,28 +128,103 @@ struct CardEnvelope {
     n: String,
 }
 
-struct CardRecord {
-    user_id: String,
-    expires_at_ms: i64,
-    revoked: bool,
+/// 名片持久记录（PG M038 `discovery_contact_cards` 或内存）。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactCardRecord {
+    pub card_id: String,
+    pub user_id: String,
+    pub expires_at_ms: i64,
+    pub revoked: bool,
+    pub created_at_ms: i64,
+}
+
+/// 联系人名片持久事实端口（PG 实现；内存实现仅用于测试与显式 dev fallback）。
+///
+/// 卡片是跨重启一致的授权事实（轮换/撤销必须持久），落 PG；wire 由能力哈希 +
+/// 签名实时派生，不存原始能力明文。
+#[async_trait]
+pub trait ContactCardStore: Send + Sync {
+    async fn card_put(&self, record_key: &str, card: ContactCardRecord) -> Result<()>;
+    async fn card_get(&self, record_key: &str) -> Result<Option<ContactCardRecord>>;
+    async fn cards_by_user(&self, user_id: &str) -> Result<Vec<(String, ContactCardRecord)>>;
+    async fn card_revoke(&self, record_key: &str) -> Result<()>;
+}
+
+/// 内存名片存储：仅用于单测与显式 dev/test fallback。
+#[derive(Default)]
+pub struct MemoryContactCardStore {
+    cards: Mutex<HashMap<String, ContactCardRecord>>,
+}
+
+#[async_trait]
+impl ContactCardStore for MemoryContactCardStore {
+    async fn card_put(&self, record_key: &str, card: ContactCardRecord) -> Result<()> {
+        let Ok(mut cards) = self.cards.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        cards.insert(record_key.to_owned(), card);
+        Ok(())
+    }
+
+    async fn card_get(&self, record_key: &str) -> Result<Option<ContactCardRecord>> {
+        let Ok(cards) = self.cards.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(cards.get(record_key).cloned())
+    }
+
+    async fn cards_by_user(&self, user_id: &str) -> Result<Vec<(String, ContactCardRecord)>> {
+        let Ok(cards) = self.cards.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        Ok(cards
+            .iter()
+            .filter(|(_, c)| c.user_id == user_id)
+            .map(|(k, c)| (k.clone(), c.clone()))
+            .collect())
+    }
+
+    async fn card_revoke(&self, record_key: &str) -> Result<()> {
+        let Ok(mut cards) = self.cards.lock() else {
+            return Err(DiscoveryError::DependencyUnavailable);
+        };
+        if let Some(card) = cards.get_mut(record_key) {
+            card.revoked = true;
+        }
+        Ok(())
+    }
 }
 
 pub struct ContactQrService<C: Clock> {
     clock: C,
     signer: Signer,
-    cards: Mutex<HashMap<String, CardRecord>>,
+    store: Arc<dyn ContactCardStore>,
 }
 
 impl<C: Clock> ContactQrService<C> {
+    /// 纯内存装配（单测/演示/显式 dev fallback）。
     pub fn new(clock: C, signing_key: impl AsRef<[u8]>) -> Self {
+        Self::with_store(
+            clock,
+            signing_key,
+            Arc::new(MemoryContactCardStore::default()),
+        )
+    }
+
+    /// 注入后端存储（生产组合根：PG）。
+    pub fn with_store(
+        clock: C,
+        signing_key: impl AsRef<[u8]>,
+        store: Arc<dyn ContactCardStore>,
+    ) -> Self {
         Self {
             clock,
             signer: Signer::new(signing_key),
-            cards: Mutex::new(HashMap::new()),
+            store,
         }
     }
 
-    pub fn create(&self, actor: &str, ttl_ms: i64) -> Result<ContactCard> {
+    pub async fn create(&self, actor: &str, ttl_ms: i64) -> Result<ContactCard> {
         if actor.is_empty() {
             return Err(DiscoveryError::Unauthorized);
         }
@@ -157,21 +232,25 @@ impl<C: Clock> ContactQrService<C> {
         let now_ms = self.clock.now_ms();
         let card_id = new_id("card");
         let capability = random_hex(CAPABILITY_BYTES);
-        let record = CardRecord {
-            user_id: actor.to_owned(),
-            expires_at_ms: now_ms + ttl_ms,
-            revoked: false,
-        };
+        let expires_at_ms = now_ms + ttl_ms;
         let record_key = hash_capability(&capability);
-        self.cards
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?
-            .insert(record_key.clone(), record);
-        let wire = self.encode(&card_id, &capability, now_ms + ttl_ms)?;
+        self.store
+            .card_put(
+                &record_key,
+                ContactCardRecord {
+                    card_id: card_id.clone(),
+                    user_id: actor.to_owned(),
+                    expires_at_ms,
+                    revoked: false,
+                    created_at_ms: now_ms,
+                },
+            )
+            .await?;
+        let wire = self.encode(&card_id, &capability, expires_at_ms)?;
         Ok(ContactCard {
             card_id,
             wire,
-            expires_at_ms: now_ms + ttl_ms,
+            expires_at_ms,
             record_key,
         })
     }
@@ -196,13 +275,13 @@ impl<C: Clock> ContactQrService<C> {
         Ok(wire)
     }
 
-    pub fn render(
+    pub async fn render(
         &self,
         card: &ContactCard,
         style: CardStyle,
         logo: Option<&RgbaImage>,
     ) -> Result<Vec<u8>> {
-        self.active_record(&card.record_key)?;
+        self.active_record(&card.record_key).await?;
         let (dark, light) = style.colors();
         if contrast_ratio(dark, light) < MIN_CONTRAST {
             return Err(DiscoveryError::InvalidArgument("qr contrast"));
@@ -210,43 +289,38 @@ impl<C: Clock> ContactQrService<C> {
         render_png_with_logo(&card.wire, dark, light, DEFAULT_QR_SIZE, logo)
     }
 
-    pub fn resolve(&self, scanned: &str) -> Result<ContactProfileRef> {
+    pub async fn resolve(&self, scanned: &str) -> Result<ContactProfileRef> {
         let envelope = self.decode_wire(scanned)?;
         let now_ms = self.clock.now_ms();
         if envelope.e <= now_ms {
             return Err(DiscoveryError::Expired);
         }
-        let cards = self
-            .cards
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let record = cards
-            .get(&hash_capability(&envelope.k))
+        let record = self
+            .store
+            .card_get(&hash_capability(&envelope.k))
+            .await?
             .ok_or(DiscoveryError::NotFound)?;
         if record.revoked || record.expires_at_ms <= now_ms || record.user_id.is_empty() {
             return Err(DiscoveryError::Expired);
         }
         Ok(ContactProfileRef {
-            user_id: record.user_id.clone(),
+            user_id: record.user_id,
             card_id: envelope.c,
         })
     }
 
     /// 轮换后旧码立即失效；返回新卡。
-    pub fn rotate(&self, actor: &str, ttl_ms: i64) -> Result<ContactCard> {
-        self.revoke_all(actor)?;
-        self.create(actor, ttl_ms)
+    pub async fn rotate(&self, actor: &str, ttl_ms: i64) -> Result<ContactCard> {
+        self.revoke_all(actor).await?;
+        self.create(actor, ttl_ms).await
     }
 
-    pub fn revoke_all(&self, actor: &str) -> Result<()> {
-        let mut cards = self
-            .cards
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
+    pub async fn revoke_all(&self, actor: &str) -> Result<()> {
+        let cards = self.store.cards_by_user(actor).await?;
         let mut found = false;
-        for record in cards.values_mut() {
-            if record.user_id == actor && !record.revoked {
-                record.revoked = true;
+        for (record_key, record) in cards {
+            if !record.revoked {
+                self.store.card_revoke(&record_key).await?;
                 found = true;
             }
         }
@@ -278,13 +352,9 @@ impl<C: Clock> ContactQrService<C> {
         port.share_image(png, "image/png").await
     }
 
-    fn active_record(&self, record_key: &str) -> Result<()> {
+    async fn active_record(&self, record_key: &str) -> Result<()> {
         let now_ms = self.clock.now_ms();
-        let cards = self
-            .cards
-            .lock()
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        match cards.get(record_key) {
+        match self.store.card_get(record_key).await? {
             Some(record) if !record.revoked && record.expires_at_ms > now_ms => Ok(()),
             _ => Err(DiscoveryError::NotFound),
         }

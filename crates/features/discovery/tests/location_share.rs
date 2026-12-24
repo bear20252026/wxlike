@@ -31,8 +31,8 @@ fn coord(lat: f64, lng: f64) -> Coord {
     Coord::new(lat, lng, CoordSystem::Gcj02).unwrap()
 }
 
-#[test]
-fn denied_background_permission_blocks_share() {
+#[tokio::test]
+async fn denied_background_permission_blocks_share() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock, BackgroundMode::Denied);
     assert_eq!(
@@ -45,13 +45,14 @@ fn denied_background_permission_blocks_share() {
                 interval_ms: None,
                 precision: SharePrecision::Exact,
             })
+            .await
             .unwrap_err(),
         DiscoveryError::Unauthorized
     );
 }
 
-#[test]
-fn two_members_share_positions_with_seq_interval_and_leave_semantics() {
+#[tokio::test]
+async fn two_members_share_positions_with_seq_interval_and_leave_semantics() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
@@ -63,53 +64,58 @@ fn two_members_share_positions_with_seq_interval_and_leave_semantics() {
             interval_ms: Some(5_000),
             precision: SharePrecision::Exact,
         })
+        .await
         .unwrap();
     assert!(!session.background_limited);
-    shares.join("bob", &session.id).unwrap();
+    shares.join("bob", &session.id).await.unwrap();
     assert_eq!(
-        shares.join("mallory", &session.id).unwrap_err(),
+        shares.join("mallory", &session.id).await.unwrap_err(),
         DiscoveryError::Forbidden
     );
 
     let first = shares
         .update("bob", &session.id, coord(39.9, 116.4), 8.0, true)
+        .await
         .unwrap();
     assert_eq!(first.seq, 1);
     assert_eq!(
         shares
             .update("bob", &session.id, coord(39.91, 116.41), 8.0, true)
+            .await
             .unwrap_err(),
         DiscoveryError::RateLimited
     );
     clock.advance(5_001);
     let second = shares
         .update("bob", &session.id, coord(39.91, 116.41), 8.0, true)
+        .await
         .unwrap();
     assert!(second.seq > first.seq);
     shares
         .update("alice", &session.id, coord(39.8, 116.3), 12.0, true)
+        .await
         .unwrap();
 
-    let latest = shares.latest("bob", &session.id).unwrap();
+    let latest = shares.latest("bob", &session.id).await.unwrap();
     assert_eq!(latest.len(), 2);
     assert!(latest.iter().all(|p| !p.stale));
     assert_eq!(
-        shares.latest("mallory", &session.id).unwrap_err(),
+        shares.latest("mallory", &session.id).await.unwrap_err(),
         DiscoveryError::Forbidden
     );
 
-    shares.leave("bob", &session.id).unwrap();
+    shares.leave("bob", &session.id).await.unwrap();
     assert_eq!(
-        shares.latest("bob", &session.id).unwrap_err(),
+        shares.latest("bob", &session.id).await.unwrap_err(),
         DiscoveryError::Forbidden
     );
-    let latest = shares.latest("alice", &session.id).unwrap();
+    let latest = shares.latest("alice", &session.id).await.unwrap();
     assert_eq!(latest.len(), 1);
     assert_eq!(latest[0].user_id, "alice");
 }
 
-#[test]
-fn revoked_member_and_stopped_session_cannot_read_new_positions() {
+#[tokio::test]
+async fn revoked_member_and_stopped_session_cannot_read_new_positions() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::WhileInUse);
     let session = shares
@@ -121,36 +127,42 @@ fn revoked_member_and_stopped_session_cannot_read_new_positions() {
             interval_ms: None,
             precision: SharePrecision::Exact,
         })
+        .await
         .unwrap();
     assert!(session.background_limited);
-    shares.join("bob", &session.id).unwrap();
+    shares.join("bob", &session.id).await.unwrap();
     shares
         .update("bob", &session.id, coord(39.9, 116.4), 9.0, true)
+        .await
         .unwrap();
-    shares.remove_member("alice", &session.id, "bob").unwrap();
+    shares
+        .remove_member("alice", &session.id, "bob")
+        .await
+        .unwrap();
     assert_eq!(
-        shares.latest("bob", &session.id).unwrap_err(),
+        shares.latest("bob", &session.id).await.unwrap_err(),
         DiscoveryError::Forbidden
     );
     assert_eq!(
         shares
             .update("bob", &session.id, coord(39.9, 116.4), 9.0, true)
+            .await
             .unwrap_err(),
         DiscoveryError::Forbidden
     );
-    shares.stop("alice", &session.id).unwrap();
+    shares.stop("alice", &session.id).await.unwrap();
     assert_eq!(
-        shares.latest("alice", &session.id).unwrap_err(),
+        shares.latest("alice", &session.id).await.unwrap_err(),
         DiscoveryError::Expired
     );
     assert_eq!(
-        shares.stop("bob", &session.id).unwrap_err(),
+        shares.stop("bob", &session.id).await.unwrap_err(),
         DiscoveryError::Forbidden
     );
 }
 
-#[test]
-fn offline_updates_are_rejected_and_stale_positions_are_marked() {
+#[tokio::test]
+async fn offline_updates_are_rejected_and_stale_positions_are_marked() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
@@ -162,25 +174,28 @@ fn offline_updates_are_rejected_and_stale_positions_are_marked() {
             interval_ms: Some(2_000),
             precision: SharePrecision::Exact,
         })
+        .await
         .unwrap();
-    shares.join("bob", &session.id).unwrap();
+    shares.join("bob", &session.id).await.unwrap();
     shares
         .update("bob", &session.id, coord(39.9, 116.4), 9.0, true)
+        .await
         .unwrap();
     assert_eq!(
         shares
             .update("bob", &session.id, coord(39.91, 116.41), 9.0, false)
+            .await
             .unwrap_err(),
         DiscoveryError::DependencyUnavailable
     );
     clock.advance(7_000);
-    let latest = shares.latest("alice", &session.id).unwrap();
+    let latest = shares.latest("alice", &session.id).await.unwrap();
     assert!(latest[0].stale);
     assert_eq!(latest[0].updated_at_ms, NOW);
 }
 
-#[test]
-fn approximate_precision_rounds_coordinates() {
+#[tokio::test]
+async fn approximate_precision_rounds_coordinates() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock, BackgroundMode::Always);
     let session = shares
@@ -192,8 +207,9 @@ fn approximate_precision_rounds_coordinates() {
             interval_ms: None,
             precision: SharePrecision::Approx100m,
         })
+        .await
         .unwrap();
-    shares.join("bob", &session.id).unwrap();
+    shares.join("bob", &session.id).await.unwrap();
     let view = shares
         .update(
             "bob",
@@ -202,6 +218,7 @@ fn approximate_precision_rounds_coordinates() {
             9.0,
             true,
         )
+        .await
         .unwrap();
     assert!((view.coord.lat - 39.912).abs() < 1e-9);
     assert!((view.coord.lng - 116.457).abs() < 1e-9);
@@ -273,8 +290,8 @@ async fn poi_and_navigation_use_ports_and_reject_cross_crs_targets() {
     assert_eq!(*navigation.opened.lock().unwrap(), vec![MapProvider::Amap]);
 }
 
-#[test]
-fn session_ttl_expires() {
+#[tokio::test]
+async fn session_ttl_expires() {
     let clock = Arc::new(ManualClock::new(NOW));
     let shares = service(clock.clone(), BackgroundMode::Always);
     let session = shares
@@ -286,11 +303,12 @@ fn session_ttl_expires() {
             interval_ms: None,
             precision: SharePrecision::Exact,
         })
+        .await
         .unwrap();
     clock.advance(1_001);
-    shares.join("bob", &session.id).unwrap_err();
+    shares.join("bob", &session.id).await.unwrap_err();
     assert_eq!(
-        shares.latest("alice", &session.id).unwrap_err(),
+        shares.latest("alice", &session.id).await.unwrap_err(),
         DiscoveryError::Expired
     );
 }

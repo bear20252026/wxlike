@@ -77,6 +77,22 @@ pub(super) fn check_replay(store: &Store, env: &Envelope) -> anyhow::Result<()> 
     }
     Ok(())
 }
+/// 端口版重放冲突校验（#684 3B-3a 写侧闭环）：重复 `msg_id` 时经归档写端口
+/// 取回原信封，复用同一份 [`replay_matches`] 完整比较，语义与 legacy
+/// [`check_replay`] 完全一致。
+pub(super) async fn check_replay_port(
+    writer: &dyn super::archive_port::ArchiveWritePort,
+    env: &Envelope,
+) -> anyhow::Result<()> {
+    let stored = writer
+        .archive_message_by_id(&env.msg_id)
+        .await?
+        .context("persisted message missing during replay check")?;
+    if !replay_matches(&stored, env) {
+        return Err(QuoteReplayConflict.into());
+    }
+    Ok(())
+}
 /// 1 + 1.5：客户端只能以自己声明的身份说话，用户通道也不接受系统事件。
 pub(super) fn sender_allowed(bound_user: &str, env: &Envelope) -> bool {
     if env.sender != bound_user {

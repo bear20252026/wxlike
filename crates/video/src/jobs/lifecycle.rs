@@ -132,7 +132,7 @@ impl VideoStore {
     /// 不存在两套画质。返回的 `Err` 只可能是记账失败（库坏了），业务失败都在
     /// 作业行里。
     pub async fn run_job(&self, job_id: &str) -> anyhow::Result<Job> {
-        if !self.claim_job(job_id)? {
+        if !self.claim_job_async(job_id).await? {
             anyhow::bail!("job {job_id} is not claimable (not pending or not stale)");
         }
         self.run_claimed_job(job_id).await
@@ -141,36 +141,48 @@ impl VideoStore {
     /// 已经由调用方 CAS 领到的作业：源文件已落盘，直接按路径转码，不再把
     /// 500 MiB 源读成 Vec。源文件保留到 `succeed_job`/失败重试，重试可复用。
     async fn run_claimed_job(&self, job_id: &str) -> anyhow::Result<Job> {
-        let job = self.job(job_id)?.context("no such job")?;
+        let job = self.job_async(job_id).await?.context("no such job")?;
         let staged = self.pending_dir(job_id).join("source");
         let size = match std::fs::metadata(&staged) {
             Ok(meta) => meta.len(),
             Err(err) => {
-                return self.fail_job(
-                    job_id,
-                    &JobFailure::retryable(format!("stat staged source: {err}")),
-                );
+                return self
+                    .fail_job_async(
+                        job_id,
+                        &JobFailure::retryable(format!("stat staged source: {err}")),
+                    )
+                    .await;
             }
         };
         if size != job.source_size {
-            return self.fail_job(
-                job_id,
-                &JobFailure::permanent(format!(
-                    "staged source is {size} bytes, job recorded {}",
-                    job.source_size
-                )),
-            );
+            return self
+                .fail_job_async(
+                    job_id,
+                    &JobFailure::permanent(format!(
+                        "staged source is {size} bytes, job recorded {}",
+                        job.source_size
+                    )),
+                )
+                .await;
         }
         match self.ingest_file(&staged).await {
-            Ok(ingested) if ingested.video_id == job_id => self.succeed_job(job_id, &ingested),
-            Ok(ingested) => self.fail_job(
-                job_id,
-                &JobFailure::permanent(format!(
-                    "staged source hashed to {}, expected {job_id}",
-                    ingested.video_id
-                )),
-            ),
-            Err(err) => self.fail_job(job_id, &JobFailure::from_err(&err)),
+            Ok(ingested) if ingested.video_id == job_id => {
+                self.succeed_job_async(job_id, &ingested).await
+            }
+            Ok(ingested) => {
+                self.fail_job_async(
+                    job_id,
+                    &JobFailure::permanent(format!(
+                        "staged source hashed to {}, expected {job_id}",
+                        ingested.video_id
+                    )),
+                )
+                .await
+            }
+            Err(err) => {
+                self.fail_job_async(job_id, &JobFailure::from_err(&err))
+                    .await
+            }
         }
     }
 
@@ -185,10 +197,10 @@ impl VideoStore {
     pub async fn run_worker_round(&self) -> anyhow::Result<WorkerReport> {
         let mut report = WorkerReport::default();
         let now = wxlike_core::types::now_ms() as i64;
-        for job in self.due_jobs(now, JOBS_PER_ROUND)? {
+        for job in self.due_jobs_async(now, JOBS_PER_ROUND).await? {
             // due_jobs 里可能是一条 stale running；另一个 worker 刚好先抢到，
             // 这里 CAS 失败就跳过，不能因为一条被别人领走的作业中止整轮。
-            if !self.claim_job(&job.job_id)? {
+            if !self.claim_job_async(&job.job_id).await? {
                 continue;
             }
             let updated = self.run_claimed_job(&job.job_id).await?;
@@ -199,12 +211,13 @@ impl VideoStore {
                 JobState::Running => report.retrying += 1,
             }
         }
-        for job in self.due_callbacks(now, JOBS_PER_ROUND)? {
+        for job in self.due_callbacks_async(now, JOBS_PER_ROUND).await? {
             let Some(url) = job.callback_url.clone() else {
-                self.record_callback(
+                self.record_callback_async(
                     &job.job_id,
                     &Delivery::Permanent("no callback url".to_string()),
-                )?;
+                )
+                .await?;
                 report.callbacks_failed += 1;
                 continue;
             };
@@ -225,7 +238,7 @@ impl VideoStore {
                     .await
                 }
             };
-            self.record_callback(&job.job_id, &delivery)?;
+            self.record_callback_async(&job.job_id, &delivery).await?;
             match delivery {
                 Delivery::Delivered => report.callbacks_delivered += 1,
                 Delivery::Permanent(_) => report.callbacks_failed += 1,
@@ -287,6 +300,96 @@ impl VideoStore {
             ),
         }?;
         Ok(())
+    }
+
+    // ── 后端切换的 async 入口：PG 走 `PgVideo`，SQLite 逐字委托上面的同步实现 ──
+    //
+    // worker（`run_worker_round`/`run_claimed_job`）与 HTTP handler 都只调这些
+    // async 包装：`state.store.pg()` 为 `Some` 时整条状态机走 PG 仓储，否则零回归
+    // 走同步 rusqlite。生产代码不引入 block_on / 独立 runtime / spawn_blocking。
+
+    /// 查作业（PG 后端）。
+    pub async fn job_async(&self, job_id: &str) -> anyhow::Result<Option<Job>> {
+        let Some(pg) = self.pg() else {
+            return self.job(job_id);
+        };
+        pg.get_job(job_id).await
+    }
+
+    /// 到点该转的作业（PG 后端）。
+    pub async fn due_jobs_async(&self, now_ms: i64, limit: u32) -> anyhow::Result<Vec<Job>> {
+        let Some(pg) = self.pg() else {
+            return self.due_jobs(now_ms, limit);
+        };
+        pg.due_jobs(now_ms, limit).await
+    }
+
+    /// 领取作业 CAS（PG 后端）：`FOR UPDATE SKIP LOCKED` 语义由仓储保证，
+    /// 这里按 job_id 做条件更新，与 SQLite `claim_job` 同一调用形状。
+    pub async fn claim_job_async(&self, job_id: &str) -> anyhow::Result<bool> {
+        let Some(pg) = self.pg() else {
+            return self.claim_job(job_id);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        pg.claim_job_by_id(job_id, now).await
+    }
+
+    /// 转码成功（PG 后端）：写结果/武装回调，并清理本地暂存源字节。
+    pub async fn succeed_job_async(&self, job_id: &str, result: &Ingested) -> anyhow::Result<Job> {
+        let Some(pg) = self.pg() else {
+            return self.succeed_job(job_id, result);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let job = pg.succeed_job(job_id, result, now).await?;
+        // PG 仓储只迁元数据，不碰本地文件；暂存源字节仍由本层清理，与 SQLite 一致。
+        std::fs::remove_dir_all(self.pending_dir(job_id)).ok();
+        Ok(job)
+    }
+
+    /// 转码失败（PG 后端）：退避重试或落终态，口径与 [`Self::fail_job`] 一致。
+    pub async fn fail_job_async(&self, job_id: &str, failure: &JobFailure) -> anyhow::Result<Job> {
+        let Some(pg) = self.pg() else {
+            return self.fail_job(job_id, failure);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        pg.record_job_failure(
+            job_id,
+            &failure.message,
+            failure.retryable,
+            failure.throttled,
+            now,
+        )
+        .await
+    }
+
+    /// 人工重试（PG 后端）：仅终态作业可重置。
+    pub async fn requeue_job_async(&self, job_id: &str) -> anyhow::Result<Option<Job>> {
+        let Some(pg) = self.pg() else {
+            return self.requeue_job(job_id);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        pg.requeue_job(job_id, now).await
+    }
+
+    /// 到点该发的回调（PG 后端）。
+    pub async fn due_callbacks_async(&self, now_ms: i64, limit: u32) -> anyhow::Result<Vec<Job>> {
+        let Some(pg) = self.pg() else {
+            return self.due_callbacks(now_ms, limit);
+        };
+        pg.due_callbacks(now_ms, limit).await
+    }
+
+    /// 记一次回调结论（PG 后端）。
+    pub async fn record_callback_async(
+        &self,
+        job_id: &str,
+        delivery: &Delivery,
+    ) -> anyhow::Result<()> {
+        let Some(pg) = self.pg() else {
+            return self.record_callback(job_id, delivery);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        pg.record_callback(job_id, delivery, now).await
     }
 
     /// 幂等地起一个 worker（同一个存储根目录只起一个）。

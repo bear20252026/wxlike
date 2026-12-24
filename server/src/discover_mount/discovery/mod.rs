@@ -16,8 +16,19 @@
 //!    `WXLIKE_PAYMENT_CONFIRM_KEY` 生产必配；缺省用本次启动的随机密钥
 //!    （重启即失效，只允许开发/CI 走到这里，与 commerce_mount 同口径）。
 //!
-//! 状态是进程内的（域实现即内存态，重启清零，与 G07-03 契约的 TTL 语义一致）；
-//! SQLite 化由 G07 迁移提案另行推进，本挂载不建影子表。
+//! #684 3B-3f 起状态按介质拆分，不再是"纯进程内、重启清零"：
+//! - **持久事实**（opt-in 授权、附近拉黑、骚扰举报、联系人名片）走 PG（M038）；
+//! - **短 TTL 临时态**（nearby presence/限流、摇一摇 ticket/proposal/冷却、扫码
+//!   nonce、location_share 活跃会话）走 Redis（`WXLIKE_REDIS_URL`，server `redis`
+//!   feature）。
+//!
+//! 后端选择与 fail-closed 口径：
+//! - PG 模式（`pg_url` 非空，即 `WXLIKE_STORAGE=postgres`）：持久事实必须落 PG；
+//!   临时态必须配 `WXLIKE_REDIS_URL`，否则启动失败——**不允许在 PG 全栈默认静默
+//!   退回进程内内存**（多实例会丢共享态）。仅单实例 dev/test 可显式设置
+//!   `WXLIKE_DISCOVERY_MEMORY_FALLBACK=1` 允许内存临时态并打印警告。
+//! - SQLite/默认模式（`pg_url=None`，单节点开发）：持久事实与临时态均用内存实现，
+//!   保持既有单节点行为；多实例/生产 PG 全栈必须走上面的 PG+Redis 路径。
 //!
 //! ADR-28：本模块不碰 SQLite；会话查询在同步 helper `actor_or_response`
 //! （内部走 `actor_of_checked`）里完成，async handler 不持任何锁跨 await；
@@ -29,12 +40,19 @@ use wxlike_api::AppSecrets;
 
 use axum::routing::{delete, get, post};
 use axum::Router;
+use wxlike_discovery::backends::PgDiscoveryFactStore;
 use wxlike_discovery::clock::SystemClock;
-use wxlike_discovery::crypto::MemoryNonceStore;
-use wxlike_discovery::geo::{GeoConfig, GeoService};
-use wxlike_discovery::matching::ShakeMatcher;
+use wxlike_discovery::crypto::{MemoryNonceStore, NonceStore};
+use wxlike_discovery::geo::{
+    DiscoveryFactStore, GeoConfig, GeoService, MemoryDiscoveryFactStore, MemoryPresenceStore,
+    PresenceStore,
+};
+use wxlike_discovery::matching::{MemoryShakeStore, ShakeMatcher, ShakeStore};
 use wxlike_discovery::qr::{DeeplinkPolicy, QrCodec, QrScanner};
 use wxlike_platform::PlatformState;
+
+#[cfg(feature = "redis")]
+use wxlike_discovery::backends::{RedisNonceStore, RedisPresenceStore, RedisShakeStore};
 
 mod common;
 mod geo;
@@ -53,35 +71,83 @@ pub const QR_SECRET_ENV: &str = "WXLIKE_QR_SIGNING_KEY";
 pub const PAYMENT_CONFIRM_ENV: &str = "WXLIKE_PAYMENT_CONFIRM_KEY";
 /// 扫码外链域名白名单（逗号分隔）。不配 = 不放行任何外部域。
 pub const SCAN_HOSTS_ENV: &str = "WXLIKE_SCAN_ALLOWED_HOSTS";
+/// 显式允许 PG 模式下临时态退回进程内内存（仅单实例 dev/test；多实例禁止）。
+pub const MEMORY_FALLBACK_ENV: &str = "WXLIKE_DISCOVERY_MEMORY_FALLBACK";
 /// 缺省签名密钥的随机字节数（与 commerce_mount 同口径）。
 const SIGNING_KEY_BYTES: usize = 32;
 
 /// 挂载句柄：路由进 `build_app`；后台清理与集成测试取证用这些域句柄。
 pub struct DiscoveryMount {
     pub router: Router,
-    pub scanner: Arc<QrScanner<Arc<MemoryNonceStore>>>,
+    pub scanner: Arc<QrScanner<Arc<dyn NonceStore>>>,
     pub codec: Arc<QrCodec>,
     pub geo: Arc<GeoService<SystemClock>>,
     pub shake: Arc<ShakeMatcher<SystemClock>>,
-    nonces: Arc<MemoryNonceStore>,
+    nonces: Arc<dyn NonceStore>,
 }
 
 impl DiscoveryMount {
     /// 过期 nonce 清理（G07-01 job：discovery.nonce.prune）。
+    /// Redis 实现靠 TTL 自动过期（no-op）；内存实现清理过期键。
     pub fn prune_nonces(&self) {
         self.nonces.prune(wxlike_core::types::now_ms() as i64);
     }
     /// nonce 账本句柄：后台清理循环与集成测试取证用。
-    pub fn nonces_handle(&self) -> Arc<MemoryNonceStore> {
+    pub fn nonces_handle(&self) -> Arc<dyn NonceStore> {
         Arc::clone(&self.nonces)
     }
 }
 
 /// 装配发现域路由。返回值由 `start_stack` 拆成路由 + 句柄。
-pub fn assemble(platform: &PlatformState, secrets: &AppSecrets) -> anyhow::Result<DiscoveryMount> {
+///
+/// `pg_url` 为 PG 全栈连接串（`WXLIKE_STORAGE=postgres` 时由组合根解析）；
+/// `redis_url` 为 `WXLIKE_REDIS_URL`（可选，PG 模式下缺失会 fail-closed）。
+pub async fn assemble(
+    platform: &PlatformState,
+    secrets: &AppSecrets,
+    pg_url: Option<&str>,
+    redis_url: Option<&str>,
+) -> anyhow::Result<DiscoveryMount> {
     let qr_key = signing_key(&secrets.qr_signing_key, QR_SECRET_ENV);
-    let nonces = Arc::new(MemoryNonceStore::default());
     let codec = Arc::new(QrCodec::new(qr_key.clone()));
+
+    // 持久事实：PG（M038）或 SQLite/单节点模式下的显式内存实现。
+    let facts: Arc<dyn DiscoveryFactStore> = match pg_url {
+        Some(url) => Arc::new(PgDiscoveryFactStore::open(url).await?),
+        None => Arc::new(MemoryDiscoveryFactStore::default()),
+    };
+
+    // 临时态：Redis（PG 全栈默认必需）或显式 dev/test 内存兜底。
+    let memory_fallback = std::env::var(MEMORY_FALLBACK_ENV).as_deref() == Ok("1");
+    let pg_mode = pg_url.is_some();
+    let (presence, shake, nonces): (
+        Arc<dyn PresenceStore>,
+        Arc<dyn ShakeStore>,
+        Arc<dyn NonceStore>,
+    ) = match redis_url {
+        Some(url) => build_redis_stores(url).await?,
+        None if pg_mode && !memory_fallback => {
+            anyhow::bail!(
+                "PG 全栈模式下 discovery 临时态（presence/摇一摇/nonce/location 会话）必须配置 \
+                 WXLIKE_REDIS_URL；如确为单实例 dev/test，请显式设置 {MEMORY_FALLBACK_ENV}=1 \
+                 允许进程内内存兜底（多实例下会静默丢失共享态，禁止用于生产）"
+            );
+        }
+        None => {
+            if pg_mode {
+                tracing::warn!(
+                    "{MEMORY_FALLBACK_ENV}=1：PG 持久事实 + 进程内临时态仅用于单实例 dev/test，\
+                     多实例/生产不得使用"
+                );
+            }
+            (
+                Arc::new(MemoryPresenceStore::default()),
+                Arc::new(MemoryShakeStore::default()),
+                Arc::new(MemoryNonceStore::default()),
+            )
+        }
+    };
+
     let scanner = Arc::new(QrScanner::new(
         QrCodec::new(qr_key),
         signing_key(&secrets.payment_confirm_key, PAYMENT_CONFIRM_ENV),
@@ -91,12 +157,14 @@ pub fn assemble(platform: &PlatformState, secrets: &AppSecrets) -> anyhow::Resul
     // 附近可见性接平台 friends/blocks：Friends 在场仅好友可见，拉黑双向过滤，
     // 关系查询失败 fail-closed（#654 HIGH discovery）。
     let nearby_relations = Arc::new(geo::PlatformNearbyRelations::new(platform.clone()));
-    let geo = Arc::new(GeoService::new_with_relations(
+    let geo = Arc::new(GeoService::with_stores_and_relations(
         SystemClock,
         geo_config_from_env(),
+        presence,
+        facts,
         nearby_relations,
     ));
-    let shake = Arc::new(ShakeMatcher::new(SystemClock));
+    let shake = Arc::new(ShakeMatcher::with_store(SystemClock, shake));
     let state = DiscoveryState {
         platform: platform.clone(),
         scanner: Arc::clone(&scanner),
@@ -113,6 +181,35 @@ pub fn assemble(platform: &PlatformState, secrets: &AppSecrets) -> anyhow::Resul
         shake,
         nonces,
     })
+}
+
+/// 启用 `redis` feature 时构造三个 Redis 临时态存储（同一 `WXLIKE_REDIS_URL`）。
+#[cfg(feature = "redis")]
+async fn build_redis_stores(
+    url: &str,
+) -> anyhow::Result<(
+    Arc<dyn PresenceStore>,
+    Arc<dyn ShakeStore>,
+    Arc<dyn NonceStore>,
+)> {
+    let presence = Arc::new(RedisPresenceStore::open(url).await?);
+    let shake = Arc::new(RedisShakeStore::open(url).await?);
+    let nonces = Arc::new(RedisNonceStore::open(url)?);
+    Ok((presence, shake, nonces))
+}
+
+/// 未启用 `redis` feature 却配置了 `WXLIKE_REDIS_URL`：明确报错，不静默退回内存。
+#[cfg(not(feature = "redis"))]
+async fn build_redis_stores(
+    _url: &str,
+) -> anyhow::Result<(
+    Arc<dyn PresenceStore>,
+    Arc<dyn ShakeStore>,
+    Arc<dyn NonceStore>,
+)> {
+    anyhow::bail!(
+        "WXLIKE_REDIS_URL 已配置但 server 未启用 redis feature（构建需 --features redis）"
+    );
 }
 
 fn routes() -> Router<DiscoveryState> {
@@ -141,7 +238,7 @@ fn routes() -> Router<DiscoveryState> {
 #[derive(Clone)]
 struct DiscoveryState {
     platform: PlatformState,
-    scanner: Arc<QrScanner<Arc<MemoryNonceStore>>>,
+    scanner: Arc<QrScanner<Arc<dyn NonceStore>>>,
     codec: Arc<QrCodec>,
     geo: Arc<GeoService<SystemClock>>,
     shake: Arc<ShakeMatcher<SystemClock>>,

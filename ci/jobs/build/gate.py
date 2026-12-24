@@ -68,6 +68,7 @@ _FALLBACK_SELECT_FLAGS = {
     "e2e": ["rust", "ci", "full_tier"],
     "pg-migration": ["rust", "full_tier"],
     "pg-integration": ["rust"],
+    "redis-integration": ["rust"],
     "performance": ["rust", "ci", "full_tier"],
     # 原生移动端作业（2026-12-19 起带 job 级 if: mobile || full_tier）：
     # docs-only / 纯 CI 元数据 PR 上被路径选路跳过，不再恒跑 Gradle/Kotlin 构建。

@@ -241,7 +241,14 @@ pub(super) async fn persist_content(
     state: &Arc<HubState>,
     env: &mut Envelope,
 ) -> anyhow::Result<()> {
-    if let Some(store) = &state.storage {
+    if let Some(writer) = &state.archive_writer {
+        // #684 3B-3a：PG/端口后端——归档正文写走纯 async 端口（M037 表），
+        // 不碰节点本地 Store；重复 msg_id 与 legacy archive_content 一样做重放校验。
+        if writer.append_archive(env, false).await?.is_none() {
+            super::guards::check_replay_port(writer.as_ref(), env).await?;
+        }
+    } else if let Some(store) = &state.storage {
+        // SQLite legacy 路径：同步 Store 归档（既有行为零回归）。
         archive_content(store, env)?;
     }
     if let Some(mailbox) = &state.mailbox {

@@ -19,6 +19,8 @@
 //!    store is configured, against a UNIQUE index; a duplicate is dropped
 //!    silently rather than reported as an error.
 
+mod archive_dispatch;
+mod archive_port;
 mod delivery;
 mod guards;
 mod handshake;
@@ -37,6 +39,7 @@ mod tests;
 
 // 显式门面：外部路径 `wxlike_net::mq_hub::X` 与 `wxlike_net::X` 保持不变。
 // 子模块本身全部私有；内部项经 `pub(super)` 在 mq_hub 模块树内共享，不扩大到 crate。
+pub use archive_port::ArchiveWritePort;
 pub use guards::QuoteReplayConflict;
 pub use hub::{run_mq_hub, run_mq_hub_with, HubLease, MqHub};
 pub use model::{ConnId, MqHubOptions, OfflinePush, DEFAULT_CLAIM_IDLE_MS, DEFAULT_DEDUP_CAP};

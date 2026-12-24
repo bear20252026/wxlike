@@ -1,8 +1,8 @@
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
-use wxlike_discovery::crypto::MemoryNonceStore;
+use wxlike_discovery::crypto::{MemoryNonceStore, NonceStore};
 use wxlike_discovery::qr::{
     render_png, CameraPort, CameraSession, DeeplinkPolicy, QrCodec, QrScanner, QrTarget, ScanAction,
 };
@@ -338,6 +338,23 @@ async fn camera_scan_actually_toggles_flashlight_and_stops() {
         *camera.calls.lock().unwrap(),
         vec!["start", "flashlight:true", "capture", "stop"]
     );
+}
+
+/// 回归 B1：`DiscoveryMount.nonces` 是 `Arc<dyn NonceStore>`，G07 worker 经动态分派
+/// 调 `prune`。`MemoryNonceStore` 必须在 trait impl 中 override `prune`，否则落到默认
+/// no-op，SQLite/内存 fallback 下过期 nonce 永不清理。
+#[test]
+fn memory_nonce_prune_runs_through_dyn_trait_object() {
+    let store: Arc<dyn NonceStore> = Arc::new(MemoryNonceStore::default());
+    assert!(store.consume("fresh", NOW + 10_000, NOW));
+    assert!(store.consume("stale", NOW + 1_000, NOW));
+
+    store.prune(NOW + 2_000);
+
+    // stale 已过期被清理 → 同一 nonce 可在新有效期内重新消费；
+    // fresh 仍在保留期 → 重放被拒。
+    assert!(store.consume("stale", NOW + 10_000, NOW + 2_000));
+    assert!(!store.consume("fresh", NOW + 10_000, NOW + 2_000));
 }
 
 #[tokio::test]

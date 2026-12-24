@@ -101,6 +101,9 @@ pub(super) struct HubState {
     pub(super) router: MqRouter,
     pub(super) offline: Arc<dyn OfflineStore>,
     pub(super) storage: Option<Arc<Store>>,
+    /// #684 3B-3a：归档正文写端口（PG 模式由 server 注入）。`Some` 时归档
+    /// append/撤回/重放/回执走端口，`storage` 仅保留给 delivery_outbox。
+    pub(super) archive_writer: Option<Arc<dyn crate::mq_hub::ArchiveWritePort>>,
     /// P3 读扩散信箱：内容帧除了落 `Store`（归档/扇出），也镜像进信箱，
     /// 未读与多端同步才有统一真相。`None` = 不镜像（老部署/纯路由测试）。
     ///
@@ -313,6 +316,7 @@ pub(super) fn build_hub_state(
     let MqHubOptions {
         offline,
         storage,
+        archive_writer,
         mailbox,
         dedup_cap,
         membership,
@@ -329,6 +333,7 @@ pub(super) fn build_hub_state(
         router,
         offline,
         storage,
+        archive_writer,
         mailbox,
         seen: Arc::new(Mutex::new(MsgIdLru::new(dedup_cap))),
         reclaim_idle_ms,

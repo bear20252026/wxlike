@@ -19,6 +19,8 @@
 #      postgres_ 测试函数的二进制，逐个 filter `postgres_` 运行并聚合。
 #      内联单测会因 identity↔platform dev-dependency 环出现两份 SqlExec trait，
 #      故 identity PG parity 全部放在 integration test 目标（如 postgres_parity.rs）。
+#   8. wxlike-video 原生 PG 仓储测试（#684 3B-3c）：自动发现
+#      crates/video/tests/postgres_video_*.rs，filter `postgres_`。
 #
 # 这些测试原本带 `#[ignore]`（缺 PG 时不跑）。现已降级为「有 WXLIKE_TEST_PG_URL
 # 就连真实 PG 跑、没设置就开头 return 跳过」的普通 #[test]（与
@@ -46,6 +48,7 @@
 #   PG-LEDGER-TESTS:     binaries=(...) passed=N failed=M ignored=K
 #   PG-COMMERCE-TESTS:   binaries=(...) passed=N failed=M ignored=K
 #   PG-IDENTITY-TESTS:   binaries=(...) passed=N failed=M ignored=K
+#   PG-VIDEO-TESTS:       binaries=(...) passed=N failed=M ignored=K
 #
 # 反作弊约定（#657）：禁止硬编码测试二进制白名单（新增 postgres_* 文件必须自动纳入）、
 # 禁止 `|| true`/continue-on-error 吞失败；发现为空、0 选中、0 执行、failed>0 或
@@ -70,8 +73,9 @@ FAVORITES_LOG_FILE=""
 CONTENT_LOG_FILE=""
 MEDIA_LOG_FILE=""
 IDENTITY_LOG_FILE=""
+VIDEO_LOG_FILE=""
 BIN_TMP_DIRS=""
-trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}" "${IDENTITY_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
+trap 'rm -f "${LOG_FILE}" "${SERVER_LOG_FILE:-}" "${MESSAGE_LOG_FILE:-}" "${FAVORITES_LOG_FILE:-}" "${CONTENT_LOG_FILE:-}" "${MEDIA_LOG_FILE:-}" "${IDENTITY_LOG_FILE:-}" "${VIDEO_LOG_FILE:-}"; rm -rf ${BIN_TMP_DIRS:-}' EXIT
 
 # 回显时抹掉 DSN 密码（与 crates/platform/src/storage.rs 的 mask_pg_url 一致）。
 MASKED_URL="$(printf '%s' "${WXLIKE_TEST_PG_URL}" \
@@ -432,5 +436,26 @@ IDENTITY_LOG_FILE="$(mktemp -t pg-identity-tests.XXXXXX.log)"
 run_test_segment "PG-IDENTITY-TESTS" "wxlike-identity" "postgres_" \
   "${IDENTITY_LOG_FILE}" "${IDENTITY_BINS[@]}"
 echo "PG-IDENTITY-TESTS: OK"
+
+# ---------------------------------------------------------------------------
+# 9) wxlike-video 原生 PG 仓储集成测试（#684 3B-3c）：自动发现
+#    crates/video/tests/postgres_video_*.rs，filter `postgres_`。
+# ---------------------------------------------------------------------------
+VIDEO_BINS=()
+for test_file in crates/video/tests/postgres_video_*.rs; do
+  if [[ -e "${test_file}" ]]; then
+    VIDEO_BINS+=("$(basename "${test_file}" .rs)")
+  fi
+done
+
+if [[ "${#VIDEO_BINS[@]}" -eq 0 ]]; then
+  echo "PG-VIDEO-TESTS: FAILURE no crates/video/tests/postgres_video_*.rs test binaries discovered" >&2
+  exit 1
+fi
+
+VIDEO_LOG_FILE="$(mktemp -t pg-video-tests.XXXXXX.log)"
+run_test_segment "PG-VIDEO-TESTS" "wxlike-video" "postgres_" \
+  "${VIDEO_LOG_FILE}" "${VIDEO_BINS[@]}"
+echo "PG-VIDEO-TESTS: OK"
 
 exit 0

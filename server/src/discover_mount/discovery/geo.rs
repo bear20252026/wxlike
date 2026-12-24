@@ -69,6 +69,7 @@ pub(super) async fn geo_opt_in(
         state
             .geo
             .set_opt_in(&actor, enabled)
+            .await
             .map(|()| serde_json::json!({"enabled": enabled})),
     )
 }
@@ -96,6 +97,7 @@ pub(super) async fn geo_publish(
         state
             .geo
             .publish(&actor, lat, lng, visibility, payload["ttl_ms"].as_i64())
+            .await
             .map(presence_json),
     )
 }
@@ -109,7 +111,7 @@ pub(super) async fn geo_presence(
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
-    match state.geo.presence(&actor) {
+    match state.geo.presence(&actor).await {
         Some(view) => (StatusCode::OK, Json(presence_json(view))).into_response(),
         None => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
     }
@@ -128,6 +130,7 @@ pub(super) async fn geo_revoke(
         state
             .geo
             .revoke(&actor)
+            .await
             .map(|()| serde_json::json!({"revoked": true})),
     )
 }
@@ -151,7 +154,7 @@ pub(super) async fn geo_nearby(
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
     discovery_reply(
-        state.geo.nearby(&actor, lat, lng, radius_m).map(
+        state.geo.nearby(&actor, lat, lng, radius_m).await.map(
             |peers| serde_json::json!({"peers": peers.iter().map(peer_json).collect::<Vec<_>>()}),
         ),
     )
@@ -174,6 +177,7 @@ pub(super) async fn geo_block(
         state
             .geo
             .block(&actor, target)
+            .await
             .map(|()| serde_json::json!({"blocked": true})),
     )
 }
@@ -192,7 +196,7 @@ pub(super) async fn geo_report(
     else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    discovery_reply(state.geo.report(&actor, target, reason).map(|record| serde_json::json!({
+    discovery_reply(state.geo.report(&actor, target, reason).await.map(|record| serde_json::json!({
         "target": record.target, "reason": record.reason, "reported_at_ms": record.reported_at_ms,
     })))
 }

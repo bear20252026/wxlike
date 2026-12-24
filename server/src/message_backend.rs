@@ -14,14 +14,17 @@
 //! ## fail-closed 边界（#652 CRITICAL 1 恢复）
 //!
 //! PG 目前**只是部分可用**：消息端口只覆盖了部分操作，platform 仍有 SQLite 专属桥接
-//! 方法，`Store`/offline/search/video/media/`GovernanceLinks` 等 sidecar 仍是节点本地
-//! 存储。[`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`]
-//! 默认对 Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地
-//! sidecar”的分裂脑。
+//! 方法。#684 3B-3 整合后，history 归档读写（M037 + `PgHistoryArchive` +
+//! `HistoryArchivePort`/`ArchiveWritePort`）、全局消息搜索（M039 `search_text` 投影 +
+//! `PgArchiveMessageSearch` 原生 ILIKE）、离线队列 M033、video M034、mini M035、catalog M036、
+//! discovery M038 已各自走 PG 原生仓储；media 元数据走基线 #716 from_pool 口径。残留：hub
+//! delivery_outbox、media 本地目录、`GovernanceLinks` 等 sidecar 仍为节点本地 SQLite/文件。
+//! [`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`] 默认对
+//! Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地 sidecar”的分裂脑。
 //!
 //! 仅当操作者显式设置 `WXLIKE_PG_PARTIAL_OPT_IN=1`（常量 [`PG_PARTIAL_OPT_IN_ENV`]，
 //! 或调用 [`ensure_stack_message_backend_with_opt_in`] 传 `true`）时，才允许以**部分
-//! PG 栈**启动并打印醒目警告：该模式不代表全栈就绪，多实例历史/离线/成员同步等路径
+//! PG 栈**启动并打印醒目警告：该模式不代表全栈就绪，多实例历史/成员同步等路径
 //! 仍可能不一致，禁止用于生产多实例。SQLite 始终放行且零回归。
 //!
 //! env 约定只读复用 [`wxlike_platform::storage::StorageProfile`]
@@ -110,12 +113,15 @@ pub fn pg_partial_opt_in_from_env() -> bool {
 ///    具体 SQLite [`MessageStore`]。`Platform::with_message_port` 已在 PG 装配时清空
 ///    platform 私开的 `sqlite_mailbox`，这些路径在 PG 模式下要么返回受控 `Mail`
 ///    不可用错误、要么按控制面语义跳过，PG 全栈消息语义不完整。
-/// 2. **节点本地 sidecar 存储未 PG 化**：`wxlike_core::Store` 历史归档正文
-///    （`server/src/history_archive.rs`，多实例下实例 A 写、实例 B 读会得到
-///    `503 history archive pending`）、`wxlike_net::offline::SqliteOffline` 离线队列、
-///    `build_search` 搜索索引、`build_video_state` 视频状态、media 本地目录与
-///    `GovernanceLinks` 治理链接仍为节点本地 SQLite/文件；多实例 PG 部署存在
-///    历史/离线读不一致与 archive pending。
+/// 2. **节点本地 sidecar 残留（history 归档与消息搜索已 PG 闭环）**：#684 3B-3a 起 history
+///    归档读写经 M037 `history_archive_*` 表 + `PgHistoryArchive` + `HistoryArchivePort`，hub
+///    内容帧写/撤回/重放校验/回执归属经 `crates/net` `ArchiveWritePort` 写入 M037；全局消息搜索
+///    经 M039 `search_text` 投影 + `PgArchiveMessageSearch` 原生 ILIKE 跨实例闭环。离线队列 M033、
+///    video M034、mini M035、catalog M036、discovery M038 已各自走 PG 原生仓储；media 元数据走
+///    基线 #716 from_pool 口径，本批次不另接并行 PgMedia 仓储。残留：hub 的 `core::Store`
+///    delivery_outbox（`ensure_deliveries`/`pending_deliveries`/`mark_delivered` 与 tasks 巡检）
+///    在 PG 模式随 `storage=None` 停用，media 本地目录与 `GovernanceLinks` 治理链接仍为节点本地
+///    SQLite/文件；多实例 PG 部署存在 outbox/媒体读/治理链接不一致。
 /// 3. **其余未端口消息操作与设备本地语义**：全量会话偏好、成员快照、五层 sync 指令、
 ///    管理员撤回等 SQLite 专属方法尚未进入 [`MessageStorePort`]
 ///    （`crates/message/src/port.rs`）；PG 账号级会话投影中的设备本地手动未读、
@@ -128,10 +134,24 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          withdraw_as 已接入 MessageStorePort/PgMessageStore；\
          PG 模式下 with_message_port 已清空 sqlite_mailbox，这些路径返回受控不可用/跳过，\
          PG 消息语义不完整（crates/platform/src/domain/{communities/channels,groups/core,read,wallet}.rs）",
-        "节点本地 sidecar 未 PG 化：wxlike_core::Store 历史归档正文（多实例跨节点读会 \
-         503 history archive pending）、SqliteOffline 离线队列、build_search 搜索索引、\
-         build_video_state 视频状态、media 本地目录、GovernanceLinks 治理链接仍为节点本地 \
-         SQLite/文件，多实例 PG 部署历史/离线读不一致（server/src/history_archive.rs、server/src/stack/mod.rs）",
+        "节点本地 sidecar 残留与已 PG 闭环域（#684 3B-3 整合）：\
+         history 归档正文读写已在 PG 闭环——M037 history_archive_conversations/messages 表 + \
+         PgHistoryArchive + HistoryArchivePort 读端口，hub 内容帧写/撤回/重放/回执归属经 \
+         crates/net ArchiveWritePort（PG 模式由 server 组合根注入与读共用的 PgHistoryArchive 池）\
+         写入 M037，多实例共享，PG 模式不再返回 503 history archive pending，也不再把节点本地 \
+         wxlike_core::Store 作为归档正文真相；全局消息搜索已在 PG 闭环——M039 search_text 投影 + \
+         PgArchiveMessageSearch + MessageSearchPort 原生 ILIKE 跨实例查询，PG 模式不挂节点本地 \
+         Tantivy（SQLite 仍保留 Tantivy+Store 兼容路径）；离线队列经 M033 PgOfflineStore 原生 PG 化 \
+         （SQLite 模式仍保留 SqliteOffline 零回归）；video 三表经 M034 PgVideo 按 store.pg() 切换，\
+         请求面与 worker 均走 async 仓储（对象二进制仍留本地/对象存储，不迁字节）；mini/catalog/\
+         discovery 元数据分别经 M035/M036/M038 的 PG 仓储闭环；media 元数据走基线 #716 from_pool \
+         口径（根迁移 0003_media_native.sql），本批次不另接并行 PgMedia 仓储，media 本地目录与对象字节仍为节点本地残留。\
+         仍为节点本地残留：hub core::Store 的 delivery_outbox（ensure_deliveries/pending_deliveries/\
+         mark_delivered 与 tasks 巡检）在 PG 模式随 storage=None 停用（持久投递由 mailbox \
+         MessageStorePort 承担），GovernanceLinks 治理链接仍为节点本地 SQLite/文件；多实例 PG 部署 \
+         存在 outbox/治理链接读不一致（server/src/stack/mod.rs、server/src/stack/hub.rs、\
+         server/src/history/archive_port.rs、server/src/history/search_port.rs、\
+         crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs）",
         "其余未端口消息操作与设备本地语义：全量会话偏好/成员快照/五层 sync 指令/管理员撤回 \
          尚未进入 MessageStorePort（crates/message/src/port.rs），PG 设备本地手动未读与本机删除 \
          墓碑仍为默认值，跨实例语义未对齐",
@@ -177,7 +197,7 @@ pub fn ensure_stack_message_backend_with_opt_in(
             }
             eprintln!(
                 "[wxlike] 警告：{PG_PARTIAL_OPT_IN_ENV}=1 显式允许部分 PG 启动；当前 PG 仅部分可用，\
-                 剩余阻塞：{}。本进程不是全栈 PG 部署，多实例历史/离线/成员同步等路径可能不一致，\
+                 剩余阻塞：{}。本进程不是全栈 PG 部署，多实例历史/成员同步等路径可能不一致，\
                  禁止用于生产多实例。",
                 blockers.join("；")
             );
@@ -229,8 +249,10 @@ pub async fn build_message_read_port(
 ///   SQLite [`MessageStore`]**（`sqlite_path` 被忽略），避免 PG 模式下额外起一份本地
 ///   SQLite 信箱而形成“读 PG、写 SQLite”的分裂脑。
 ///
-/// 归档库（`wxlike_core::Store`）、offline / search / platform 自有 DB 仍由
-/// `start_stack` 按各自选项装配，不在本 helper 范围。
+/// 归档库（`wxlike_core::Store`）、offline / video / platform 自有 DB 仍由
+/// `start_stack` 按各自选项装配，不在本 helper 范围；离线队列由
+/// `crate::stack::open_offline_store` 按后端分派（SQLite / PG），全局消息搜索按后端显式选择
+/// （SQLite=Tantivy 本地索引，PG=M039 归档表 `search_text` 投影）。
 pub async fn open_message_port(
     backend: &MessageBackend,
     sqlite_path: Option<&str>,
@@ -305,10 +327,25 @@ mod tests {
             "append_ephemeral",
             "Store",
             "history archive pending",
+            // #684 3B-3a：history 归档读 + hub 写侧均已 PG 闭环，台账必须如实记录
+            // ArchiveWritePort/M037/PgHistoryArchive/HistoryArchivePort；同时保留 hub
+            // delivery_outbox 与其余节点本地 sidecar 残留（不得宣称全栈就绪）。
+            "M037",
+            "PgHistoryArchive",
+            "HistoryArchivePort",
+            "ArchiveWritePort",
+            // #684 3B-3g：全局消息搜索已经 M039 search_text 投影 + PgArchiveMessageSearch
+            // 原生 ILIKE 闭环，台账必须如实记录该闭环（不得再把消息搜索列为节点本地残留）。
+            "M039",
+            "search_text",
+            "PgArchiveMessageSearch",
+            "MessageSearchPort",
+            "delivery_outbox",
+            "ensure_deliveries",
             "SqliteOffline",
             "search",
-            "video",
             "media",
+            "video",
             "GovernanceLinks",
             "MessageStorePort",
         ] {
@@ -317,6 +354,17 @@ mod tests {
                 "阻塞台账必须诚实覆盖 {keyword}（实际：{joined}）"
             );
         }
+        // #684 3B-3c：video 三表从“剩余本地 sidecar”移除必须有真实接线依据——
+        // 台账要写明请求面与 worker 都切到 PgVideo async 仓储，且不得再把 video.db
+        // 列为节点本地阻塞（对象二进制仍本地是有意保留，不算三表未迁）。
+        assert!(
+            joined.contains("PgVideo") && joined.contains("请求面") && joined.contains("worker"),
+            "video 从 blocker 移除必须记录请求面/worker 已切 PgVideo 的真实依据（实际：{joined}）"
+        );
+        assert!(
+            !joined.contains("video.db"),
+            "video.db 三表已迁 PG，台账不得再把它列为节点本地阻塞"
+        );
     }
 
     #[test]

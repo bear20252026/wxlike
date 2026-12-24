@@ -92,10 +92,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "6"
 # G06：提现只读投影用只读连接查 commerce sidecar 库（不改账本分录）
 rusqlite = { workspace = true }
+# #684 3B-3d：mini 控制面 PG 仓储（mini_pg.rs，纯 async sqlx，无 block_on/独立
+# runtime/spawn_blocking）；特性与 wxlike-platform/wxlike-commerce 对齐。
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [features]
 default = []
-redis = ["wxlike-mq/redis"]
+redis = ["wxlike-mq/redis", "wxlike-discovery/redis"]
 nats = ["wxlike-mq/nats", "dep:async-nats"]
 
 [dev-dependencies]

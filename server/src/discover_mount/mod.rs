@@ -30,14 +30,23 @@ pub struct DiscoverBundle {
     pub discovery: DiscoveryMount,
 }
 
-/// 装配服务目录与发现两个域。顺序与合并前组合根一致：先服务目录（sidecar
-/// FileStore），后发现域（进程内状态）；二者无相互依赖，路由互不重叠。
+/// 装配服务目录与发现两个域。顺序与合并前组合根一致：先服务目录（按后端选
+/// PG `PgOrderStore`/M036 或 sidecar `FileStore`），后发现域（PG 持久事实 M038 +
+/// Redis 临时态，见 discovery 模块文档）；二者无相互依赖，路由互不重叠。
+///
+/// `pg_url` 为 PG 全栈连接串（SQLite 模式传 `None`）；`WXLIKE_REDIS_URL` 在此解析
+/// 后传给发现域（PG 模式缺失会 fail-closed，除非显式 dev fallback）。
 pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
     secrets: &AppSecrets,
+    pg_url: Option<&str>,
 ) -> anyhow::Result<DiscoverBundle> {
-    let catalog = catalog::assemble(platform, db_path).await?;
-    let discovery = discovery::assemble(platform, secrets)?;
+    let catalog = catalog::assemble(platform, db_path, pg_url).await?;
+    let redis_url = std::env::var("WXLIKE_REDIS_URL")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let discovery = discovery::assemble(platform, secrets, pg_url, redis_url.as_deref()).await?;
     Ok(DiscoverBundle { catalog, discovery })
 }

@@ -35,6 +35,9 @@ struct Inner {
     policy: Arc<policy::VideoPolicy>,
     /// 匿名观看上报的准入（M-13）：令牌桶 + 每视频事件上限 + 保留期。
     watch: stats::WatchLimiter,
+    /// #684 3B-3c：PG 原生仓储。`None`（默认）= 节点本地 SQLite `video.db` 路径，
+    /// 既有同步实现零回归；`Some` 时 server 组合根已按 PG 后端注入 async 仓储。
+    pg: Option<crate::pg::PgVideo>,
 }
 
 impl VideoStore {
@@ -47,6 +50,7 @@ impl VideoStore {
             // 不是"谁都能用"。
             policy: Arc::new(policy::VideoPolicy::default()),
             watch: stats::WatchLimiter::default(),
+            pg: None,
         };
         Self {
             inner: Arc::new(inner),
@@ -60,8 +64,26 @@ impl VideoStore {
             db: Mutex::new(None),
             policy: Arc::new(policy),
             watch: stats::WatchLimiter::default(),
+            pg: self.inner.pg.clone(),
         });
         self
+    }
+
+    /// 装上原生 async PG 仓储（#684 3B-3c）。默认不装 = SQLite 路径，零回归。
+    pub fn with_pg(mut self, pg: crate::pg::PgVideo) -> Self {
+        self.inner = Arc::new(Inner {
+            root: self.inner.root.clone(),
+            db: Mutex::new(None),
+            policy: Arc::clone(&self.inner.policy),
+            watch: stats::WatchLimiter::default(),
+            pg: Some(pg),
+        });
+        self
+    }
+
+    /// PG 后端仓储句柄；`None` 表示当前走节点本地 SQLite。
+    pub fn pg(&self) -> Option<&crate::pg::PgVideo> {
+        self.inner.pg.as_ref()
     }
 
     pub fn policy(&self) -> &policy::VideoPolicy {

@@ -16,15 +16,23 @@ use crate::media_mount;
 ///
 /// 忘了装认证器的后果是"视频控制面不可用"，不是"谁都能用"——
 /// 所以这一句留在组合根里，而不是塞进 `wxlike_video` 的默认值。
+///
+/// #684 3B-3c：`video_pg=Some`（PG 后端）时把原生 async PG 仓储挂进
+/// [`wxlike_video::VideoStore`]，视频元数据三表走 PG；`None`（SQLite 后端/测试）
+/// 时保持节点本地 `video.db` 同步路径，零回归。对象二进制（源文件/HLS/缩略图）
+/// 始终留在本地盘或对象存储，不随元数据迁移。
 pub(crate) fn build_video_state(
     db_path: Option<&str>,
     platform: &PlatformState,
     secrets: &AppSecrets,
+    video_pg: Option<&wxlike_video::PgVideo>,
 ) -> wxlike_video::VideoState {
-    wxlike_video::VideoState {
-        store: wxlike_video::VideoStore::new(sidecar_dir(db_path, "video"))
-            .with_policy(video_policy_from_env(platform.clone(), secrets)),
+    let mut store = wxlike_video::VideoStore::new(sidecar_dir(db_path, "video"))
+        .with_policy(video_policy_from_env(platform.clone(), secrets));
+    if let Some(pg) = video_pg {
+        store = store.with_pg(pg.clone());
     }
+    wxlike_video::VideoState { store }
 }
 
 /// 开发/测试路径的密钥加载：`start_stack` 默认（未由 binary 注入严格 secrets）与
@@ -213,6 +221,16 @@ impl wxlike_core::store::AppendListener for SearchIndexer {
     }
 }
 
+/// 打开节点本地 Tantivy 搜索索引，并把写侧挂到 store 的 append 监听上。
+///
+/// **仅 SQLite 消息后端使用**（#684 3B-3g）：PG 模式消息搜索走 M039 归档表原生
+/// ILIKE 投影（`PgArchiveMessageSearch`），组合根**不得**在 PG 模式调用本函数建立/挂载
+/// 本地 Tantivy——那会静默写节点本地索引、与 PG 归档真相脱节且多实例不一致。
+///
+/// 读侧**不静默降级到内存索引**：那会让搜索"看着能用、结果全空"，与写侧
+/// 刻意返回错误而不是 panic 的策略矛盾。索引打不开就是配置/磁盘问题，必须
+/// 启动失败。
+/// 查询端索引：探测到旧 schema 时删除重建（索引是可弃投影），其它错误显式上抛。
 pub(crate) fn build_search(
     db_path: Option<&str>,
     store: &Store,

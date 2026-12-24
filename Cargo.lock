@@ -7277,10 +7277,12 @@ dependencies = [
  "image",
  "qrcode",
  "rand 0.8.8",
+ "redis",
  "rqrr",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
 ]
 
@@ -7401,6 +7403,7 @@ dependencies = [
 name = "wxlike-message"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "rusqlite",
  "serde",
  "serde_json",
@@ -7473,6 +7476,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tower",
  "tracing",
@@ -7738,6 +7742,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "thiserror 2.0.21",
  "tokio",
  "tower",
@@ -7818,6 +7823,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "tokio-util",
  "tower",

@@ -44,6 +44,7 @@ x-wxlike-fragments:
   - build
   - build/web_v2.job.yml
   - pg-integration
+  - redis-integration
   - contract
   - audit
   - server

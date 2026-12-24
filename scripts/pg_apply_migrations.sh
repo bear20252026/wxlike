@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # G00-04 PG 生产化演练：在一个【专用空库】上按 .github/workflows/ci.yml 的
-# pg-migration / pg-integration job 顺序应用 M010-M032 DDL（含 CI 中的幂等重跑）。
+# pg-migration / pg-integration job 顺序应用 M010-M039 DDL（含 CI 中的幂等重跑）。
+# M033 Offline / M034 video / M035 mini / M036 catalog / M037 history archive /
+# M038 discovery / M039 message search；M039 改 M037 表，故排在 M037 之后。
+# media 元数据已由基线 #716 根迁移 migrations/0003_media_native.sql 覆盖，不在本 proposals 轨道。
 #
 # 本脚本只连接 DATABASE_URL 指向的库，不 stop/restart 任何集群，不 drop 其它库。
 # 用法：
@@ -35,8 +38,10 @@ psql_run "M010 G06 ledger_commerce (2/2)" -f schema/proposals/G06/0001_ledger_co
 
 # M011-M016 首次 + 重跑
 # 注：M012（schema/proposals/G04/0002_media_pg_compat.sql，PG media 兼容视图草案）
-# 已在 #683 退役删除：媒体统一到 wxlike-media v1（M009 SQLite 运行时 schema），
-# PG 原生 media 迁移待该 crate 获得 PG 仓储后在根 migrations/ 轨道续号。
+# 已在 #683 退役删除：媒体统一到 wxlike-media v1（M009 SQLite 运行时 schema）。
+# media 九张事务性元数据表的 PG 原生落点已由基线 #716 根迁移
+# migrations/0003_media_native.sql（MediaDb::from_pool 共享池口径）覆盖；本批次不另接
+# 3B-3 并行 PgMedia 仓储与 proposals G11 草案，媒体对象二进制仍落本地盘/对象存储；M012 墓碑编号永不复用。
 for f in \
   schema/proposals/G02/0002_identity_pg_compat.sql \
   schema/proposals/G06/0002_ledger_wallets_backfill.sql \
@@ -128,6 +133,67 @@ for _ in 1 2; do
   psql_run "M032 security_device_keys ($_/2)" -f schema/proposals/G02/0013_security_device_keys_pg.sql
 done
 
+# M033 离线消息队列 PG 物理落点（#684 3B-3b）：offline_message 表，
+# 列/索引/外键对齐 crates/net/src/offline.rs 的 SQLite offline_inbox；
+# user_id 外键指向 M011 identity_user。CREATE TABLE/INDEX IF NOT EXISTS，
+# 首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M033 offline_message ($_/2)" -f schema/proposals/G03/0004_offline_message.sql
+done
+
+# M034 视频域节点本地 video.db PG 原生落点（#684 3B-3c）：watch_events /
+# video_jobs / video_owners 三表，列名/唯一键对齐 crates/video/src/db.rs；
+# 对象二进制仍留本地/对象存储，不随迁移搬迁。CREATE TABLE/INDEX IF NOT EXISTS，
+# 首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M034 video_sidecar ($_/2)" -f schema/proposals/G10/0001_video_pg.sql
+done
+
+# M035 小程序控制面 PG 物理落点（#684 3B-3d）：mini_apps / mini_grants /
+# mini_installs 三表，列/主键/唯一/索引/过期字段对齐 server/src/mini_mount.rs
+# 的 MiniApp/MiniGrant 契约；user_id 外键指向 M011 identity_user，app_id 外键
+# 指向 mini_apps。CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M035 mini_control_plane ($_/2)" -f schema/proposals/G08/0001_mini_pg.sql
+done
+
+# M036 服务目录订单/报价/幂等 PG 物理落点（#684 3B-3e）：catalog_quotes /
+# catalog_orders / catalog_idem_records 三表，列逐字段对齐
+# crates/service-catalog/src/store.rs 的 FileStore JSON 文档；actor 外键指向
+# M011 identity_user，state CHECK 对齐 OrderState 十态。reserve_idem 并发唯一赢
+# 由 PgOrderStore 的 ON CONFLICT DO NOTHING 保证。CREATE TABLE/INDEX IF NOT EXISTS，
+# 首次 + 重跑均幂等。（M033/M034/M035 由并行切片预留，不在本脚本。）
+for _ in 1 2; do
+  psql_run "M036 catalog_orders ($_/2)" -f schema/proposals/G07/0001_catalog_orders.sql
+done
+
+# M037 历史归档正文 PG 原生落点（#684 3B-3a）：history_archive_conversations /
+# history_archive_messages 两表，列语义对齐 crates/core/src/store.rs 的
+# conversations/messages；server 经 HistoryArchivePort 在 PG 后端走
+# crates/message PgHistoryArchive 纯 async sqlx 仓储。M033-M036 与本片一并在本批次登记。
+# CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M037 history_archive ($_/2)" -f schema/proposals/G03/0004_history_archive_pg.sql
+done
+
+# M038 发现域持久事实 PG 物理落点（#684 3B-3f）：discovery_opt_in /
+# discovery_blocklist / discovery_geo_reports / discovery_contact_cards 四表，
+# 列语义对齐 crates/features/discovery/src/{geo,contact_qr}.rs；外键指向 M011
+# identity_user。临时态（presence/shake/nonce/location 会话）走 Redis，不在此建表。
+# CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+# （M033-M037 与本片一并在本批次登记。）
+for _ in 1 2; do
+  psql_run "M038 discovery_facts ($_/2)" -f schema/proposals/G07/0002_discovery_facts.sql
+done
+
+# M039 全局消息搜索 PG 原生投影（#684 3B-3g）：M037 归档表增 search_text 投影列 +
+# pg_trgm GIN + 可见会话复合索引；PG 模式消息搜索直接查 M037，不依赖节点本地
+# Tantivy/Store。
+# CREATE EXTENSION/ADD COLUMN/CREATE INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M039 message_search_projection ($_/2)" -f schema/proposals/G03/0005_message_search_pg.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql
@@ -148,8 +214,9 @@ done
 
 # 正式根 migrations/ 轨道（issue #682 PR 2.1）：PG 原生 content/favorites 表。
 # 由 scripts/pg_apply_root_migrations.sh 用 public.schema_migrations 版本防重 +
-# pg_advisory_xact_lock 串行化执行（并发/重放幂等）；与上方 M010-M032 proposals 轨道
+# pg_advisory_xact_lock 串行化执行（并发/重放幂等）；与上方 M010-M039 proposals 轨道
 # 并存（原生表在 content/favorites 专用 schema，避免与 M014 public compat 同名表冲突）。
+# M033-M039 各域持久事实均在 public proposals 轨道（与 M032 同口径）。
 bash scripts/pg_apply_root_migrations.sh
 
 if [[ "${APPLY_ASSERTS:-0}" == "1" ]]; then
