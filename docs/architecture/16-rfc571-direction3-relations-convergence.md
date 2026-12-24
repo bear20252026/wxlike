@@ -142,10 +142,12 @@ RFC #571 方向 3 针对的结构性矛盾是：同一套关系域规则（拉�
 
 - **新增 PG 仓储层**：`crates/features/relations/src/pg/`（`port.rs` 异步 trait [`RelationsPgRepo`]、`store.rs` [`PgRelationsRepo`]、`error.rs`）。共享 server 主 tokio runtime，`$1/$2` 原生异步查询；不 `block_on`、不持独立 runtime、不 `spawn_blocking`。SQL 谓词、方向、排序、0 行语义与既有 SQLite 直连 / 平台双后端路径逐字对齐。
 - **组合根注入**：`server/src/relations_mount/mod.rs` 的 `RelationsService` 持有可选 `Option<Arc<dyn RelationsPgRepo>>`；`open_relations_pg` 从共享 PG 后端（`commerce_pg` 同一连接串）构造仓储，SQLite / 测试模式为 `None`。`server/src/stack/mod.rs` 在 PG 模式注入该仓储。
-- **PG 集成测试**：`crates/features/relations/tests/postgres_relations.rs`（env-gated `WXLIKE_TEST_PG_URL`，early-return 跳过；拉黑幂等/方向、好友申请状态机、好友互易/备注、陌生人请求箱与开关、并发接受幂等），已纳入 `ci/jobs/build/pg_platform_tests.sh` 的 `PG-RELATIONS-TESTS` 自动发现段。
+- **PG 集成测试**：`crates/features/relations/tests/postgres_relations.rs`（env-gated `WXLIKE_TEST_PG_URL`，early-return 跳过；拉黑幂等/方向、好友申请状态机、好友互易/备注、陌生人请求箱与开关、并发接受幂等、群读模型 / 闸门 / 共同活跃群交集），已纳入 `ci/jobs/build/pg_platform_tests.sh` 的 `PG-RELATIONS-TESTS` 自动发现段。
+- **PG trait 群读模型**：`RelationsPgRepo` 已补群表头/存在性/版本/群主/元数据/角色/成员名单与 id/计数/成员判定/我加入的群/汇总、消息闸门与共同活跃群 id；SQL 谓词与 `features/relations/group/read.rs`、`profile.rs`、`port.rs` 逐字对齐。
 
 **本批明确残留（后续切片）**：
 - HTTP handlers 与 `relations_mount/domain` 的编排（事务、幂等、风险闸门、资料富化、邮箱投影、群缓存失效、审计/事件）仍走既有同步双后端 seam；尚未逐处理器改为直接 `.await` PG 仓储。`relations_mount/repo/*` 同步适配仍被该 seam 使用，故本批未删除。
-- 群 / 群管理（建群、成员、禁言、审批、邀请、公告、@提及）读写尚未下沉到 PG 仓储 trait；本批 PG trait 覆盖好友申请 / 好友关系 / 拉黑 / 陌生人请求箱与开关。
+- 群管理写命令（建群/转让/踢人/退群/解散、禁言与全员禁言、入群审批、邀请与二维码、公告、@提及、成员 ACS 位）尚未下沉到 PG 仓储 trait；当前 PG trait 仅覆盖好友申请 / 好友关系 / 拉黑 / 陌生人请求箱与开关，以及上述群读模型。
+- 好友列表 `JOIN identity_user` 资料投影（昵称/头像/签名/性别/地区）与 `contact_log` 地址簿增量游标属于跨域/平台专属：前者需在 relations crate 定义窄 async users 投影端口由 server adapter 注入；后者是平台地址簿同步专属表，按既有设计保留在平台 repo，不下沉 relations。
 - platform 内跨域只读消费方（keys/status/profile_visibility/call/read 等经 `RelationFacts` 端口）与注销级联、治理消费仍为同步 seam；不在身份域（`identity_mount` / `features/identity` / platform identity）改动范围。
 - 旧 SQLite 直连路径继续服务本 crate 富命令与 SQLite 单测；PG 为生产路径，SQLite 不作为生产第二实现。

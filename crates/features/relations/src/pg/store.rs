@@ -9,6 +9,8 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::Row;
 
 use crate::friend_read::FriendRequestRow;
+use crate::group::{GroupHeaderRow, GroupMemberRow, GroupMetaRow, GroupSummaryRow};
+use crate::port::MessageGate;
 use crate::stranger::MessageRequest;
 
 use super::error::{PgRelError, PgRelResult};
@@ -61,6 +63,15 @@ fn row_message_request(row: &sqlx::postgres::PgRow) -> PgRelResult<MessageReques
         text: row.try_get(3)?,
         status: row.try_get(4)?,
         created_at: row.try_get(5)?,
+    })
+}
+
+fn row_member(row: &sqlx::postgres::PgRow) -> PgRelResult<GroupMemberRow> {
+    Ok(GroupMemberRow {
+        user_id: row.try_get(0)?,
+        role: row.try_get(1)?,
+        my_remark: row.try_get(2)?,
+        joined_at: row.try_get(3)?,
     })
 }
 
@@ -407,5 +418,192 @@ impl RelationsPgRepo for PgRelationsRepo {
         .await?
         .rows_affected();
         Ok(affected as usize)
+    }
+
+    // ── 消息闸门 / 共同群 ────────────────────────────────────────────────────
+
+    async fn message_gate(&self, from: &str, to: &str) -> PgRelResult<MessageGate> {
+        if self.blocked_either(from, to).await? {
+            return Ok(MessageGate::Blocked);
+        }
+        if from == to || self.mutual_friends(from, to).await? {
+            return Ok(MessageGate::Allowed);
+        }
+        Ok(MessageGate::StrangerRequest)
+    }
+
+    async fn shared_group_ids(&self, a: &str, b: &str) -> PgRelResult<Vec<String>> {
+        let rows = sqlx::query(
+            "SELECT g.id FROM groups g \
+             JOIN group_members ma ON ma.group_id = g.id AND ma.user_id = $1 \
+             JOIN group_members mb ON mb.group_id = g.id AND mb.user_id = $2 \
+             LEFT JOIN group_meta m ON m.group_id = g.id \
+             WHERE m.dissolved_at IS NULL ORDER BY g.created_at ASC",
+        )
+        .bind(a)
+        .bind(b)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
+    // ── 群读模型 ────────────────────────────────────────────────────────────
+
+    async fn group_header(&self, group_id: &str) -> PgRelResult<Option<GroupHeaderRow>> {
+        let row = sqlx::query("SELECT id, name, owner_uid, created_at FROM groups WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(row) => Ok(Some(GroupHeaderRow {
+                id: row.try_get(0)?,
+                name: row.try_get(1)?,
+                owner_uid: row.try_get(2)?,
+                created_at: row.try_get(3)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    async fn group_exists(&self, group_id: &str) -> PgRelResult<bool> {
+        let row = sqlx::query("SELECT 1 FROM groups WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    async fn group_members_version(&self, group_id: &str) -> PgRelResult<Option<i64>> {
+        let row = sqlx::query("SELECT members_version FROM groups WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn group_owner(&self, group_id: &str) -> PgRelResult<Option<String>> {
+        let row = sqlx::query("SELECT owner_uid FROM groups WHERE id = $1")
+            .bind(group_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn group_meta(&self, group_id: &str) -> PgRelResult<Option<GroupMetaRow>> {
+        let row =
+            sqlx::query("SELECT visibility, dissolved_at FROM group_meta WHERE group_id = $1")
+                .bind(group_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        match row {
+            Some(row) => Ok(Some(GroupMetaRow {
+                visibility: row.try_get(0)?,
+                dissolved_at: row.try_get(1)?,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    async fn group_member_role(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> PgRelResult<Option<String>> {
+        let row =
+            sqlx::query("SELECT role FROM group_members WHERE group_id = $1 AND user_id = $2")
+                .bind(group_id)
+                .bind(user_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        match row {
+            Some(row) => Ok(Some(row.try_get(0)?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn group_members(&self, group_id: &str) -> PgRelResult<Vec<GroupMemberRow>> {
+        let rows = sqlx::query(
+            "SELECT user_id, role, my_remark, joined_at FROM group_members \
+             WHERE group_id = $1 ORDER BY joined_at, user_id",
+        )
+        .bind(group_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| row_member(row)).collect()
+    }
+
+    async fn group_member_ids(&self, group_id: &str) -> PgRelResult<Vec<String>> {
+        let rows =
+            sqlx::query("SELECT user_id FROM group_members WHERE group_id = $1 ORDER BY joined_at")
+                .bind(group_id)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
+    async fn group_member_count(&self, group_id: &str) -> PgRelResult<i64> {
+        let n: Option<i64> =
+            sqlx::query_scalar("SELECT COUNT(*) FROM group_members WHERE group_id = $1")
+                .bind(group_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(n.unwrap_or(0))
+    }
+
+    async fn group_admin_count(&self, group_id: &str) -> PgRelResult<i64> {
+        let n: Option<i64> = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM group_members WHERE group_id = $1 AND role = 'admin'",
+        )
+        .bind(group_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(n.unwrap_or(0))
+    }
+
+    async fn group_has_member(&self, group_id: &str, user_id: &str) -> PgRelResult<bool> {
+        let row = sqlx::query("SELECT 1 FROM group_members WHERE group_id = $1 AND user_id = $2")
+            .bind(group_id)
+            .bind(user_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
+    async fn group_ids_of_user(&self, user_id: &str) -> PgRelResult<Vec<String>> {
+        let rows =
+            sqlx::query("SELECT group_id FROM group_members WHERE user_id = $1 ORDER BY group_id")
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await?;
+        rows.iter().map(|row| Ok(row.try_get(0)?)).collect()
+    }
+
+    async fn group_summary(&self, me: &str) -> PgRelResult<Vec<GroupSummaryRow>> {
+        let rows = sqlx::query(
+            "SELECT g.id, g.name, g.owner_uid, m.role, \
+             (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id) \
+             FROM groups g JOIN group_members m ON m.group_id = g.id \
+             WHERE m.user_id = $1 ORDER BY g.created_at DESC",
+        )
+        .bind(me)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(GroupSummaryRow {
+                    id: row.try_get(0)?,
+                    name: row.try_get(1)?,
+                    owner_uid: row.try_get(2)?,
+                    my_role: row.try_get(3)?,
+                    member_count: row.try_get(4)?,
+                })
+            })
+            .collect()
     }
 }

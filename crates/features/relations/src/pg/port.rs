@@ -12,6 +12,8 @@
 use async_trait::async_trait;
 
 use crate::friend_read::FriendRequestRow;
+use crate::group::{GroupHeaderRow, GroupMemberRow, GroupMetaRow, GroupSummaryRow};
+use crate::port::MessageGate;
 use crate::stranger::MessageRequest;
 
 use super::error::PgRelResult;
@@ -135,4 +137,55 @@ pub trait RelationsPgRepo: Send + Sync + 'static {
 
     /// UPSERT 用户陌生人开关，返回受影响行数（正常为 1）。
     async fn set_allow_strangers(&self, user: &str, allow: bool) -> PgRelResult<usize>;
+
+    // ── 消息闸门 / 共同群 ────────────────────────────────────────────────────
+
+    /// 消息发送闸门（与 `port::message_gate_via` 同判定顺序：拉黑 → 自己/互友 → 陌生人）。
+    async fn message_gate(&self, from: &str, to: &str) -> PgRelResult<MessageGate>;
+
+    /// 两人共同的**活跃**群 id：两边都在成员行、`group_meta.dissolved_at IS NULL`
+    /// （无 meta 行的老群按未解散兼容），`groups.created_at ASC`。
+    async fn shared_group_ids(&self, a: &str, b: &str) -> PgRelResult<Vec<String>>;
+
+    // ── 群读模型 ────────────────────────────────────────────────────────────
+
+    /// 群表头；群不存在返回 `None`。
+    async fn group_header(&self, group_id: &str) -> PgRelResult<Option<GroupHeaderRow>>;
+
+    /// 群是否存在（不看解散状态——解散是软删，`groups` 行保留）。
+    async fn group_exists(&self, group_id: &str) -> PgRelResult<bool>;
+
+    /// 群成员名单当前 DB 版本；群不存在返回 `None`。
+    async fn group_members_version(&self, group_id: &str) -> PgRelResult<Option<i64>>;
+
+    /// 群主 id；群不存在返回 `None`。
+    async fn group_owner(&self, group_id: &str) -> PgRelResult<Option<String>>;
+
+    /// 群元数据 `(visibility, dissolved_at)`；无 `group_meta` 行返回 `None`。
+    async fn group_meta(&self, group_id: &str) -> PgRelResult<Option<GroupMetaRow>>;
+
+    /// 群内某用户角色原文；非成员返回 `None`。
+    async fn group_member_role(&self, group_id: &str, user_id: &str)
+        -> PgRelResult<Option<String>>;
+
+    /// 群成员全量名单（`ORDER BY joined_at, user_id`）。
+    async fn group_members(&self, group_id: &str) -> PgRelResult<Vec<GroupMemberRow>>;
+
+    /// 群成员 id 列表（`ORDER BY joined_at`）。
+    async fn group_member_ids(&self, group_id: &str) -> PgRelResult<Vec<String>>;
+
+    /// 群成员总数。
+    async fn group_member_count(&self, group_id: &str) -> PgRelResult<i64>;
+
+    /// 群内 admin 数量（不含 owner）。
+    async fn group_admin_count(&self, group_id: &str) -> PgRelResult<i64>;
+
+    /// 某用户是否为群成员。
+    async fn group_has_member(&self, group_id: &str, user_id: &str) -> PgRelResult<bool>;
+
+    /// 某用户加入的全部群 id（`ORDER BY group_id`）。
+    async fn group_ids_of_user(&self, user_id: &str) -> PgRelResult<Vec<String>>;
+
+    /// 我加入的群汇总（JOIN 成员行 + 成员数相关子查询，`g.created_at DESC`）。
+    async fn group_summary(&self, me: &str) -> PgRelResult<Vec<GroupSummaryRow>>;
 }

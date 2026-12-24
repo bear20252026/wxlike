@@ -306,3 +306,184 @@ async fn postgres_concurrent_accept_only_one_wins() {
 
     let _ = repo.accept_friend_request(&req_id).await;
 }
+
+/// 群读模型 + 闸门 + 共同群：表头/存在性/角色/成员名单/计数、共同活跃群交集排除
+/// 已解散与单边群，消息闸门由陌生人到互友的分类顺序。
+#[tokio::test]
+async fn postgres_group_reads_gate_and_shared_ids() {
+    let Some(url) = pg_url() else { return };
+    let repo = PgRelationsRepo::open(&url)
+        .await
+        .expect("open relations pg repo");
+    let pool = repo.pool().clone();
+
+    let a = unique_tag("gr-a");
+    let b = unique_tag("gr-b");
+    let active = unique_tag("gr-active");
+    let shared = unique_tag("gr-shared");
+    let dissolved = unique_tag("gr-dissolved");
+    let a_only = unique_tag("gr-aonly");
+    let t = now();
+
+    let seed_group = |g: &str, owner: &str, created: i64| {
+        sqlx::query("INSERT INTO groups(id, name, owner_uid, created_at) VALUES($1, $2, $3, $4)")
+            .bind(g)
+            .bind("群")
+            .bind(owner)
+            .bind(created)
+            .execute(&pool)
+    };
+    let seed_member = |g: &str, user: &str, role: &str, joined: i64| {
+        sqlx::query(
+            "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
+             VALUES($1, $2, $3, '', $4)",
+        )
+        .bind(g)
+        .bind(user)
+        .bind(role)
+        .bind(joined)
+        .execute(&pool)
+    };
+
+    seed_group(&active, &a, t).await.expect("seed active group");
+    sqlx::query(
+        "INSERT INTO group_meta(group_id, visibility, dissolved_at) VALUES($1, 'public', NULL)",
+    )
+    .bind(&active)
+    .execute(&pool)
+    .await
+    .expect("seed active meta");
+    seed_member(&active, &a, "owner", t)
+        .await
+        .expect("active a");
+    seed_member(&active, &b, "member", t + 1)
+        .await
+        .expect("active b");
+
+    seed_group(&shared, &a, t + 100)
+        .await
+        .expect("seed shared group");
+    seed_member(&shared, &a, "owner", t + 100)
+        .await
+        .expect("shared a");
+    seed_member(&shared, &b, "member", t + 101)
+        .await
+        .expect("shared b");
+
+    seed_group(&dissolved, &a, t + 200)
+        .await
+        .expect("seed dissolved group");
+    seed_member(&dissolved, &a, "owner", t + 200)
+        .await
+        .expect("dissolved a");
+    seed_member(&dissolved, &b, "member", t + 201)
+        .await
+        .expect("dissolved b");
+    sqlx::query(
+        "INSERT INTO group_meta(group_id, visibility, dissolved_at) VALUES($1, 'public', $2) \
+         ON CONFLICT(group_id) DO UPDATE SET dissolved_at = excluded.dissolved_at",
+    )
+    .bind(&dissolved)
+    .bind(t + 202)
+    .execute(&pool)
+    .await
+    .expect("seed dissolved meta");
+
+    seed_group(&a_only, &a, t + 300)
+        .await
+        .expect("seed a-only group");
+    seed_member(&a_only, &a, "owner", t + 300)
+        .await
+        .expect("a-only a");
+
+    // 表头 / 存在性 / 群主。
+    let header = repo
+        .group_header(&active)
+        .await
+        .expect("header")
+        .expect("header row");
+    assert_eq!(header.id, active);
+    assert_eq!(header.owner_uid, a);
+    assert!(repo.group_exists(&active).await.expect("exists"));
+    assert!(repo
+        .group_header(&a_only)
+        .await
+        .expect("a-only header")
+        .is_some());
+    assert_eq!(
+        repo.group_owner(&active).await.expect("owner").as_deref(),
+        Some(a.as_str())
+    );
+
+    // 角色 / 成员判定 / 名单 / 计数。
+    assert_eq!(
+        repo.group_member_role(&active, &b)
+            .await
+            .expect("role")
+            .as_deref(),
+        Some("member")
+    );
+    assert!(repo
+        .group_has_member(&active, &b)
+        .await
+        .expect("has member"));
+    assert!(!repo
+        .group_has_member(&active, &unique_tag("gr-nobody"))
+        .await
+        .expect("outsider"));
+    assert_eq!(
+        repo.group_member_count(&active)
+            .await
+            .expect("member count"),
+        2
+    );
+    assert_eq!(
+        repo.group_admin_count(&active).await.expect("admin count"),
+        0
+    );
+    let ids = repo.group_member_ids(&active).await.expect("member ids");
+    assert!(ids.contains(&a));
+    assert!(ids.contains(&b));
+    assert_eq!(
+        repo.group_ids_of_user(&b).await.expect("groups of b").len(),
+        2
+    );
+
+    // 共同活跃群：交集 + 排除已解散与单边群，created_at ASC。
+    let shared_ids = repo.shared_group_ids(&a, &b).await.expect("shared ids");
+    assert_eq!(shared_ids, vec![active.clone(), shared.clone()]);
+    assert!(!shared_ids.contains(&dissolved));
+    assert!(!shared_ids.contains(&a_only));
+    assert!(repo
+        .shared_group_ids(&a, &unique_tag("gr-nobody"))
+        .await
+        .expect("shared none")
+        .is_empty());
+
+    // 闸门：非好友 → StrangerRequest；互为好友 → Allowed。
+    assert!(matches!(
+        repo.message_gate(&a, &b).await.expect("gate stranger"),
+        wxlike_relations::port::MessageGate::StrangerRequest
+    ));
+    repo.ensure_friend(&a, &b, "request", t)
+        .await
+        .expect("friend a→b");
+    repo.ensure_friend(&b, &a, "request", t)
+        .await
+        .expect("friend b→a");
+    assert!(matches!(
+        repo.message_gate(&a, &b).await.expect("gate friend"),
+        wxlike_relations::port::MessageGate::Allowed
+    ));
+
+    // 清理兜底：按唯一前缀删除本次行。
+    for sql in [
+        "DELETE FROM group_members WHERE group_id LIKE $1",
+        "DELETE FROM group_meta WHERE group_id LIKE $1",
+        "DELETE FROM groups WHERE id LIKE $1",
+        "DELETE FROM friends WHERE user_id LIKE $1 OR friend_id LIKE $1",
+        "DELETE FROM blocks WHERE user_id LIKE $1 OR blocked_id LIKE $1",
+    ] {
+        let _ = sqlx::query(sql).bind("gr-%").execute(&pool).await;
+    }
+}
