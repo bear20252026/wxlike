@@ -260,4 +260,59 @@ mod tests {
             "a drained bundle reports no OTK instead of re-handing one"
         );
     }
+
+    #[test]
+    fn publish_rejects_malformed_bundles() {
+        let p = Platform::in_memory().unwrap();
+        let alice = p.register("alice", "pw123456").unwrap();
+        let base = Crypto::new(Device::new()).bundle_limited(&alice, 1);
+        let mut wrong_user = base.clone();
+        wrong_user.user_id = "other".into();
+        assert!(matches!(
+            p.publish_keys(&alice, &wrong_user),
+            Err(PlatformError::Forbidden)
+        ));
+        let mut empty_identity = base.clone();
+        empty_identity.identity.clear();
+        assert!(matches!(
+            p.publish_keys(&alice, &empty_identity),
+            Err(PlatformError::BadInput(_))
+        ));
+        let mut too_many = base.clone();
+        too_many.one_time_keys = vec!["k".into(); MAX_PUBLISHED_OTKS + 1];
+        assert!(matches!(
+            p.publish_keys(&alice, &too_many),
+            Err(PlatformError::BadInput(_))
+        ));
+        let mut bad_key = base.clone();
+        bad_key.one_time_keys = vec![String::new()];
+        bad_key.one_time_key_signatures = vec![String::new()];
+        assert!(matches!(
+            p.publish_keys(&alice, &bad_key),
+            Err(PlatformError::BadInput(_))
+        ));
+        let mut bad_shape = base.clone();
+        bad_shape.identity = "AA".into();
+        assert!(matches!(
+            p.publish_keys(&alice, &bad_shape),
+            Err(PlatformError::BadInput(_))
+        ));
+    }
+
+    #[test]
+    fn legacy_otk_rows_and_absent_bundle_are_handled() {
+        let parsed = parse_otk_pairs(r#"["legacy-key", 42]"#).unwrap();
+        assert_eq!(
+            parsed,
+            vec![
+                ("legacy-key".to_string(), String::new()),
+                (String::new(), String::new()),
+            ]
+        );
+        let p = Platform::in_memory().unwrap();
+        assert!(p.may_claim_keys_of("alice", "alice").unwrap());
+        let empty = p.own_keys("ghost").unwrap();
+        assert!(empty.identity.is_empty());
+        assert!(empty.one_time_keys.is_empty());
+    }
 }
