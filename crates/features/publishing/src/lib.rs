@@ -662,7 +662,7 @@ impl PublishingDomain {
         match &self.db {
             Db::Pg(pool) => {
                 sqlx::query("INSERT INTO publishing.service_config (service_id,title,category,regions,enabled,key_ref,version,updated_at,updated_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(service_id) DO UPDATE SET title=excluded.title,category=excluded.category,regions=excluded.regions,enabled=excluded.enabled,key_ref=excluded.key_ref,version=excluded.version,updated_at=excluded.updated_at,updated_by=excluded.updated_by")
-                    .bind(input.id).bind(input.title).bind(input.category).bind(input.regions).bind(i64::from(input.enabled)).bind(input.key_ref).bind(input.version).bind(input.at).bind(input.actor)
+                    .bind(input.id).bind(input.title).bind(input.category).bind(input.regions).bind(i32::from(input.enabled)).bind(input.key_ref).bind(input.version).bind(input.at).bind(input.actor)
                     .execute(pool).await.map_err(db_err)?;
                 Ok(())
             }
@@ -670,7 +670,7 @@ impl PublishingDomain {
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
                 sqlx::query("INSERT INTO service_config (service_id,title,category,regions,enabled,key_ref,version,updated_at,updated_by) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(service_id) DO UPDATE SET title=excluded.title,category=excluded.category,regions=excluded.regions,enabled=excluded.enabled,key_ref=excluded.key_ref,version=excluded.version,updated_at=excluded.updated_at,updated_by=excluded.updated_by")
-                    .bind(input.id).bind(input.title).bind(input.category).bind(input.regions).bind(i64::from(input.enabled)).bind(input.key_ref).bind(input.version).bind(input.at).bind(input.actor)
+                    .bind(input.id).bind(input.title).bind(input.category).bind(input.regions).bind(i32::from(input.enabled)).bind(input.key_ref).bind(input.version).bind(input.at).bind(input.actor)
                     .execute(pool).await.map_err(db_err)?;
                 Ok(())
             }
@@ -1018,6 +1018,7 @@ where
     for<'a> &'a str: sqlx::ColumnIndex<R>,
     for<'r> Option<String>: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
+    for<'r> i32: Decode<'r, R::Database> + Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
     Ok(ServiceRecord {
@@ -1025,7 +1026,7 @@ where
         title: r.try_get("title").map_err(db_err)?,
         category: r.try_get("category").map_err(db_err)?,
         regions: r.try_get("regions").map_err(db_err)?,
-        enabled: r.try_get::<i64, _>("enabled").map_err(db_err)? != 0,
+        enabled: r.try_get::<i32, _>("enabled").map_err(db_err)? != 0,
         key_ref: r.try_get("key_ref").map_err(db_err)?,
         version: r.try_get("version").map_err(db_err)?,
         updated_at: r.try_get("updated_at").map_err(db_err)?,
