@@ -1,127 +1,23 @@
-//! P4 举报工单的持久化与 HTTP 面（状态机在 [`wxlike_report`]）。
+//! P4 举报工单的持久化与管理直调面（状态机在 [`wxlike_report`]）。
 //!
 //! 分层理由：状态机是纯逻辑（可脱离数据库验收），本文件只做"读出来 →
 //! 应用动作 → 写回去"，不重新实现任何流转规则。所有写路径都经过
 //! `Ticket::triage/act/close/reject`，非法流转在这里就是 409，而不是
 //! 靠 SQL 的 CHECK 兜底。
 //!
-//! 权限：举报人只能看自己的工单；处置动作需要管理令牌（P6 adminx 之前用
-//! `x-admin-token`，见 [`crate::PlatformOptions::admin_token`]）。
+//! 权限：举报人只能看自己的工单；处置动作经嵌入式 admin 进程内
+//! `ReportDesk` 直调（公网 `/api/admin/*` 管理路由已随 #683 R1 移除）。
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::domain::repo::report`]。
 
 use crate::error::{PlatformError, Result};
 use crate::Platform;
-use serde::Serialize;
 use wxlike_report::{Action, Reason, Ticket, TicketRecord};
 
 use super::repo::report::{ids_by_reporter, ids_by_state, load, open_ids, save as save_ticket};
 
 /// `reports` 一行的读取形状：字段解释统一交给 `TicketRecord::into_ticket`。
 pub(crate) type ReportRow = TicketRecord;
-
-/// 处置请求体。
-///
-/// `Action` 是**内部标签**枚举（`#[serde(tag = "action")]`），它的原生形状
-/// 本来就是平铺的：
-///
-/// ```json
-/// {"action": "mute", "duration_ms": 60000, "note": "禁言一小时"}
-/// ```
-///
-/// 但历史上 `ActBody { action: Action }` 直接 derive 出来的形状是**嵌套**的
-/// （`{"action": {"action": "warn"}}`）——同一个键出现两次，很难看，也让
-/// 客户端和文档各写各的。`crates/admin` 早就遇到过同一个问题，做法是
-/// "两种都收、在边界归一化"（见 `admin::accounts::parse_action`）。这里照做：
-///
-/// - **平铺是规范形状**，文档与 curl 示例都用它；
-/// - **嵌套仍然接受**，因为已经发出去的调用方不该被一次格式调整打断；
-/// - 缺 `action` 一律 422，不猜默认值——"默默按 warn 处理"是最坏的兜底。
-///
-/// # 兼容分支的删除条件
-///
-/// 嵌套形状**不是永久契约**，它有一个明确的退出条件：
-///
-/// 1. `act` handler 在收到嵌套形状时打一条 `WARN` 日志（带工单 id 与操作人）；
-/// 2. 连续 **30 天**没有这条日志，说明已无调用方使用；
-/// 3. 届时删掉 `parse_action_value` 的对象分支、`legacy_shape` 字段与对应的
-///    兼容测试——**删代码，不是加开关**。
-///
-/// 没有第 2 步的观测，第 3 步就永远做不了；这也是为什么 `legacy_shape` 要
-/// 跟着数据从 `Deserialize` 里传出来，而不是在反序列化时直接打日志。
-#[derive(Debug)]
-pub struct ActBody {
-    pub action: Action,
-    pub note: String,
-    /// 请求用的是旧的嵌套形状（`{"action":{"action":"warn"}}`）。
-    ///
-    /// `Deserialize` 只**记录**这个事实、不打日志——反序列化应当是纯函数，
-    /// 副作用留给 handler（那里有 tracing span、能带上请求 id 与操作人）。
-    /// 有了这个标记，运维才能回答"还有谁在用旧形状"，进而决定何时删掉兼容分支。
-    pub legacy_shape: bool,
-}
-
-impl<'de> serde::Deserialize<'de> for ActBody {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        use serde::de::Error as _;
-
-        let raw = serde_json::Value::deserialize(deserializer)?;
-        let note = raw
-            .get("note")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let (action, legacy_shape) = parse_action_value(&raw).map_err(D::Error::custom)?;
-        Ok(Self {
-            action,
-            note,
-            legacy_shape,
-        })
-    }
-}
-
-/// 从请求体里取出 `Action`，并告诉调用方"这是不是旧形状"。
-///
-/// 三条分支各有各的话，**不拼接 serde 的内部错误**：
-///
-/// 1. 没有 `action` → "缺少 action"（附可选值）；
-/// 2. `action` 不是对象（规范形状）→ 直接按 `Action` 解析，报 serde 的具体原因
-///    （比如 mute 缺 `duration_ms`）；
-/// 3. `action` 是对象 → 只可能是旧的嵌套形状，或把 tag 写丢了。
-///
-/// 以前这里对**任何**失败都去试嵌套，于是 `{"action": 42}` 会得到
-/// `flat=...; nested=...` 两句一模一样的错——噪音盖住了病因。
-fn parse_action_value(raw: &serde_json::Value) -> std::result::Result<(Action, bool), String> {
-    const HELP: &str = "可选：warn / mute{\"duration_ms\":N} / ban / remove_content / none";
-
-    let Some(value) = raw.get("action") else {
-        return Err(format!("缺少 action。{HELP}"));
-    };
-
-    // 规范形状：action 是字符串（mute 的时长写在同一层）
-    if !value.is_object() {
-        let action = serde_json::from_value::<Action>(raw.clone())
-            .map_err(|err| format!("action 不合法（{err}）。{HELP}"))?;
-        return Ok((action, false));
-    }
-
-    // action 是对象：旧的嵌套形状，或者把 tag 写丢了
-    match serde_json::from_value::<Action>(value.clone()) {
-        Ok(action) => Ok((action, true)),
-        Err(_) => Err(format!(
-            "action 写成对象时必须是旧的嵌套形状              {{\"action\":{{\"action\":\"warn\"}}}}；推荐改成平铺 {{\"action\":\"warn\"}}。{HELP}"
-        )),
-    }
-}
-
-#[derive(Serialize)]
-pub(crate) struct TicketView<'a> {
-    pub(crate) ticket: &'a Ticket,
-    pub(crate) overdue: bool,
-}
 
 impl Platform {
     /// 创建工单（风控由调用方在路由层过闸：举报轰炸在 `recovery` 模块的

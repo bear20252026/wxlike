@@ -19,15 +19,14 @@
 #[path = "../common/mod.rs"]
 mod common;
 
-use wxlike_platform::ReportDesk;
+use wxlike_platform::{ModerationDesk, ReportDesk};
 
 use axum::http::StatusCode;
 
 use serde_json::json;
 
 use common::{
-    call, code_at_offset, current_totp_code, live, login, login_mfa, req, ADMIN_TOKEN,
-    PLATFORM_TOKEN, PW,
+    call, code_at_offset, current_totp_code, live, login, login_mfa, req, ADMIN_TOKEN, PW,
 };
 
 use wxlike_admin::auth::{Capability, Role, OPS};

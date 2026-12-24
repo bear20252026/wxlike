@@ -2,22 +2,29 @@
 //! D3 RBAC + MFA）。任务卡见 `docs/task-assignment.md` §5 Zone D，边界契约见
 //! `docs/parallel-tracks.md` 轨道 A。
 //!
-//! 它是一个**独立进程**（`wxlike-admin`），与 `wxlike-server` 同时运行：
+//! **当前形态（#683，R1 返工后）**：admin 嵌入 `wxlike-server` 进程，由 server 组合根
+//! 在独立回环监听器 `WXLIKE_ADMIN_HTTP`（默认 `127.0.0.1:8090`）上承载；不并入公网
+//! `WXLIKE_HTTP` router，也不发布 8090 端口。独立容器/compose 部署已删除；
+//! `wxlike-admin` 二进制保留作账号管理 CLI 与本地调试入口。
 //!
 //! ```text
-//! 运维浏览器 ──HTTP──> adminx (:8090)
-//!                         │
-//!                         ├── 平台库 SQLite ──(只读 + query_only)──┐
-//!                         │                                        ▼
-//!                         └──写操作转发 x-admin-token──> wxlike-server (:8099)
+//! 运维浏览器/隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 (:8090)
+//!                                      ├── 共享 PlatformState（同一平台库/连接与内存态）
+//!                                      ├── 平台库 ──(只读 / query_only)── 只读
+//!                                      └── 写操作 ──> 进程内平台公开领域 API
+//!                                                      （AdminOpsDesk / ReportDesk / ModerationDesk / G14 端口）
 //! ```
+//!
+//! 公网 `wxlike-server` router **不挂载任何 `/api/admin/*` 管理路由**；管理处置不再经
+//! HTTP 转发，而是从嵌入式 admin 直接调用平台进程内的领域 API。
 //!
 //! 两条不可动摇的边界：
 //!
-//! 1. **adminx 不写平台库**。读面全部走只读连接；所有会改数据的动作都转成对
-//!    平台管理端点（`/api/admin/*`）的一次 HTTP 调用。理由不是洁癖：平台进程
-//!    里有内存态（审核模式、风控窗口、群成员缓存、通话房间），绕过它直接改库
-//!    会让"运营在后台改了、服务其实没改"——本项目明令禁止这类静默降级。
+//! 1. **adminx 不写平台库**。读面全部走只读连接；所有会改数据的动作都在进程内直调
+//!    平台公开领域 API（`AdminOpsDesk` / `ReportDesk` / `ModerationDesk` / G14 端口），
+//!    不再经公网 `/api/admin/*` 转发。理由不是洁癖：平台进程里有内存态（审核模式、
+//!    风控窗口、群成员缓存、通话房间），绕过它直接改库会让"运营在后台改了、服务
+//!    其实没改"——本项目明令禁止这类静默降级。
 //! 2. **业务规则不在这里**。谁能看什么、工单能不能这么流转，判定都在
 //!    `wxlike-platform` / `wxlike-report`；adminx 只做展示、编排与准入。
 //!

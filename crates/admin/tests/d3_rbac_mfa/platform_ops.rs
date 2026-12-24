@@ -66,7 +66,7 @@ async fn mfa_triage_reaches_the_platform_and_is_attributed_to_the_operator() {
     assert_eq!(row["target"], json!(id));
     assert_eq!(
         row["upstream"],
-        json!(format!("POST /api/admin/reports/{id}/triage"))
+        json!(format!("POST ReportDesk::triage_report/{id}"))
     );
     assert_eq!(row["mfa"], json!(true));
     assert!(row["detail"].as_str().unwrap().contains("triaged"), "{row}");
@@ -74,15 +74,16 @@ async fn mfa_triage_reaches_the_platform_and_is_attributed_to_the_operator() {
 
 #[tokio::test]
 async fn mode_switch_reaches_the_running_process_not_just_a_file() {
-    let (_dir, _p, app, base) = live("d3-mode").await;
+    let (_dir, p, app, _base) = live("d3-mode").await;
     let router = app.router();
 
-    // 平台的当前模式只能从**活着的进程**问出来（它不在库里）
-    let before = common::ask_platform(&base, "/api/admin/moderation/queue", PLATFORM_TOKEN).await;
+    // 平台的当前模式只能从**活着的进程**问出来（它不在库里）。公网
+    // `/api/admin/moderation/*` 已退役，这里直接查询同一个运行中平台实例。
+    let before = p.moderation_mode();
     assert_eq!(
-        before["mode"],
-        json!("pre_review"),
-        "平台默认先审后发: {before}"
+        format!("{before:?}"),
+        "PreReview",
+        "平台默认先审后发: {before:?}"
     );
 
     let superadmin = login_mfa(&app, "s5", Role::Superadmin);
@@ -100,10 +101,10 @@ async fn mode_switch_reaches_the_running_process_not_just_a_file() {
 
     // 关键断言：运行中的平台进程确实换了模式。
     // 若 adminx 是"直接写库"，这一步一定是 pre_review（库里根本没有这一列）。
-    let after = common::ask_platform(&base, "/api/admin/moderation/queue", PLATFORM_TOKEN).await;
+    let after = p.moderation_mode();
     assert_eq!(
-        after["mode"],
-        json!("post_review"),
+        format!("{after:?}"),
+        "PostReview",
         "写操作必须落到活着的服务上"
     );
     // 平台侧的审计也归因到了后台账号（x-admin-actor 生效）

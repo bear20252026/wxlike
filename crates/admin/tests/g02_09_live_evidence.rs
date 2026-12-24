@@ -2,14 +2,14 @@
 //!
 //! 两条鉴权路径的关系，这条用例把它钉住：
 //!
-//! * 平台 `/api/admin/identity/*`（`identity_admin.rs`）用 `x-admin-token`，
+//! * 公网平台 `/api/admin/identity/*` 已退役（R1 返工），任何令牌都必须是 404，
+//!   治理处置只走嵌入式 admin 的进程内 `AdminOpsDesk` 直调；
+//! * adminx `Config::platform_token` 直接传给进程内治理域门面二次鉴权，
 //!   值是 identity 域签发的 **Admin audience 会话令牌**——域内
-//!   `session::authenticate(.., Audience::Admin)` 做服务端二次鉴权；
-//! * adminx `Config::platform_token` 现在直接传给进程内治理域门面二次鉴权。
+//!   `session::authenticate(.., Audience::Admin)` 做服务端二次鉴权。
 //!
 //! 所以"platform_token 换 Admin 会话令牌"不是可选优化，而是这条治理链路的准入
-//! 条件：静态 `admin_token`（`/api/admin/reports` 那套 `AdminAuth`）在这里一律
-//! 401。下面的负向对照把它证出来。
+//! 条件：静态 `admin_token` 在这里一律 401。下面的负向对照把它证出来。
 //!
 //! 平台用**文件库**（`tests/common::platform`），因为治理镜像端口的第二条连接
 //! 只有文件库才有（`domain::governance`）；adminx 侧复用 `App::assemble`，
@@ -126,8 +126,8 @@ fn mfa_session(app: &Arc<App>, name: &str, role: Role) -> (String, String) {
     (token, secret)
 }
 
-/// 平台侧：Admin audience 会话令牌打通 `/api/admin/identity/users/{id}/suspend`，
-/// 且静态 `admin_token` 打不通（两条路径互不通用）。
+/// 平台侧：公网 `/api/admin/identity/users/{id}/suspend` 已退役（带有效 Admin
+/// 会话令牌或静态令牌都 404），Admin audience 会话令牌仍可经进程内直调撤销会话。
 #[tokio::test]
 async fn admin_session_token_authorizes_live_platform_suspend() {
     let env = live("g02-09-platform").await;
@@ -138,8 +138,8 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
     let admin_token = admin_session_token(&env.db, &operator);
     let path = format!("/api/admin/identity/users/{victim}/suspend");
 
-    // 正向：Admin 会话令牌 → 200 + 回执（sessions_revoked 非零）。
-    let (status, receipt) = common::http_platform(
+    // 公网路由已退役：即使带有效 Admin 会话令牌也必须是 404，且不得产生副作用。
+    let (status, body) = common::http_platform(
         "POST",
         &env.base,
         &path,
@@ -149,7 +149,26 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
         Some(&admin_token),
     )
     .await;
-    assert_eq!(status, 200, "suspend: {receipt}");
+    assert_eq!(status, 404, "公网治理路由应已退役: {body}");
+
+    // 负向对照：静态 admin_token 同样打不通公网路径。
+    let (status, body) = common::http_platform(
+        "POST",
+        &env.base,
+        &path,
+        Some(json!({"reason": "spam", "actor": "ops"})),
+        None,
+        None,
+        Some(common::PLATFORM_TOKEN),
+    )
+    .await;
+    assert_eq!(status, 404, "静态令牌也不该打通已退役路由: {body}");
+
+    // 正向：进程内 AdminOpsDesk 直调用 Admin 会话令牌鉴权并撤销会话。
+    let receipt = env
+        .platform
+        .admin_suspend_direct(&admin_token, &victim, "spam", None, "ops", "live-1")
+        .expect("Admin 会话令牌应打通进程内治理域");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
     let revoked = receipt["sessions_revoked"].as_u64().unwrap();
     assert!(revoked >= 1, "封禁应撤销至少一个会话: {receipt}");
@@ -171,18 +190,19 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
     .await;
     assert_eq!(status, 401, "封禁后旧令牌应失效: {body}");
 
-    // 负向对照：静态 admin_token 不是会话，治理端点一律 401。
-    let (status, body) = common::http_platform(
-        "POST",
-        &env.base,
-        &path,
-        Some(json!({"reason": "spam", "actor": "ops"})),
-        None,
-        None,
-        Some(common::PLATFORM_TOKEN),
-    )
-    .await;
-    assert_eq!(status, 401, "静态令牌不该打通治理面: {body}");
+    // 负向对照：静态令牌直调治理域仍被拒成 401。
+    let err = env
+        .platform
+        .admin_suspend_direct(
+            common::PLATFORM_TOKEN,
+            &victim,
+            "spam",
+            None,
+            "ops",
+            "live-1",
+        )
+        .unwrap_err();
+    assert_eq!(err.status.as_u16(), 401, "静态令牌不该打通治理面: {err}");
 }
 
 /// adminx 侧：`Config::platform_token` = Admin 会话令牌时，进程内直调 G14 HTTP 面

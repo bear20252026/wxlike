@@ -345,12 +345,12 @@ flowchart LR
 | POST/GET/PUT/DELETE | `/api/publishers[/{id}]` `/follow` `/articles` | 登录（`publisher_articles` 用 `_authed`） | 公众号 | 公众号/文章 | 无 | `articles.rs:20-25`；`articles.rs:60-136` |
 | POST/GET/PUT/DELETE | `/api/articles[/{id}]` `/read` `/react` | 登录（更新/删除限作者，域层） | 文章 | 文章 | 无 | `articles.rs:26-31` |
 | GET | `/api/search/content` `/trends` `/scopes` | 登录 | 搜索 | 结果 | 无 | `content_index.rs:20-22` |
-| POST/GET | `/api/reports` `/api/admin/reports[/{id}/triage|act|close|reject]` | 举报=登录；管理=管理员 | 举报/处置 | 工单 | 无 | `report.rs:20-26` |
-| POST/GET/PUT | `/api/moderation/check` `/api/admin/moderation/queue` `/{id}/release|reject` `/mode` | 登录/管理员 | 审核 | 结果 | 无 | `trust.rs:19-23` |
+| POST/GET | `/api/reports` | 登录 | 举报/自查 | 工单 | 无 | `report.rs:17-18`（旧 `/api/admin/reports*` 管理路由 #683 R1 已移除；管理直调走嵌入式 admin 进程内 `ReportDesk`） |
+| POST | `/api/moderation/check` | 登录 | 审核检查 | 结果 | 无 | `trust.rs:16`（旧 `/api/admin/moderation/*` 管理路由 #683 R1 已移除；管理直调走 `ModerationDesk` / `AdminOpsDesk`） |
 | POST/GET | `/api/live/{channel}/start` `/stop` `/join` `/leave` `/danmaku` `/ingest/authorize` | 登录（ingest 签名） | 直播 | 结果 | 无 | `live.rs:19-25` |
 | GET/POST | `/api/call/{conv}` `/start` `/join` `/leave` `/mute` `/mute-all` `/kick` `/lock` `/record` `/hand` `/transfer` `/egress` `/signal` | 登录+会话（旧信令面，与 G09 501 并存，见 S-15） | 通话信令 | 结果 | 无 | `call.rs:20-33` |
 | POST/GET | `/api/keys` `/api/keys/{user_id}` | 登录（公钥发布/查询） | 密钥包 | 密钥 | 无 | `keys.rs:17-19` |
-| POST | `/api/admin/reconcile` `/api/admin/reconcile/history` | 管理员 | 对账 | 结果 | 无 | `reconcile.rs:17-18` |
+| — | 旧 `/api/admin/reconcile` 已随旧 platform 钱包栈删除 | — | — | — | — | #684：唯一账本对账走 `/api/v1/commerce/actions/reconcile.run` |
 
 ### 2.6 G05/G07/G09/小程序/AI/发现/媒体/提现/电商 动作面与运维（`server/src/*_mount.rs`）
 

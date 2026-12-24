@@ -399,9 +399,3 @@ pub async fn post_platform(
 ) -> (u16, Value) {
     http_platform("POST", base, path, Some(body), bearer_token, command, None).await
 }
-
-pub async fn ask_platform(base: &str, path: &str, token: &str) -> Value {
-    http_platform("GET", base, path, None, None, None, Some(token))
-        .await
-        .1
-}

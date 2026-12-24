@@ -4,8 +4,10 @@
 //! 期望 401/403/404。不 mock 存储、不直接调内部函数——那会绕过路由层的
 //! 鉴权/提取器，正好漏掉最该测的那一层。
 //!
-//! 命名与 `security/threat-model/authz-matrix.json` 的 `test` 字段一一对应；
-//! `source-audit authz check` 会双向核对（矩阵→用例、用例→矩阵）。
+//! 矩阵内用例的命名与 `security/threat-model/authz-matrix.json` 的 `test` 字段
+//! 一一对应；`source-audit authz check` 会双向核对（矩阵→用例、用例→矩阵）。
+//! `legacy_admin_surface_is_retired_on_public_router` 是 #683 R1 退役回归，
+//! 对应路由已从矩阵移除，不绑定矩阵行。
 
 use std::sync::Arc;
 
@@ -228,37 +230,102 @@ async fn cross_user_session_revoke_has_no_effect() {
     );
 }
 
-/// AUTHZ-007：管理面必须真的要管理令牌（普通登录态和错令牌都不行）。
+/// AUTHZ-007：旧公网 `/api/admin/*` 管理面已全部退役（R1 返工）。
+///
+/// 无论匿名、普通用户 token、错误/静态管理令牌，甚至任意凭据，公网 router
+/// 对所有旧管理路由都必须返回 404；管理处置只存在于嵌入式 admin 的进程内
+/// `AdminOpsDesk` / `ReportDesk` / `ModerationDesk` 直调面。用户面
+/// `/api/reports` 与 `/api/moderation/check` 仍保留。
 #[tokio::test]
-async fn admin_surface_requires_admin_token() {
+async fn legacy_admin_surface_is_retired_on_public_router() {
     let app = app(platform());
     let (_a_id, a_tok) = signup(&app, "normal-user").await;
 
-    for (label, token, admin) in [
-        ("无凭据", None, None),
-        ("普通用户 token", Some(a_tok.as_str()), None),
-        ("错误管理令牌", Some(a_tok.as_str()), Some("wrong-admin")),
-    ] {
-        let mut req = req("GET", "/api/admin/reports", None, token);
-        if let Some(admin) = admin {
-            req.headers_mut()
-                .insert("x-admin-token", admin.parse().expect("header value"));
+    let retired: &[(&str, &str)] = &[
+        ("POST", "/api/admin/identity/users/u1/suspend"),
+        ("POST", "/api/admin/identity/users/u1/unsuspend"),
+        ("POST", "/api/admin/identity/devices/d1/revoke"),
+        ("POST", "/api/admin/identity/groups/g1/govern"),
+        ("POST", "/api/admin/identity/users/u1/privacy/delete"),
+        ("GET", "/api/admin/identity/users/u1/privacy/jobs/j1"),
+        (
+            "GET",
+            "/api/admin/identity/users/u1/privacy/jobs/j1/artifact",
+        ),
+        ("GET", "/api/admin/identity/users/u1"),
+        ("GET", "/api/admin/identity/devices/d1"),
+        ("GET", "/api/admin/identity/groups/g1"),
+        ("GET", "/api/admin/moderation/queue"),
+        ("POST", "/api/admin/moderation/m1/release"),
+        ("POST", "/api/admin/moderation/m1/reject"),
+        ("PUT", "/api/admin/moderation/mode"),
+        ("GET", "/api/admin/reports"),
+        ("POST", "/api/admin/reports/r1/triage"),
+        ("POST", "/api/admin/reports/r1/act"),
+        ("POST", "/api/admin/reports/r1/close"),
+        ("POST", "/api/admin/reports/r1/reject"),
+    ];
+
+    for (method, path) in retired {
+        for (label, token, admin) in [
+            ("无凭据", None, None),
+            ("普通用户 token", Some(a_tok.as_str()), None),
+            ("错误管理令牌", Some(a_tok.as_str()), Some("wrong-admin")),
+            ("静态管理令牌", None, Some(common::ADMIN_TOKEN)),
+            (
+                "普通 token + 静态管理令牌",
+                Some(a_tok.as_str()),
+                Some(common::ADMIN_TOKEN),
+            ),
+        ] {
+            let mut req = req(method, path, Some(json!({})), token);
+            if let Some(admin) = admin {
+                req.headers_mut()
+                    .insert("x-admin-token", admin.parse().expect("header value"));
+            }
+            let (status, body) = call(&app, req).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{method} {path}（{label}）应当 404，实际 {status} {body}"
+            );
         }
-        let (status, body) = call(&app, req).await;
-        assert_denied(status, &body, &format!("管理面（{label}）"));
     }
 
-    // 正确的管理令牌必须能进——否则上面的"拒绝"可能只是路由没挂
-    let mut req = req("GET", "/api/admin/reports", None, None);
-    req.headers_mut().insert(
-        "x-admin-token",
-        common::ADMIN_TOKEN.parse().expect("header value"),
+    // 用户路由仍在：举报自查需要登录，登录后 200；审核检查同样需要登录。
+    let (status, _) = call(&app, req("GET", "/api/reports", None, None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "匿名 /api/reports 应 401");
+    let (status, body) = call(&app, req("GET", "/api/reports", None, Some(&a_tok))).await;
+    assert_eq!(status, StatusCode::OK, "/api/reports 应保留: {body}");
+    let (status, _) = call(
+        &app,
+        req(
+            "POST",
+            "/api/moderation/check",
+            Some(json!({"text": "hello"})),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::UNAUTHORIZED,
+        "匿名 /api/moderation/check 应 401"
     );
-    let (status, body) = call(&app, req).await;
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            "/api/moderation/check",
+            Some(json!({"text": "hello"})),
+            Some(&a_tok),
+        ),
+    )
+    .await;
     assert_eq!(
         status,
         StatusCode::OK,
-        "带正确管理令牌应当 200：{status} {body}"
+        "/api/moderation/check 应保留: {body}"
     );
 }
 
@@ -305,24 +372,17 @@ async fn favorites_are_owner_scoped() {
         .to_string();
 
     // 属主经 `favorite.get` 可读自己的收藏。
-    let own = favorite_dispatch(
-        &favorites,
-        "favorite.get",
-        &json!({"id": fid}),
-        &a_id,
-    )
-    .expect("属主读自己的收藏");
+    let own = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &a_id)
+        .expect("属主读自己的收藏");
     assert_eq!(own["id"].as_str(), Some(fid.as_str()));
 
     // 跨用户：b 用同一 id 直取必须被拒（域内 `WHERE id=? AND user_id=?`，NotFound 防探测）。
-    let denied = favorite_dispatch(
-        &favorites,
-        "favorite.get",
-        &json!({"id": fid}),
-        &b_id,
-    );
+    let denied = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &b_id);
     assert!(
-        matches!(denied, Err(FavError::NotFound(_)) | Err(FavError::Forbidden(_))),
+        matches!(
+            denied,
+            Err(FavError::NotFound(_)) | Err(FavError::Forbidden(_))
+        ),
         "跨用户读收藏必须被拒（404/403 语义），实际: {denied:?}"
     );
 }

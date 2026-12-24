@@ -39,8 +39,9 @@
 运维浏览器/隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
                                      ├── 共享 PlatformState（平台库/连接与内存态）
                                      └── PG `admin` schema（账号 / 会话 / g14_* 运营域表，复用共享 PgPool）
-                                     └── 写操作经共享平台句柄 / x-admin-token ──> server 平台管理面
-公网 router 0.0.0.0:8099 不含 admin 路由；8090 不发布到主机/公网（#683 起）。
+                                     └── 写操作经共享平台句柄进程内直调公开领域 API
+                                         （AdminOpsDesk / ReportDesk / ModerationDesk / G14 端口）
+公网 router 0.0.0.0:8099 不含 admin 路由、不挂载任何 `/api/admin/*` 管理路由；8090 不发布到主机/公网（#683 R1 起）。
 ```
 
 1. **不写平台 public schema**。G14 只在独立 PG `admin` schema 里建 `g14_*` 表（`migrations/0002_admin_native.sql`，
@@ -61,8 +62,9 @@
 组合根单独监听，复用共享 `PlatformState` 与唯一 `PgPool`；
 `WXLIKE_ADMIN_TOKEN`、`WXLIKE_ADMIN_PLATFORM_TOKEN` 归并到 server 服务与
 `deploy/production/wxlike.env.example`，compose 不发布 8090。admin PG schema 见
-`migrations/0002_admin_native.sql`。`WXLIKE_ADMIN_PLATFORM_TOKEN` 必须是 identity 域签发的
-**Admin audience 会话令牌**（PR #453），静态 `WXLIKE_ADMIN_TOKEN` 打治理端点会 401。
+`migrations/0002_admin_native.sql`。公网 `/api/admin/*` 管理路由已在 #683 R1 全部移除；
+`WXLIKE_ADMIN_PLATFORM_TOKEN` 在身份治理/隐私进程内直调（`AdminOpsDesk`）时必须是 identity
+域签发的 **Admin audience 会话令牌**（PR #453），静态 `WXLIKE_ADMIN_TOKEN` 会被拒成 401。
 旧 `WXLIKE_ADMIN_BIND` 仅保留兼容解析且同样强制回环。
 
 模块与路由：

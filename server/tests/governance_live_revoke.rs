@@ -3,13 +3,15 @@
 //! 之前的验收只证明平台端口能投递命令、hub 能被手动断开；`start_stack`
 //! 没有注入 `ChannelGovernanceSink`，所以生产路径里封禁只删除 sessions 行，
 //! 一个不说话的连接不会收到下一帧，可能一直挂到自然断开。这个测试从
-//! **真实 HTTP 管理端点**打到 **真实 hub**，并刻意让受害者保持 idle。
+//! **真实组合根的进程内管理直调**（嵌入式 admin 的 `AdminOpsDesk`，不再经
+//! 公网 `/api/admin/*`）打到 **真实 hub**，并刻意让受害者保持 idle。
 
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use wxlike_core::types::now_ms;
 use wxlike_identity::{device, session, Audience};
+use wxlike_platform::AdminOpsDesk;
 use wxlike_server::{start_stack, Stack, StackOptions};
 use wxlike_transport_client::Client;
 
@@ -107,18 +109,10 @@ async fn admin_suspend_closes_an_idle_live_quic_connection() {
         .expect("victim connects");
     wait_conn(&stack, &victim, 1).await;
 
-    let reply: serde_json::Value =
-        ureq::post(&format!("{base}/api/admin/identity/users/{victim}/suspend"))
-            .header("x-admin-token", &admin)
-            .send_json(serde_json::json!({
-                "reason": "M-36 live revoke",
-                "actor": "m36-test",
-                "trace": "m36"
-            }))
-            .expect("suspend request")
-            .body_mut()
-            .read_json()
-            .unwrap();
+    let reply = stack
+        .platform
+        .admin_suspend_direct(&admin, &victim, "M-36 live revoke", None, "m36-test", "m36")
+        .expect("embedded admin suspended through direct desk");
     assert!(
         reply["sessions_revoked"].as_u64().unwrap_or(0) >= 1,
         "封禁必须撤销会话: {reply}"

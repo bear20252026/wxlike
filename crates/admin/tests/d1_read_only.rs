@@ -386,3 +386,111 @@ async fn in_memory_platform_db_is_rejected_before_any_binding() {
     let err = wxlike_admin::Config::resolve(&get, std::path::Path::new("/tmp")).unwrap_err();
     assert!(err.to_string().contains(":memory:"), "{err}");
 }
+
+// ---------------------------------------------------------------------------
+// 真二进制自检（R1 返工恢复；#728 曾删除）
+// 当前配置语义：账号库路径由平台数据目录派生（无 WXLIKE_ADMIN_DB）。
+// ---------------------------------------------------------------------------
+
+/// 把子进程的数据目录隔离到临时目录，避免 --check 读写真实用户目录；
+/// Linux 读 XDG_DATA_HOME，macOS 读 HOME，Windows 读 APPDATA。
+fn isolate_data_dir(cmd: &mut std::process::Command, dir: &TempDir) {
+    cmd.env("XDG_DATA_HOME", &dir.path)
+        .env("HOME", &dir.path)
+        .env("APPDATA", &dir.path)
+        .env("LOCALAPPDATA", &dir.path);
+}
+
+/// 卡的验收面：**真进程**缺令牌时拒绝启动。
+/// 这条必须用子进程测：拒绝发生在配置解析阶段，`oneshot` 那套永远碰不到。
+#[test]
+fn binary_refuses_to_start_without_the_admin_token() {
+    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
+    let dir = TempDir::create("d1-no-token");
+    let mut cmd = std::process::Command::new(exe);
+    isolate_data_dir(&mut cmd, &dir);
+    let out = cmd
+        .env_remove("WXLIKE_ADMIN_TOKEN")
+        .env_remove("WXLIKE_ADMIN_PLATFORM_TOKEN")
+        .env("WXLIKE_DB", dir.join("wxlike.db"))
+        .output()
+        .expect("能启动子进程");
+    assert!(!out.status.success(), "缺令牌必须非零退出");
+    let text = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(
+        text.contains("wxlike_admin_token"),
+        "要说清缺的是哪个变量，实际 stderr: {text}"
+    );
+    assert!(
+        text.contains("配置错误") || text.contains("拒绝启动"),
+        "{text}"
+    );
+}
+
+#[test]
+fn binary_check_reports_the_resolved_config_without_binding() {
+    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
+    let dir = TempDir::create("d1-check");
+    let db = dir.join("wxlike.db");
+    {
+        let p = platform(&db);
+        seed(&p);
+    }
+    let before = std::fs::read(&db).expect("读取平台库基线");
+
+    let mut cmd = std::process::Command::new(exe);
+    isolate_data_dir(&mut cmd, &dir);
+    let out = cmd
+        .arg("--check")
+        .env("WXLIKE_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env("WXLIKE_DB", &db)
+        // 旧变量必须被忽略：当前配置从数据目录派生 admin.db，不再读 WXLIKE_ADMIN_DB。
+        .env("WXLIKE_ADMIN_DB", dir.join("legacy-admin.db"))
+        .output()
+        .expect("启动子进程");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(text.contains("配置自检"), "{text}");
+    assert!(text.contains("平台库可读"), "{text}");
+    assert!(text.contains("表齐全          是"), "{text}");
+    assert!(
+        text.contains("0 个管理员账号"),
+        "空账号库应报告 0 个管理员账号（当前账号库路径由数据目录派生）: {text}"
+    );
+    assert!(
+        !text.contains(ADMIN_TOKEN) && !stderr.contains(ADMIN_TOKEN),
+        "--check 不许把令牌打出来：stdout={text} stderr={stderr}"
+    );
+    assert!(
+        !text.contains("legacy-admin.db") && !dir.join("legacy-admin.db").exists(),
+        "旧 WXLIKE_ADMIN_DB 语义不应再被使用: {text}"
+    );
+    assert_eq!(
+        std::fs::read(&db).expect("读取平台库终态"),
+        before,
+        "--check 不应改写平台库"
+    );
+}
+
+#[test]
+fn binary_check_fails_loudly_when_the_platform_db_is_wrong() {
+    // WXLIKE_DB 指到一个不存在的文件：必须失败，而不是起一个空看板
+    let exe = env!("CARGO_BIN_EXE_wxlike-admin");
+    let dir = TempDir::create("d1-check-bad");
+    let mut cmd = std::process::Command::new(exe);
+    isolate_data_dir(&mut cmd, &dir);
+    let out = cmd
+        .arg("--check")
+        .env("WXLIKE_ADMIN_TOKEN", ADMIN_TOKEN)
+        .env("WXLIKE_DB", dir.join("nope.db"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "库不存在时 --check 必须失败");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("平台库打不开"), "error: {text}");
+}
