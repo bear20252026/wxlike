@@ -1,7 +1,8 @@
-//! 发布审核服务的职责子模块（由 `publishing/service.rs` 按职责拆分；行为与公开 API 不变）。
+//! 小程序发行（#683 R2：状态/命令回执全部落 wxlike-publishing 域）。
 use super::*;
+use crate::offload::offload;
+use crate::publishing::helpers::{required_reason, to_release};
 
-/// 撤回发布的同步后段（UPDATE + 审计）所需字段。
 struct RevokeFinishInput<'a> {
     actor: &'a str,
     role: Role,
@@ -13,9 +14,6 @@ struct RevokeFinishInput<'a> {
 }
 
 impl PublishingService {
-    // -- 小程序 -------------------------------------------------------------
-
-    /// 建草稿（幂等）。
     pub fn create_release(
         &self,
         actor: &str,
@@ -31,18 +29,30 @@ impl PublishingService {
         if idem.trim().is_empty() {
             return Err(AdminError::bad_input("建版本必须有幂等键 idem"));
         }
-        let conn = self.store.lock();
-        if let Ok(existing) = self.release_by_idem(&conn, idem) {
-            return Ok(existing);
+        if let Some(existing) = self.domain.release_by_idem(idem)? {
+            return Ok(to_release(existing));
         }
-        if let Ok(existing) = self.release_by_version(&conn, &app_id, &version) {
-            // 同版本已存在：返回它，让调用方看到"已存在"而不是报一个 500
-            return Ok(existing);
+        if let Some(existing) = self.domain.release_by_version(&app_id, &version)? {
+            return Ok(to_release(existing));
         }
         let now = now_ms();
-        let release = draft_release(app_id, version, now);
-        insert_release(&conn, &release, idem, now)?;
-        drop(conn);
+        let record = wxlike_publishing::ReleaseRecord {
+            id: format!("rel_{}", wxlike_platform::random_hex(8)),
+            app_id: app_id.clone(),
+            version: version.clone(),
+            state: ReleaseState::Draft.as_str().to_string(),
+            signed_by: None,
+            published_by: None,
+            signature_digest: String::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        self.domain.insert_release(&record, idem)?;
+        let release = to_release(
+            self.domain
+                .release(&record.id)?
+                .ok_or(AdminError::NotFound)?,
+        );
         self.audit.append(
             Draft::new(
                 actor,
@@ -58,9 +68,6 @@ impl PublishingService {
         Ok(release)
     }
 
-    /// 签名。审核岗没有这个权限——这是任务单点名的"审核角色不能签包"。
-    ///
-    /// ADR-28：前段（准入/状态）与后段（UPDATE+审计）进阻塞池，签名 await 留 async。
     pub async fn sign(
         &self,
         actor: &str,
@@ -74,11 +81,9 @@ impl PublishingService {
         let (a, rid) = (actor.clone(), release_id.clone());
         let (release, state) = offload(move || svc.sign_prepare(&a, role, &rid)).await?;
         let idempotency_key = format!("mini:{}:{}:sign", release.app_id, release.version);
-        // 先预占再调上游：两个并发 sign 只能有一个进入签名服务。
         let svc = self.clone();
-        let (rid, from) = (release_id.clone(), ReleaseState::Draft.as_str());
-        let reserved = offload(move || svc.transition_release(&rid, from, "signing")).await?;
-        if !reserved {
+        let rid = release_id.clone();
+        if !offload(move || svc.transition_release(&rid, "draft", "signing")).await? {
             return Err(AdminError::bad_input(
                 "发行状态已被其他操作改变，请刷新后重试",
             ));
@@ -90,7 +95,7 @@ impl PublishingService {
         {
             Ok(signature) => signature,
             Err(err) => {
-                self.restore_release_transition(&release_id, "signing", "draft");
+                let _ = self.transition_release(&release_id, "signing", "draft");
                 return Err(err);
             }
         };
@@ -99,33 +104,17 @@ impl PublishingService {
             .await
     }
 
-    /// 预占/推进发行状态。返回 false 表示状态已不是 `from`，调用方不能碰上游。
     pub(in crate::publishing) fn transition_release(
         &self,
         release_id: &str,
         from: &str,
         to: &str,
     ) -> Result<bool> {
-        let now = now_ms();
-        let updated = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state = ?4",
-            params![release_id, to, now, from],
-        )?;
-        Ok(updated == 1)
+        Ok(self
+            .domain
+            .transition_release(release_id, from, to, now_ms())?)
     }
 
-    /// 上游明确失败时把预占状态退回，允许用同一幂等键重试。
-    fn restore_release_transition(&self, release_id: &str, from: &str, to: &str) {
-        let now = now_ms();
-        let _ = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state = ?4",
-            params![release_id, to, now, from],
-        );
-    }
-
-    /// [`Self::sign`] 的同步前段。整段在阻塞池里跑。
     fn sign_prepare(
         &self,
         actor: &str,
@@ -146,7 +135,6 @@ impl PublishingService {
         Ok((release, state))
     }
 
-    /// [`Self::sign`] 的同步后段：UPDATE + 审计整段一个临界区。
     fn sign_finish(
         &self,
         actor: &str,
@@ -156,45 +144,20 @@ impl PublishingService {
         state: &ReleaseState,
         signature: &str,
     ) -> Result<Release> {
-        let now = now_ms();
-        let updated_rows = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, signed_by = ?3, signature = ?4, updated_at = ?5 \
-             WHERE id = ?1 AND state = 'signing'",
-            params![
-                release_id,
-                ReleaseState::Signed.as_str(),
-                actor,
-                signature,
-                now
-            ],
-        )?;
-        if updated_rows != 1 {
+        if !self
+            .domain
+            .finish_sign(release_id, actor, signature, now_ms())?
+        {
             return Err(AdminError::bad_input("签名预占状态已变化，签名结果未落库"));
         }
         let updated = self.release(release_id)?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "mini.sign",
-                "mini_release",
-                release_id,
-            )
-            .reason("签名小程序包")
-            .trace(trace)
+        self.audit.append(Draft::new(actor, role.as_str(), "mini.sign", "mini_release", release_id)
+            .reason("签名小程序包").trace(trace)
             .before(serde_json::json!({"state": state.as_str()}))
-            .after(serde_json::json!({
-                "state": ReleaseState::Signed.as_str(),
-                "signature_digest": updated.signature_digest,
-            })),
-        )?;
+            .after(serde_json::json!({"state": ReleaseState::Signed.as_str(), "signature_digest": updated.signature_digest})))?;
         Ok(updated)
     }
 
-    /// 发布。失败不改状态，重试用同一个 release 即可——不会多出一个版本。
-    ///
-    /// ADR-28：前段（准入/状态/读签名）与后段（UPDATE+审计）进阻塞池，
-    /// 发布 await 留 async。
     pub async fn publish(
         &self,
         actor: &str,
@@ -218,9 +181,7 @@ impl PublishingService {
         let idempotency_key = format!("mini:{}:{}:publish", release.app_id, release.version);
         let svc = self.clone();
         let rid = release_id.clone();
-        let reserved =
-            offload(move || svc.transition_release(&rid, "signed", "publishing")).await?;
-        if !reserved {
+        if !offload(move || svc.transition_release(&rid, "signed", "publishing")).await? {
             return Err(AdminError::bad_input(
                 "发行状态已被其他操作改变，请刷新后重试",
             ));
@@ -238,7 +199,7 @@ impl PublishingService {
         {
             Ok(reference) => reference,
             Err(err) => {
-                self.restore_release_transition(&release_id, "publishing", "signed");
+                let _ = self.transition_release(&release_id, "publishing", "signed");
                 return Err(err);
             }
         };
@@ -247,14 +208,12 @@ impl PublishingService {
             .await
     }
 
-    /// [`Self::publish`] 的同步前段。整段在阻塞池里跑。
     fn publish_prepare(&self, role: Role, release_id: &str) -> Result<PublishPrep> {
         auth::require(role, Resource::MiniApp, Action::Write)?;
         let release = self.release(release_id)?.ok_or(AdminError::NotFound)?;
         let state = ReleaseState::parse(&release.state)
             .ok_or_else(|| AdminError::bad_input("库里的发行状态认不出"))?;
         if state == ReleaseState::Published {
-            // 幂等：重复发布返回当前状态，不再打一次上游
             return Ok(PublishPrep::Done(release));
         }
         if state != ReleaseState::Signed {
@@ -263,7 +222,6 @@ impl PublishingService {
                 state.as_str()
             )));
         }
-        // 签名在前段里读出来：锁不能跨 await 活着（MutexGuard 不是 Send）
         let signature = self
             .signature_of(release_id)?
             .ok_or_else(|| AdminError::bad_input("这条发行没有签名记录，先重新签名"))?;
@@ -274,7 +232,6 @@ impl PublishingService {
         })
     }
 
-    /// [`Self::publish`] 的同步后段：UPDATE + 审计整段一个临界区。
     fn publish_finish(
         &self,
         actor: &str,
@@ -284,36 +241,17 @@ impl PublishingService {
         state: &ReleaseState,
         reference: &str,
     ) -> Result<Release> {
-        let now = now_ms();
-        let updated_rows = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, published_by = ?3, updated_at = ?4 \
-             WHERE id = ?1 AND state = 'publishing'",
-            params![release_id, ReleaseState::Published.as_str(), actor, now],
-        )?;
-        if updated_rows != 1 {
+        if !self.domain.finish_publish(release_id, actor, now_ms())? {
             return Err(AdminError::bad_input("发布预占状态已变化，发布结果未落库"));
         }
         let updated = self.release(release_id)?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "mini.publish",
-                "mini_release",
-                release_id,
-            )
-            .reason("发布小程序版本")
-            .trace(trace)
+        self.audit.append(Draft::new(actor, role.as_str(), "mini.publish", "mini_release", release_id)
+            .reason("发布小程序版本").trace(trace)
             .before(serde_json::json!({"state": state.as_str()}))
-            .after(serde_json::json!({
-                "state": ReleaseState::Published.as_str(),
-                "upstream": reference,
-            })),
-        )?;
+            .after(serde_json::json!({"state": ReleaseState::Published.as_str(), "upstream": reference})))?;
         Ok(updated)
     }
 
-    /// ADR-28：前段（准入/状态）与后段（UPDATE+审计）进阻塞池，撤回 await 留 async。
     pub async fn revoke(
         &self,
         actor: &str,
@@ -335,9 +273,7 @@ impl PublishingService {
         let idempotency_key = format!("mini:{}:{}:revoke", release.app_id, release.version);
         let svc = self.clone();
         let rid = release_id.clone();
-        let reserved =
-            offload(move || svc.transition_release(&rid, "published", "revoking")).await?;
-        if !reserved {
+        if !offload(move || svc.transition_release(&rid, "published", "revoking")).await? {
             return Err(AdminError::bad_input(
                 "发行状态已被其他操作改变，请刷新后重试",
             ));
@@ -355,7 +291,7 @@ impl PublishingService {
         {
             Ok(reference) => reference,
             Err(err) => {
-                self.restore_release_transition(&release_id, "revoking", "published");
+                let _ = self.transition_release(&release_id, "revoking", "published");
                 return Err(err);
             }
         };
@@ -374,7 +310,6 @@ impl PublishingService {
         .await
     }
 
-    /// [`Self::revoke`] 的同步前段。整段在阻塞池里跑。
     fn revoke_prepare(
         &self,
         actor: &str,
@@ -397,7 +332,6 @@ impl PublishingService {
         Ok((release, state, reason))
     }
 
-    /// [`Self::revoke`] 的同步后段：UPDATE + 审计整段一个临界区。
     fn revoke_finish(&self, input: &RevokeFinishInput<'_>) -> Result<Release> {
         let RevokeFinishInput {
             actor,
@@ -408,13 +342,7 @@ impl PublishingService {
             state,
             reference,
         } = *input;
-        let now = now_ms();
-        let updated_rows = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state = 'revoking'",
-            params![release_id, ReleaseState::Revoked.as_str(), now],
-        )?;
-        if updated_rows != 1 {
+        if !self.domain.finish_revoke(release_id, now_ms())? {
             return Err(AdminError::bad_input("撤回预占状态已变化，撤回结果未落库"));
         }
         let updated = self.release(release_id)?.ok_or(AdminError::NotFound)?;
@@ -429,18 +357,13 @@ impl PublishingService {
             .reason(reason)
             .trace(trace)
             .before(serde_json::json!({"state": state.as_str()}))
-            .after(serde_json::json!({
-                "state": ReleaseState::Revoked.as_str(),
-                "upstream": reference,
-            })),
+            .after(
+                serde_json::json!({"state": ReleaseState::Revoked.as_str(), "upstream": reference}),
+            ),
         )?;
         Ok(updated)
     }
 
-    /// H-12：把进程中断留下的瞬时状态退回可重试状态。
-    ///
-    /// `signing -> draft`、`publishing -> signed`、`revoking -> published`。
-    /// 退回后调用方用同一幂等键重试，不会产生第二次外部副作用。
     pub fn reconcile_release(
         &self,
         actor: &str,
@@ -456,13 +379,10 @@ impl PublishingService {
             Some(ReleaseState::Revoking) => ("revoking", "published"),
             _ => return Ok(release),
         };
-        let now = now_ms();
-        let updated = self.store.lock().execute(
-            "UPDATE g14_mini_release SET state = ?2, updated_at = ?3 \
-             WHERE id = ?1 AND state = ?4",
-            params![release_id, to, now, from],
-        )?;
-        if updated != 1 {
+        if !self
+            .domain
+            .transition_release(release_id, from, to, now_ms())?
+        {
             return Err(AdminError::bad_input(
                 "发行状态已被其他操作改变，reconcile 未生效",
             ));
@@ -484,75 +404,21 @@ impl PublishingService {
         Ok(after)
     }
 
-    /// 读签名串。单独一个方法而不是内联在发布流程里：锁不该跨 `await`。
     fn signature_of(&self, id: &str) -> Result<Option<String>> {
-        let conn = self.store.lock();
-        Ok(conn
-            .query_row(
-                "SELECT signature FROM g14_mini_release WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap_or(None))
+        Ok(self.domain.signature_of(id)?)
     }
 
     pub fn release(&self, id: &str) -> Result<Option<Release>> {
         crate::target::check_target(id)?;
-        let conn = self.store.lock();
-        let row = conn
-            .query_row(
-                "SELECT id, app_id, version, state, signed_by, published_by, signature, \
-                 created_at, updated_at FROM g14_mini_release WHERE id = ?1",
-                [id],
-                row_to_release,
-            )
-            .ok();
-        Ok(row)
+        Ok(self.domain.release(id)?.map(to_release))
     }
 
     pub fn releases(&self, app_id: Option<&str>) -> Result<Vec<Release>> {
-        let conn = self.store.lock();
-        let sql = "SELECT id, app_id, version, state, signed_by, published_by, signature, \
-                   created_at, updated_at FROM g14_mini_release";
-        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match app_id {
-            Some(id) => (
-                "SELECT id, app_id, version, state, signed_by, published_by, signature, \
-                 created_at, updated_at FROM g14_mini_release WHERE app_id = ?1 ORDER BY created_at DESC",
-                vec![Box::new(id.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
-            ),
-            None => (sql, Vec::new()),
-        };
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt
-            .query_map(wxlike_sqlstore::params_from_iter(args), row_to_release)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
-
-    fn release_by_idem(
-        &self,
-        conn: &wxlike_sqlstore::Connection,
-        idem: &str,
-    ) -> std::result::Result<Release, wxlike_sqlstore::Error> {
-        conn.query_row(
-            "SELECT id, app_id, version, state, signed_by, published_by, signature, created_at, \
-             updated_at FROM g14_mini_release WHERE idem = ?1",
-            [idem],
-            row_to_release,
-        )
-    }
-
-    fn release_by_version(
-        &self,
-        conn: &wxlike_sqlstore::Connection,
-        app_id: &str,
-        version: &str,
-    ) -> std::result::Result<Release, wxlike_sqlstore::Error> {
-        conn.query_row(
-            "SELECT id, app_id, version, state, signed_by, published_by, signature, created_at, \
-             updated_at FROM g14_mini_release WHERE app_id = ?1 AND version = ?2",
-            params![app_id, version],
-            row_to_release,
-        )
+        Ok(self
+            .domain
+            .releases(app_id)?
+            .into_iter()
+            .map(to_release)
+            .collect())
     }
 }

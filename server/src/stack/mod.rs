@@ -412,7 +412,7 @@ pub async fn start_stack_with_secrets(
         trusted_proxy,
     );
     let (http_addr, shutdown_tx, http_task, admin_addr, admin_shutdown, admin_task) =
-        start_stack_listeners(&opts, app.clone(), &platform).await?;
+        start_stack_listeners(&opts, app.clone(), &platform, commerce.clone()).await?;
 
     let hub_lease = hub.leak();
     Ok(Stack {
@@ -475,6 +475,7 @@ async fn start_stack_listeners(
     opts: &StackOptions,
     app: Router,
     platform: &PlatformState,
+    commerce: std::sync::Arc<wxlike_commerce::Commerce>,
 ) -> anyhow::Result<(
     SocketAddr,
     tokio::sync::watch::Sender<bool>,
@@ -495,7 +496,7 @@ async fn start_stack_listeners(
             admin_cfg.platform_db = std::path::PathBuf::from(db);
             crate::admin_mount::align_accounts_db_to_platform(&mut admin_cfg);
             let embedded =
-                crate::admin_mount::start_with_config(admin_cfg, platform.clone()).await?;
+                crate::admin_mount::start_with_config(admin_cfg, platform.clone(), commerce).await?;
             (
                 Some(embedded.addr),
                 Some(embedded.shutdown),

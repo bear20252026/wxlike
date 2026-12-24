@@ -1,43 +1,51 @@
-use wxlike_sqlstore::Row;
-
 use crate::error::{AdminError, Result};
 
 use super::*;
 
-pub(super) fn row_to_release(row: &Row) -> std::result::Result<Release, wxlike_sqlstore::Error> {
-    let signature: Option<String> = row.get(6)?;
-    Ok(Release {
-        id: row.get(0)?,
-        app_id: row.get(1)?,
-        version: row.get(2)?,
-        state: row.get(3)?,
-        signed_by: row.get(4)?,
-        published_by: row.get(5)?,
-        signature_digest: signature
-            .map(|s| crate::audit::digest(&serde_json::json!(s)))
-            .unwrap_or_default(),
-        created_at: row.get(7)?,
-        updated_at: row.get(8)?,
-    })
+pub(super) fn to_item(r: wxlike_publishing::ReviewItem) -> Item {
+    Item {
+        id: r.id,
+        kind: r.kind,
+        subject_id: r.subject_id,
+        version: r.version,
+        rule_version: r.rule_version,
+        state: r.state,
+        submitted_by: r.submitted_by,
+        decided_by: r.decided_by,
+        reason: r.reason,
+        created_at: r.created_at,
+        decided_at: r.decided_at,
+    }
 }
 
-pub(super) fn row_to_service(
-    row: &Row,
-) -> std::result::Result<ServiceConfig, wxlike_sqlstore::Error> {
-    let regions: String = row.get(3)?;
-    let key_ref: String = row.get(5)?;
-    Ok(ServiceConfig {
-        service_id: row.get(0)?,
-        title: row.get(1)?,
-        category: row.get(2)?,
-        regions: serde_json::from_str(&regions).unwrap_or_default(),
-        enabled: row.get::<_, i64>(4)? != 0,
-        secret_configured: !key_ref.is_empty(),
-        key_ref,
-        version: row.get(6)?,
-        updated_at: row.get(7)?,
-        updated_by: row.get(8)?,
-    })
+pub(super) fn to_release(r: wxlike_publishing::ReleaseRecord) -> Release {
+    Release {
+        id: r.id,
+        app_id: r.app_id,
+        version: r.version,
+        state: r.state,
+        signed_by: r.signed_by,
+        published_by: r.published_by,
+        signature_digest: r.signature_digest,
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+    }
+}
+
+pub(super) fn to_service(r: wxlike_publishing::ServiceRecord) -> ServiceConfig {
+    let secret_configured = !r.key_ref.is_empty();
+    ServiceConfig {
+        service_id: r.service_id,
+        title: r.title,
+        category: r.category,
+        regions: serde_json::from_str(&r.regions).unwrap_or_default(),
+        enabled: r.enabled,
+        secret_configured,
+        key_ref: r.key_ref,
+        version: r.version,
+        updated_at: r.updated_at,
+        updated_by: r.updated_by,
+    }
 }
 
 pub(super) fn required_reason(reason: &str) -> Result<String> {

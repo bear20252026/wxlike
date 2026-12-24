@@ -85,7 +85,14 @@ impl App {
     /// （`g14_*`）落在 adminx 库里，与 D1/D2/D3 的账号表同库不同表。
     pub fn open(cfg: &Config) -> Result<Arc<Self>> {
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
-            Ok(platform) => Self::open_with_platform(cfg, std::sync::Arc::new(platform)),
+            Ok(platform) => Self::open_with_platform(
+                cfg,
+                std::sync::Arc::new(platform),
+                std::sync::Arc::new(
+                    wxlike_commerce::Commerce::sandbox_in_memory()
+                        .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
+                ),
+            ),
             Err(err) => {
                 tracing::warn!(
                     %err,
@@ -102,6 +109,7 @@ impl App {
     pub fn open_with_platform(
         cfg: &Config,
         platform: wxlike_platform::PlatformState,
+        commerce: std::sync::Arc<wxlike_commerce::Commerce>,
     ) -> Result<Arc<Self>> {
         // #683 PG 运行时：admin 复用主进程唯一的 PgPool，读写落在独立 `admin`
         // schema（根迁移 0002），读面走同一池的只读连接查 public schema。
@@ -119,7 +127,12 @@ impl App {
                 Store::open(&cfg.accounts_db)?,
             )
         };
-        let g14 = G14::with_direct(store.clone(), platform.clone(), cfg.platform_token.clone());
+        let g14 = G14::with_direct(
+            store.clone(),
+            platform.clone(),
+            cfg.platform_token.clone(),
+            commerce,
+        )?;
         let app = Self::build(
             read,
             accounts,
@@ -136,26 +149,32 @@ impl App {
         let read = PlatformRead::open(&cfg.platform_db)?;
         let accounts = AccountStore::open(&cfg.accounts_db)?;
         let store = Store::open(&cfg.accounts_db)?;
+        let commerce = std::sync::Arc::new(
+            wxlike_commerce::Commerce::sandbox_in_memory()
+                .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
+        );
         let g14 = G14::with_ports(
             store.clone(),
             std::sync::Arc::new(crate::identity::UnavailableIdentityPort),
-            std::sync::Arc::new(crate::publishing::UnavailableContentPort),
-            std::sync::Arc::new(crate::commerce::UnavailableMoneyPort),
+            commerce,
             std::sync::Arc::new(crate::privacy_port::UnavailablePrivacyPort),
-        );
+        )?;
         Ok(Self::build(read, accounts, store, g14, cfg.clone(), None))
     }
 
     /// 只读测试装配（无平台句柄）：读面可用，写域显式失败关闭。
     pub fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
         let store = Store::open(&cfg.accounts_db)?;
+        let commerce = std::sync::Arc::new(
+            wxlike_commerce::Commerce::sandbox_in_memory()
+                .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
+        );
         let g14 = G14::with_ports(
             store.clone(),
             std::sync::Arc::new(crate::identity::UnavailableIdentityPort),
-            std::sync::Arc::new(crate::publishing::UnavailableContentPort),
-            std::sync::Arc::new(crate::commerce::UnavailableMoneyPort),
+            commerce,
             std::sync::Arc::new(crate::privacy_port::UnavailablePrivacyPort),
-        );
+        )?;
         Ok(Self::build(read, accounts, store, g14, cfg, None))
     }
 
@@ -165,9 +184,15 @@ impl App {
         accounts: AccountStore,
         cfg: Config,
         platform: wxlike_platform::PlatformState,
+        commerce: std::sync::Arc<wxlike_commerce::Commerce>,
     ) -> Result<Arc<Self>> {
         let store = Store::open(&cfg.accounts_db)?;
-        let g14 = G14::with_direct(store.clone(), platform.clone(), cfg.platform_token.clone());
+        let g14 = G14::with_direct(
+            store.clone(),
+            platform.clone(),
+            cfg.platform_token.clone(),
+            commerce,
+        )?;
         let issue_platform_session = cfg.platform_admin_user_id.is_some();
         let app = Self::build(read, accounts, store, g14, cfg, Some(platform.clone()));
         if issue_platform_session {
@@ -183,12 +208,11 @@ impl App {
         store: Store,
         cfg: Config,
         identity: std::sync::Arc<dyn crate::identity::PlatformPort>,
-        content: std::sync::Arc<dyn crate::publishing::ContentPort>,
-        money: std::sync::Arc<dyn crate::commerce::MoneyPort>,
+        commerce: std::sync::Arc<wxlike_commerce::Commerce>,
         privacy: crate::privacy_port::SharedPrivacyPort,
-    ) -> Arc<Self> {
-        let g14 = G14::with_ports(store.clone(), identity, content, money, privacy);
-        Self::build(read, accounts, store, g14, cfg, None)
+    ) -> Result<Arc<Self>> {
+        let g14 = G14::with_ports(store.clone(), identity, commerce, privacy)?;
+        Ok(Self::build(read, accounts, store, g14, cfg, None))
     }
 
     fn build(

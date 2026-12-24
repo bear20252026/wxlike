@@ -1,0 +1,1 @@
+-- 前向删除不回滚：数据域已由 wxlike-commerce / wxlike-publishing 接管。

@@ -291,6 +291,7 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
         accounts,
         cfg(db.clone(), dir.join("adminx.db"), base.clone()),
         p.clone(),
+        std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
     )
     .unwrap();
     (dir, p, app, base)

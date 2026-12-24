@@ -36,6 +36,11 @@ pub const UP_SQL_V4: &str = include_str!("../migrations/0004_audit_failures.sql"
 /// #683：停掉 admin 第 3 套账本，删除 `g14_journal`。
 pub const UP_SQL_V5: &str = include_str!("../migrations/0005_drop_journal.sql");
 
+/// #683 R2：删除 9 张 admin 平行表（commerce/publishing 已归域）。
+pub const UP_SQL_V6: &str = include_str!("../migrations/0006_drop_g14_parallel_tables.sql");
+/// 回滚占位（已迁域数据不回滚到 admin）。
+pub const DOWN_SQL_V6: &str = include_str!("../migrations/0006_drop_g14_parallel_tables.down.sql");
+
 /// 回滚脚本。同样内嵌，供 `Store::rollback_all`（运维/测试）使用。
 pub const DOWN_SQL: &str = include_str!("../migrations/0001_g14_ops.down.sql");
 
@@ -53,7 +58,7 @@ pub const DOWN_SQL_V5: &str = include_str!("../migrations/0005_drop_journal.down
 
 /// 本进程认识的 schema 版本。`PRAGMA user_version` 比它大 = 有新版本进程写过
 /// 这份库，旧进程不该继续猜结构。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// 逐版迁移：`found < version` 才跑。每一步自带 `PRAGMA user_version`，
 /// 因此"从 0 升到 3"与"从 2 升到 3"走的是同一段脚本，不另写分支。
@@ -63,6 +68,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (3, UP_SQL_V3),
     (4, UP_SQL_V4),
     (5, UP_SQL_V5),
+    (6, UP_SQL_V6),
 ];
 
 const CONNECTION_PRAGMAS: &str = concat!(
@@ -262,15 +268,6 @@ mod tests {
             "g14_audit",
             "g14_stepup",
             "g14_case",
-            "g14_review_item",
-            "g14_service_config",
-            "g14_mini_release",
-            "g14_merchant",
-            "g14_card",
-            "g14_card_redeem",
-            "g14_order",
-            "g14_refund",
-            "g14_recon_diff",
             "g14_job",
             "g14_privacy_request",
             "g14_privacy_evidence",

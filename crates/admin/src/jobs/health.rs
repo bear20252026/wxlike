@@ -38,11 +38,8 @@ pub fn health_summary(store: &Store, audit: &AuditLog, uptime_ms: u128) -> Resul
         let conn = store.lock();
         for (label, table) in [
             ("cases", "g14_case"),
-            ("review_items", "g14_review_item"),
             ("jobs", "g14_job"),
             ("privacy_requests", "g14_privacy_request"),
-            ("refunds", "g14_refund"),
-            ("recon_diffs", "g14_recon_diff"),
         ] {
             let n: i64 =
                 conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;

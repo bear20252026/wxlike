@@ -350,7 +350,14 @@ pub(super) async fn health(
     let t = trace.clone();
     let summary = offload(move || {
         read_role(&app, &incoming, Resource::Health, &t)?;
-        health_summary(app.store(), app.g14().store_audit(), app.uptime_ms())
+        let mut summary = health_summary(app.store(), app.g14().store_audit(), app.uptime_ms())?;
+        let (refunds, recon_diffs) = app.g14().commerce.health_counts()?;
+        summary.counts.insert("refunds", refunds);
+        summary.counts.insert("recon_diffs", recon_diffs);
+        summary
+            .counts
+            .insert("review_items", app.g14().publishing.health_count()?);
+        Ok(summary)
     })
     .await?;
     Ok(Json(

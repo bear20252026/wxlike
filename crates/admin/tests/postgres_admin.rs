@@ -33,18 +33,29 @@ fn postgres_admin_schema_runtime_uses_shared_pool() {
     // 写面落在独立 admin schema（根迁移 0002），不再创建任何 SQLite 文件。
     let store = Store::open_pg(pool.clone()).expect("admin g14 store on shared pool");
     let tables = store.tables().expect("admin.g14_* tables");
-    for want in [
-        "g14_audit",
-        "g14_stepup",
-        "g14_merchant",
-        "g14_privacy_evidence",
-    ] {
+    for want in ["g14_audit", "g14_stepup", "g14_privacy_evidence"] {
         assert!(tables.iter().any(|t| t == want), "缺表 {want}: {tables:?}");
     }
     assert!(
         !tables.iter().any(|t| t == "g14_journal"),
         "第 3 套账本 admin.g14_journal 必须已由 0004 删除: {tables:?}"
     );
+    for old in [
+        "g14_merchant",
+        "g14_order",
+        "g14_card",
+        "g14_card_redeem",
+        "g14_refund",
+        "g14_recon_diff",
+        "g14_review_item",
+        "g14_mini_release",
+        "g14_service_config",
+    ] {
+        assert!(
+            !tables.iter().any(|t| t == old),
+            "admin schema 不应再有平行表 {old}: {tables:?}"
+        );
+    }
 
     let accounts = AccountStore::open_pg(pool).expect("admin account store on shared pool");
     // 管理账号名上限 32 字节：保留 pid/nanos 唯一性，前缀压到 3 字节内。

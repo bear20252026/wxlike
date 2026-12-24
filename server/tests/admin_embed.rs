@@ -90,7 +90,7 @@ async fn embedded_admin_uses_admin_audience_and_never_relaxes_write_gate() {
         .unwrap();
 
     let cfg = cfg_for(&dir, &accounts_db, "127.0.0.1:0");
-    let embedded = start_with_config(cfg.clone(), platform.clone())
+    let embedded = start_with_config(cfg.clone(), platform.clone(), std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()))
         .await
         .expect("嵌入式 admin 应能在回环 :0 启动");
     assert!(embedded.addr.ip().is_loopback(), "实际监听必须回环");
@@ -142,7 +142,7 @@ async fn embedded_admin_listener_is_separate_from_public_router_and_loopback_onl
         wxlike_platform::Platform::open(Some(db.to_str().unwrap()))
             .unwrap()
             .shared()
-    })
+    }, std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()))
     .await
     .expect_err("0.0.0.0 绑定必须拒绝");
     assert!(err.to_string().contains("回环"), "{err}");

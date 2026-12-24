@@ -1,59 +1,15 @@
-//! 商户资金服务的职责子模块（由 `commerce/service.rs` 按职责拆分；行为与公开 API 不变）。
+//! 对账：差异来自 commerce_reconciliation_exceptions；adjusted 落真实账本分录。
 use super::*;
+use crate::commerce::helpers::{domain, to_diff};
 
 impl CommerceService {
-    // -- 对账 ---------------------------------------------------------------
-
-    /// 导入一批差异（对账作业写的）。同一 `(batch, external_no)` 不重复入。
-    pub fn import_diff(&self, diff: &ReconDiff) -> Result<bool> {
-        let conn = self.store.lock();
-        let exists: i64 = conn.query_row(
-            "SELECT count(*) FROM g14_recon_diff WHERE batch = ?1 AND external_no = ?2",
-            params![diff.batch, diff.external_no],
-            |r| r.get(0),
-        )?;
-        if exists > 0 {
-            return Ok(false);
-        }
-        conn.execute(
-            "INSERT INTO g14_recon_diff (id, batch, external_no, internal_no, kind, \
-             amount_delta_cents, state, note, resolved_by, resolved_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,'',NULL,NULL)",
-            params![
-                diff.id,
-                diff.batch,
-                diff.external_no,
-                diff.internal_no,
-                diff.kind,
-                diff.amount_delta_cents,
-                diff.state
-            ],
-        )?;
-        Ok(true)
-    }
-
     pub fn diffs(&self, batch: Option<&str>) -> Result<Vec<ReconDiff>> {
-        let conn = self.store.lock();
-        let (sql, args): (&str, Vec<Box<dyn wxlike_sqlstore::ToSql>>) = match batch {
-            Some(b) => (
-                "SELECT id, batch, external_no, internal_no, kind, amount_delta_cents, state, note, \
-                 resolved_by, resolved_at FROM g14_recon_diff WHERE batch = ?1 ORDER BY external_no",
-                vec![Box::new(b.to_string()) as Box<dyn wxlike_sqlstore::ToSql>],
-            ),
-            None => (
-                "SELECT id, batch, external_no, internal_no, kind, amount_delta_cents, state, note, \
-                 resolved_by, resolved_at FROM g14_recon_diff ORDER BY batch, external_no",
-                Vec::<Box<dyn wxlike_sqlstore::ToSql>>::new(),
-            ),
-        };
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt
-            .query_map(wxlike_sqlstore::params_from_iter(args), map_recon)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        Ok(domain(self.domain.recon_exceptions_for_admin(batch))?
+            .into_iter()
+            .map(to_diff)
+            .collect())
     }
 
-    /// 处理差异。`adjusted` 必须配一条平账分录——差异不能"点一下就消失"。
     pub fn resolve_diff(
         &self,
         actor: &str,
@@ -65,27 +21,44 @@ impl CommerceService {
     ) -> Result<ReconDiff> {
         auth::require(role, Resource::Recon, Action::ApproveMoney)?;
         self.stepup.require(actor, Action::ApproveMoney)?;
-        check_diff_input(note, decision)?;
-        crate::target::check_target(diff_id)?;
-        let before = open_diff_state(&self.store, diff_id)?;
-        set_diff_state(&self.store, actor, diff_id, decision, note)?;
-        let after = self
+        if note.trim().is_empty() {
+            return Err(AdminError::bad_input("处理差异必须写说明（复核要看）"));
+        }
+        let allowed = ["matched", "adjusted", "ignored"];
+        if !allowed.contains(&decision) {
+            return Err(AdminError::bad_input(format!(
+                "decision 只能是 {}",
+                allowed.join("/")
+            )));
+        }
+        let diff_id = crate::target::check_target(diff_id)?;
+        let before = self
             .diffs(None)?
             .into_iter()
             .find(|d| d.id == diff_id)
             .ok_or(AdminError::NotFound)?;
+        if before.state != "open" {
+            return Err(AdminError::bad_input(format!(
+                "差异已经是 {}，不能重复处理",
+                before.state
+            )));
+        }
+        let after = to_diff(domain(
+            self.domain
+                .resolve_recon_for_admin(actor, &diff_id, decision, note),
+        )?);
         self.audit.append(
             Draft::new(
                 actor,
                 role.as_str(),
                 "commerce.resolve_diff",
                 "recon_diff",
-                diff_id,
+                &diff_id,
             )
             .reason(note)
             .trace(trace)
-            .before(serde_json::json!({"state": before}))
-            .after(serde_json::json!({"state": decision})),
+            .before(serde_json::json!({"state": before.state}))
+            .after(serde_json::json!({"state": after.state})),
         )?;
         Ok(after)
     }

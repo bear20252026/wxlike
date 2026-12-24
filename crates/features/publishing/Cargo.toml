@@ -1,0 +1,15 @@
+[package]
+name = "wxlike-publishing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+
+[dependencies]
+wxlike-sqlstore = { path = "../../sqlstore", default-features = false }
+wxlike-platform = { path = "../../platform" }
+serde = { workspace = true }
+serde_json = { workspace = true }
