@@ -345,8 +345,8 @@ flowchart LR
 | POST/GET/PUT/DELETE | `/api/publishers[/{id}]` `/follow` `/articles` | 登录（`publisher_articles` 用 `_authed`） | 公众号 | 公众号/文章 | 无 | `articles.rs:20-25`；`articles.rs:60-136` |
 | POST/GET/PUT/DELETE | `/api/articles[/{id}]` `/read` `/react` | 登录（更新/删除限作者，域层） | 文章 | 文章 | 无 | `articles.rs:26-31` |
 | GET | `/api/search/content` `/trends` `/scopes` | 登录 | 搜索 | 结果 | 无 | `content_index.rs:20-22` |
-| POST/GET | `/api/reports` | 登录 | 举报/自查 | 工单 | 无 | `report.rs:17-18`（旧 `/api/admin/reports*` 管理路由 #683 R1 已移除；管理直调走嵌入式 admin 进程内 `ReportDesk`） |
-| POST | `/api/moderation/check` | 登录 | 审核检查 | 结果 | 无 | `trust.rs:16`（旧 `/api/admin/moderation/*` 管理路由 #683 R1 已移除；管理直调走 `ModerationDesk` / `AdminOpsDesk`） |
+| POST/GET | `/api/reports` | 登录 | 举报/自查 | 工单 | 无 | `report.rs:21-22`（旧 `/api/admin/reports*` 管理路由 #683 R1 已移除；管理直调走嵌入式 admin 进程内 `ReportDesk`） |
+| POST | `/api/moderation/check` | 登录 | 审核检查 | 结果 | 无 | `trust.rs:19`（旧 `/api/admin/moderation/*` 管理路由 #683 R1 已移除；管理直调走 `ModerationDesk` / `AdminOpsDesk`） |
 | POST/GET | `/api/live/{channel}/start` `/stop` `/join` `/leave` `/danmaku` `/ingest/authorize` | 登录（ingest 签名） | 直播 | 结果 | 无 | `live.rs:19-25` |
 | GET/POST | `/api/call/{conv}` `/start` `/join` `/leave` `/mute` `/mute-all` `/kick` `/lock` `/record` `/hand` `/transfer` `/egress` `/signal` | 登录+会话（旧信令面，与 G09 501 并存，见 S-15） | 通话信令 | 结果 | 无 | `call.rs:20-33` |
 | POST/GET | `/api/keys` `/api/keys/{user_id}` | 登录（公钥发布/查询） | 密钥包 | 密钥 | 无 | `keys.rs:17-19` |
