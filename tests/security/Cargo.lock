@@ -5138,7 +5138,6 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "rand 0.8.8",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5147,13 +5146,13 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "ureq",
  "wxlike-api",
  "wxlike-cmd",
  "wxlike-core",
  "wxlike-persistence",
  "wxlike-platform",
  "wxlike-report",
+ "wxlike-sqlstore",
  "wxlike-types",
 ]
 
@@ -5339,7 +5338,6 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "rand 0.8.8",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5350,6 +5348,7 @@ dependencies = [
  "wxlike-api",
  "wxlike-core",
  "wxlike-limits",
+ "wxlike-sqlstore",
 ]
 
 [[package]]
@@ -5664,6 +5663,15 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-api",
+]
+
+[[package]]
+name = "wxlike-sqlstore"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sqlx",
+ "wxlike-platform",
 ]
 
 [[package]]
