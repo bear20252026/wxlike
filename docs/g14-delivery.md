@@ -14,14 +14,14 @@
 |---|---|---|---|---|
 | G14-01 | 管理身份、RBAC、审计骨架 | `auth.rs` `audit.rs` `store.rs` `migrations/0001` | `tests/g14_01_auth_audit.rs`（8）+ 单测 17 | G00-02 网关层 audience；G00-03 迁移编号 |
 | G14-02 | 用户/设备/群/申诉 | `identity.rs` | `tests/g14_02_identity.rs`（7）+ 单测 10 | G02-09 四个身份管理端点（真实域） |
-| G14-03 | 内容/小程序/服务审核 | `publishing.rs` | `tests/g14_03_publishing.rs`（7）+ 单测 9 | G05-05 / G08-01 / G07-04 端点 |
+| G14-03 | 内容/小程序/服务审核 | `publishing.rs` | `tests/g14_03_publishing.rs`（9）+ 单测 9 | G05-05 / G08-01 / G07-04 端点 |
 | G14-04 | 商户/卡券/资金/对账 | `commerce.rs` | `tests/g14_04_commerce.rs`（7）+ 单测 11 | G06-03 退款出账与对账口径 |
 | G14-05 | 作业/隐私/可观测 | `jobs.rs` | `tests/g14_05_jobs.rs`（5）+ 单测 14 | 域侧作业回报通道 |
 
-**为什么还不能标 ACCEPTED**：五张卡的**域侧效果**（真的封号、真的下架、真的出账）
-在 G02/G05/G06/G07/G08 的端点里，目前用任务单允许的 fixture 端口并行开发。
-业务规则、权限、审计、幂等、脱敏这些**属于 G14 的部分全部是真实实现**并有断言；
-从 fixture 换成真实域只需要改 `App::open` 的装配点（`G14::with_http`）与用例里的注入。
+**为什么还不能标 ACCEPTED**：五张卡的权限、审计、幂等、脱敏属于 G14 的真实实现；
+域侧效果（封号、审核/发布、commerce 退款/出账）由生产装配直调 G02/G05/G06/G07/G08
+真实域或 `wxlike-publishing` / `wxlike-commerce` 域 API，不再使用 fixture 端口。
+剩余上游契约端点按 §7 未结项清单跟踪。
 
 > **目标错位已纠正（第四轮审计 N2，2026-11-17）**：本文件早先版本把上游端点派给了
 > 范围不匹配的责任卡——身份管理端点误派 G02-05（设置/账户数据生命周期）、签包发布
@@ -38,16 +38,17 @@
 ```
 运维浏览器/隧道 ──HTTP(仅回环)──> wxlike-server 进程内 admin 监听器 127.0.0.1:8090
                                      ├── 共享 PlatformState（平台库/连接与内存态）
-                                     └── PG `admin` schema（账号 / 会话 / g14_* 运营域表，复用共享 PgPool）
+                                     └── PG `admin` schema（账号 / 会话 / 审计等本地表，复用共享 PgPool）；
+                                        业务事实在 `publishing` / `commerce` 域 schema/表
                                      └── 写操作经共享平台句柄进程内直调公开领域 API
                                          （AdminOpsDesk / ReportDesk / ModerationDesk / G14 端口）
 公网 router 0.0.0.0:8099 不含 admin 路由、不挂载任何 `/api/admin/*` 管理路由；8090 不发布到主机/公网（#683 R1 起）。
 ```
 
-1. **不写平台 public schema**。G14 只在独立 PG `admin` schema 里建 `g14_*` 表（`migrations/0002_admin_native.sql`，
-   `PRAGMA user_version = 1`），平台库仍以只读方式打开。所有会改线上状态的动作
-   走域侧端口（`identity::PlatformPort` / `publishing::ContentPort` /
-   `commerce::MoneyPort`），由平台进程执行——绕过它改库会留下"后台改了、服务没改"。
+1. **不写平台 public schema**。G14 只在独立 PG `admin` schema 里维护账号/会话/审计等本地表
+   （旧 `g14_*` 平行表已由根迁移 0006 前向退役），平台库仍以只读方式打开。所有会改线上
+   状态的动作直调真实域 API（`wxlike-identity` / `wxlike-publishing` / `wxlike-commerce`），
+   由域内状态机落库并投影到运行时读面——绕过域改库会留下"后台改了、服务没改"。
 2. **不复制别组规则**。谁能做什么在 `auth` 的矩阵里；业务状态机（工单、审核项、
    发行、作业）在本组；资金与内容真值在域侧。跨组需要的东西用契约 fixture 交接。
 3. **写操作可追责**。静态运营令牌只能读；写必须后台会话；敏感动作还要当场验过
@@ -128,7 +129,7 @@
 - 商户隔离：`MerchantScope::Only` 在 SQL 层过滤，越权单查返回 `None`（不给 403 免探测）。
   HTTP 面 `?as_merchant=` 仅 superadmin 可用（商户自助账号的绑定见 REQ-G0X）。
 - 导出：要求 `ExportPii` + step-up；CSV 对 `= + - @` 开头单元格加 `'`（公式注入）。
-- 证据：`tests/g14_04_commerce.rs` 8 例（隔离、双人审批、小额单人、分录平衡与重放、
+- 证据：`tests/g14_04_commerce.rs` 7 例（隔离、双人审批、小额单人、分录平衡与重放、
   差异收敛、导出防护、idem 与额度上限）。
 
 ### G14-05 运营作业、隐私请求与可观测入口
@@ -199,8 +200,8 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL
 1. **真实域端点**：`integration-requests/G14/G14-02.yaml` 的 REQ-G02-09 四个身份端点、
    `G14-03.yaml` 的 G05-05 内容 / G08-01 签包 / G07-04 服务目录端点、
    `G14-04.yaml` 的 G06-03 出账端点（目标错位已按第四轮审计 N2 纠正，见 §1）。
-   合入后把 `App::open` 用 `G14::with_http`（已是生产路径）跑一遍真实平台，
-   并把对应用例的 fixture 注入换成 `common::serve_platform`。
+   生产 `G14::with_direct` 已直调真实域；`/api/miniapps`、`/api/services` 运行时读面已
+   直接投影 `publishing` 域。
 2. **G00-02 网关 audience**：嵌入式 admin 仅监听回环 `127.0.0.1:8090`、不并入公网 router，
    不应直接对公网暴露；若经反代/网关暴露，网关层要拒用户令牌（只放行 Admin audience）。
 3. **G00-03 迁移编号**：给 `0001_g14_ops` 登记串行编号。
@@ -250,44 +251,50 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL
 
 本节是代码合并证据，不是 UI 全入口、真实供应商、生产接线或多端真机验收；原跨组集成请求仍按实际结果验收。
 
-## 2026-12-24 #683 返工 R2：commerce / publishing 真实域直调
+## 2026-12-24 #683 返工 R2b：原生 async 发布域、域内阈值、运行时同步与迁移演练
 
 审计确认上一轮「Stage 3A 完成」结论不成立后，本批重做 G14 的 commerce 与 publishing 两条线：生产 `G14::with_direct` 不再安装 `UnavailableMoneyPort` / `UnavailableContentPort`，admin 依赖并调用真实域，admin schema 不再平行维护业务表。
 
 ### 1. commerce：完整走 `wxlike-commerce` + `wxlike-ledger`
 
 - `wxlike-commerce` 新增公开 `backoffice` 域 API（`crates/features/commerce/src/backoffice.rs`）：商户目录 `commerce_merchants`、退款审批请求 `commerce_refund_requests`；订单投影复用 `commerce_orders`，商户卡券复用 `commerce_entitlements`（`kind=coupon`, issuer=merchant），核销复用真实发券/核销状态机，对账复用 `commerce_reconciliation_exceptions`，退款最终出账调用 `Commerce::request_refund` 真走 `commerce_refunds`/`ledger_*`，平账调用真实 `resolve_exception` 记分录。
-- 退款双人审批、状态机、同 idem 幂等、累计退款不超订单金额、容量校验均在域内完成；admin 的 `CommerceService` 只保留 RBAC、step-up、商户 scope、审计与 DTO 投影，不再写 `g14_merchant/card/card_redeem/order/refund/recon_diff`。
+- 双人退款阈值与金额判定已下沉 `wxlike-commerce`（`backoffice::DUAL_APPROVAL_THRESHOLD_CENTS` 与 `approve_merchant_refund(actor, refund_id, note)`）；admin 不再传 `requires_two` 布尔，无法绕过域级金额规则；`crates/features/commerce/tests/refund_dual_approval_domain.rs` 补域级绕过测试（高额单人仅进入 `partially_approved` 且不出账，第二个不同审批人才真实出账）。
+- 退款状态机、同 idem 幂等、累计退款不超订单金额、容量校验均在域内完成；admin 的 `CommerceService` 只保留 RBAC、step-up、商户 scope、审计与 DTO 投影，不再写 `g14_merchant/card/card_redeem/order/refund/recon_diff`。
 - `G14::with_direct` 接收组合根的 `Arc<wxlike_commerce::Commerce>`；server `Stack` 把已装配的同一个 commerce 传入嵌入式 admin（`server/src/admin_mount.rs`），独立/本地装配使用真实沙箱状态机 `Commerce::sandbox_in_memory()`（非 503、非 fixture 端口）。`UnavailableMoneyPort` / `FixtureMoneyPort` 已删除。
 - 商户/订单/卡券读取、退款审批、对账差异查询与平账全部经域 API 返回；CSV 导出仍要求 PII 权限 + 本人会话 step-up，并保留公式前缀转义。
 
 ### 2. publishing：新增 `wxlike-publishing` 发布域
 
-- 新增 crate `wxlike-publishing`：独立域 schema `publishing`，表 `review_item` / `mini_release` / `service_config` / `visibility_command` / `release_command`，提供审核队列、审核决定、服务配置版本化（仅存 `key_ref`，拒绝明文密钥）、发行状态机、签包/发布/撤回命令台账、审核下架/恢复真实状态变更的公开 API；SQLite（本地/测试）与 PG 使用同一套 API。
-- admin `PublishingService` 改为调用 `PublishingDomain`；`G14::with_direct` 在 PG 下用平台共享 `PostgresPool` 打开 `publishing` schema，非 PG/测试用同一发布域的内存 SQLite 实现。`UnavailableContentPort` / `FixtureContentPort` 已删除。
-- 审核下架/恢复、签包、发布、撤回不再 503，全部产生发布域状态/命令台账记录；重复提交、非法状态迁移、CAS 抢占、权限分工（审核/签包/发布互斥）由域内函数判定。
+- 新增 crate `wxlike-publishing`：独立域 schema `publishing`，表 `review_item` / `mini_release` / `service_config` / `visibility_command` / `release_command` / `runtime_visibility`；**原生 async 仓储**复用共享 `sqlx::PgPool`（全部 SQL 显式限定 `publishing.*`，无同步连接锁/`block_on`/独立 runtime），SQLite 仅在 `sqlite-tests` feature 下供测试使用；crate 已纳入 `scripts/adr28_async_db_guard.py` 的 `ENFORCED_ROOTS` 强制扫描，不加豁免。
+- admin `PublishingService` 全链路改为 async（`ContentPort`/`DomainContentPort` 实际 `.await` 域方法），本地审计与 step-up 同步 DB 临界区仍经 blocking 池卸载；`G14::with_direct` 在 PG 下用平台共享 `PgPool` 打开 `publishing` schema，非 PG/测试用同一发布域的内存 SQLite 实现（仅测试 feature）。`UnavailableContentPort` / `FixtureContentPort` 已删除并清理陈旧豁免登记。
+- **运行时目录真实同步**：`server` 组合根把共享发布域注入 `mini_mount` 与 `discover_mount`，`/api/miniapps`、`/api/miniapps/{id}/releases` 实时读 `publishing.mini_release` + `runtime_visibility`，`/api/services` 经 `ServiceDirectory` 实时读 `publishing.service_config` + `runtime_visibility`（不再用 `Catalog::new()` 空内存目录冒充配置）。发布/撤回/下架/恢复立即反映到两个读面；PG 端到端验证见 `server/tests/postgres_publishing_runtime_e2e.rs`。
 
 ### 3. 迁移与删除旧表
 
-- 根 PG 迁移新增 `migrations/0005_commerce_backoffice.sql`（`commerce_merchants`、`commerce_refund_requests`）与 `migrations/0006_publishing_domain_and_admin_table_drop.sql`（`publishing` schema/表；能映射的旧 `admin.g14_*` 数据先搬到域表，再 `DROP` 9 张 admin 平行表：`g14_merchant/card/card_redeem/order/refund/recon_diff/review_item/mini_release/service_config`）；历史迁移 `0002_admin_native.sql` 不改写，由 0006 前向退役。
+- 根 PG 迁移新增 `migrations/0005_commerce_backoffice.sql`（`commerce_merchants`、`commerce_refund_requests`）、`migrations/0006_publishing_domain_and_admin_table_drop.sql` 与 `migrations/0007_publishing_runtime_visibility.sql`；0006 在 `DROP` 前把旧 `admin.g14_card_redeem` 逐条映射到 `commerce_redemptions`（确定性迁移 key，保留卡券/核销时间/订单作者），旧 approved `g14_refund` 不再伪造 `apply_ref='migrated'`，而是落 `state='migration_hold'` + 空 `apply_ref` 待人工核对补账；随后 `DROP` 9 张 admin 平行表。历史迁移 `0002_admin_native.sql` 不改写，由 0006 前向退役。
+- 新增 `crates/admin/tests/postgres_migration_rehearsal.rs`：在真实 PostgreSQL 临时重建旧 `admin.g14_*` 表与数据、完整执行 0006 后断言核销映射、旧退款 hold、旧表全删，最后事务回滚不污染测试库。
 - admin SQLite 迁移新增 `0006_drop_g14_parallel_tables.sql`（`SCHEMA_VERSION=6`），同样只做前向删除；`0001_g14_ops.sql` 历史文件保持原样。
 - 订单 `external_no` 投影使用真实 `quote_ref`；商户打码、scope 过滤、卡券跨商户拒绝等原有契约保持。
 
 ### 4. 测试（真实域，不再以 fixture 通过验收）
 
 - admin 单测与 `g14_03_publishing` / `g14_04_commerce` 全部改用真实 `Commerce::sandbox_in_memory()` 状态机与真实 `PublishingDomain`（真实 PG 走同一 API）；`g14_04` 的支付订单、卡券、退款、对账差异均由真实域创建，断言覆盖真实账簿 `verify_books()`、退款回执、重复审批幂等、真实 reconciliation exception/journal。
-- 新增 `crates/features/commerce/tests/postgres_commerce_backoffice.rs`（匹配 CI `pg_platform_tests.sh` 的 `postgres_commerce_*.rs` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡；新增 `crates/admin/tests/postgres_publishing.rs`（匹配 `postgres_*.rs` 自动发现）在 PostgreSQL `publishing` schema 验证审核/服务配置/发行状态机/可见性与发布命令台账。
+- 新增 `crates/features/commerce/tests/postgres_commerce_backoffice.rs`（匹配 CI `pg_platform_tests.sh` 的 `postgres_commerce_*.rs` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡；新增 `crates/features/commerce/tests/refund_dual_approval_domain.rs` 验证域级双人阈值无法绕过；`crates/admin/tests/postgres_publishing.rs`（匹配 `postgres_*.rs` 自动发现）在 PostgreSQL `publishing` schema 验证审核/服务配置/发行状态机/可见性、命令台账与运行时投影；`server/tests/postgres_publishing_runtime_e2e.rs` 验证发布/撤回/下架/恢复后 `/api/miniapps` 与 `/api/services` 的真实结果。
 - 更新 `crates/admin/tests/postgres_admin.rs`：断言 admin schema 不再存在 9 张旧表；根迁移 0005/0006 由 `scripts/pg_apply_root_migrations.sh` 自动应用。
 
-### 5. 显式 blocking（不在本批伪装完成）
+### 5. 运行面与边界（R2b 返工后）
 
-- **#684 3B-3（mini_mount/CatalogStore 与 service-catalog 的 JSON→PG 运行时目录）**：`/api/miniapps`、`/api/services` 的**运行时目录同步**仍依赖该改造。本批已把审核/发行/服务配置的控制面事实落到 `publishing` 域并产出命令台账，但不会声称运行时目录已同步；该项已在 #683 / #684 建 blocking 记录，完成前不得把「控制面域落库」当作端到端运行时发布验收。
-- 非 PG 独立 `App::open` 使用内存真实域沙箱（无持久化）；生产嵌入式 server 使用组合根共享 `Commerce` 与平台 `PostgresPool`，不回退到内存。
+- `/api/miniapps` 与 `/api/services` 已由组合根注入共享 `wxlike-publishing` 域实时投影；#734（#684 3B-3）合入后已把发布域注入叠加到其 `MiniPgStore` / `PgOrderStore` 后端装配之上，PG 模式继续使用原生 `AppState`/PG sidecar 句柄，不改变 #731/#734 分支历史。
+- 非 PG 独立 `App::open` 使用内存真实域沙箱（无持久化）；生产嵌入式 server 使用组合根共享 `Commerce`、共享 `PgPool` 与发布域，不回退到内存。
 
 ### 6. 验证命令
 
 - `cargo test -p wxlike-admin --lib`（150 passed）
 - `cargo test -p wxlike-admin --test g14_03_publishing`（9 passed）
 - `cargo test -p wxlike-admin --test g14_04_commerce`（7 passed）
-- `cargo test -p wxlike-commerce --test postgres_commerce_backoffice --no-run`、`cargo test -p wxlike-admin --test postgres_publishing --no-run`（PG 路径在 CI `pg-integration` 实际执行）
+- `cargo test -p wxlike-commerce --test refund_dual_approval_domain`（2 passed）
+- `cargo test -p wxlike-service-catalog`（10 passed）
+- `cargo test -p wxlike-server --lib`（95 passed）、`--test mini_mount`（4 passed）、`--test discover_mount`（2 passed）
+- `cargo test -p wxlike-admin --test postgres_migration_rehearsal --no-run`、`--test postgres_publishing --no-run`、`cargo test -p wxlike-commerce --test postgres_commerce_backoffice --no-run`、`cargo test -p wxlike-server --test postgres_publishing_runtime_e2e --no-run`（PG 路径在 CI `pg-integration` 实际执行）
+- `python3 scripts/adr28_async_db_guard.py`（680 文件、0 违规）、`scripts/guard_scope_guard.py`、`scripts/wallet_layering_guard.py`、`scripts/quality-gate.py` 通过；`cargo fmt --all --check` 与改动包 `cargo clippy --all-targets --no-deps -- -D warnings` 通过。
 - 完整 CI（含 PG integration、clippy/fmt）与独立 verifier 结果以本批 PR 当前 head 为准。

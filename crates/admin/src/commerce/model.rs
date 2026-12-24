@@ -3,9 +3,6 @@ use std::sync::Arc;
 use crate::audit::AuditLog;
 use crate::auth::StepUp;
 
-/// 超过这个金额（分）要两个不同审批人。50 万分 = ¥5000。
-pub(super) const DUAL_APPROVAL_THRESHOLD_CENTS: i64 = 500_000;
-
 pub(super) fn mask_payout(raw: &str) -> String {
     let digits: Vec<char> = raw.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     if digits.len() <= 4 {

@@ -425,6 +425,19 @@ pub async fn start_stack_with_secrets(
         handle.clone(),
         search,
     )?;
+    // #683 R2 返工：发布域共享平台 PgPool（非 PG 测试走 sqlite-tests 内存域）。
+    let publishing: Option<Arc<wxlike_publishing::PublishingDomain>> = platform
+        .postgres_pool()
+        .map(|pool| {
+            Arc::new(wxlike_publishing::PublishingDomain::open_pg(
+                pool.pool().clone(),
+            ))
+        })
+        .or_else(|| {
+            wxlike_publishing::PublishingDomain::in_memory()
+                .ok()
+                .map(Arc::new)
+        });
     let (app, commerce, workers, relations) = build_feature_app(FeatureAppArgs {
         opts: &opts,
         platform: &platform,
@@ -434,6 +447,7 @@ pub async fn start_stack_with_secrets(
         store: store.clone(),
         content_pg,
         commerce_pg: commerce_pg.as_deref(),
+        publishing,
         video_state,
         quic_addr,
         handle: handle.clone(),
@@ -557,6 +571,7 @@ struct FeatureAppArgs<'a> {
         wxlike_content::PgFavoritesStore,
     )>,
     commerce_pg: Option<&'a str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
     video_state: wxlike_video::VideoState,
     quic_addr: SocketAddr,
     handle: HubHandle,
@@ -580,6 +595,7 @@ async fn build_feature_app(
         store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
         quic_addr,
         handle,
@@ -596,6 +612,7 @@ async fn build_feature_app(
         message_store: store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
     })
     .await?;
@@ -847,6 +864,7 @@ struct AssembleAppsArgs<'a> {
         wxlike_content::PgFavoritesStore,
     )>,
     commerce_pg: Option<&'a str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
     video_state: wxlike_video::VideoState,
 }
 
@@ -867,19 +885,33 @@ async fn assemble_apps(
         message_store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
     } = args;
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
     // #684 3B-3d：mini 控制面按后端切换——PG 模式走 MiniPgStore（M035 三表，
     // 纯 async sqlx），SQLite/测试模式保留 JSON MiniService 零回归。
-    let mini_app = mini_mount::assemble_with_pg(platform, db_path, commerce_pg).await?;
+    let mini_app = mini_mount::assemble_with_pg_and_publishing(
+        platform,
+        db_path,
+        commerce_pg,
+        publishing.clone(),
+    )
+    .await?;
     // #684 3B-3e：服务目录订单/报价/幂等按后端切换——commerce_pg 是共享 PG URL
     // （prepare_stack_runtime 由 message_backend 解析，PG 模式为 Some、SQLite 为 None），
     // 传入后 catalog 装配 PgOrderStore（M036），None 时回退 sidecar FileStore。
     // #684 3B-3f：PG 模式把 commerce_pg 同一连接串作为 discovery 持久事实库
     // （M038）；Redis 临时态由 discover_mount 从 WXLIKE_REDIS_URL 解析。
-    let discover_bundle = discover_mount::assemble(platform, db_path, secrets, commerce_pg).await?;
+    let discover_bundle = discover_mount::assemble_with_publishing(
+        platform,
+        db_path,
+        secrets,
+        commerce_pg,
+        publishing,
+    )
+    .await?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
         commerce_mount::assemble_with_secrets_and_pg(platform, db_path, commerce_pg, secrets)?;

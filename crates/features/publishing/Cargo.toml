@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["sqlite-tests"]
-sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+default = []
+sqlite-tests = []
 
 [dependencies]
-wxlike-sqlstore = { path = "../../sqlstore", default-features = false }
-wxlike-platform = { path = "../../platform" }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "sqlite"] }
+tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

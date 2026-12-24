@@ -36,6 +36,21 @@ use wxlike_api::{Audience as ApiAudience, AuthError};
 /// 会话解析端口由组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；测试注入 fixture。
 pub use wxlike_api::{FnResolver, SessionResolver};
 
+/// 目录读面投影条目（组合根可从发布域实时读出启用的服务配置）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub service_id: String,
+    pub name: String,
+    pub category: String,
+}
+
+/// 异步目录端口：`/api/services` 在组合根注入真实发布域后实时投影，
+/// 不再只读进程内空 `Catalog`。
+#[async_trait::async_trait]
+pub trait ServiceDirectory: Send + Sync {
+    async fn list_services(&self, region: &str) -> Result<Vec<DirectoryEntry>, ServiceError>;
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub catalog: Arc<Catalog>,
@@ -43,6 +58,8 @@ pub struct AppState {
     pub resolver: Arc<dyn SessionResolver>,
     /// 默认区域：目录按区域开关投影，组合根配置一个服务区域。
     pub region: String,
+    /// 可选真实目录端口（发布域 `service_config` + 下架投影）；未注入时退回 `Catalog`。
+    pub directory: Option<Arc<dyn ServiceDirectory>>,
 }
 
 /// 让共享提取器（`UserSession`/`AdminSession`）能从 catalog 的 `AppState` 取出解析器。
@@ -198,9 +215,24 @@ fn order_view(order: &Order) -> Value {
 async fn list_services(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
     actor(&state, &headers)?;
     let mut entries = Vec::new();
-    for kind in ServiceType::ALL {
-        for card in state.catalog.list(kind, &state.region) {
-            entries.push(service_entry(&card));
+    if let Some(directory) = &state.directory {
+        for item in directory
+            .list_services(&state.region)
+            .await
+            .map_err(ApiError::from)?
+        {
+            entries.push(json!({
+                "service_id": item.service_id,
+                "name": item.name,
+                "category": item.category,
+                "target": { "kind": "quote" },
+            }));
+        }
+    } else {
+        for kind in ServiceType::ALL {
+            for card in state.catalog.list(kind, &state.region) {
+                entries.push(service_entry(&card));
+            }
         }
     }
     entries.sort_by(|a, b| {

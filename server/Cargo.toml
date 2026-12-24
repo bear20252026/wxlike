@@ -31,6 +31,8 @@ wxlike-service-catalog = { path = "../crates/service-catalog" }
 wxlike-api = { path = "../crates/api" }
 # #683：Admin 单部署合并 —— server 进程内独立回环监听器承载管理面（不并入公网 router）。
 wxlike-admin = { path = "../crates/admin", default-features = false }
+# #683 R2 返工：发布域原生 async 仓储；PG 复用共享 PgPool，运行时读面实时投影。
+wxlike-publishing = { path = "../crates/features/publishing", default-features = false }
 # G06/N7：支付/账本域供应商回调首次进组合根（解 PAYMENT-CALLBACK-REPLAY 阻塞）
 wxlike-commerce = { path = "../crates/features/commerce" }
 # G08：小程序真实域首次进组合根（目录/包供应链/容器沙箱），收口第四轮审计「测而未接」。
@@ -102,6 +104,7 @@ redis = ["wxlike-mq/redis", "wxlike-discovery/redis"]
 nats = ["wxlike-mq/nats", "dep:async-nats"]
 
 [dev-dependencies]
+wxlike-publishing = { path = "../crates/features/publishing", features = ["sqlite-tests"] }
 wxlike-media = { path = "../crates/features/media", features = ["sqlite-tests"] }
 wxlike-admin = { path = "../crates/admin", features = ["sqlite-tests"] }
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature

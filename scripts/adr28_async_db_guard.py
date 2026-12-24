@@ -110,7 +110,12 @@ ENFORCED_FILES = (
 # adminx（第四轮审计 N1）：整 crate 强制。它的 async handler 经
 # write_caller→record_denial→audit.append→store.lock() 间接持锁，只加
 # SCAN_ROOTS 不加种子与强制名单等于没加——所以三处一起扩。
-ENFORCED_ROOTS = ("crates/admin/src",)
+ENFORCED_ROOTS = (
+    "crates/admin/src",
+    # #683 R2 返工：发布域必须是原生 async 仓储（共享 PgPool）；PB 禁止回退
+    # 同步连接锁/block_on 形态，整 crate 纳入规则 3 强制扫描。
+    "crates/features/publishing/src",
+)
 # 规则 3 点名的样板函数：`communities.rs` 不是本卡独占文件，整文件强制会把 20 个
 # 无关读接口一起卷进来，所以只把"消息写"这两条样板钉住——样板不许退化。
 # 这两条样板**刻意不是 `async fn`**（见 domain/communities.rs 的 ADR-28 样板注释），
@@ -137,7 +142,6 @@ WAIVER = "TODO(ADR-28)"
 # scripts/guard_scope_guard.py 判红。
 NON_DB_IMPL_TYPES = {
     ("crates/admin/src/identity/model.rs", "FixturePort"),
-    ("crates/admin/src/publishing/model.rs", "FixtureContentPort"),
     # M-07：隐私作业的测试替身只锁作业台账（HashMap）与故障注入开关，
     # 没有 SQLite 连接；生产装配只用 `HttpPrivacyPort`。
     ("crates/admin/src/privacy_port.rs", "FixturePrivacyPort"),

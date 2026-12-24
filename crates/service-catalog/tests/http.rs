@@ -197,6 +197,7 @@ fn app_with_resolver(
         orders,
         resolver,
         region: "CN".to_owned(),
+        directory: None,
     })
     .router()
 }

@@ -292,10 +292,12 @@ impl MiniStore for JsonMiniStore {
     }
 }
 
-/// mini 控制面共享状态：后端中立的 [`MiniStore`]（JSON 或 PG）+ 平台会话句柄。
+/// mini 控制面共享状态：后端中立的 [`MiniStore`]（JSON 或 PG）+ 平台会话句柄
+/// + 可选共享发布域（注入后 `/api/miniapps` 实时读 `publishing` 运行时投影）。
 pub struct AppState {
     pub store: Arc<dyn MiniStore>,
     pub platform: PlatformState,
+    pub publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
 }
 
 impl AppState {
@@ -304,12 +306,26 @@ impl AppState {
         Self {
             store: Arc::new(JsonMiniStore::new(service)),
             platform,
+            publishing: None,
         }
     }
 
     /// PG 模式：原生 async sqlx 仓储（M035 三表）。
     pub fn pg(store: Arc<crate::mini_pg::MiniPgStore>, platform: PlatformState) -> Self {
-        Self { store, platform }
+        Self {
+            store,
+            platform,
+            publishing: None,
+        }
+    }
+
+    /// 注入共享发布域；目录读面以 `publishing.mini_release` + `runtime_visibility` 为准。
+    pub fn with_publishing(
+        mut self,
+        publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
+    ) -> Self {
+        self.publishing = publishing;
+        self
     }
 }
 
@@ -369,7 +385,37 @@ fn app_view(app: &MiniApp, installed: Option<&str>) -> Value {
 /// GET /api/miniapps：目录（含当前用户的 installed_version）。
 async fn list_apps(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult {
     let user = actor(&state, &headers)?;
-    let apps = state.store.list_apps().await.map_err(internal_err)?;
+    let apps: Vec<MiniApp> = match &state.publishing {
+        Some(domain) => domain
+            .runtime_miniapps()
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "load publishing miniapps failed");
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable")
+            })?
+            .into_iter()
+            .map(|app| MiniApp {
+                app_id: app.app_id,
+                name: app.name,
+                icon: None,
+                description: None,
+                origins: app.origins,
+                releases: app
+                    .releases
+                    .into_iter()
+                    .map(|r| MiniRelease {
+                        version: r.version,
+                        manifest_digest: r.manifest_digest,
+                        signature: r.signature,
+                        package_url: r.package_url,
+                        released_at: r.released_at,
+                        revoked: r.revoked,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        None => state.store.list_apps().await.map_err(internal_err)?,
+    };
     let installs = state
         .store
         .list_installs(&user)
@@ -389,6 +435,27 @@ async fn list_releases(
     Path(id): Path<String>,
 ) -> ApiResult {
     actor(&state, &headers)?;
+    if let Some(domain) = &state.publishing {
+        let releases = domain.runtime_mini_releases(&id).await.map_err(|err| {
+            tracing::error!(error = %err, "load publishing releases failed");
+            ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable")
+        })?;
+        if releases.is_empty() {
+            return Err(ApiError::new(StatusCode::NOT_FOUND, "app not found"));
+        }
+        let items: Vec<MiniRelease> = releases
+            .into_iter()
+            .map(|r| MiniRelease {
+                version: r.version,
+                manifest_digest: r.manifest_digest,
+                signature: r.signature,
+                package_url: r.package_url,
+                released_at: r.released_at,
+                revoked: r.revoked,
+            })
+            .collect();
+        return Ok(Json(json!({ "items": items })));
+    }
     let app = state
         .store
         .get_app(&id)
@@ -446,13 +513,24 @@ async fn create_grant(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "app_id is required"));
     }
     // 目录里没有的应用不许授权（不凭空给一个不存在的应用授权）；PG 模式下
-    // 这也保证 mini_grants.app_id 外键一定能命中 mini_apps。
-    let app_exists = state
-        .store
-        .get_app(&body.app_id)
-        .await
-        .map_err(internal_err)?
-        .is_some();
+    // 这也保证 mini_grants.app_id 外键一定能命中 mini_apps。发布域注入后
+    // 目录真值在 publishing，需按发布域判断应用是否存在。
+    let app_exists = match &state.publishing {
+        Some(domain) => !domain
+            .runtime_mini_releases(&body.app_id)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "load publishing releases failed");
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "catalog unavailable")
+            })?
+            .is_empty(),
+        None => state
+            .store
+            .get_app(&body.app_id)
+            .await
+            .map_err(internal_err)?
+            .is_some(),
+    };
     if !app_exists {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "app not found"));
     }
@@ -563,17 +641,28 @@ pub async fn assemble_with_pg(
     db_path: Option<&str>,
     pg_url: Option<&str>,
 ) -> anyhow::Result<Router> {
+    assemble_with_pg_and_publishing(platform, db_path, pg_url, None).await
+}
+
+/// 组合根装配：在 PG/JSON 后端之上注入共享发布域，`/api/miniapps` 实时读
+/// `publishing.mini_release` + `runtime_visibility`，发布/撤回/下架/恢复立即生效。
+pub async fn assemble_with_pg_and_publishing(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg_url: Option<&str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
+) -> anyhow::Result<Router> {
     let state = match pg_url {
         Some(url) => {
             let pg = crate::mini_pg::MiniPgStore::open(url)
                 .await
                 .map_err(|err| anyhow::anyhow!("mini PG 仓储连接失败: {err}"))?;
-            Arc::new(AppState::pg(pg, platform.clone()))
+            Arc::new(AppState::pg(pg, platform.clone()).with_publishing(publishing))
         }
         None => {
             let path = crate::sidecar_dir(db_path, "mini").join("mini-state.json");
             let service = Arc::new(MiniService::open(path)?);
-            Arc::new(AppState::json(service, platform.clone()))
+            Arc::new(AppState::json(service, platform.clone()).with_publishing(publishing))
         }
     };
     let runtime = crate::mini_runtime::assemble(platform, db_path)?;

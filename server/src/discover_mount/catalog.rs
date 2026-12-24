@@ -21,7 +21,7 @@ use axum::Router;
 use wxlike_api::{Audience, AuthError, SessionResolver};
 use wxlike_platform::PlatformState;
 use wxlike_service_catalog::auth::Authenticator;
-use wxlike_service_catalog::http::{AppState, CatalogApp};
+use wxlike_service_catalog::http::{AppState, CatalogApp, DirectoryEntry, ServiceDirectory};
 use wxlike_service_catalog::{
     Catalog, Clock, OrderService, OrderStore, PaymentIntent, PaymentIntentRequest, PaymentPort,
     PgOrderStore, ProviderError, RefundReceipt, RefundRequest, ServiceProvider, SystemClock,
@@ -83,6 +83,40 @@ fn production_providers() -> Vec<Arc<dyn ServiceProvider>> {
     Vec::new()
 }
 
+/// 发布域目录适配器：`/api/services` 实时读 `publishing.service_config` 与
+/// `runtime_visibility`（启用且区域匹配、未下架）。
+struct PublishingDirectory {
+    domain: Arc<wxlike_publishing::PublishingDomain>,
+}
+
+#[async_trait::async_trait]
+impl ServiceDirectory for PublishingDirectory {
+    async fn list_services(
+        &self,
+        region: &str,
+    ) -> Result<Vec<DirectoryEntry>, wxlike_service_catalog::ServiceError> {
+        self.domain
+            .runtime_services(region)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| DirectoryEntry {
+                        service_id: row.service_id,
+                        name: row.title,
+                        category: row.category,
+                    })
+                    .collect()
+            })
+            .map_err(|err| {
+                tracing::error!(error = %err, "load publishing services failed");
+                wxlike_service_catalog::ServiceError::new(
+                    wxlike_service_catalog::ServiceErrorCode::DependencyUnavailable,
+                    "service directory unavailable",
+                )
+            })
+    }
+}
+
 /// 装配服务目录域路由。返回值由 `build_app` 直接 `merge`。
 ///
 /// 生产默认：空目录（管理后台配置）+ 空供应商列表（无凭据→报价/下单诚实阻塞）
@@ -93,6 +127,7 @@ pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
     pg_url: Option<&str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
 ) -> anyhow::Result<Router> {
     let catalog = Arc::new(Catalog::new());
     let region =
@@ -130,11 +165,14 @@ pub async fn assemble(
         store,
     ));
 
+    let directory = publishing
+        .map(|domain| Arc::new(PublishingDirectory { domain }) as Arc<dyn ServiceDirectory>);
     Ok(CatalogApp::new(AppState {
         catalog,
         orders,
         resolver: sessions,
         region,
+        directory,
     })
     .router())
 }

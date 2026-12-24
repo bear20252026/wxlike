@@ -118,14 +118,30 @@ BEGIN
         ON CONFLICT DO NOTHING;
     END IF;
     IF to_regclass('admin.g14_refund') IS NOT NULL THEN
+        -- 旧 approved 退款没有真实 ledger 出账/apply_ref，迁移为显式 migration_hold
+        -- 待人工核对补账，绝不伪造 apply_ref='migrated' 冒充已执行。
         INSERT INTO commerce_refund_requests
             (id,order_id,amount_cents,state,reason,requested_by,approved_by,second_approver,idem,apply_ref,created_at,updated_at)
         SELECT id,order_id,amount_cents,
-               CASE WHEN state='approved' THEN 'approved' ELSE state END,
-               reason,requested_by,approved_by,second_approver,idem,
-               CASE WHEN state='approved' THEN 'migrated' ELSE '' END,
+               CASE WHEN state='approved' THEN 'migration_hold' ELSE state END,
+               reason,requested_by,approved_by,second_approver,idem,'',
                created_at,updated_at
         FROM admin.g14_refund
+        ON CONFLICT DO NOTHING;
+    END IF;
+    IF to_regclass('admin.g14_card_redeem') IS NOT NULL
+       AND to_regclass('commerce_redemptions') IS NOT NULL THEN
+        -- 旧卡券核销逐条映射到 commerce_redemptions；保留原 id/卡券/核销时间，
+        -- business_key/token_hash 用确定性迁移标记便于审计追溯，actor 从订单作者回填。
+        INSERT INTO commerce_redemptions
+            (id,business_key,entitlement_id,actor_id,token_hash,redeemed_at)
+        SELECT r.id,
+               'migrated-redeem:'||r.id,
+               r.card_id,
+               COALESCE((SELECT o.actor_id FROM commerce_orders o WHERE o.id=r.order_id), ''),
+               'migrated-redeem:'||r.id,
+               r.at_ms
+        FROM admin.g14_card_redeem r
         ON CONFLICT DO NOTHING;
     END IF;
     IF to_regclass('admin.g14_recon_diff') IS NOT NULL AND to_regclass('commerce_reconciliation_exceptions') IS NOT NULL THEN

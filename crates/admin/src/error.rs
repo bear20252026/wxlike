@@ -211,6 +211,15 @@ pub type Result<T> = std::result::Result<T, AdminError>;
 /// 只映射三类内部错误（SQL / IO / 编码），其余按"输入不对"转出去。
 /// 这里**故意不用通配**把平台的新变体静默吞掉：平台加一个变体时这里编译失败，
 /// 比"运维看到一个莫名其妙的 422"好修。
+impl From<wxlike_publishing::Error> for AdminError {
+    fn from(e: wxlike_publishing::Error) -> Self {
+        match e {
+            wxlike_publishing::Error::BadInput(m) => Self::BadInput(m),
+            wxlike_publishing::Error::Db(m) => Self::Sqlite(wxlike_sqlstore::Error::Sqlite(m)),
+        }
+    }
+}
+
 impl From<wxlike_platform::PlatformError> for AdminError {
     fn from(e: wxlike_platform::PlatformError) -> Self {
         use wxlike_platform::PlatformError as P;

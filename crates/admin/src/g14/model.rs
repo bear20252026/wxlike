@@ -47,8 +47,8 @@ impl G14 {
             Arc::new(DirectPort::new(platform.clone(), token.clone()));
         let domain = match platform.postgres_pool() {
             Some(pool) => Arc::new(wxlike_publishing::PublishingDomain::open_pg(
-                (*pool).clone(),
-            )?),
+                pool.pool().clone(),
+            )),
             None => Arc::new(wxlike_publishing::PublishingDomain::in_memory()?),
         };
         let content: Arc<dyn ContentPort> = Arc::new(DomainContentPort::new(domain.clone()));

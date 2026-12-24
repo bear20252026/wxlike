@@ -1,5 +1,4 @@
 //! 退款审批：admin 只做准入/审计，状态机与真实出账全在 wxlike-commerce 域。
-use super::super::model::DUAL_APPROVAL_THRESHOLD_CENTS;
 use super::*;
 use crate::commerce::helpers::{domain, to_refund};
 
@@ -65,16 +64,14 @@ impl CommerceService {
         let svc = self.clone();
         let (actor_owned, id_owned, note_owned) =
             (actor.to_string(), refund_id.to_string(), note.to_string());
-        let needs_two = before.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
-        let approval = offload(move || {
-            svc.approve_refund_sync(&actor_owned, &id_owned, needs_two, &note_owned)
-        })
-        .await?;
+        let approval =
+            offload(move || svc.approve_refund_sync(&actor_owned, &id_owned, &note_owned)).await?;
+        let dual_required = approval.dual_required;
         let refund = to_refund(approval.request);
         self.audit.append(Draft::new(actor, role.as_str(), "commerce.refund_approve", "refund", refund_id)
             .reason(note).trace(trace)
             .before(serde_json::json!({"state": before.state}))
-            .after(serde_json::json!({"state": refund.state, "dual_required": needs_two, "upstream": approval.reference})))?;
+            .after(serde_json::json!({"state": refund.state, "dual_required": dual_required, "upstream": approval.reference})))?;
         Ok(refund)
     }
 
@@ -82,13 +79,9 @@ impl CommerceService {
         &self,
         actor: &str,
         refund_id: &str,
-        needs_two: bool,
         note: &str,
     ) -> Result<wxlike_commerce::backoffice::RefundApproval> {
-        domain(
-            self.domain
-                .approve_merchant_refund(actor, refund_id, needs_two, note),
-        )
+        domain(self.domain.approve_merchant_refund(actor, refund_id, note))
     }
 
     pub fn refund(&self, id: &str) -> Result<Option<Refund>> {

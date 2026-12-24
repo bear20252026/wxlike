@@ -113,6 +113,7 @@ async fn takedown_and_restore_change_client_visible_state() {
         .publishing
         .domain()
         .visibility_commands()
+        .await
         .unwrap();
     assert!(
         cmds.iter()
@@ -138,6 +139,7 @@ async fn takedown_and_restore_change_client_visible_state() {
         .publishing
         .domain()
         .visibility_commands()
+        .await
         .unwrap()
         .iter()
         .any(|(_, _, state, _, _)| state == "approved"));
@@ -237,6 +239,7 @@ async fn publish_is_idempotent_with_real_domain_commands() {
         .publishing
         .domain()
         .release_commands()
+        .await
         .unwrap()
         .len();
     let (st, body) = env
@@ -254,6 +257,7 @@ async fn publish_is_idempotent_with_real_domain_commands() {
             .publishing
             .domain()
             .release_commands()
+            .await
             .unwrap()
             .len(),
         cmds_before
@@ -273,6 +277,7 @@ async fn publish_is_idempotent_with_real_domain_commands() {
         .publishing
         .domain()
         .release_commands()
+        .await
         .unwrap()
         .iter()
         .any(|(kind, _, app, ver, idem)| kind == "publish"
@@ -303,6 +308,7 @@ async fn reconcile_resets_an_interrupted_release_transition() {
         .publishing
         .domain()
         .transition_release(&id, "draft", "signing", wxlike_admin::read::now_ms())
+        .await
         .unwrap());
 
     let (st, body) = env
