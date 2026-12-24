@@ -10,7 +10,7 @@ use super::types::DeviceReg;
 impl Platform {
     /// Upserts the token for `(user, platform)`; returns whether it replaced
     /// an existing row.
-    pub fn register_device(&self, user_id: &str, reg: &DeviceReg) -> Result<bool> {
+    pub(crate) fn register_device(&self, user_id: &str, reg: &DeviceReg) -> Result<bool> {
         let platform = validate::device_platform(&reg.platform)?;
         if reg.device_token.is_empty() || reg.device_token.len() > 512 {
             return Err(PlatformError::BadInput("device token malformed"));
@@ -29,7 +29,7 @@ impl Platform {
     }
 
     /// All registered devices of a user (push dispatch reads this).
-    pub fn devices_of(&self, user_id: &str) -> Result<Vec<super::types::DeviceRow>> {
+    pub(crate) fn devices_of(&self, user_id: &str) -> Result<Vec<super::types::DeviceRow>> {
         let c = self.db().acquire();
         devices_repo::list(&c, user_id)
     }

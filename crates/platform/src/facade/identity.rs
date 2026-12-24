@@ -305,6 +305,12 @@ pub trait AccountDevices {
 
     /// 注册/刷新一台推送设备；`true` 表示替换了同 id 的旧记录。
     fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool>;
+
+    /// 下线该用户的一台设备，返回撤销的会话数。
+    fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize>;
+
+    /// 该用户的脱敏设备列表（`current_token` 用于标记当前设备）。
+    fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>>;
 }
 
 impl AccountDevices for Platform {
@@ -314,6 +320,14 @@ impl AccountDevices for Platform {
 
     fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool> {
         Platform::register_device(self, user_id, reg)
+    }
+
+    fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
+        Platform::revoke_device(self, user_id, device_id)
+    }
+
+    fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>> {
+        Platform::device_views(self, user_id, current_token)
     }
 }
 
@@ -341,6 +355,20 @@ pub trait AccountRecovery {
         code: &str,
         new_password: &str,
     ) -> Result<String>;
+
+    /// 风控闸门（供 server identity/relations 挂载复用）。
+    fn risk_gate(
+        &self,
+        action: wxlike_risk::Action,
+        key: &str,
+        captcha: Option<(&str, &str)>,
+    ) -> Result<()>;
+
+    /// 记一次风控命中。
+    fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
+
+    /// 清除某风控键的计数（成功路径）。
+    fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
 }
 
 impl AccountRecovery for Platform {
@@ -367,5 +395,22 @@ impl AccountRecovery for Platform {
         new_password: &str,
     ) -> Result<String> {
         Platform::reset_password_with_code(self, name, code, new_password)
+    }
+
+    fn risk_gate(
+        &self,
+        action: wxlike_risk::Action,
+        key: &str,
+        captcha: Option<(&str, &str)>,
+    ) -> Result<()> {
+        Platform::risk_gate(self, action, key, captcha)
+    }
+
+    fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+        Platform::risk_record(self, action, key)
+    }
+
+    fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+        Platform::risk_clear(self, action, key)
     }
 }

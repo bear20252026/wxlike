@@ -7,7 +7,11 @@ use super::types::DeviceView;
 
 impl Platform {
     /// 对外设备列表：聚合存活登录会话与推送注册，**脱敏**（不含 token）。
-    pub fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<DeviceView>> {
+    pub(crate) fn device_views(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<DeviceView>> {
         let sessions = self.sessions_of(user_id, current_token)?;
         let push = self.devices_of(user_id)?;
 

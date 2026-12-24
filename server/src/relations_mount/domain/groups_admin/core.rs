@@ -12,7 +12,7 @@ use crate::relations_mount::RelationsService;
 use serde::{Deserialize, Serialize};
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::Platform;
+use wxlike_platform::{AuditTrail, Platform};
 
 use crate::relations_mount::domain::groups::{GroupCacheEntry, ROLE_ADMIN, ROLE_OWNER};
 use crate::relations_mount::repo::groups::{

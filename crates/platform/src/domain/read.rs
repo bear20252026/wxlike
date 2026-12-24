@@ -81,7 +81,7 @@ impl Platform {
 
     /// 登记会话属主（建群 / 建频道时调用）。幂等。
     /// #684 3B-2f：关系域建群路径迁入 server 后仍需登记属主，提升为 `pub`。
-    pub fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
+    pub(crate) fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
         let name = match kind {
             wxlike_message::OwnerType::Direct => "direct",
             wxlike_message::OwnerType::Group => "group",

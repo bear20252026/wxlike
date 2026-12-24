@@ -9,7 +9,7 @@ use crate::relations_mount::RelationsService;
 
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::Platform;
+use wxlike_platform::{MailboxRead, Platform};
 
 use crate::relations_mount::domain::groups::{MAX_GROUP_MEMBERS, ROLE_MEMBER, ROLE_OWNER};
 use crate::relations_mount::repo::groups::{insert_group, insert_member, user_exists};

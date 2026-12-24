@@ -10,6 +10,7 @@ use wxlike_platform::auth::Authed;
 use wxlike_platform::error::{ApiError, PlatformError};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::validate;
+use wxlike_platform::AuditTrail;
 
 use crate::relations_mount::domain::groups::{
     group_notice, idempotency_key, GroupCreateOutcome, GroupInfo, GroupSummary, MemberRow,

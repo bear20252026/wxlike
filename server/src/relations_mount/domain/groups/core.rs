@@ -28,7 +28,7 @@ use crate::relations_mount::RelationsService;
 use serde::Serialize;
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::Platform;
+use wxlike_platform::{AuditTrail, Platform};
 
 use crate::relations_mount::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,

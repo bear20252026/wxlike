@@ -15,7 +15,7 @@ use crate::relations_mount::RelationsService;
 use serde::Serialize;
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::Platform;
+use wxlike_platform::{AccountRecovery, Platform};
 // `find_id_by_name` 是 wxlike-persistence `UsersRepo` trait 的方法；
 // `BackendUsersRepo` 实现了它，但 trait 必须在作用域内才能调用。
 use wxlike_persistence::UsersRepo;

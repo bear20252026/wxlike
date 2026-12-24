@@ -33,6 +33,9 @@ pub trait MailboxRead {
         upto: Option<u64>,
     ) -> Result<crate::UnreadView>;
     fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType>;
+
+    /// 设置会话归属类型（server 关系挂载在群创建后回填 owner_kind）。
+    fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()>;
 }
 
 #[async_trait::async_trait]
@@ -56,5 +59,9 @@ impl MailboxRead for Platform {
 
     fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
         Platform::owner_kind_of(self, conv)
+    }
+
+    fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
+        Platform::set_owner_kind(self, conv, kind)
     }
 }

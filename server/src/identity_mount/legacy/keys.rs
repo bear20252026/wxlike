@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use wxlike_core::e2ee::PreKeyBundle;
-use wxlike_platform::ApiError;
+use wxlike_platform::{AccountRecovery, ApiError};
 use wxlike_risk::Action;
 
 use crate::mount_common::actor_or_response;

@@ -10,7 +10,7 @@ use crate::Platform;
 impl Platform {
     /// 写一条审计。失败只留日志、不向调用方扩散：审计不能反过来阻断业务。
     /// #684 3B-2f：关系域迁入 server 后仍经 `Platform` 写审计，提升为 `pub`。
-    pub fn audit(&self, actor: &str, action: &str, target: &str, detail: &str) {
+    pub(crate) fn audit(&self, actor: &str, action: &str, target: &str, detail: &str) {
         let r = {
             let c = self.db().acquire();
             audit_repo::write(

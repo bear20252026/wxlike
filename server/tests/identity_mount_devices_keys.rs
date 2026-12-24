@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tower::ServiceExt as _;
 use wxlike_core::e2ee::{Crypto, Device, PreKeyBundle};
-use wxlike_platform::{AccountSessions, Platform, PlatformOptions, PlatformState};
+use wxlike_platform::{AccountRecovery, AccountSessions, Platform, PlatformOptions, PlatformState};
 use wxlike_risk::Action;
 use wxlike_server::identity_mount;
 

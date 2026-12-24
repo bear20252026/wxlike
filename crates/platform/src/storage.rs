@@ -49,7 +49,9 @@ pub(crate) mod port;
 pub(crate) mod sql_port;
 
 // #684 3B-2f：`params!` 与存储行扩展供 server 关系挂载仓储复用，提升为 `pub`。
-pub use port::{params, OptionalExt, StorageRow};
+// `params!` 以 `#[macro_export]` 定义在 port.rs，落在 crate 根后在此再导出到 `storage`。
+pub use crate::params;
+pub use port::{OptionalExt, StorageRow};
 pub use port::{Param, Params, ToParam};
 #[path = "db/schema.rs"]
 mod schema;

@@ -156,6 +156,7 @@ impl<T: ToParam> ToParam for Option<T> {
 /// #684 3B-2f：宏由 server `relations_mount` 等下游 crate 经
 /// `wxlike_platform::storage::params` 复用，因此展开必须走 `storage` 的公开
 /// 再导出路径（`port` 本身仍是 `pub(crate)`）。
+#[macro_export]
 macro_rules! params {
     ($($value:expr),* $(,)?) => {
         $crate::storage::Params::new(vec![
@@ -163,8 +164,6 @@ macro_rules! params {
         ])
     };
 }
-
-pub use params;
 
 impl rusqlite::ToSql for Param {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {

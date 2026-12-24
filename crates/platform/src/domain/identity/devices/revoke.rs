@@ -14,7 +14,7 @@ impl Platform {
     /// 3. `push:{platform}` 占位 id：清理该平台的推送注册行。
     ///
     /// 全程 `user_id` 作用域，**没有 admin bypass**；下线别人的设备命中 0 行。
-    pub fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
+    pub(crate) fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
         let id = device_id.trim();
         if id.is_empty() || id.len() > 64 {
             return Err(PlatformError::BadInput("device_id malformed"));
