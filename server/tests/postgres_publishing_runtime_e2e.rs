@@ -120,6 +120,9 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         return;
     };
     std::env::set_var("WXLIKE_SERVICE_REGION", "CN");
+    // 本用例只验证发布域 → 服务/小程序读面；PG 发现域临时态在单进程测试中显式用
+    // 受支持的内存兜底（不是生产配置，CI pg-integration 未启 Redis）。
+    std::env::set_var("WXLIKE_DISCOVERY_MEMORY_FALLBACK", "1");
     let sql_pool = sqlx::PgPool::connect(&url)
         .await
         .expect("postgres async pool");
