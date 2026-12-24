@@ -316,9 +316,6 @@ fn challenge_phone_normalization_and_resend_window() {
     ));
 }
 
-#[path = "../common/pg.rs"]
-mod pg;
-
 /// #684 3B-2b：二维码挑战刷新轮换与单次消费在真实 PostgreSQL 上的 parity。
 #[test]
 fn postgres_qr_challenge_refresh_rotates_and_single_use() {

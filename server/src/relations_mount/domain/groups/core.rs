@@ -50,7 +50,7 @@ pub const ROLE_MEMBER: &str = "member";
 
 /// 进程内群成员缓存条目：成员名单 + 写入该名单时对应的 DB 成员版本。
 ///
-/// 跨节点一致性不靠 TTL：每次 [`Platform::cached_members`] 读时把
+/// 跨节点一致性不靠 TTL：每次 `Platform::cached_members` 读时把
 /// [`Self::version`] 与 `groups.members_version` 比对，落后即回库重载。
 /// 版本由 `group_members` 上的触发器在成员行变更时原子自增。
 #[derive(Clone, Debug)]
@@ -199,7 +199,7 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// 组装群详情视图（`GET /api/groups/{id}` 与改名回执共用，避免两处拼装漂移）。
-    /// 非成员走 [`Platform::role_of`] 的 403；群不存在走 404。
+    /// 非成员走 `Platform::role_of` 的 403；群不存在走 404。
     pub fn group_info_view(&self, actor: &str, group_id: &str) -> Result<GroupInfo> {
         let (id, name, owner_uid, created_at) = self
             .group_header(group_id)?
@@ -257,7 +257,7 @@ impl crate::relations_mount::RelationsService {
     /// #669 MEDIUM #10：旧实现事务外先查角色、再裸 UPDATE，既无群行锁也无
     /// 事务内复查，并发 `set_group_admin`/`remove_member` 可交错产生零管理员或
     /// 越权；且撤销最后一名 admin 没有对称保护（`remove_member` 删最后 admin 会
-    /// 被拒，这里却能直接撤光）。现对齐 [`Platform::remove_member`]：事务外快速
+    /// 被拒，这里却能直接撤光）。现对齐 `Platform::remove_member`：事务外快速
     /// 失败保持 404 语义，权威权限/计数/更新在事务内锁群行后重读，CAS 影响行数
     /// 为 0 显式 NotFound，撤销最后 admin 与删除最后 admin 同口径拒绝。
     pub fn set_group_admin(
@@ -428,7 +428,7 @@ impl crate::relations_mount::RelationsService {
     /// * admin：只能移除普通成员；移除 admin 仅 owner 可做（403）；
     /// * 普通成员：403；非成员/目标不存在：404（不泄露存在性）。
     ///
-    /// 移除自己（`target == actor`）复用 [`Platform::leave_group`] 的唯一实现，
+    /// 移除自己（`target == actor`）复用 `Platform::leave_group` 的唯一实现，
     /// 不造第二套退群语义；owner 退群仍被 leave_group 拒绝（须先转让）。
     ///
     /// 被移除者的登录会话不做全局吊销：群成员身份不是会话凭据，踢人只影响
@@ -491,9 +491,9 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// 事务内管理员权限复查（#652 评审 should-fix）：群行锁后在**同一事务**重读
-    /// actor 角色，与事务外 [`Platform::assert_manager`] 同一矩阵（owner/admin 放行，
+    /// actor 角色，与事务外 `Platform::assert_manager` 同一矩阵（owner/admin 放行，
     /// 其余含非成员/已移除一律 `Forbidden`），消除"事务外检查通过、进入事务前被降权
-    /// 或移除"的窄窗口。群不存在已由前置 [`lock_group_row`] 以 `NotFound` 保证，故此处
+    /// 或移除"的窄窗口。群不存在已由前置 `lock_group_row` 以 `NotFound` 保证，故此处
     /// 缺角色行只可能是非成员/被移除，按旧 `assert_manager` 语义归 `Forbidden`。
     ///
     /// `remove_member_in_tx` 因要区分 actor/目标角色且对缺 actor 行保留 `NotFound`
@@ -974,7 +974,7 @@ mod pg_concurrency_tests {
 
     /// 持有 `PG_ENV_LOCK` 直到测试函数结束。`open_pg` 返回时 guard 不能 drop，否则
     /// 测试体（含 worker 线程 `Platform::open_with` 仍读 `WXLIKE_*` env）期间锁已释放，
-    /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
+    /// 无法串行化并发 `set_var`。`Deref` 到 `Platform`，既有调用点 `let Some(p) =
     /// open_pg()` 无需改动。
     struct PgTestEnv {
         service: Arc<RelationsService>,

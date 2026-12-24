@@ -235,9 +235,6 @@ fn throttle_locks_the_bucket_then_recovers() {
     ));
 }
 
-#[path = "../common/pg.rs"]
-mod pg;
-
 /// #684 3B-2b：同意版本化/用途范围与限流桶阻断在真实 PostgreSQL 上的 parity。
 #[test]
 fn postgres_consent_versioned_and_throttle_blocks() {

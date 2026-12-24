@@ -11,7 +11,7 @@
 //! * `repo`：以 `&StorageConnection` 为入参的 SQL 适配，SQLite 与 PostgreSQL
 //!   走同一 `StorageSqlExec` / `StorageConnection` 双后端路径；
 //! * `facade`：原 `wxlike_platform::facade::social` 中 5 个关系门面 trait，
-//!   由 [`RelationsService`] 实现，供 server 内其它挂载与 hub 注入使用。
+//!   由 `RelationsService` 实现，供 server 内其它挂载与 hub 注入使用。
 //!
 //! 同步 DB 调用统一经 `offload` / `offload_api` 进入阻塞池（ADR-28 形态，
 //! 与 platform 旧 `offload` 一致），不在 async handler 内持连接锁；不引入
@@ -213,7 +213,7 @@ impl RelationsServiceApi for RelationsService {
 
 /// 装配关系域路由并注入共享状态。由 `server::stack::assemble_apps` 调用一次。
 ///
-/// 返回装配好的路由与共享的 [`RelationsService`] 句柄（Stack 暴露给集成测试
+/// 返回装配好的路由与共享的 `RelationsService` 句柄（Stack 暴露给集成测试
 /// 调用建群/禁言等同步 seam）。同时把群缓存失效钩子注册到 `Platform`：治理事件
 /// （`CacheClear{scope:"group"}`）与账户注销等存活 platform 路径调用
 /// `Platform::invalidate_group` 时，会清掉本挂载持有的同一份缓存，避免双轨缓存。
@@ -240,6 +240,7 @@ pub fn assemble(platform: &PlatformState) -> (Router, Arc<RelationsService>) {
         .merge(http::groups_admin::routes())
         .merge(http::relations::routes())
         .with_state(state);
+    let router = wxlike_platform::Platform::apply_request_layers(router, platform.clone());
     (router, service)
 }
 

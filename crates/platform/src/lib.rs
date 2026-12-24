@@ -717,7 +717,7 @@ impl Platform {
     }
 
     pub fn router(state: PlatformState) -> Router {
-        Router::new()
+        let router = Router::new()
             .merge(users::routes())
             // #684 3B-2f：friends/groups/groups_admin/relations 路由已迁至
             // server `relations_mount::assemble`，由 feature_apps 合并进同一 app。
@@ -742,7 +742,18 @@ impl Platform {
             // G02-05（#114）：偏好 / 导出 / 注销
             .merge(account::routes())
             .route("/api/audit/self", get(audit_self))
-            .with_state(state.clone())
+            .with_state(state.clone());
+        Self::apply_request_layers(router, state)
+    }
+
+    /// 给已装配的 feature router 套上与 [`Self::router`] 相同的请求中间件：
+    /// 命令审计（`X-Wxlike-Command`）与写接口风控闸门。
+    ///
+    /// #684 3B-2f：关系域路由迁到 server `relations_mount` 后仍须经过平台
+    /// 统一审计/风控层，避免合并进总 app 的 feature 路由绕过 `Platform::router`
+    /// 的内层 middleware（`POST /api/groups` 等命令审计与风控语义保持不丢）。
+    pub fn apply_request_layers(router: Router, state: PlatformState) -> Router {
+        router
             // 命令审计：带 `X-Wxlike-Command` 的请求各落一条（见 audit_mw）
             .layer(axum::middleware::from_fn_with_state(
                 state.clone(),

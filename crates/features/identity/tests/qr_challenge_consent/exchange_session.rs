@@ -242,9 +242,6 @@ fn qr_intermediate_states_are_not_a_session() {
     );
 }
 
-#[path = "../common/pg.rs"]
-mod pg;
-
 /// #684 3B-2b：扫码兑换在真实 PostgreSQL 上采用批准者设备并只开一条会话的 parity。
 #[test]
 fn postgres_qr_exchange_adopts_device_and_single_use() {
