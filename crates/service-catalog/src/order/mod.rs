@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::auth::Authenticator;
-use crate::catalog::{Catalog, ServiceCard, ServiceType};
+use crate::catalog::{Catalog, ServiceCard, ServiceDirectory, ServiceType};
 use crate::clock::Clock;
 use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 use crate::payment::{PaymentPort, RefundReceipt};
@@ -127,6 +127,8 @@ impl Default for OrderConfig {
 
 pub struct OrderService {
     pub(super) catalog: Arc<Catalog>,
+    /// 发布域异步目录；注入后报价/下单不再只认内存 Catalog。
+    pub(super) directory: Option<(Arc<dyn ServiceDirectory>, String)>,
     pub(super) providers: Vec<Arc<dyn ServiceProvider>>,
     pub(super) payments: Arc<dyn PaymentPort>,
     pub(super) auth: Arc<dyn Authenticator>,
@@ -166,6 +168,7 @@ impl OrderService {
     ) -> Self {
         Self {
             catalog,
+            directory: None,
             providers,
             payments,
             auth,
@@ -183,6 +186,16 @@ impl OrderService {
 
     pub fn with_config(mut self, config: OrderConfig) -> Self {
         self.config = config;
+        self
+    }
+
+    /// 注入发布域异步目录与默认区域：报价/下单按真实配置解析服务，而非空 Catalog。
+    pub fn with_directory(
+        mut self,
+        directory: Arc<dyn ServiceDirectory>,
+        region: impl Into<String>,
+    ) -> Self {
+        self.directory = Some((directory, region.into()));
         self
     }
 

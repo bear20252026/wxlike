@@ -75,10 +75,21 @@ CREATE TABLE IF NOT EXISTS mini_release (
     signed_by TEXT,
     published_by TEXT,
     signature TEXT,
+    manifest_digest TEXT NOT NULL DEFAULT '',
+    package_url TEXT NOT NULL DEFAULT '',
     idem TEXT NOT NULL UNIQUE,
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
     UNIQUE(app_id, version)
+);
+CREATE TABLE IF NOT EXISTS mini_app (
+    app_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    icon TEXT,
+    description TEXT,
+    origins TEXT NOT NULL DEFAULT '[]',
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at BIGINT NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS visibility_command (
     idem TEXT PRIMARY KEY,
@@ -147,7 +158,22 @@ pub struct ReleaseRecord {
     pub signed_by: Option<String>,
     pub published_by: Option<String>,
     pub signature_digest: String,
+    /// 发行方声明的真实包摘要与下载地址；域不伪造，空串表示未提供。
+    pub manifest_digest: String,
+    pub package_url: String,
     pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 小程序目录元数据（真实名称/图标/描述/origins，由管理面登记）。
+#[derive(Clone, Debug, Serialize)]
+pub struct MiniAppRecord {
+    pub app_id: String,
+    pub name: String,
+    pub icon: Option<String>,
+    pub description: Option<String>,
+    pub origins: Vec<String>,
+    pub updated_by: String,
     pub updated_at: i64,
 }
 
@@ -191,6 +217,8 @@ pub struct RuntimeMiniRelease {
 pub struct RuntimeMiniApp {
     pub app_id: String,
     pub name: String,
+    pub icon: Option<String>,
+    pub description: Option<String>,
     pub origins: Vec<String>,
     pub releases: Vec<RuntimeMiniRelease>,
 }
@@ -406,14 +434,14 @@ impl PublishingDomain {
     pub async fn release_by_idem(&self, idem: &str) -> Result<Option<ReleaseRecord>> {
         match &self.db {
             Db::Pg(pool) => {
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM publishing.mini_release WHERE idem=$1")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM publishing.mini_release WHERE idem=$1")
                     .bind(idem).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM mini_release WHERE idem=?1")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM mini_release WHERE idem=?1")
                     .bind(idem).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
@@ -427,14 +455,14 @@ impl PublishingDomain {
     ) -> Result<Option<ReleaseRecord>> {
         match &self.db {
             Db::Pg(pool) => {
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM publishing.mini_release WHERE app_id=$1 AND version=$2")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM publishing.mini_release WHERE app_id=$1 AND version=$2")
                     .bind(app_id).bind(version).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM mini_release WHERE app_id=?1 AND version=?2")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM mini_release WHERE app_id=?1 AND version=?2")
                     .bind(app_id).bind(version).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
@@ -444,16 +472,16 @@ impl PublishingDomain {
     pub async fn insert_release(&self, r: &ReleaseRecord, idem: &str) -> Result<()> {
         match &self.db {
             Db::Pg(pool) => {
-                sqlx::query("INSERT INTO publishing.mini_release (id,app_id,version,state,signed_by,published_by,signature,idem,created_at,updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7)")
-                    .bind(&r.id).bind(&r.app_id).bind(&r.version).bind(&r.state).bind(idem).bind(r.created_at).bind(r.updated_at)
+                sqlx::query("INSERT INTO publishing.mini_release (id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,idem,created_at,updated_at) VALUES ($1,$2,$3,$4,NULL,NULL,NULL,$5,$6,$7,$8,$9)")
+                    .bind(&r.id).bind(&r.app_id).bind(&r.version).bind(&r.state).bind(&r.manifest_digest).bind(&r.package_url).bind(idem).bind(r.created_at).bind(r.updated_at)
                     .execute(pool).await.map_err(db_err)?;
                 Ok(())
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                sqlx::query("INSERT INTO mini_release (id,app_id,version,state,signed_by,published_by,signature,idem,created_at,updated_at) VALUES (?1,?2,?3,?4,NULL,NULL,NULL,?5,?6,?7)")
-                    .bind(&r.id).bind(&r.app_id).bind(&r.version).bind(&r.state).bind(idem).bind(r.created_at).bind(r.updated_at)
+                sqlx::query("INSERT INTO mini_release (id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,idem,created_at,updated_at) VALUES (?1,?2,?3,?4,NULL,NULL,NULL,?5,?6,?7,?8,?9)")
+                    .bind(&r.id).bind(&r.app_id).bind(&r.version).bind(&r.state).bind(&r.manifest_digest).bind(&r.package_url).bind(idem).bind(r.created_at).bind(r.updated_at)
                     .execute(pool).await.map_err(db_err)?;
                 Ok(())
             }
@@ -463,14 +491,14 @@ impl PublishingDomain {
     pub async fn release(&self, id: &str) -> Result<Option<ReleaseRecord>> {
         match &self.db {
             Db::Pg(pool) => {
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM publishing.mini_release WHERE id=$1")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM publishing.mini_release WHERE id=$1")
                     .bind(id).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM mini_release WHERE id=?1")
+                let row = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM mini_release WHERE id=?1")
                     .bind(id).fetch_optional(pool).await.map_err(db_err)?;
                 row.as_ref().map(row_release).transpose()
             }
@@ -480,14 +508,14 @@ impl PublishingDomain {
     pub async fn releases(&self, app_id: Option<&str>) -> Result<Vec<ReleaseRecord>> {
         match &self.db {
             Db::Pg(pool) => {
-                let rows = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM publishing.mini_release WHERE ($1::text IS NULL OR app_id=$1) ORDER BY created_at DESC")
+                let rows = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM publishing.mini_release WHERE ($1::text IS NULL OR app_id=$1) ORDER BY created_at DESC")
                     .bind(app_id).fetch_all(pool).await.map_err(db_err)?;
                 rows.iter().map(row_release).collect()
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                let rows = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,created_at,updated_at FROM mini_release WHERE (?1 IS NULL OR app_id=?1) ORDER BY created_at DESC")
+                let rows = sqlx::query("SELECT id,app_id,version,state,signed_by,published_by,signature,manifest_digest,package_url,created_at,updated_at FROM mini_release WHERE (?1 IS NULL OR app_id=?1) ORDER BY created_at DESC")
                     .bind(app_id).fetch_all(pool).await.map_err(db_err)?;
                 rows.iter().map(row_release).collect()
             }
@@ -795,39 +823,100 @@ impl PublishingDomain {
         }
     }
 
-    /// 运行时 `/api/miniapps` 读取：只返回未被下架且至少有一个 published 版本的应用。
-    pub async fn runtime_miniapps(&self) -> Result<Vec<RuntimeMiniApp>> {
-        let releases = match &self.db {
+    /// 登记/更新小程序真实目录元数据（名称、图标、描述、origins）。
+    pub async fn upsert_mini_app(&self, app: &MiniAppRecord) -> Result<()> {
+        let origins = serde_json::to_string(&app.origins)
+            .map_err(|err| Error::BadInput(format!("origins JSON: {err}")))?;
+        match &self.db {
             Db::Pg(pool) => {
-                let rows = sqlx::query("SELECT r.app_id,r.version,r.signature,r.updated_at FROM publishing.mini_release r WHERE r.state='published' AND NOT EXISTS (SELECT 1 FROM publishing.runtime_visibility v WHERE v.subject_kind='miniapp' AND v.subject_id=r.app_id AND v.state IN ('taken_down','hidden','revoked','offline')) ORDER BY r.app_id,r.updated_at DESC")
-                    .fetch_all(pool).await.map_err(db_err)?;
-                rows.iter()
-                    .map(row_runtime_release)
-                    .collect::<Result<Vec<_>>>()?
+                sqlx::query("INSERT INTO publishing.mini_app (app_id,name,icon,description,origins,updated_by,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (app_id) DO UPDATE SET name=EXCLUDED.name,icon=EXCLUDED.icon,description=EXCLUDED.description,origins=EXCLUDED.origins,updated_by=EXCLUDED.updated_by,updated_at=EXCLUDED.updated_at")
+                    .bind(&app.app_id).bind(&app.name).bind(&app.icon).bind(&app.description).bind(&origins).bind(&app.updated_by).bind(app.updated_at)
+                    .execute(pool).await.map_err(db_err)?;
+                Ok(())
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
                 self.ensure_sqlite().await?;
-                let rows = sqlx::query("SELECT r.app_id,r.version,r.signature,r.updated_at FROM mini_release r WHERE r.state='published' AND NOT EXISTS (SELECT 1 FROM runtime_visibility v WHERE v.subject_kind='miniapp' AND v.subject_id=r.app_id AND v.state IN ('taken_down','hidden','revoked','offline')) ORDER BY r.app_id,r.updated_at DESC")
-                    .fetch_all(pool).await.map_err(db_err)?;
-                rows.iter()
-                    .map(row_runtime_release)
-                    .collect::<Result<Vec<_>>>()?
+                sqlx::query("INSERT INTO mini_app (app_id,name,icon,description,origins,updated_by,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT (app_id) DO UPDATE SET name=excluded.name,icon=excluded.icon,description=excluded.description,origins=excluded.origins,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+                    .bind(&app.app_id).bind(&app.name).bind(&app.icon).bind(&app.description).bind(&origins).bind(&app.updated_by).bind(app.updated_at)
+                    .execute(pool).await.map_err(db_err)?;
+                Ok(())
             }
-        };
-        let mut apps: Vec<RuntimeMiniApp> = Vec::new();
+        }
+    }
+
+    /// 运行时 `/api/miniapps` 读取：只返回未被下架且至少有一个 published 版本的应用；
+    /// 名称/图标/描述/origins 与 release 的 digest/package_url 全部来自域内真实列。
+    pub async fn runtime_miniapps(&self) -> Result<Vec<RuntimeMiniApp>> {
+        use std::collections::HashMap;
+        type AppMeta = (String, Option<String>, Option<String>, Vec<String>);
+        let (releases, apps): (Vec<(String, RuntimeMiniRelease)>, HashMap<String, AppMeta>) =
+            match &self.db {
+                Db::Pg(pool) => {
+                    let rows = sqlx::query("SELECT r.app_id,r.version,r.manifest_digest,r.signature,r.package_url,r.updated_at FROM publishing.mini_release r WHERE r.state='published' AND NOT EXISTS (SELECT 1 FROM publishing.runtime_visibility v WHERE v.subject_kind='miniapp' AND v.subject_id=r.app_id AND v.state IN ('taken_down','hidden','revoked','offline')) ORDER BY r.app_id,r.updated_at DESC")
+                    .fetch_all(pool).await.map_err(db_err)?;
+                    let releases = rows
+                        .iter()
+                        .map(row_runtime_release)
+                        .collect::<Result<Vec<_>>>()?;
+                    let app_rows = sqlx::query(
+                        "SELECT app_id,name,icon,description,origins FROM publishing.mini_app",
+                    )
+                    .fetch_all(pool)
+                    .await
+                    .map_err(db_err)?;
+                    let apps = app_rows
+                        .iter()
+                        .map(row_runtime_mini_app)
+                        .collect::<Result<Vec<_>>>()?
+                        .into_iter()
+                        .map(|a| (a.app_id, (a.name, a.icon, a.description, a.origins)))
+                        .collect();
+                    (releases, apps)
+                }
+                #[cfg(feature = "sqlite-tests")]
+                Db::Sqlite(pool) => {
+                    self.ensure_sqlite().await?;
+                    let rows = sqlx::query("SELECT r.app_id,r.version,r.manifest_digest,r.signature,r.package_url,r.updated_at FROM mini_release r WHERE r.state='published' AND NOT EXISTS (SELECT 1 FROM runtime_visibility v WHERE v.subject_kind='miniapp' AND v.subject_id=r.app_id AND v.state IN ('taken_down','hidden','revoked','offline')) ORDER BY r.app_id,r.updated_at DESC")
+                    .fetch_all(pool).await.map_err(db_err)?;
+                    let releases = rows
+                        .iter()
+                        .map(row_runtime_release)
+                        .collect::<Result<Vec<_>>>()?;
+                    let app_rows =
+                        sqlx::query("SELECT app_id,name,icon,description,origins FROM mini_app")
+                            .fetch_all(pool)
+                            .await
+                            .map_err(db_err)?;
+                    let apps = app_rows
+                        .iter()
+                        .map(row_runtime_mini_app)
+                        .collect::<Result<Vec<_>>>()?
+                        .into_iter()
+                        .map(|a| (a.app_id, (a.name, a.icon, a.description, a.origins)))
+                        .collect();
+                    (releases, apps)
+                }
+            };
+        let mut result: Vec<RuntimeMiniApp> = Vec::new();
         for (app_id, release) in releases {
-            match apps.last_mut() {
+            let (name, icon, description, origins) = apps
+                .get(&app_id)
+                .cloned()
+                .unwrap_or_else(|| (String::new(), None, None, Vec::new()));
+            match result.last_mut() {
                 Some(app) if app.app_id == app_id => app.releases.push(release),
-                _ => apps.push(RuntimeMiniApp {
-                    app_id: app_id.clone(),
-                    name: app_id,
-                    origins: Vec::new(),
+                _ => result.push(RuntimeMiniApp {
+                    app_id,
+                    name,
+                    icon,
+                    description,
+                    origins,
                     releases: vec![release],
                 }),
             }
         }
-        Ok(apps)
+        Ok(result)
     }
 
     /// 运行时 `/api/miniapps/{id}/releases` 读取：返回该应用全部版本（含 revoked 标记）。
@@ -839,11 +928,9 @@ impl PublishingDomain {
                 if hidden {
                     return Ok(Vec::new());
                 }
-                let rows = sqlx::query("SELECT version,signature,updated_at,state FROM publishing.mini_release WHERE app_id=$1 ORDER BY updated_at DESC")
+                let rows = sqlx::query("SELECT version,manifest_digest,signature,package_url,updated_at,state FROM publishing.mini_release WHERE app_id=$1 ORDER BY updated_at DESC")
                     .bind(app_id).fetch_all(pool).await.map_err(db_err)?;
-                rows.iter()
-                    .map(|r| runtime_mini_release_row(r, app_id))
-                    .collect()
+                rows.iter().map(runtime_mini_release_row).collect()
             }
             #[cfg(feature = "sqlite-tests")]
             Db::Sqlite(pool) => {
@@ -853,11 +940,9 @@ impl PublishingDomain {
                 if hidden {
                     return Ok(Vec::new());
                 }
-                let rows = sqlx::query("SELECT version,signature,updated_at,state FROM mini_release WHERE app_id=?1 ORDER BY updated_at DESC")
+                let rows = sqlx::query("SELECT version,manifest_digest,signature,package_url,updated_at,state FROM mini_release WHERE app_id=?1 ORDER BY updated_at DESC")
                     .bind(app_id).fetch_all(pool).await.map_err(db_err)?;
-                rows.iter()
-                    .map(|r| runtime_mini_release_row(r, app_id))
-                    .collect()
+                rows.iter().map(runtime_mini_release_row).collect()
             }
         }
     }
@@ -876,6 +961,24 @@ impl PublishingDomain {
                 let rows = sqlx::query("SELECT s.service_id,s.title,s.category,s.regions,s.version FROM service_config s WHERE s.enabled=1 AND NOT EXISTS (SELECT 1 FROM runtime_visibility v WHERE v.subject_kind='service' AND v.subject_id=s.service_id AND v.state IN ('taken_down','hidden','revoked','offline')) ORDER BY s.category,s.title")
                     .fetch_all(pool).await.map_err(db_err)?;
                 filter_runtime_services(rows.iter().map(runtime_service_row), region)
+            }
+        }
+    }
+
+    /// 单个启用且未下架的服务（报价/下单异步 resolver 使用）。
+    pub async fn runtime_service(&self, service_id: &str) -> Result<Option<RuntimeService>> {
+        match &self.db {
+            Db::Pg(pool) => {
+                let row = sqlx::query("SELECT s.service_id,s.title,s.category,s.regions,s.version FROM publishing.service_config s WHERE s.service_id=$1 AND s.enabled=1 AND NOT EXISTS (SELECT 1 FROM publishing.runtime_visibility v WHERE v.subject_kind='service' AND v.subject_id=s.service_id AND v.state IN ('taken_down','hidden','revoked','offline'))")
+                    .bind(service_id).fetch_optional(pool).await.map_err(db_err)?;
+                row.as_ref().map(runtime_service_row).transpose()
+            }
+            #[cfg(feature = "sqlite-tests")]
+            Db::Sqlite(pool) => {
+                self.ensure_sqlite().await?;
+                let row = sqlx::query("SELECT s.service_id,s.title,s.category,s.regions,s.version FROM service_config s WHERE s.service_id=?1 AND s.enabled=1 AND NOT EXISTS (SELECT 1 FROM runtime_visibility v WHERE v.subject_kind='service' AND v.subject_id=s.service_id AND v.state IN ('taken_down','hidden','revoked','offline'))")
+                    .bind(service_id).fetch_optional(pool).await.map_err(db_err)?;
+                row.as_ref().map(runtime_service_row).transpose()
             }
         }
     }
@@ -901,6 +1004,8 @@ where
             .try_get::<Option<String>, _>("signature")
             .map_err(db_err)?
             .unwrap_or_default(),
+        manifest_digest: r.try_get("manifest_digest").map_err(db_err)?,
+        package_url: r.try_get("package_url").map_err(db_err)?,
         created_at: r.try_get("created_at").map_err(db_err)?,
         updated_at: r.try_get("updated_at").map_err(db_err)?,
     })
@@ -959,24 +1064,24 @@ where
     Ok(out)
 }
 
-fn runtime_mini_release_row<R: Row>(r: &R, app_id: &str) -> Result<RuntimeMiniRelease>
+fn runtime_mini_release_row<R: Row>(r: &R) -> Result<RuntimeMiniRelease>
 where
     R::Database: Database,
     for<'r> String: Decode<'r, R::Database> + Type<R::Database>,
     for<'a> &'a str: sqlx::ColumnIndex<R>,
     for<'r> Option<String>: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
     let version: String = r.try_get("version").map_err(db_err)?;
+    let manifest_digest: String = r.try_get("manifest_digest").map_err(db_err)?;
     let signature: Option<String> = r.try_get("signature").map_err(db_err)?;
+    let package_url: String = r.try_get("package_url").map_err(db_err)?;
     let updated_at: i64 = r.try_get("updated_at").map_err(db_err)?;
     let state: String = r.try_get("state").map_err(db_err)?;
-    let sig = signature.unwrap_or_default();
     Ok(RuntimeMiniRelease {
-        package_url: format!("/api/miniapps/{app_id}/releases/{version}/package"),
-        manifest_digest: sig.clone(),
-        signature: sig,
+        package_url,
+        manifest_digest,
+        signature: signature.unwrap_or_default(),
         released_at: updated_at,
         revoked: state != "published",
         version,
@@ -1020,22 +1125,40 @@ where
     for<'a> &'a str: sqlx::ColumnIndex<R>,
     for<'r> Option<String>: Decode<'r, R::Database> + Type<R::Database>,
     for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
-    for<'a> &'a str: sqlx::ColumnIndex<R>,
 {
     let app_id: String = r.try_get("app_id").map_err(db_err)?;
     let version: String = r.try_get("version").map_err(db_err)?;
+    let manifest_digest: String = r.try_get("manifest_digest").map_err(db_err)?;
     let signature: Option<String> = r.try_get("signature").map_err(db_err)?;
+    let package_url: String = r.try_get("package_url").map_err(db_err)?;
     let updated_at: i64 = r.try_get("updated_at").map_err(db_err)?;
-    let sig = signature.unwrap_or_default();
     Ok((
-        app_id.clone(),
+        app_id,
         RuntimeMiniRelease {
-            package_url: format!("/api/miniapps/{app_id}/releases/{version}/package"),
-            manifest_digest: sig.clone(),
-            signature: sig,
+            package_url,
+            manifest_digest,
+            signature: signature.unwrap_or_default(),
             released_at: updated_at,
             revoked: false,
             version,
         },
     ))
+}
+
+fn row_runtime_mini_app<R: Row>(r: &R) -> Result<RuntimeMiniApp>
+where
+    R::Database: Database,
+    for<'r> String: Decode<'r, R::Database> + Type<R::Database>,
+    for<'a> &'a str: sqlx::ColumnIndex<R>,
+    for<'r> Option<String>: Decode<'r, R::Database> + Type<R::Database>,
+{
+    let origins: String = r.try_get("origins").map_err(db_err)?;
+    Ok(RuntimeMiniApp {
+        app_id: r.try_get("app_id").map_err(db_err)?,
+        name: r.try_get("name").map_err(db_err)?,
+        icon: r.try_get("icon").map_err(db_err)?,
+        description: r.try_get("description").map_err(db_err)?,
+        origins: serde_json::from_str(&origins).unwrap_or_default(),
+        releases: Vec::new(),
+    })
 }

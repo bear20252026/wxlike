@@ -332,6 +332,17 @@ impl ReleaseState {
     }
 }
 
+/// 管理面登记的真实小程序目录/包元数据；空字段不伪造。
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseManifest {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub description: Option<String>,
+    pub origins: Vec<String>,
+    pub manifest_digest: String,
+    pub package_url: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Release {
     pub id: String,
@@ -342,6 +353,8 @@ pub struct Release {
     pub published_by: Option<String>,
     /// 只回签名摘要，不把整串签名放进列表。
     pub signature_digest: String,
+    pub manifest_digest: String,
+    pub package_url: String,
     pub created_at: i64,
     pub updated_at: i64,
 }

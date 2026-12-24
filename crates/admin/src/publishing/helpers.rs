@@ -27,6 +27,8 @@ pub(super) fn to_release(r: wxlike_publishing::ReleaseRecord) -> Release {
         signed_by: r.signed_by,
         published_by: r.published_by,
         signature_digest: r.signature_digest,
+        manifest_digest: r.manifest_digest,
+        package_url: r.package_url,
         created_at: r.created_at,
         updated_at: r.updated_at,
     }

@@ -265,36 +265,48 @@ CLI 侧不需要新的环境变量：`WXLIKE_ADMIN_TOKEN` / `WXLIKE_PLATFORM_URL
 
 ### 2. publishing：新增 `wxlike-publishing` 发布域
 
-- 新增 crate `wxlike-publishing`：独立域 schema `publishing`，表 `review_item` / `mini_release` / `service_config` / `visibility_command` / `release_command` / `runtime_visibility`；**原生 async 仓储**复用共享 `sqlx::PgPool`（全部 SQL 显式限定 `publishing.*`，无同步连接锁/`block_on`/独立 runtime），SQLite 仅在 `sqlite-tests` feature 下供测试使用；crate 已纳入 `scripts/adr28_async_db_guard.py` 的 `ENFORCED_ROOTS` 强制扫描，不加豁免。
-- admin `PublishingService` 全链路改为 async（`ContentPort`/`DomainContentPort` 实际 `.await` 域方法），本地审计与 step-up 同步 DB 临界区仍经 blocking 池卸载；`G14::with_direct` 在 PG 下用平台共享 `PgPool` 打开 `publishing` schema，非 PG/测试用同一发布域的内存 SQLite 实现（仅测试 feature）。`UnavailableContentPort` / `FixtureContentPort` 已删除并清理陈旧豁免登记。
-- **运行时目录真实同步**：`server` 组合根把共享发布域注入 `mini_mount` 与 `discover_mount`，`/api/miniapps`、`/api/miniapps/{id}/releases` 实时读 `publishing.mini_release` + `runtime_visibility`，`/api/services` 经 `ServiceDirectory` 实时读 `publishing.service_config` + `runtime_visibility`（不再用 `Catalog::new()` 空内存目录冒充配置）。发布/撤回/下架/恢复立即反映到两个读面；PG 端到端验证见 `server/tests/postgres_publishing_runtime_e2e.rs`。
+- 新增 crate `wxlike-publishing`：独立域 schema `publishing`，表 `review_item` / `mini_release` / `mini_app` / `service_config` / `visibility_command` / `release_command` / `runtime_visibility`；**原生 async 仓储**复用共享 `sqlx::PgPool`（全部 SQL 显式限定 `publishing.*`，无同步连接锁/`block_on`/独立 runtime）。`sqlx/sqlite` 只放进 `sqlite-tests` feature，基础依赖仅 postgres，不再让生产构建无条件编入 sqlite/flume；crate 已纳入 `scripts/adr28_async_db_guard.py` 的 `ENFORCED_ROOTS` 强制扫描，不加豁免。
+- admin `PublishingService` 全链路改为 async（`ContentPort`/`DomainContentPort` 实际 `.await` 域方法），本地审计与 step-up 同步 DB 临界区仍经 blocking 池卸载；非 PG/测试用同一发布域的内存 SQLite 实现（仅 `sqlite-tests` feature）。`server` 默认启用 `local-sqlite` 并显式转发 `wxlike-admin/sqlite-tests` + `wxlike-publishing/sqlite-tests`，保证本地 SQLite profile 下嵌入式 admin 启动时 `PublishingDomain::in_memory()` 可用；纯 PG 精简构建可显式 `--no-default-features`。
+- **真实小程序元数据（不伪造字段）**：`mini_app` 保存 `name/icon/description/origins`，`mini_release` 保存真实 `manifest_digest/package_url`（`migrations/0008` 增加列/表）。管理面创建 release 的请求体接受这些元数据，非空名称会 upsert `mini_app`；运行时 `/api/miniapps`、`/api/miniapps/{id}/releases` 直接读取上述真实列，不再令 `name=app_id`、`origins=[]`，不再用签名冒充 `manifest_digest`，也不再拼永远 501 的 `/api/miniapps/.../package` 作为 `package_url`。缺少元数据时返回空字段而不是假值。
+- **服务目录列表与报价/下单统一走发布域异步 resolver**：`service-catalog` 的 `ServiceDirectory` 改为异步 `list_services` + `resolve_service`，`OrderService` 可注入目录与区域；`/api/services` 读 `runtime_services`，报价/下单经 `runtime_service` 校验启用、下架、区域与 revision，不再依赖空的 `Catalog::new()`。生产未配置真实供应商时，报价/下单经发布域目录解析后诚实返回 `blocked_external`（HTTP 501 `no provider configured`），而不是 `service not found`（404）。
+- **控制面 E2E 经 admin `PublishingService`**：`server/tests/postgres_publishing_runtime_e2e.rs` 使用真实 `PublishingService`（Superadmin + RBAC 反例拒绝 Viewer + step-up 反例拒绝无窗口下架/恢复 + step-up 窗口 + 审计），经服务 upsert、带真实元数据的 release create/sign/publish/revoke、review submit/approve/take_down/restore 驱动，再打 `/api/miniapps`、releases、`/api/services`，并断言服务列表→报价到达 `blocked_external`、真实元数据、下架/恢复/撤回后的读面变化，以及 `visibility_commands` / `release_commands` 命令台账非空。
 
-### 3. 迁移与删除旧表
+### 3. 迁移与删除旧表（历史不可改，前向补救）
 
-- 根 PG 迁移新增 `migrations/0005_commerce_backoffice.sql`（`commerce_merchants`、`commerce_refund_requests`）、`migrations/0006_publishing_domain_and_admin_table_drop.sql` 与 `migrations/0007_publishing_runtime_visibility.sql`；0006 在 `DROP` 前把旧 `admin.g14_card_redeem` 逐条映射到 `commerce_redemptions`（确定性迁移 key，保留卡券/核销时间/订单作者），旧 approved `g14_refund` 不再伪造 `apply_ref='migrated'`，而是落 `state='migration_hold'` + 空 `apply_ref` 待人工核对补账；随后 `DROP` 9 张 admin 平行表。历史迁移 `0002_admin_native.sql` 不改写，由 0006 前向退役。
-- 新增 `crates/admin/tests/postgres_migration_rehearsal.rs`：在真实 PostgreSQL 临时重建旧 `admin.g14_*` 表与数据、完整执行 0006 后断言核销映射、旧退款 hold、旧表全删，最后事务回滚不污染测试库。
-- admin SQLite 迁移新增 `0006_drop_g14_parallel_tables.sql`（`SCHEMA_VERSION=6`），同样只做前向删除；`0001_g14_ops.sql` 历史文件保持原样。
+- **历史迁移 0006 保持不可变**：`migrations/0006_publishing_domain_and_admin_table_drop.sql` 已恢复为 main 上的原样（上一轮曾错误改写已合入的历史迁移；`public.schema_migrations` 已记录旧 0006 的库不会重跑，改写无效且违规）。原样 0006 的行为仍是：建 publishing 表、迁移旧表数据、`DROP` 9 张 admin 平行表；它没有把 `admin.g14_card_redeem` 映射到 `commerce_redemptions`，旧 approved 退款也会被写成 `apply_ref='migrated'`。
+- 新增**前向迁移** `migrations/0008_publishing_runtime_metadata_and_legacy_repair.sql`：
+  - `ALTER TABLE publishing.mini_release ADD manifest_digest/package_url`；`CREATE TABLE publishing.mini_app`；
+  - 将旧库中 `state='approved' AND apply_ref='migrated'` 的 `commerce_refund_requests` 修正为 `state='migration_hold'`、`apply_ref=''`（未经真实 ledger 出账不得冒充已执行）；
+  - 若 `admin.g14_card_redeem` 仍存在（未跑旧 0006 或已从升级前备份恢复），确定性映射到 `commerce_redemptions`（`migrated-redeem:<id>`，actor 回填订单 actor，`ON CONFLICT DO NOTHING`）。
+  - **不伪装恢复已丢数据**：旧 0006 已经 DROP 且无备份的 `card_redeem` 无法用 SQL 恢复，本迁移与文档明确要求运维从升级前备份补录，不伪造已恢复。`0007_publishing_runtime_visibility.sql` 为本分支新增的 `runtime_visibility` 表迁移。
+- `crates/admin/tests/postgres_migration_rehearsal.rs`：在真实 PG 事务内重建旧 `admin.g14_*` 影子表与数据，**先执行原样历史 0006**（模拟已应用旧 0006 的库，断言旧 bug：9 张旧表全 DROP、旧 approved 退款 `apply_ref='migrated'`、`card_redeem` 未映射），**再执行前向 0008**（断言退款转为 `migration_hold`/空 `apply_ref`、旧表不重建、`mini_release` 新列与 `mini_app` 表存在、已丢失 redeem 不出现）；另增测试验证旧 `card_redeem` 保留/恢复时 0008 可确定性映射。整个演练事务回滚，不污染共享测试库。
+- admin SQLite 迁移保持 `0006_drop_g14_parallel_tables.sql`（`SCHEMA_VERSION=6`）前向删除；`0001_g14_ops.sql` 历史文件保持原样。
 - 订单 `external_no` 投影使用真实 `quote_ref`；商户打码、scope 过滤、卡券跨商户拒绝等原有契约保持。
 
 ### 4. 测试（真实域，不再以 fixture 通过验收）
 
 - admin 单测与 `g14_03_publishing` / `g14_04_commerce` 全部改用真实 `Commerce::sandbox_in_memory()` 状态机与真实 `PublishingDomain`（真实 PG 走同一 API）；`g14_04` 的支付订单、卡券、退款、对账差异均由真实域创建，断言覆盖真实账簿 `verify_books()`、退款回执、重复审批幂等、真实 reconciliation exception/journal。
-- 新增 `crates/features/commerce/tests/postgres_commerce_backoffice.rs`（匹配 CI `pg_platform_tests.sh` 的 `postgres_commerce_*.rs` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡；新增 `crates/features/commerce/tests/refund_dual_approval_domain.rs` 验证域级双人阈值无法绕过；`crates/admin/tests/postgres_publishing.rs`（匹配 `postgres_*.rs` 自动发现）在 PostgreSQL `publishing` schema 验证审核/服务配置/发行状态机/可见性、命令台账与运行时投影；`server/tests/postgres_publishing_runtime_e2e.rs` 验证发布/撤回/下架/恢复后 `/api/miniapps` 与 `/api/services` 的真实结果。
-- 更新 `crates/admin/tests/postgres_admin.rs`：断言 admin schema 不再存在 9 张旧表；根迁移 0005/0006 由 `scripts/pg_apply_root_migrations.sh` 自动应用。
+- PG 运行时/迁移测试统一使用 `sqlx::PgPool::connect(&url).await` 直接取共享 async pool，**不再在 `#[tokio::test]` 内调用同步 `PostgresPool::open`**（后者内部 `block_on` 会触发 `Cannot start a runtime from within a runtime` 立即 panic）：涉及 `crates/admin/tests/postgres_migration_rehearsal.rs`、`crates/admin/tests/postgres_publishing.rs`、`server/tests/postgres_publishing_runtime_e2e.rs`、`crates/features/commerce/tests/postgres_commerce_backoffice.rs`。
+- `crates/features/commerce/tests/postgres_commerce_backoffice.rs`（匹配 CI `pg_platform_tests.sh` 的 `postgres_commerce_*.rs` 自动发现）：在 PostgreSQL 上验证商户/卡券/订单投影/核销/退款审批真实出账与账簿平衡；`refund_dual_approval_domain.rs` 验证域级双人阈值无法绕过；`crates/admin/tests/postgres_publishing.rs` 在 PostgreSQL `publishing` schema 验证审核/服务配置/发行状态机/可见性、命令台账与运行时投影；`server/tests/postgres_publishing_runtime_e2e.rs` 验证管理面 PublishingService 驱动发布/撤回/下架/恢复后 `/api/miniapps`、releases、`/api/services`、`/api/quotes` 的真实结果。
+- 更新 `crates/admin/tests/postgres_admin.rs`：断言 admin schema 不再存在 9 张旧表；根迁移 0005/0006/0007/0008 由 `scripts/pg_apply_root_migrations.sh` 自动应用。
+- 本地无 PostgreSQL 服务，PG 用例仅做 `cargo check --all-targets` 编译；**不在本地宣称 PG 测试已执行/通过**，真实 PG 通过数以 PR 当前 head 的 CI `pg-integration` / `pg-migration` 实际日志为准。
 
 ### 5. 运行面与边界（R2b 返工后）
 
-- `/api/miniapps` 与 `/api/services` 已由组合根注入共享 `wxlike-publishing` 域实时投影；#734（#684 3B-3）合入后已把发布域注入叠加到其 `MiniPgStore` / `PgOrderStore` 后端装配之上，PG 模式继续使用原生 `AppState`/PG sidecar 句柄，不改变 #731/#734 分支历史。
-- 非 PG 独立 `App::open` 使用内存真实域沙箱（无持久化）；生产嵌入式 server 使用组合根共享 `Commerce`、共享 `PgPool` 与发布域，不回退到内存。
+- `/api/miniapps`、`/api/miniapps/{id}/releases` 与 `/api/services` 已由组合根注入共享 `wxlike-publishing` 域实时投影；报价/下单经同一发布域异步目录 resolver。#734（#684 3B-3）合入后已把发布域注入叠加到其 `MiniPgStore` / `PgOrderStore` 后端装配之上，PG 模式继续使用原生 `AppState`/PG sidecar 句柄，不改变 #731/#734 分支历史。
+- 非 PG 独立 `App::open` 使用内存真实域沙箱（无持久化）；生产嵌入式 server 使用组合根共享 `Commerce`、共享 `PgPool` 与发布域，不回退到内存。默认 `local-sqlite` profile 经正常依赖构建可启动嵌入式 admin 与发布域内存 SQLite 实现。
 
-### 6. 验证命令
+### 6. 验证命令与 CI 修复记录
 
-- `cargo test -p wxlike-admin --lib`（150 passed）
-- `cargo test -p wxlike-admin --test g14_03_publishing`（9 passed）
-- `cargo test -p wxlike-admin --test g14_04_commerce`（7 passed）
-- `cargo test -p wxlike-commerce --test refund_dual_approval_domain`（2 passed）
-- `cargo test -p wxlike-service-catalog`（10 passed）
-- `cargo test -p wxlike-server --lib`（95 passed）、`--test mini_mount`（4 passed）、`--test discover_mount`（2 passed）
-- `cargo test -p wxlike-admin --test postgres_migration_rehearsal --no-run`、`--test postgres_publishing --no-run`、`cargo test -p wxlike-commerce --test postgres_commerce_backoffice --no-run`、`cargo test -p wxlike-server --test postgres_publishing_runtime_e2e --no-run`（PG 路径在 CI `pg-integration` 实际执行）
-- `python3 scripts/adr28_async_db_guard.py`（680 文件、0 违规）、`scripts/guard_scope_guard.py`、`scripts/wallet_layering_guard.py`、`scripts/quality-gate.py` 通过；`cargo fmt --all --check` 与改动包 `cargo clippy --all-targets --no-deps -- -D warnings` 通过。
-- 完整 CI（含 PG integration、clippy/fmt）与独立 verifier 结果以本批 PR 当前 head 为准。
+- 本地通过：`cargo test -p wxlike-admin --lib`（150 passed）、`--test g14_03_publishing`（9 passed）、`--test g14_04_commerce`（7 passed）；`cargo test -p wxlike-commerce --test refund_dual_approval_domain`（2 passed）；`cargo test -p wxlike-service-catalog`；`cargo test -p wxlike-server --lib`（95 passed）、`--test mini_mount`（4 passed）、`--test discover_mount`（2 passed）。
+- 编译：`cargo check -p wxlike-admin --all-targets`、`cargo check -p wxlike-server --all-targets`（含 PG async 测试目标）通过；PG 用例在无 `WXLIKE_TEST_PG_URL` 时 early-return/跳过。
+- 正常依赖（不带 dev-dependency）构建/启动证据：`cargo build -p wxlike-server --bin wxlike-server`（默认 `local-sqlite` profile）成功；直接用该二进制运行 `bash tests/e2e/ci.sh`，非 PG 本地 profile 启动嵌入式 admin/发布域内存 SQLite 成功，e2e/smoke/restart/fault（含既有 tracked gaps 记录）/migration 全程通过；`cargo tree -p wxlike-server --no-default-features -e normal` 不含 `sqlx-sqlite/flume`，默认 profile 含（由 `local-sqlite -> sqlite-tests` 显式转发），且 `wxlike-publishing --no-default-features` 仅编入 `sqlx-postgres`。
+- 守卫与格式：`python3 scripts/adr28_async_db_guard.py`、`scripts/guard_scope_guard.py`、`scripts/wallet_layering_guard.py`、`scripts/quality-gate.py`、`cargo fmt --all -- --check` 通过（结果以提交前实跑为准）。
+- CI 红线逐项修复：
+  - `pg-integration` / `pg-migration` 的 tokio runtime panic：由同步 `PostgresPool::open` 改为 `sqlx::PgPool::connect(&url).await`（见上），CI 结果看真实 passed 数；
+  - `audit-rust` / `desktop`：`ui/src-tauri/Cargo.lock` 未随新增 `flume@0.12.0` / `sqlx-sqlite@0.9.1` 更新导致 `--locked` 失败，已重新生成 lock；
+  - `audit-python`：SBOM 已用 `sourceaudit sbom generate` 重生成（含 `flume@0.12.0`、`sqlx-sqlite@0.9.1`），`sbom check` 通过；
+  - `e2e` / `performance` / `image`：启动失败均为 `wxlike-publishing sqlite-tests feature is required for in-memory domain`，根因是 server 默认构建未转发 SQLite feature；已由 `local-sqlite` 默认 feature 修复，并补正常依赖（非 dev-dependency）构建/启动验证；
+  - `gate` 的 `desktop-package` unexplained skip：根因是上游 `desktop` 因 Cargo.lock `--locked` 失败导致 dependant job 被跳过；`desktop` 修复并在全绿 run 中重跑后该 skip 消失；
+  - Windows shard0 `seq_concurrency_api`：失败为并发发送期间 watcher WS 被对端 reset/关闭（`stream reset by peer`），与本 PR 改动模块无直接关系（未改 MQ/WS 传输），在后续 run 重跑核对；不把它当作已通过。
+- 独立 verifier 终审记录与最终 CI run URL 以 PR #735 评论为准。

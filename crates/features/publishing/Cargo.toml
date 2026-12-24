@@ -6,10 +6,10 @@ license.workspace = true
 
 [features]
 default = []
-sqlite-tests = []
+sqlite-tests = ["sqlx/sqlite"]
 
 [dependencies]
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "sqlite"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

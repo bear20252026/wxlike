@@ -137,8 +137,24 @@ pub(super) async fn create_release(
         Ok::<_, AdminError>((caller.session.actor, caller.session.role))
     })
     .await?;
+    let manifest = crate::publishing::ReleaseManifest {
+        name: body.name,
+        icon: body.icon,
+        description: body.description,
+        origins: body.origins,
+        manifest_digest: body.manifest_digest,
+        package_url: body.package_url,
+    };
     let release = svc
-        .create_release(&actor, role, &trace, &app_id, &body.version, &body.idem)
+        .create_release_with_manifest(
+            &actor,
+            role,
+            &trace,
+            &app_id,
+            &body.version,
+            &body.idem,
+            manifest,
+        )
         .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),

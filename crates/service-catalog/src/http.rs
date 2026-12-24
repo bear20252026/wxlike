@@ -36,20 +36,7 @@ use wxlike_api::{Audience as ApiAudience, AuthError};
 /// 会话解析端口由组合根注入（共享脊柱 `wxlike_api::SessionResolver`）；测试注入 fixture。
 pub use wxlike_api::{FnResolver, SessionResolver};
 
-/// 目录读面投影条目（组合根可从发布域实时读出启用的服务配置）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirectoryEntry {
-    pub service_id: String,
-    pub name: String,
-    pub category: String,
-}
-
-/// 异步目录端口：`/api/services` 在组合根注入真实发布域后实时投影，
-/// 不再只读进程内空 `Catalog`。
-#[async_trait::async_trait]
-pub trait ServiceDirectory: Send + Sync {
-    async fn list_services(&self, region: &str) -> Result<Vec<DirectoryEntry>, ServiceError>;
-}
+pub use crate::catalog::{DirectoryEntry, ServiceDirectory};
 
 #[derive(Clone)]
 pub struct AppState {

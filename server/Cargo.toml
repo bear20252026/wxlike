@@ -99,7 +99,11 @@ rusqlite = { workspace = true }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 
 [features]
-default = []
+# 默认保留 SQLite/本地 profile（嵌入式 admin + 发布域内存 SQLite 域可启动）；
+# 需要纯 PG 精简构建可显式 `--no-default-features`。SQLite 仅在 admin/publishing
+# 的 `sqlite-tests` 特性下启用，wxlike-publishing 基础依赖不编译 sqlx-sqlite。
+default = ["local-sqlite"]
+local-sqlite = ["wxlike-admin/sqlite-tests", "wxlike-publishing/sqlite-tests"]
 redis = ["wxlike-mq/redis", "wxlike-discovery/redis"]
 nats = ["wxlike-mq/nats", "dep:async-nats"]
 
@@ -107,6 +111,7 @@ nats = ["wxlike-mq/nats", "dep:async-nats"]
 wxlike-publishing = { path = "../crates/features/publishing", features = ["sqlite-tests"] }
 wxlike-media = { path = "../crates/features/media", features = ["sqlite-tests"] }
 wxlike-admin = { path = "../crates/admin", features = ["sqlite-tests"] }
+wxlike-sqlstore = { path = "../crates/sqlstore", features = ["sqlite-tests"] }
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature
 # 打开时存在，所以这里显式开；生产构建不走 dev-dependencies，不受影响。
 wxlike-net = { path = "../crates/net" }

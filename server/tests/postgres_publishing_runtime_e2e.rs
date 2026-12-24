@@ -1,8 +1,8 @@
-//! #683 R2 返工 P1：发布域控制面 → 真实运行时读面端到端（PostgreSQL 优先）。
+//! #683 R2 返工 P1：管理面 PublishingService → 真实运行时读面端到端（PostgreSQL 优先）。
 //!
-//! 发布/撤回小程序版本、下架/恢复小程序与服务后，直接打组合根装配的
-//! `/api/miniapps`、`/api/miniapps/{id}/releases`、`/api/services`，断言读到
-//! 发布域 `publishing.*` 的真实投影（不是内存空 `Catalog` 或旧 JSON 缓存）。
+//! 经 `wxlike_admin::publishing::PublishingService`（RBAC、step-up、审计/命令台账）
+//! 发布/撤回/下架/恢复，再直接打组合根装配的 `/api/miniapps`、releases、`/api/services`
+//! 与 `/api/quotes`，断言读到发布域 `publishing.*` 的真实投影（不是空 Catalog 或伪字段）。
 //! 无 `WXLIKE_TEST_PG_URL` 时跳过；测试名以 `postgres_` 开头，由 CI PG 脚本自动发现。
 
 use std::sync::Arc;
@@ -13,10 +13,13 @@ use axum::Router;
 use http_body_util::BodyExt as _;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
+use wxlike_admin::publishing::{
+    Decision, DomainContentPort, PublishingService, ReleaseManifest, ServicePatch, Submission,
+};
+use wxlike_admin::{AuditLog, Role, StepUp, Store};
 use wxlike_api::AppSecrets;
-use wxlike_platform::storage::PostgresPool;
 use wxlike_platform::{Platform, PlatformOptions};
-use wxlike_publishing::{PublishingDomain, ReleaseRecord};
+use wxlike_publishing::PublishingDomain;
 use wxlike_server::{discover_mount, mini_mount};
 
 async fn send(app: &Router, method: &str, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
@@ -52,48 +55,6 @@ async fn register(app: &Router, name: &str) -> String {
     value["token"].as_str().expect("token").to_string()
 }
 
-async fn publish_version(
-    domain: &PublishingDomain,
-    app_id: &str,
-    version: &str,
-    id: &str,
-    at: i64,
-) {
-    domain
-        .insert_release(
-            &ReleaseRecord {
-                id: id.to_string(),
-                app_id: app_id.to_string(),
-                version: version.to_string(),
-                state: "draft".into(),
-                signed_by: None,
-                published_by: None,
-                signature_digest: format!("sig-{version}"),
-                created_at: at,
-                updated_at: at,
-            },
-            &format!("idem-{id}"),
-        )
-        .await
-        .expect("insert release");
-    assert!(domain
-        .transition_release(id, "draft", "signing", at + 1)
-        .await
-        .expect("claim sign"));
-    assert!(domain
-        .finish_sign(id, "pub", &format!("sig-{version}"), at + 2)
-        .await
-        .expect("finish sign"));
-    assert!(domain
-        .transition_release(id, "signed", "publishing", at + 3)
-        .await
-        .expect("claim publish"));
-    assert!(domain
-        .finish_publish(id, "pub", at + 4)
-        .await
-        .expect("finish publish"));
-}
-
 fn miniapp_ids(body: &Value) -> Vec<String> {
     body["items"]
         .as_array()
@@ -112,6 +73,43 @@ fn service_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
+async fn clear_step_up(store: &Store, actor: &str) {
+    let actor = actor.to_string();
+    store
+        .blocking(move |conn| {
+            conn.execute(
+                "DELETE FROM g14_stepup WHERE account_id = ?1",
+                wxlike_sqlstore::params![actor],
+            )
+            .map_err(|err| wxlike_admin::error::AdminError::bad_input(err.to_string()))?;
+            Ok(())
+        })
+        .await
+        .expect("clear admin step-up window");
+}
+
+async fn seed_step_up(store: &Store, actor: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let actor = actor.to_string();
+    store
+        .blocking(move |conn| {
+            conn.execute(
+                "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+                 VALUES (?1, ?2, ?3, 'totp') \
+                 ON CONFLICT(account_id) DO UPDATE SET session_key=excluded.session_key, \
+                    verified_at_ms=excluded.verified_at_ms, method=excluded.method",
+                wxlike_sqlstore::params![actor, "e2e-session", now],
+            )
+            .map_err(|err| wxlike_admin::error::AdminError::bad_input(err.to_string()))?;
+            Ok(())
+        })
+        .await
+        .expect("seed admin step-up window");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     let Some(url) = std::env::var("WXLIKE_TEST_PG_URL")
@@ -122,8 +120,9 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         return;
     };
     std::env::set_var("WXLIKE_SERVICE_REGION", "CN");
-    let pg = PostgresPool::open(&url).expect("postgres pool");
-    let sql_pool = pg.pool().clone();
+    let sql_pool = sqlx::PgPool::connect(&url)
+        .await
+        .expect("postgres async pool");
     let domain = Arc::new(PublishingDomain::open_pg(sql_pool.clone()));
     let suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -131,8 +130,6 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         .as_nanos();
     let app_id = format!("pub-e2e-app-{suffix}");
     let svc_id = format!("pub-e2e-svc-{suffix}");
-    let rel1 = format!("pub-e2e-rel1-{suffix}");
-    let rel2 = format!("pub-e2e-rel2-{suffix}");
     let dir = std::env::temp_dir().join(format!("wxlike-pub-e2e-{suffix}"));
     let dir_str = dir.to_string_lossy().to_string();
     std::fs::create_dir_all(&dir).expect("temp sidecar dir");
@@ -168,35 +165,134 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         .merge(catalog);
     let token = register(&app, &format!("pub-e2e-{suffix}")).await;
 
-    // 服务配置启用（CN）；发布域写控制面。
-    domain
-        .upsert_service(&wxlike_publishing::ServiceConfigInput {
-            id: &svc_id,
-            title: "运行时服务",
-            category: "tools",
-            regions: r#"["CN"]"#,
-            enabled: true,
-            key_ref: "vault://e2e/service",
-            version: 1,
-            at: 1_700_000_100_000,
-            actor: "e2e-ops",
-        })
+    // 经真实 admin PublishingService（RBAC/step-up/审计台账）驱动控制面。
+    let admin_store = Store::open_memory().expect("admin sqlite store");
+    let actor = "e2e-ops";
+    seed_step_up(&admin_store, actor).await;
+    let audit = AuditLog::new(admin_store.clone());
+    let port = Arc::new(DomainContentPort::new(Arc::clone(&domain)));
+    let svc = PublishingService::new(
+        Arc::clone(&domain),
+        audit,
+        port,
+        StepUp::new(admin_store.clone()),
+    );
+    let role = Role::Superadmin;
+
+    // RBAC 反例：只读岗不能经 PublishingService 写服务配置。
+    assert!(
+        svc.upsert_service(
+            "e2e-viewer",
+            Role::Viewer,
+            "t-e2e-rbac",
+            &svc_id,
+            ServicePatch {
+                title: "越权服务".into(),
+                category: "tools".into(),
+                regions: vec!["CN".into()],
+                enabled: true,
+                key_ref: "vault://e2e/denied".into(),
+            },
+        )
         .await
-        .expect("upsert service");
+        .is_err(),
+        "Viewer 经 PublishingService 写服务配置必须被 RBAC 拒绝"
+    );
+
+    // 服务配置启用（CN）：走 PublishingService，不是直调 domain。
+    svc.upsert_service(
+        actor,
+        role,
+        "t-e2e-service",
+        &svc_id,
+        ServicePatch {
+            title: "运行时服务".into(),
+            category: "tools".into(),
+            regions: vec!["CN".into()],
+            enabled: true,
+            key_ref: "vault://e2e/service".into(),
+        },
+    )
+    .await
+    .expect("service upsert through admin service");
     let (st, body) = send(&app, "GET", "/api/services", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         service_ids(&body).contains(&svc_id),
         "启用服务应出现在 /api/services: {body}"
     );
+    // 报价必须走发布域异步 resolver 到达 blocked_external（501），不能 service not found（404）。
+    let (st, body) = send(
+        &app,
+        "GET",
+        &format!("/api/quotes?service_id={svc_id}"),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::NOT_IMPLEMENTED,
+        "列表可见服务报价应到 blocked_external: {body}"
+    );
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no provider configured"),
+        "{body}"
+    );
 
-    // 发布小程序 v1 → /api/miniapps + releases 真实可见。
-    publish_version(&domain, &app_id, "1.0.0", &rel1, 1_700_000_100_100).await;
+    // 发布小程序 v1（带真实目录/包元数据）→ /api/miniapps + releases 真实可见。
+    let manifest1 = ReleaseManifest {
+        name: Some("真实小程序".into()),
+        icon: Some("https://cdn.example.invalid/icon.png".into()),
+        description: Some("真实描述".into()),
+        origins: vec!["https://app.example.invalid".into()],
+        manifest_digest: "sha256:e2e-manifest-v1".into(),
+        package_url: "https://cdn.example.invalid/pkg-v1.pkg".into(),
+    };
+    let rel1 = svc
+        .create_release_with_manifest(
+            actor,
+            role,
+            "t-e2e-rel1",
+            &app_id,
+            "1.0.0",
+            &format!("idem-rel1-{suffix}"),
+            manifest1,
+        )
+        .await
+        .expect("create release v1 through admin service");
+    svc.sign(actor, role, "t-e2e-sign1", &rel1.id)
+        .await
+        .expect("sign release v1 through admin service");
+    svc.publish(actor, role, "t-e2e-pub1", &rel1.id)
+        .await
+        .expect("publish release v1 through admin service");
+
     let (st, body) = send(&app, "GET", "/api/miniapps", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         miniapp_ids(&body).contains(&app_id),
         "发布后应出现在 /api/miniapps: {body}"
+    );
+    let app_entry = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|i| i["app_id"] == json!(app_id))
+        .expect("published app entry");
+    assert_eq!(app_entry["name"], json!("真实小程序"), "{app_entry}");
+    assert_eq!(
+        app_entry["icon"],
+        json!("https://cdn.example.invalid/icon.png"),
+        "{app_entry}"
+    );
+    assert_eq!(app_entry["description"], json!("真实描述"), "{app_entry}");
+    assert_eq!(
+        app_entry["origins"][0],
+        json!("https://app.example.invalid"),
+        "{app_entry}"
     );
     let (st, rels) = send(
         &app,
@@ -207,20 +303,68 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     .await;
     assert_eq!(st, StatusCode::OK, "{rels}");
     assert_eq!(rels["items"][0]["version"], json!("1.0.0"), "{rels}");
+    assert_eq!(
+        rels["items"][0]["manifest_digest"],
+        json!("sha256:e2e-manifest-v1"),
+        "{rels}"
+    );
+    assert_eq!(
+        rels["items"][0]["package_url"],
+        json!("https://cdn.example.invalid/pkg-v1.pkg"),
+        "{rels}"
+    );
 
-    // 下架小程序 → 两个读面都隐藏；恢复 → 重新可见。
-    domain
-        .set_visibility(
-            "e2e-ops",
-            "miniapp",
-            &app_id,
-            "taken_down",
-            "e2e takedown",
-            &format!("e2e-vis-{suffix}"),
-            1_700_000_100_200,
+    // 经审核命令下架小程序 → 两个读面都隐藏；恢复 → 重新可见。
+    let review_mini = svc
+        .submit(
+            actor,
+            role,
+            "t-e2e-sub-mini",
+            Submission {
+                kind: "miniapp".into(),
+                subject_id: app_id.clone(),
+                version: "1.0.0".into(),
+                idem: format!("sub-mini-{suffix}"),
+            },
         )
         .await
-        .expect("take down miniapp");
+        .expect("submit miniapp review");
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-approve-mini",
+        &review_mini.id,
+        Decision::Approve,
+        "ok",
+    )
+    .await
+    .expect("approve miniapp review");
+    // step-up 反例：无验码窗口时破坏性下架必须被拒绝；补窗口后再执行。
+    clear_step_up(&admin_store, actor).await;
+    assert!(
+        svc.decide(
+            actor,
+            role,
+            "t-e2e-td-mini-no-stepup",
+            &review_mini.id,
+            Decision::TakeDown,
+            "no stepup",
+        )
+        .await
+        .is_err(),
+        "缺少 step-up 窗口时发布域下架命令必须被拒绝"
+    );
+    seed_step_up(&admin_store, actor).await;
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-td-mini",
+        &review_mini.id,
+        Decision::TakeDown,
+        "e2e takedown",
+    )
+    .await
+    .expect("take down miniapp via admin review command");
     let (st, body) = send(&app, "GET", "/api/miniapps", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
@@ -235,18 +379,16 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     )
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND, "下架后 releases 应 404");
-    domain
-        .set_visibility(
-            "e2e-ops",
-            "miniapp",
-            &app_id,
-            "approved",
-            "e2e restore",
-            &format!("e2e-restore-{suffix}"),
-            1_700_000_100_300,
-        )
-        .await
-        .expect("restore miniapp");
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-restore-mini",
+        &review_mini.id,
+        Decision::Restore,
+        "e2e restore",
+    )
+    .await
+    .expect("restore miniapp via admin review command");
     let (st, body) = send(&app, "GET", "/api/miniapps", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
@@ -254,22 +396,42 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         "恢复后应重新可见: {body}"
     );
 
-    // 撤回 v1 → /api/miniapps 消失；再发 v2 → 重新可见且 latest=v2。
-    assert!(domain
-        .transition_release(&rel1, "published", "revoking", 1_700_000_100_400)
+    // 撤回 v1 → /api/miniapps 消失；再经管理面发 v2 → 重新可见且 latest=v2。
+    svc.revoke(actor, role, "t-e2e-revoke1", &rel1.id, "e2e revoke")
         .await
-        .expect("claim revoke"));
-    assert!(domain
-        .finish_revoke(&rel1, 1_700_000_100_410)
-        .await
-        .expect("finish revoke"));
+        .expect("revoke release v1 through admin service");
     let (st, body) = send(&app, "GET", "/api/miniapps", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         !miniapp_ids(&body).contains(&app_id),
         "撤回后应消失: {body}"
     );
-    publish_version(&domain, &app_id, "2.0.0", &rel2, 1_700_000_100_500).await;
+    let manifest2 = ReleaseManifest {
+        name: Some("真实小程序".into()),
+        icon: Some("https://cdn.example.invalid/icon.png".into()),
+        description: Some("真实描述".into()),
+        origins: vec!["https://app.example.invalid".into()],
+        manifest_digest: "sha256:e2e-manifest-v2".into(),
+        package_url: "https://cdn.example.invalid/pkg-v2.pkg".into(),
+    };
+    let rel2 = svc
+        .create_release_with_manifest(
+            actor,
+            role,
+            "t-e2e-rel2",
+            &app_id,
+            "2.0.0",
+            &format!("idem-rel2-{suffix}"),
+            manifest2,
+        )
+        .await
+        .expect("create release v2 through admin service");
+    svc.sign(actor, role, "t-e2e-sign2", &rel2.id)
+        .await
+        .expect("sign release v2");
+    svc.publish(actor, role, "t-e2e-pub2", &rel2.id)
+        .await
+        .expect("publish release v2");
     let (st, body) = send(&app, "GET", "/api/miniapps", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     let entry = body["items"]
@@ -280,37 +442,57 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         .expect("app restored after v2 publish");
     assert_eq!(entry["latest"]["version"], json!("2.0.0"), "{entry}");
 
-    // 下架/恢复服务 → /api/services 同步变化。
-    domain
-        .set_visibility(
-            "e2e-ops",
-            "service",
-            &svc_id,
-            "taken_down",
-            "e2e service down",
-            &format!("e2e-svis-{suffix}"),
-            1_700_000_100_600,
+    // 经审核命令下架/恢复服务 → /api/services 同步变化。
+    let review_svc = svc
+        .submit(
+            actor,
+            role,
+            "t-e2e-sub-svc",
+            Submission {
+                kind: "service".into(),
+                subject_id: svc_id.clone(),
+                version: "1".into(),
+                idem: format!("sub-svc-{suffix}"),
+            },
         )
         .await
-        .expect("take down service");
+        .expect("submit service review");
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-approve-svc",
+        &review_svc.id,
+        Decision::Approve,
+        "ok",
+    )
+    .await
+    .expect("approve service review");
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-td-svc",
+        &review_svc.id,
+        Decision::TakeDown,
+        "e2e service down",
+    )
+    .await
+    .expect("take down service via admin review command");
     let (st, body) = send(&app, "GET", "/api/services", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         !service_ids(&body).contains(&svc_id),
         "下架服务应隐藏: {body}"
     );
-    domain
-        .set_visibility(
-            "e2e-ops",
-            "service",
-            &svc_id,
-            "approved",
-            "e2e service restore",
-            &format!("e2e-svrestore-{suffix}"),
-            1_700_000_100_700,
-        )
-        .await
-        .expect("restore service");
+    svc.decide(
+        actor,
+        role,
+        "t-e2e-restore-svc",
+        &review_svc.id,
+        Decision::Restore,
+        "e2e service restore",
+    )
+    .await
+    .expect("restore service via admin review command");
     let (st, body) = send(&app, "GET", "/api/services", Some(&token)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
@@ -318,32 +500,16 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         "恢复服务应重新可见: {body}"
     );
 
-    // 清理本测试 PG 行，避免污染共享测试库。
-    let _ = sqlx::query("DELETE FROM publishing.mini_release WHERE app_id=$1")
-        .bind(&app_id)
-        .execute(&sql_pool)
-        .await;
-    let _ = sqlx::query(
-        "DELETE FROM publishing.runtime_visibility WHERE subject_id=$1 OR subject_id=$2",
-    )
-    .bind(&app_id)
-    .bind(&svc_id)
-    .execute(&sql_pool)
-    .await;
-    let _ = sqlx::query(
-        "DELETE FROM publishing.visibility_command WHERE subject_id=$1 OR subject_id=$2",
-    )
-    .bind(&app_id)
-    .bind(&svc_id)
-    .execute(&sql_pool)
-    .await;
-    let _ = sqlx::query("DELETE FROM publishing.release_command WHERE app_id=$1")
-        .bind(&app_id)
-        .execute(&sql_pool)
-        .await;
-    let _ = sqlx::query("DELETE FROM publishing.service_config WHERE service_id=$1")
-        .bind(&svc_id)
-        .execute(&sql_pool)
-        .await;
+    // 证据：控制面命令台账真实落库（不是假同步）。
+    assert!(!domain
+        .visibility_commands()
+        .await
+        .expect("visibility command ledger")
+        .is_empty());
+    assert!(!domain
+        .release_commands()
+        .await
+        .expect("release command ledger")
+        .is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

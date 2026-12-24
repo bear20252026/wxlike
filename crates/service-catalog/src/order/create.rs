@@ -22,6 +22,12 @@ impl OrderService {
         let actor = self.actor(session)?;
         self.validate_create_input(&request)?;
         let (quote, card) = self.validated_quote(&actor, &request).await?;
+        let Some(card) = card else {
+            return Err(ServiceError::new(
+                Code::BlockedExternal,
+                "no provider configured",
+            ));
+        };
         let key = format!("{actor}:{}", request.idempotency_key);
         let hash = request_hash(&quote, request.confirmed_amount_minor);
         // reserve 返回 Conflict 表示别人（或历史请求）持有该键：既不得执行，
@@ -64,7 +70,7 @@ impl OrderService {
         &self,
         actor: &str,
         request: &CreateOrderRequest,
-    ) -> Result<(Quote, ServiceCard)> {
+    ) -> Result<(Quote, Option<ServiceCard>)> {
         let quote = self.store.get_quote(&request.quote_id).await?;
         if quote.actor != actor {
             return Err(ServiceError::new(Code::NotFound, "quote not found"));
@@ -81,12 +87,28 @@ impl OrderService {
         if request.params != quote.params {
             return Err(ServiceError::new(Code::InvalidArgument, "params changed"));
         }
+        if let Some((directory, region)) = &self.directory {
+            let entry = directory
+                .resolve_service(&quote.service_id, region)
+                .await?
+                .ok_or_else(|| ServiceError::new(Code::NotFound, "service not found"))?;
+            if !entry.regions.is_empty() && !entry.regions.iter().any(|r| r == region) {
+                return Err(ServiceError::new(
+                    Code::BlockedExternal,
+                    "region unavailable",
+                ));
+            }
+            if entry.revision as u64 != quote.card_revision {
+                return Err(ServiceError::new(Code::Conflict, "price changed; re-quote"));
+            }
+            return Ok((quote, None));
+        }
         let card = self.catalog.get(&quote.service_id)?;
         if card.revision != quote.card_revision {
             return Err(ServiceError::new(Code::Conflict, "price changed; re-quote"));
         }
         require_card_available(&self.catalog, &card)?;
-        Ok((quote, card))
+        Ok((quote, Some(card)))
     }
 
     async fn place(

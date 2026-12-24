@@ -1,5 +1,4 @@
 //! #683 R2：发布域真实 PostgreSQL 集成验证（publishing schema，原生 async 仓储）。
-use wxlike_platform::storage::PostgresPool;
 use wxlike_publishing::{PublishingDomain, ReleaseRecord, ReviewItem};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -11,8 +10,10 @@ async fn postgres_publishing_domain_state_machine_and_command_ledger() {
     if url.trim().is_empty() {
         return;
     }
-    let pool = PostgresPool::open(&url).expect("postgres pool");
-    let domain = PublishingDomain::open_pg(pool.pool().clone());
+    let pool = sqlx::PgPool::connect(&url)
+        .await
+        .expect("postgres async pool");
+    let domain = PublishingDomain::open_pg(pool);
     let suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
@@ -87,6 +88,8 @@ async fn postgres_publishing_domain_state_machine_and_command_ledger() {
         signed_by: None,
         published_by: None,
         signature_digest: "sig-pg".into(),
+        manifest_digest: "sha256:pg-manifest".into(),
+        package_url: "https://cdn.example.invalid/pg.pkg".into(),
         created_at: 1_700_000_000_300,
         updated_at: 1_700_000_000_300,
     };
@@ -194,7 +197,10 @@ async fn postgres_publishing_domain_state_machine_and_command_ledger() {
         .runtime_services("CN")
         .await
         .expect("runtime services PG");
-    assert!(services.iter().all(|s| s.service_id != "svc-pg"));
+    assert!(
+        services.iter().all(|s| s.service_id != svc),
+        "下架服务应隐藏: {services:?}"
+    );
 
     let rr = domain
         .release_command(

@@ -22,6 +22,28 @@ impl PublishingService {
         version: &str,
         idem: &str,
     ) -> Result<Release> {
+        self.create_release_with_manifest(
+            actor,
+            role,
+            trace,
+            app_id,
+            version,
+            idem,
+            crate::publishing::ReleaseManifest::default(),
+        )
+        .await
+    }
+
+    pub async fn create_release_with_manifest(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        app_id: &str,
+        version: &str,
+        idem: &str,
+        manifest: crate::publishing::ReleaseManifest,
+    ) -> Result<Release> {
         auth::require(role, Resource::MiniApp, Action::Write)?;
         let app_id = crate::target::check_target(app_id)?;
         let version = crate::target::check_target(version)?;
@@ -35,6 +57,21 @@ impl PublishingService {
             return Ok(to_release(existing));
         }
         let now = now_ms();
+        if let Some(name) = manifest.name.as_deref().map(str::trim) {
+            if name.is_empty() {
+                return Err(AdminError::bad_input("小程序名称不能为空"));
+            }
+            let record = wxlike_publishing::MiniAppRecord {
+                app_id: app_id.clone(),
+                name: name.to_string(),
+                icon: manifest.icon.filter(|v| !v.trim().is_empty()),
+                description: manifest.description.filter(|v| !v.trim().is_empty()),
+                origins: manifest.origins.clone(),
+                updated_by: actor.to_string(),
+                updated_at: now,
+            };
+            self.domain.upsert_mini_app(&record).await?;
+        }
         let record = wxlike_publishing::ReleaseRecord {
             id: format!("rel_{}", wxlike_platform::random_hex(8)),
             app_id: app_id.clone(),
@@ -43,6 +80,8 @@ impl PublishingService {
             signed_by: None,
             published_by: None,
             signature_digest: String::new(),
+            manifest_digest: manifest.manifest_digest,
+            package_url: manifest.package_url,
             created_at: now,
             updated_at: now,
         };

@@ -1,6 +1,6 @@
 [features]
 default = ["sqlite-tests"]
-sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests", "wxlike-publishing/sqlite-tests"]
 
 [package]
 name = "wxlike-admin"

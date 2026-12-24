@@ -397,8 +397,8 @@ async fn list_apps(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Ap
             .map(|app| MiniApp {
                 app_id: app.app_id,
                 name: app.name,
-                icon: None,
-                description: None,
+                icon: app.icon,
+                description: app.description,
                 origins: app.origins,
                 releases: app
                     .releases

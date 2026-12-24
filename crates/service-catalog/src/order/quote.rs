@@ -23,7 +23,26 @@ impl OrderService {
         if quantity == 0 || quantity > self.config.max_quantity {
             return Err(ServiceError::new(Code::InvalidArgument, "quantity"));
         }
-        let card = self.catalog.get(service_id)?;
+        let card = if let Some((directory, region)) = &self.directory {
+            let entry = directory
+                .resolve_service(service_id, region)
+                .await?
+                .ok_or_else(|| ServiceError::new(Code::NotFound, "service not found"))?;
+            if !entry.regions.is_empty() && !entry.regions.iter().any(|r| r == region) {
+                return Err(ServiceError::new(
+                    Code::BlockedExternal,
+                    "region unavailable",
+                ));
+            }
+            // 发布域服务配置只登记目录元数据与 key_ref，不含可执行的供应商凭据/类型；
+            // 真实 provider 未接入前必须诚实阻塞（即使 provider 列表非空也没有匹配配置）。
+            return Err(ServiceError::new(
+                Code::BlockedExternal,
+                "no provider configured",
+            ));
+        } else {
+            self.catalog.get(service_id)?
+        };
         require_card_available(&self.catalog, &card)?;
         let provider = self.require_provider(&card)?;
         let availability = provider

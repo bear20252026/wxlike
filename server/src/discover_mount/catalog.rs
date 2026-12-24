@@ -104,6 +104,8 @@ impl ServiceDirectory for PublishingDirectory {
                         service_id: row.service_id,
                         name: row.title,
                         category: row.category,
+                        regions: serde_json::from_str(&row.regions).unwrap_or_default(),
+                        revision: row.version,
                     })
                     .collect()
             })
@@ -114,6 +116,38 @@ impl ServiceDirectory for PublishingDirectory {
                     "service directory unavailable",
                 )
             })
+    }
+
+    async fn resolve_service(
+        &self,
+        service_id: &str,
+        region: &str,
+    ) -> Result<Option<DirectoryEntry>, wxlike_service_catalog::ServiceError> {
+        let row = self
+            .domain
+            .runtime_service(service_id)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "resolve publishing service failed");
+                wxlike_service_catalog::ServiceError::new(
+                    wxlike_service_catalog::ServiceErrorCode::DependencyUnavailable,
+                    "service directory unavailable",
+                )
+            })?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let regions: Vec<String> = serde_json::from_str(&row.regions).unwrap_or_default();
+        if !regions.is_empty() && !regions.iter().any(|r| r == region) {
+            return Ok(None);
+        }
+        Ok(Some(DirectoryEntry {
+            service_id: row.service_id,
+            name: row.title,
+            category: row.category,
+            regions,
+            revision: row.version,
+        }))
     }
 }
 
@@ -156,17 +190,20 @@ pub async fn assemble(
         resolver: Arc::clone(&sessions),
     });
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let orders = Arc::new(OrderService::with_store(
+    let directory = publishing
+        .map(|domain| Arc::new(PublishingDirectory { domain }) as Arc<dyn ServiceDirectory>);
+    let mut orders = OrderService::with_store(
         Arc::clone(&catalog),
         production_providers(),
         Arc::new(UnwiredPayment),
         auth,
         clock,
         store,
-    ));
-
-    let directory = publishing
-        .map(|domain| Arc::new(PublishingDirectory { domain }) as Arc<dyn ServiceDirectory>);
+    );
+    if let Some(directory) = directory.clone() {
+        orders = orders.with_directory(directory, region.clone());
+    }
+    let orders = Arc::new(orders);
     Ok(CatalogApp::new(AppState {
         catalog,
         orders,

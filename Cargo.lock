@@ -7760,6 +7760,7 @@ dependencies = [
  "wxlike-search",
  "wxlike-security",
  "wxlike-service-catalog",
+ "wxlike-sqlstore",
  "wxlike-translation",
  "wxlike-transport-client",
  "wxlike-video",
