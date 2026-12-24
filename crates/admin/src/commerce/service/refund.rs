@@ -54,7 +54,11 @@ impl CommerceService {
         if note.trim().is_empty() {
             return Err(AdminError::bad_input("审批必须写意见"));
         }
-        let before = self.refund(refund_id)?.ok_or(AdminError::NotFound)?;
+        let svc = self.clone();
+        let lookup_id = refund_id.to_string();
+        let before = offload(move || svc.refund(&lookup_id))
+            .await?
+            .ok_or(AdminError::NotFound)?;
         if before.state == "approved" {
             return Ok(before);
         }

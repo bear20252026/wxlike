@@ -496,7 +496,8 @@ async fn start_stack_listeners(
             admin_cfg.platform_db = std::path::PathBuf::from(db);
             crate::admin_mount::align_accounts_db_to_platform(&mut admin_cfg);
             let embedded =
-                crate::admin_mount::start_with_config(admin_cfg, platform.clone(), commerce).await?;
+                crate::admin_mount::start_with_config(admin_cfg, platform.clone(), commerce)
+                    .await?;
             (
                 Some(embedded.addr),
                 Some(embedded.shutdown),

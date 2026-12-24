@@ -369,22 +369,70 @@ impl Commerce {
             )));
         }
         let now = self.now();
-        if let Some(pg) = &self.pg {
-            return pg.block_on(async {
-                let mut tx = pg.pool.begin().await?;
-                if let Some(existing) = load_refund_by_idem_pg(&mut *tx, idem).await? { tx.commit().await?; return Ok(existing); }
-                let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
-                if sum.saturating_add(amount_cents) > order.order.amount_cents {
-                    return Err(CommerceError::BadInput(format!("累计退款 {sum} + 本笔 {amount_cents} 超过订单金额 {} 分", order.order.amount_cents)));
-                }
-                let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
-                sqlx::query("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$7)")
-                    .bind(&id).bind(order_id).bind(amount_cents).bind(reason.trim()).bind(actor).bind(idem).bind(now).execute(&mut *tx).await?;
-                let out = load_refund_pg(&mut *tx, &id).await?.ok_or(CommerceError::NotFound)?;
-                tx.commit().await?;
-                Ok(out)
-            });
+        if self.pg.is_some() {
+            return self.request_merchant_refund_pg(
+                actor,
+                order_id,
+                amount_cents,
+                reason,
+                idem,
+                order.order.amount_cents,
+                now,
+            );
         }
+        self.request_merchant_refund_sqlite(
+            actor,
+            order_id,
+            amount_cents,
+            reason,
+            idem,
+            order.order.amount_cents,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_merchant_refund_pg(
+        &self,
+        actor: &str,
+        order_id: &str,
+        amount_cents: i64,
+        reason: &str,
+        idem: &str,
+        order_amount: i64,
+        now: i64,
+    ) -> Result<RefundRequest> {
+        let pg = self.pg.as_ref().ok_or(CommerceError::NotFound)?;
+        pg.block_on(async {
+            let mut tx = pg.pool.begin().await?;
+            if let Some(existing) = load_refund_by_idem_pg(&mut *tx, idem).await? {
+                tx.commit().await?;
+                return Ok(existing);
+            }
+            let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
+            if sum.saturating_add(amount_cents) > order_amount {
+                return Err(commerce_over_cap(sum, amount_cents, order_amount));
+            }
+            let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
+            sqlx::query("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$7)")
+                .bind(&id).bind(order_id).bind(amount_cents).bind(reason.trim()).bind(actor).bind(idem).bind(now).execute(&mut *tx).await?;
+            let out = load_refund_pg(&mut *tx, &id).await?.ok_or(CommerceError::NotFound)?;
+            tx.commit().await?;
+            Ok(out)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_merchant_refund_sqlite(
+        &self,
+        actor: &str,
+        order_id: &str,
+        amount_cents: i64,
+        reason: &str,
+        idem: &str,
+        order_amount: i64,
+        now: i64,
+    ) -> Result<RefundRequest> {
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(existing) = load_refund_by_idem_sqlite(&tx, idem)? {
@@ -392,11 +440,8 @@ impl Commerce {
             return Ok(existing);
         }
         let sum: i64 = tx.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=?1 AND state IN ('pending','partially_approved','processing','approved')", [order_id], |r| r.get(0))?;
-        if sum.saturating_add(amount_cents) > order.order.amount_cents {
-            return Err(CommerceError::BadInput(format!(
-                "累计退款 {sum} + 本笔 {amount_cents} 超过订单金额 {} 分",
-                order.order.amount_cents
-            )));
+        if sum.saturating_add(amount_cents) > order_amount {
+            return Err(commerce_over_cap(sum, amount_cents, order_amount));
         }
         let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
         tx.execute("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?7)",
@@ -453,65 +498,74 @@ impl Commerce {
                 reference: current.apply_ref.clone(),
             });
         }
-        if current.state != "pending" && current.state != "partially_approved" {
-            return Err(CommerceError::BadInput(format!(
-                "退款状态是 {}，不能再审批",
-                current.state
-            )));
-        }
-        if current.approved_by.as_deref() == Some(actor)
-            || current.second_approver.as_deref() == Some(actor)
-        {
-            return Err(CommerceError::BadInput(
-                "同一审批人不能重复计数：超过阈值的退款需要两个不同的人批准".into(),
-            ));
-        }
-        let mut first = current.approved_by.clone();
-        let mut second = current.second_approver.clone();
-        if first.is_none() {
-            first = Some(actor.to_string());
-        } else {
-            second = Some(actor.to_string());
-        }
-        let both = first.is_some() && second.is_some();
-        let apply = !requires_two || both;
+        validate_approvable(&current, actor)?;
+        let (first, second) = next_approvers(&current, actor);
+        let apply = !requires_two || (first.is_some() && second.is_some());
         let next_state = if apply {
             "processing"
         } else {
             "partially_approved"
         };
-        let now = self.now();
-        if let Some(pg) = &self.pg {
-            let updated = pg.block_on(async {
-                let changed = sqlx::query("UPDATE commerce_refund_requests SET state=$1,approved_by=$2,second_approver=$3,updated_at=$4 WHERE id=$5 AND state=$6 AND COALESCE(approved_by,'')=$7 AND COALESCE(second_approver,'')=$8")
-                    .bind(next_state).bind(first.as_deref()).bind(second.as_deref()).bind(now).bind(refund_id)
-                    .bind(&current.state).bind(current.approved_by.as_deref().unwrap_or("")).bind(current.second_approver.as_deref().unwrap_or(""))
-                    .execute(&pg.pool).await?.rows_affected();
-                Ok::<bool, CommerceError>(changed == 1)
-            })?;
-            if !updated {
-                return Err(CommerceError::BadInput(
-                    "退款状态已被其他审批改变，请刷新后重试".into(),
-                ));
-            }
-        } else {
-            let changed = self.lock().execute("UPDATE commerce_refund_requests SET state=?1,approved_by=?2,second_approver=?3,updated_at=?4 WHERE id=?5 AND state=?6 AND COALESCE(approved_by,'')=?7 AND COALESCE(second_approver,'')=?8",
-                params![next_state, first, second, now, refund_id, current.state, current.approved_by.clone().unwrap_or_default(), current.second_approver.clone().unwrap_or_default()])?;
-            if changed != 1 {
-                return Err(CommerceError::BadInput(
-                    "退款状态已被其他审批改变，请刷新后重试".into(),
-                ));
-            }
-        }
+        self.cas_approval(
+            refund_id,
+            &current,
+            next_state,
+            first.as_deref(),
+            second.as_deref(),
+        )?;
         if !apply {
-            let request = self
-                .merchant_refund(refund_id)?
-                .ok_or(CommerceError::NotFound)?;
-            return Ok(RefundApproval {
-                request,
-                reference: String::new(),
-            });
+            return self.pending_approval(refund_id);
         }
+        self.apply_refund_payout(refund_id, &current)
+    }
+
+    fn pending_approval(&self, refund_id: &str) -> Result<RefundApproval> {
+        let request = self
+            .merchant_refund(refund_id)?
+            .ok_or(CommerceError::NotFound)?;
+        Ok(RefundApproval {
+            request,
+            reference: String::new(),
+        })
+    }
+
+    fn cas_approval(
+        &self,
+        refund_id: &str,
+        current: &RefundRequest,
+        next_state: &str,
+        first: Option<&str>,
+        second: Option<&str>,
+    ) -> Result<()> {
+        let now = self.now();
+        let ok = match &self.pg {
+            Some(pg) => pg.block_on(async {
+                let changed = sqlx::query("UPDATE commerce_refund_requests SET state=$1,approved_by=$2,second_approver=$3,updated_at=$4 WHERE id=$5 AND state=$6 AND COALESCE(approved_by,'')=$7 AND COALESCE(second_approver,'')=$8")
+                    .bind(next_state).bind(first).bind(second).bind(now).bind(refund_id)
+                    .bind(&current.state).bind(current.approved_by.as_deref().unwrap_or("")).bind(current.second_approver.as_deref().unwrap_or(""))
+                    .execute(&pg.pool).await?.rows_affected() == 1;
+                Ok::<bool, CommerceError>(changed)
+            })?,
+            None => {
+                let changed = self.lock().execute("UPDATE commerce_refund_requests SET state=?1,approved_by=?2,second_approver=?3,updated_at=?4 WHERE id=?5 AND state=?6 AND COALESCE(approved_by,'')=?7 AND COALESCE(second_approver,'')=?8",
+                    params![next_state, first, second, now, refund_id, current.state, current.approved_by.clone().unwrap_or_default(), current.second_approver.clone().unwrap_or_default()])?;
+                changed == 1
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(CommerceError::BadInput(
+                "退款状态已被其他审批改变，请刷新后重试".into(),
+            ))
+        }
+    }
+
+    fn apply_refund_payout(
+        &self,
+        refund_id: &str,
+        current: &RefundRequest,
+    ) -> Result<RefundApproval> {
         let order = self
             .load_merchant_order(&current.order_id)?
             .ok_or(CommerceError::NotFound)?;
@@ -527,28 +581,53 @@ impl Commerce {
             &format!("merchant-refund:{}", current.id),
         ) {
             Ok(refund) => {
-                let reference = refund.id.clone();
-                let now = self.now();
-                if let Some(pg) = &self.pg {
-                    pg.block_on(async { sqlx::query("UPDATE commerce_refund_requests SET state='approved',apply_ref=$1,updated_at=$2 WHERE id=$3").bind(&reference).bind(now).bind(refund_id).execute(&pg.pool).await?; Ok(()) })?;
-                } else {
-                    self.lock().execute("UPDATE commerce_refund_requests SET state='approved',apply_ref=?1,updated_at=?2 WHERE id=?3", params![reference, now, refund_id])?;
-                }
+                self.mark_approved(refund_id, &refund.id)?;
                 let request = self
                     .merchant_refund(refund_id)?
                     .ok_or(CommerceError::NotFound)?;
-                Ok(RefundApproval { request, reference })
+                Ok(RefundApproval {
+                    request,
+                    reference: refund.id,
+                })
             }
             Err(err) => {
-                let now = self.now();
-                if let Some(pg) = &self.pg {
-                    let _ = pg.block_on(async { sqlx::query("UPDATE commerce_refund_requests SET state='apply_failed',updated_at=$1 WHERE id=$2 AND state='processing'").bind(now).bind(refund_id).execute(&pg.pool).await?; Ok::<(), CommerceError>(()) });
-                } else {
-                    let _ = self.lock().execute("UPDATE commerce_refund_requests SET state='apply_failed',updated_at=?1 WHERE id=?2 AND state='processing'", params![now, refund_id]);
-                }
+                self.mark_apply_failed(refund_id);
                 Err(err)
             }
         }
+    }
+
+    fn mark_approved(&self, refund_id: &str, reference: &str) -> Result<()> {
+        let now = self.now();
+        if let Some(pg) = &self.pg {
+            pg.block_on(async {
+                sqlx::query("UPDATE commerce_refund_requests SET state='approved',apply_ref=$1,updated_at=$2 WHERE id=$3")
+                    .bind(reference).bind(now).bind(refund_id).execute(&pg.pool).await?;
+                Ok::<(), CommerceError>(())
+            })?;
+            return Ok(());
+        }
+        self.lock().execute(
+            "UPDATE commerce_refund_requests SET state='approved',apply_ref=?1,updated_at=?2 WHERE id=?3",
+            params![reference, now, refund_id],
+        )?;
+        Ok(())
+    }
+
+    fn mark_apply_failed(&self, refund_id: &str) {
+        let now = self.now();
+        if let Some(pg) = &self.pg {
+            let _ = pg.block_on(async {
+                sqlx::query("UPDATE commerce_refund_requests SET state='apply_failed',updated_at=$1 WHERE id=$2 AND state='processing'")
+                    .bind(now).bind(refund_id).execute(&pg.pool).await?;
+                Ok::<(), CommerceError>(())
+            });
+            return;
+        }
+        let _ = self.lock().execute(
+            "UPDATE commerce_refund_requests SET state='apply_failed',updated_at=?1 WHERE id=?2 AND state='processing'",
+            params![now, refund_id],
+        );
     }
 
     /// 列出真实对账差异（按 run/batch 过滤）。admin 仅做视图映射。
@@ -624,6 +703,40 @@ impl Commerce {
         }
         conn.query_row("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE id=?1", [diff_id], recon_from_sqlite).map_err(Into::into)
     }
+}
+
+fn commerce_over_cap(sum: i64, amount: i64, order_amount: i64) -> CommerceError {
+    CommerceError::BadInput(format!(
+        "累计退款 {sum} + 本笔 {amount} 超过订单金额 {order_amount} 分"
+    ))
+}
+
+fn validate_approvable(current: &RefundRequest, actor: &str) -> Result<()> {
+    if current.state != "pending" && current.state != "partially_approved" {
+        return Err(CommerceError::BadInput(format!(
+            "退款状态是 {}，不能再审批",
+            current.state
+        )));
+    }
+    if current.approved_by.as_deref() == Some(actor)
+        || current.second_approver.as_deref() == Some(actor)
+    {
+        return Err(CommerceError::BadInput(
+            "同一审批人不能重复计数：超过阈值的退款需要两个不同的人批准".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn next_approvers(current: &RefundRequest, actor: &str) -> (Option<String>, Option<String>) {
+    let mut first = current.approved_by.clone();
+    let mut second = current.second_approver.clone();
+    if first.is_none() {
+        first = Some(actor.to_string());
+    } else {
+        second = Some(actor.to_string());
+    }
+    (first, second)
 }
 
 fn card_from_parts(
