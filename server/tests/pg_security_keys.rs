@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tower::ServiceExt as _;
 use wxlike_core::e2ee::Device;
-use wxlike_platform::{AccountSessions, Platform, PlatformOptions};
+use wxlike_platform::{Platform, PlatformOptions};
 use wxlike_security::device_keys_pg;
 use wxlike_security::SecError;
 use wxlike_server::identity_mount;

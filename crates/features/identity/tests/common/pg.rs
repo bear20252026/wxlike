@@ -41,7 +41,7 @@ pub fn with_pg<T>(f: impl for<'a> FnOnce(&'a (dyn SqlExec + 'a)) -> T) -> Option
     // 主测试 job 里 panic。
     pg_url()?;
     let db = open_db();
-    Some(db.with_identity_exec(f))
+    Some(db.with_identity_exec(|exec| f(exec)))
 }
 
 /// 生成进程内唯一的测试前缀，避免持久 PG 上重复运行互相干扰。

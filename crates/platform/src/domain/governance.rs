@@ -117,6 +117,9 @@ impl GovernanceDeviceSink for ChannelGovernanceSink {
     }
 }
 
+/// 群成员缓存清理回调（#684 3B-2f 后缓存归 server `relations_mount` 持有）。
+type GroupCacheClearHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// 平台联动端口的连接与缓存句柄。由 [`crate::Platform::open_with`] 装配。
 pub(crate) struct GovernanceLinks {
     /// 独立连接（文件库才有）。`None` = 内存库或 PG profile。
@@ -126,7 +129,7 @@ pub(crate) struct GovernanceLinks {
     /// 群成员缓存清理钩子（#684 3B-2f 后缓存归 server `relations_mount` 持有）。
     /// 治理 `CacheClear{scope:"group"}` 与账户注销联动经此回调清掉挂载侧缓存；
     /// `None`（未装配关系挂载，如纯 platform 单测）时清理事件仅留痕。
-    group_cache_clear: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    group_cache_clear: Mutex<Option<GroupCacheClearHook>>,
     /// 设备侧联动句柄（断 WS/QUIC 泵）。`None` = 本进程没跑 hub（测试 /
     /// 嵌入式 / 未装配），断连事件只留痕。
     device_sink: Mutex<Option<Arc<dyn GovernanceDeviceSink>>>,
@@ -159,7 +162,7 @@ impl GovernanceLinks {
     }
 
     /// 注入关系域群缓存清理钩子（由 server `relations_mount::assemble` 调用）。
-    pub(crate) fn set_group_cache_clear_hook(&self, hook: Arc<dyn Fn(&str) + Send + Sync>) {
+    pub(crate) fn set_group_cache_clear_hook(&self, hook: GroupCacheClearHook) {
         *self
             .group_cache_clear
             .lock()

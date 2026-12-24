@@ -7,12 +7,10 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::groups_admin`]。
 
-use crate::relations_mount::RelationsService;
-
 use serde::{Deserialize, Serialize};
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::{AuditTrail, Platform};
+use wxlike_platform::AuditTrail;
 
 use crate::relations_mount::domain::groups::{GroupCacheEntry, ROLE_ADMIN, ROLE_OWNER};
 use crate::relations_mount::repo::groups::{
@@ -666,7 +664,7 @@ mod tests {
     /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
     /// open_pg()` 无需改动。
     struct PgTestEnv {
-        service: RelationsService,
+        service: Arc<RelationsService>,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
 

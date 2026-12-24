@@ -5,11 +5,9 @@
 //! [`wxlike_platform::domain::idem`]（钱包 `wallet_idem` 与通用 `idempotency` 的单一实现），
 //! 不在本模块另写第二套占位/分类。
 
-use crate::relations_mount::RelationsService;
-
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::{MailboxRead, Platform};
+use wxlike_platform::MailboxRead;
 
 use crate::relations_mount::domain::groups::{MAX_GROUP_MEMBERS, ROLE_MEMBER, ROLE_OWNER};
 use crate::relations_mount::repo::groups::{insert_group, insert_member, user_exists};

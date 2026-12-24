@@ -23,12 +23,10 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::groups`]。
 
-use crate::relations_mount::RelationsService;
-
 use serde::Serialize;
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::{AuditTrail, Platform};
+use wxlike_platform::AuditTrail;
 
 use crate::relations_mount::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
@@ -770,11 +768,12 @@ pub struct GroupQrJoinability {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relations_mount::RelationsService;
     use wxlike_platform::error::Result;
     use wxlike_platform::storage::params;
     use wxlike_platform::Platform;
 
-    fn sqlite_platform() -> RelationsService {
+    fn sqlite_platform() -> std::sync::Arc<RelationsService> {
         let platform = Platform::in_memory_with(wxlike_platform::PlatformOptions {
             session_ttl_ms: 60_000,
             pbkdf2_rounds: 1_000,
@@ -891,7 +890,7 @@ mod tests {
     fn sqlite_concurrent_revoke_and_remove_never_zero_admins() {
         use std::sync::{Arc, Barrier};
 
-        let p = Arc::new(sqlite_platform());
+        let p = sqlite_platform();
         let owner = p.register("owner", "pw").expect("owner");
         let a1 = p.register("a1", "pw").expect("a1");
         let a2 = p.register("a2", "pw").expect("a2");
@@ -978,7 +977,7 @@ mod pg_concurrency_tests {
     /// 无法串行化并发 `set_var`。`Deref` 到 [`Platform`]，既有调用点 `let Some(p) =
     /// open_pg()` 无需改动。
     struct PgTestEnv {
-        service: RelationsService,
+        service: Arc<RelationsService>,
         _guard: std::sync::MutexGuard<'static, ()>,
     }
 

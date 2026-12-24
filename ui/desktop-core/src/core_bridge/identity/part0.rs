@@ -300,7 +300,7 @@ pub(crate) fn cancel_qr_ticket(
         match call_platform(state, "GET", &poll_path, None, None) {
             Ok((poll_status, poll_value))
                 if poll_status.is_success()
-                    && qr_poll_state(poll_value).as_deref() == Some("rejected") =>
+                    && qr_poll_state(poll_value.clone()).as_deref() == Some("rejected") =>
             {
                 return Ok(());
             }

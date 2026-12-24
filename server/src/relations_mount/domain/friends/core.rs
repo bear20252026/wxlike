@@ -10,8 +10,6 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::friends`]。
 
-use crate::relations_mount::RelationsService;
-
 use serde::Serialize;
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;

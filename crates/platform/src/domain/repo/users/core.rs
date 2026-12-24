@@ -37,7 +37,7 @@ pub fn user_exists(c: &StorageConnection<'_>, user_id: &str) -> Result<bool> {
     .is_some())
 }
 
-pub(in crate::domain) struct SqliteUsersRepo<'a> {
+pub struct SqliteUsersRepo<'a> {
     conn: &'a Connection,
 }
 
@@ -259,7 +259,7 @@ impl UsersRepo for SqliteUsersRepo<'_> {
 
 /// PostgreSQL 实现。物理表是 `identity_user`，不是 `users` 视图；写路径
 /// 不依赖视图触发器，读路径也不依赖视图的列别名。
-pub(in crate::domain) struct PostgresUsersRepo<'a> {
+pub struct PostgresUsersRepo<'a> {
     pg: PgRef<'a>,
 }
 

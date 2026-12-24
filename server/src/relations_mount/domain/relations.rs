@@ -10,18 +10,14 @@
 //!
 //! **领域层**：本模块只含业务规则与类型，SQL 一律走 [`crate::relations_mount::repo::relations`]。
 
-use crate::relations_mount::RelationsService;
-
-use serde::{Deserialize, Serialize};
-use wxlike_platform::error::{PlatformError, Result};
-use wxlike_platform::validate;
-use wxlike_platform::Platform;
-
 use crate::relations_mount::repo::relations::{
     accepted_request, allow_strangers, blocked, blocked_ids, decide_request, delete_block,
     insert_block, message_gate, patch_friend_meta, requests_in, requests_out, set_allow_strangers,
     shared_group_ids, upsert_request, user_exists,
 };
+use serde::{Deserialize, Serialize};
+use wxlike_platform::error::{PlatformError, Result};
+use wxlike_platform::validate;
 
 // 注：`From<wxlike_relations::RelError> for PlatformError` 定义在 platform
 // crate（`crates/platform/src/error.rs`），因为 `PlatformError` 是 platform 类型，

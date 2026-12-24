@@ -113,6 +113,7 @@ pub(crate) fn idem_claim(
 /// * `Ok(None)`：`Fresh`，处理器继续执行业务写；
 /// * `Ok(Some(value))`：命中同键同参的已完成请求，处理器直接回放返回；
 /// * `Err(_)`：异参冲突或上一笔仍在进行，事务回滚、不执行业务写。
+///
 /// #684 3B-2f：server 关系挂载建群幂等复用，提升为 `pub`。
 pub fn idem_guard(
     port: &StorageConnection<'_>,
