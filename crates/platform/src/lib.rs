@@ -97,10 +97,9 @@ pub use crate::relation_facts::RelationFacts;
 // GroupModeration 五个关系门面 trait 随关系域迁入 server `relations_mount::facade`。
 pub use crate::facade::{
     AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AdminOpsDesk,
-    AuditTrail,
-    CallInspector, CommunityOps, ConversationAccess, GovernanceGate, LiveOps, MailboxRead,
-    MediaOps, MessagingPrefs, ModerationDesk, RealtimeCalls, ReportDesk, SessionDevice,
-    SessionPair, StatusOps,
+    AuditTrail, CallInspector, CommunityOps, ConversationAccess, GovernanceGate, LiveOps,
+    MailboxRead, MediaOps, MessagingPrefs, ModerationDesk, RealtimeCalls, ReportDesk,
+    SessionDevice, SessionPair, StatusOps,
 };
 pub use crate::facade::{
     AdminRead, AdminReadError, AuditFilter as AdminAuditFilter, AuditQuery as AdminAuditQuery,
