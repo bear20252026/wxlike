@@ -76,12 +76,22 @@ async fn send(
     (status, value)
 }
 
-async fn send_bytes(app: &Router, method: &str, uri: &str, raw: &[u8]) -> StatusCode {
-    let request = Request::builder()
+async fn send_bytes(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    raw: &[u8],
+    token: Option<&str>,
+) -> StatusCode {
+    let mut builder = Request::builder()
         .method(method)
         .uri(uri)
         .extension(peer())
-        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let request = builder
         .body(Body::from(raw.to_vec()))
         .expect("build request");
     app.clone()
@@ -207,7 +217,7 @@ async fn device_key_and_recovery_code_routes_require_session() {
 async fn recovery_reset_parses_body_and_reports_business_error() {
     let app = test_app();
     // 坏 JSON 在 handler 解析阶段即 400（路由存在，不是 404）。
-    let status = send_bytes(&app, "POST", "/api/recovery/reset", b"{not-json").await;
+    let status = send_bytes(&app, "POST", "/api/recovery/reset", b"{not-json", None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // 合法 JSON、未知用户：应进入风控/恢复码业务路径并返回 4xx，而非路由缺失 404。
@@ -271,7 +281,7 @@ async fn devices_register_list_sanitize_revoke_and_cross_user_404() {
     assert_eq!(status, StatusCode::NO_CONTENT, "register: {body}");
 
     // 坏 JSON 在解析阶段 400。
-    let status = send_bytes(&app, "POST", "/api/devices", b"{bad").await;
+    let status = send_bytes(&app, "POST", "/api/devices", b"{bad", Some(&alice_tok)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // 为 alice 签发一台带 device_id 的登录会话（模拟安卓设备）。
@@ -419,7 +429,7 @@ async fn keys_publish_own_claim_self_drained_and_stranger_404() {
     assert_eq!(status, StatusCode::NO_CONTENT, "publish: {body}");
 
     // 坏 JSON → 400（解析臂）。
-    let status = send_bytes(&app, "POST", "/api/keys", b"{bad").await;
+    let status = send_bytes(&app, "POST", "/api/keys", b"{bad", Some(&alice_tok)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     // own → 200，回本人密钥包。
@@ -565,7 +575,7 @@ async fn recovery_code_requires_factor_when_2fa_enabled() {
 #[tokio::test]
 async fn recovery_reset_wrong_code_records_failure_and_correct_code_clears() {
     let (app, state) = test_stack();
-    let (alice, token) = signup(&app, "alice").await;
+    let (_alice_uid, token) = signup(&app, "alice").await;
 
     // 2FA 未开：签发一次性恢复码。
     let (status, body) = send(
@@ -588,7 +598,7 @@ async fn recovery_reset_wrong_code_records_failure_and_correct_code_clears() {
         "POST",
         "/api/recovery/reset",
         Some(json!({
-            "name": alice,
+            "name": "alice",
             "recovery_code": "0000-0000-0000-0000",
             "new_password": "new-password-123",
         })),
@@ -601,7 +611,7 @@ async fn recovery_reset_wrong_code_records_failure_and_correct_code_clears() {
     );
 
     let now = wxlike_core::types::now_ms();
-    let risk_key = format!("recovery:{alice}");
+    let risk_key = "recovery:alice".to_string();
     assert!(
         state.risk().count(Action::Login, &risk_key, now).unwrap() >= 1,
         "错误恢复码应记一次登录风控失败计数"
@@ -613,7 +623,7 @@ async fn recovery_reset_wrong_code_records_failure_and_correct_code_clears() {
         "POST",
         "/api/recovery/reset",
         Some(json!({
-            "name": alice,
+            "name": "alice",
             "recovery_code": good_code,
             "new_password": "new-password-123",
         })),
