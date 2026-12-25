@@ -62,7 +62,7 @@
 
 - **B1 统一 wire v3**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；`client-web` 去掉 20ms 轮询改为回调 `Waker` 唤醒（2026-12-25）；剩余：桌面 `ui/desktop-core` 接入该实现并删自建泵，退役旧 v1/v2 路径。
 - **B2 桌面端接入共享核心**：`ui/desktop-core` 改用 `client-core::Session` + `EventSource`（QUIC 走 `QuicEventSource` 或合并后的统一实现），删除自定义 `recv_pump_loop`、独立 1 秒 outbox OS 线程与重复本地状态层；发送/重连/租约/幂等只保留一套。
-- **B3 幂等与密钥**：HTTP/QUIC 跨通道统一幂等键，服务端与客户端本地存储均以 DB 唯一约束兜底；桌面密钥迁 OS 密钥链/Keystore，`FileSecrets` 不再是默认；关闭 `SECRETS-OS-BACKED`。
+- **B3 幂等与密钥（发送侧已统一）**：带 `idempotency_key` 的 text/image/voice/file/sticker 已统一走 HTTP 幂等发送 + 同键重放/同键 QUIC 回退（2026-12-25），服务端 `idempotent_msg_id` 与客户端 `messaging_quic_fallback_msg_id` 同算法；剩余：桌面无键发送/直接 QUIC 路径与 HTTP 统一语义、客户端本地存储唯一约束兜底；桌面密钥迁 OS 密钥链/Keystore，`FileSecrets` 不再是默认；关闭 `SECRETS-OS-BACKED`。
 - **B4 核心 IM 对等**：`apps/desktop-web` 新壳完成核心 IM 页面与 8 状态模型，未实现能力显示 `Unavailable(reason)`，生产零 demo/mock 回退；逐步关闭 `OLD-UI-RETIREMENT`。
 - **B5 宿主边界收口**：`ui/src-tauri` 的 `NATIVE_PLATFORM_COMMANDS`（`win_control`/`win_state`/`mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window`）保持有界例外，补与 `core_dispatch` 一致的锁策略/错误信封测试；新增 raw IPC 需在 `ui/README.md` 与 `ci/jobs/tests/test_ci.py` 同步登记并说明为何不能走 `core_dispatch`。
 

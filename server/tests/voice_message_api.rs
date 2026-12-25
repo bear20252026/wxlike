@@ -274,6 +274,57 @@ fn waveform40(value: u8) -> Vec<u8> {
     vec![value; 40]
 }
 
+/// 造一个表情对象（purpose=sticker, image/png），用于 sticker 正向与 file 非图片拒绝用例。
+async fn upload_sticker_object(app: &Router, token: &str, bytes: &[u8]) -> String {
+    let digest = ids::sha256_hex(bytes);
+    let (status, started) = send(
+        app,
+        request(
+            "POST",
+            "/api/v1/uploads",
+            Some(token),
+            Some(json!({
+                "purpose": "sticker",
+                "name": "wave.png",
+                "size": bytes.len(),
+                "mime": "image/png",
+                "digest": digest,
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "start sticker upload: {started}"
+    );
+    let upload_id = started["upload_id"]
+        .as_str()
+        .expect("upload_id")
+        .to_string();
+    let chunk = Request::builder()
+        .method("PUT")
+        .uri(format!("/api/v1/uploads/{upload_id}/chunks?offset=0"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-chunk-sha256", &digest)
+        .body(Body::from(bytes.to_vec()))
+        .unwrap();
+    let (status, _) = send(app, chunk).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, done) = send(
+        app,
+        request(
+            "POST",
+            &format!("/api/v1/uploads/{upload_id}/complete"),
+            Some(token),
+            Some(json!({ "digest": digest })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "complete sticker upload: {done}");
+    done["object_id"].as_str().expect("object_id").to_string()
+}
+
 // ---------------------------------------------------------------------------
 
 /// 合法语音：落库并从 history / 单条读回完整 voice 字段；同键重放不产生第二条。
@@ -654,6 +705,121 @@ async fn voice_rejects_missing_and_non_voice_media() {
     assert!(body.to_string().contains("MEDIA_NOT_VOICE"), "{body}");
 
     assert!(history(&app, &tb, &conv).await.is_empty());
+
+    stack.shutdown(std::time::Duration::from_secs(2)).await;
+}
+
+/// 文件消息走 HTTP：落库 `msg.file`，大小/digest 校验媒体对象，同键重放同 msg_id。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn file_send_round_trips_and_is_idempotent() {
+    let stack = boot().await;
+    let app = stack.app.clone();
+    let (alice, ta) = register(&app, "file-ok-a").await;
+    let (bob, tb) = register(&app, "file-ok-b").await;
+    befriend(&app, &ta, &bob, &tb).await;
+    let conv = direct(&alice, &bob);
+
+    let bytes = b"hello file over http";
+    let media_id = upload_file_object(&app, &ta, bytes).await;
+    let digest = ids::sha256_hex(bytes);
+
+    // 声明大小与媒体对象不一致 ⇒ 400，不得落库。
+    let (status, body) = post_send(
+        &app,
+        &ta,
+        &conv,
+        json!({
+            "kind": "file",
+            "media_id": media_id,
+            "name": "note.txt",
+            "size": bytes.len() + 1,
+            "sha256": digest,
+            "idempotency_key": "file-bad-size",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "大小不符：{body}");
+    assert!(body.to_string().contains("FILE_SIZE_MISMATCH"), "{body}");
+
+    let payload = json!({
+        "kind": "file",
+        "media_id": media_id,
+        "name": "note.txt",
+        "size": bytes.len(),
+        "sha256": digest,
+        "idempotency_key": "file-ok-1",
+    });
+    let (status, sent) = post_send(&app, &ta, &conv, payload.clone()).await;
+    assert_eq!(status, StatusCode::OK, "send file: {sent}");
+    let msg_id = sent["msg_id"].as_str().expect("msg_id").to_string();
+
+    let rows = wait_rows(&app, &tb, &conv, 1).await;
+    let v = &rows[0];
+    assert_eq!(v["kind"], "msg.file", "文件消息类型：{v}");
+    assert_eq!(v["payload"]["media_id"], media_id);
+    assert_eq!(v["payload"]["name"], "note.txt");
+    assert_eq!(v["payload"]["size"], bytes.len());
+    assert_eq!(v["payload"]["sha256"], digest);
+
+    let (status, replay) = post_send(&app, &ta, &conv, payload).await;
+    assert_eq!(status, StatusCode::OK, "replay file: {replay}");
+    assert_eq!(replay["msg_id"], msg_id, "同键重放必须同一 msg_id");
+    assert_eq!(history(&app, &tb, &conv).await.len(), 1, "不得重复落库");
+
+    stack.shutdown(std::time::Duration::from_secs(2)).await;
+}
+
+/// 表情消息走 HTTP：只接受 image/* 或 purpose=sticker；落库 `msg.sticker`，同键重放同 msg_id。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sticker_send_round_trips_and_rejects_text_media() {
+    let stack = boot().await;
+    let app = stack.app.clone();
+    let (alice, ta) = register(&app, "sticker-ok-a").await;
+    let (bob, tb) = register(&app, "sticker-ok-b").await;
+    befriend(&app, &ta, &bob, &tb).await;
+    let conv = direct(&alice, &bob);
+
+    // 普通文本文件不能当表情。
+    let text_id = upload_file_object(&app, &ta, b"not an image").await;
+    let (status, body) = post_send(
+        &app,
+        &ta,
+        &conv,
+        json!({
+            "kind": "sticker",
+            "media_id": text_id,
+            "sticker": "note",
+            "pack": "default",
+            "idempotency_key": "sticker-bad",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "非图片媒体：{body}");
+    assert!(body.to_string().contains("MEDIA_NOT_STICKER"), "{body}");
+
+    let media_id = upload_sticker_object(&app, &ta, b"fake-png-sticker").await;
+    let payload = json!({
+        "kind": "sticker",
+        "media_id": media_id,
+        "sticker": "wave",
+        "pack": "default",
+        "idempotency_key": "sticker-ok-1",
+    });
+    let (status, sent) = post_send(&app, &ta, &conv, payload.clone()).await;
+    assert_eq!(status, StatusCode::OK, "send sticker: {sent}");
+    let msg_id = sent["msg_id"].as_str().expect("msg_id").to_string();
+
+    let rows = wait_rows(&app, &tb, &conv, 1).await;
+    let v = &rows[0];
+    assert_eq!(v["kind"], "msg.sticker", "表情消息类型：{v}");
+    assert_eq!(v["payload"]["media_id"], media_id);
+    assert_eq!(v["payload"]["pack"], "default");
+    assert_eq!(v["payload"]["id"], "wave");
+
+    let (status, replay) = post_send(&app, &ta, &conv, payload).await;
+    assert_eq!(status, StatusCode::OK, "replay sticker: {replay}");
+    assert_eq!(replay["msg_id"], msg_id, "同键重放必须同一 msg_id");
+    assert_eq!(history(&app, &tb, &conv).await.len(), 1, "不得重复落库");
 
     stack.shutdown(std::time::Duration::from_secs(2)).await;
 }

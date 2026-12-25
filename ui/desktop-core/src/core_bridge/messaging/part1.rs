@@ -121,6 +121,54 @@ pub fn messaging_send_wire_body(
 }
 
 /// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
+/// 富消息（voice/file/sticker）的 `POST /api/conv/{conv}/send` JSON body。
+/// 字段与服务端 `SendBody` 对齐；键同样只放在 body 里，空白键不写入。
+pub fn messaging_send_rich_wire_body(
+    kind: &str,
+    body: &Value,
+    key: Option<&str>,
+) -> Option<Value> {
+    let mut wire = serde_json::Map::new();
+    wire.insert("kind".to_string(), json!(kind));
+    match kind {
+        "voice" => {
+            for field in ["media_id", "duration_ms", "waveform"] {
+                if let Some(value) = body.get(field) {
+                    wire.insert(field.to_string(), value.clone());
+                }
+            }
+        }
+        "file" => {
+            for field in ["media_id", "name", "size", "sha256"] {
+                if let Some(value) = body.get(field) {
+                    wire.insert(field.to_string(), value.clone());
+                }
+            }
+        }
+        "sticker" => {
+            if let Some(media_id) = body.get("media_id") {
+                wire.insert("media_id".to_string(), media_id.clone());
+            }
+            wire.insert(
+                "pack".to_string(),
+                body.get("pack")
+                    .cloned()
+                    .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    .unwrap_or_else(|| json!("default")),
+            );
+            if let Some(sticker) = body.get("sticker") {
+                wire.insert("sticker".to_string(), sticker.clone());
+            }
+        }
+        _ => return None,
+    }
+    if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
+        wire.insert("idempotency_key".to_string(), json!(key));
+    }
+    Some(Value::Object(wire))
+}
+
+/// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
 pub fn messaging_request_idempotency_key(idempotency_key: Option<&str>) -> Option<String> {
     idempotency_key
         .map(str::trim)
@@ -186,14 +234,14 @@ pub(crate) fn ensure_plaintext_allowed(state: &AppState, conv_id: &str) -> Resul
 }
 
 impl AppState {
-    /// HTTP 传输失败回退 QUIC 的文本发送：用同一 key 派生稳定 `msg_id`，
+    /// HTTP 传输失败回退 QUIC 的通用发送：用同一 key 派生稳定 `msg_id`，
     /// 发送失败仍走既有 outbox 持久化（task_id=msg_id，重启后泵重发同一条 envelope）。
     /// 返回 `accepted`：true=QUIC 直连成功并已回显；false=已落 outbox 排队。
-    pub(crate) fn send_text_status_idem(
+    pub(crate) fn send_body_status_idem(
         &self,
         conv_id: &str,
         to: Vec<String>,
-        text: &str,
+        body: wxlike_core::MsgBody,
         key: &str,
     ) -> Result<bool, String> {
         ensure_plaintext_allowed(self, conv_id)?;
@@ -203,7 +251,7 @@ impl AppState {
             me.clone(),
             to,
             self.next_seq(),
-            wxlike_core::MsgBody::Text(text.to_string()),
+            body,
         );
         env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
         match crate::wait(self.client()?.send(&env)) {
@@ -215,7 +263,23 @@ impl AppState {
         }
     }
 
-    /// 图片版 [`AppState::send_text_status_idem`]：QUIC 帧携带同一 key 派生的 msg_id。
+    /// 文本版：用同一 key 派生稳定 `msg_id` 回退 QUIC。
+    pub(crate) fn send_text_status_idem(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        text: &str,
+        key: &str,
+    ) -> Result<bool, String> {
+        self.send_body_status_idem(
+            conv_id,
+            to,
+            wxlike_core::MsgBody::Text(text.to_string()),
+            key,
+        )
+    }
+
+    /// 图片版：QUIC 帧携带同一 key 派生的 msg_id。
     pub(crate) fn send_image_status_idem(
         &self,
         conv_id: &str,
@@ -223,23 +287,12 @@ impl AppState {
         media_id: &str,
         key: &str,
     ) -> Result<bool, String> {
-        ensure_plaintext_allowed(self, conv_id)?;
-        let me = self.user_id()?;
-        let mut env = wxlike_core::Envelope::with_body(
+        self.send_body_status_idem(
             conv_id,
-            me.clone(),
             to,
-            self.next_seq(),
             wxlike_core::MsgBody::Bytes(media_id.as_bytes().to_vec()),
-        );
-        env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
-        match crate::wait(self.client()?.send(&env)) {
-            Ok(()) => {
-                self.append_own_echo(&env, None);
-                Ok(true)
-            }
-            Err(err) => self.queue_for_retry(&env, &err, None).map(|_| false),
-        }
+            key,
+        )
     }
 }
 
@@ -290,13 +343,38 @@ pub(crate) fn send_image_idem_fallback(
     }
 }
 
+/// 富消息版幂等发送：HTTP 幂等 + 同键重放确认 + 同键派生 QUIC 回退。
+/// `msg_body` 已在本地用 `msgmeta` 校验过，回退时直接复用同一 body。
+pub(crate) fn send_rich_idem_fallback(
+    state: &AppState,
+    conv_id: &str,
+    to: Vec<String>,
+    body: &Value,
+    kind: &str,
+    msg_body: wxlike_core::MsgBody,
+    key: &str,
+) -> Result<bool, BridgeError> {
+    let wire = messaging_send_rich_wire_body(kind, body, Some(key))
+        .ok_or_else(|| BridgeError::Other(format!("构造 {kind} 发送体失败")))?;
+    match state.send_message_http(conv_id, to.clone(), &wire) {
+        Ok(Some(_)) => return Ok(true),
+        Err(e) => return Err(BridgeError::Other(e)),
+        Ok(None) => {}
+    }
+    match state.send_message_http(conv_id, to.clone(), &wire) {
+        Ok(Some(_)) => Ok(true),
+        Err(e) => Err(BridgeError::Other(e)),
+        Ok(None) => Ok(state.send_body_status_idem(conv_id, to, msg_body, key)?),
+    }
+}
+
 /// 按 body.kind 分派到对应的 AppState 发送方法。
 ///
-/// text/image 在带请求级 `idempotency_key` 时优先走服务端 HTTP 幂等发送
-/// （`AppState::send_message_http`）：服务端按 `(user, conv, key)` 去重，同键重放
-/// 返回同一 `msg_id`。传输层失败（`Ok(None)`）先同键重放确认，再回退 QUIC 保投递；
-/// 服务端明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
-/// 无键或其它 kind 保持既有 QUIC 行为不变。
+/// text/image/voice/file/sticker 在带请求级 `idempotency_key` 时优先走服务端 HTTP
+/// 幂等发送（`AppState::send_message_http`）：服务端按 `(user, conv, key)` 去重，
+/// 同键重放返回同一 `msg_id`。传输层失败（`Ok(None)`）先同键重放确认，再回退 QUIC
+/// 保投递；服务端明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
+/// 无键保持既有 QUIC 行为不变。
 pub(crate) fn send_body_by_kind(
     state: &AppState,
     conv_id: &str,
@@ -328,28 +406,16 @@ pub(crate) fn send_body_by_kind(
                 None => Ok(state.send_image_status(conv_id, to, media_id)?),
             }
         }
-        "file" => Ok(state.send_file_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            body["name"].as_str().unwrap_or_default(),
-            body["size"].as_u64().unwrap_or(0),
-            body["sha256"].as_str().unwrap_or(""),
-        )?),
-        "voice" => Ok(state.send_voice_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            body["duration_ms"].as_u64().unwrap_or(0) as u32,
-            Vec::new(),
-        )?),
-        "sticker" => Ok(state.send_sticker_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            "default",
-            body["sticker"].as_str().unwrap_or_default(),
-        )?),
+        "file" | "voice" | "sticker" => {
+            let msg_body = crate::app_state::rich_msg_body(kind, body)
+                .map_err(BridgeError::Validation)?;
+            match key.as_deref() {
+                Some(key) => {
+                    send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key)
+                }
+                None => Ok(state.send_body_status(conv_id, to, msg_body)?.1),
+            }
+        }
         other => {
             return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));
         }

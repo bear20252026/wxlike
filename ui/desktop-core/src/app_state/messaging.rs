@@ -2,6 +2,90 @@
 
 use super::*;
 
+/// 由 HTTP/QUIC 共用的 JSON body 构造富消息 `MsgBody`（voice/file/sticker），
+/// 与 [`AppState::send_*_status`] 使用同一套 `msgmeta` 校验。
+pub(crate) fn rich_msg_body(kind: &str, body: &serde_json::Value) -> Result<MsgBody, String> {
+    let media_id = body
+        .get("media_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    match kind {
+        "voice" => {
+            let duration_ms = body
+                .get("duration_ms")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            let waveform = match body.get("waveform") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        item.as_u64()
+                            .and_then(|n| u8::try_from(n).ok())
+                            .ok_or_else(|| "waveform 必须是 0..=255 整数数组".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(serde_json::Value::Null) | None => Vec::new(),
+                Some(_) => return Err("waveform 必须是 0..=255 整数数组".to_string()),
+            };
+            let payload = wxlike_core::msgmeta::VoicePayload {
+                media_id: media_id.to_string(),
+                duration_ms,
+                waveform,
+                asr: None,
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::VOICE.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        "file" => {
+            let payload = wxlike_core::msgmeta::FilePayload {
+                media_id: media_id.to_string(),
+                name: body
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                size: body.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                sha256: body
+                    .get("sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::FILE.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        "sticker" => {
+            let payload = wxlike_core::msgmeta::StickerPayload {
+                media_id: media_id.to_string(),
+                pack: body
+                    .get("pack")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("default")
+                    .to_string(),
+                id: body
+                    .get("sticker")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::STICKER.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        other => Err(format!("不支持的富消息类型：{other}")),
+    }
+}
+
 impl AppState {
     pub fn send_text(&self, conv_id: &str, to: Vec<String>, text: &str) -> Result<(), String> {
         self.send_text_status(conv_id, to, text).map(|_| ())

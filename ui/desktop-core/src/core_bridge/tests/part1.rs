@@ -109,9 +109,40 @@ fn messaging_send_wire_body_carries_key_and_server_shape() {
     let blank = messaging_send_wire_body("text", "hi", "", Some("   ")).unwrap();
     assert!(blank.get("idempotency_key").is_none());
 
-    // 服务端 /send 只接受 text/image；file/voice/sticker 返回 None 走 QUIC。
+    // 旧 text/image 构造器不承担富消息；file/voice/sticker 由 rich 构造器走 HTTP。
     assert!(messaging_send_wire_body("file", "x", "", Some("k")).is_none());
     assert!(messaging_send_wire_body("voice", "x", "", Some("k")).is_none());
+
+    let file = messaging_send_rich_wire_body(
+        "file",
+        &json!({"media_id":"m1","name":"a.txt","size":12,"sha256":"ab"}),
+        Some("k-file"),
+    )
+    .unwrap();
+    assert_eq!(file["kind"], json!("file"));
+    assert_eq!(file["name"], json!("a.txt"));
+    assert_eq!(file["size"], json!(12));
+    assert_eq!(file["idempotency_key"], json!("k-file"));
+
+    let voice = messaging_send_rich_wire_body(
+        "voice",
+        &json!({"media_id":"m2","duration_ms":1000,"waveform":[1,2,3]}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(voice["kind"], json!("voice"));
+    assert_eq!(voice["duration_ms"], json!(1000));
+    assert!(voice.get("idempotency_key").is_none());
+
+    let sticker = messaging_send_rich_wire_body(
+        "sticker",
+        &json!({"media_id":"m3","sticker":"wave"}),
+        Some("k-sticker"),
+    )
+    .unwrap();
+    assert_eq!(sticker["pack"], json!("default"));
+    assert_eq!(sticker["sticker"], json!("wave"));
+    assert_eq!(sticker["idempotency_key"], json!("k-sticker"));
 }
 
 /// 真起一个回环 HTTP server（std::net，无外部依赖），验证 `send_message_http`

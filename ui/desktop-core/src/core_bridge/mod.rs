@@ -93,7 +93,7 @@ use video::*;
 pub use dispatch::{capabilities, dispatch};
 pub use messaging::{
     decide_http_idem_replay, messaging_quic_fallback_msg_id, messaging_request_idempotency_key,
-    messaging_send_wire_body, HttpIdemReplayDecision,
+    messaging_send_rich_wire_body, messaging_send_wire_body, HttpIdemReplayDecision,
 };
 pub use platform::ensure_platform_caps;
 

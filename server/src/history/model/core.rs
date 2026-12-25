@@ -241,7 +241,7 @@ pub(crate) struct SendBody {
     /// 文本正文。`kind=="image"` 时可为空（图片走 `media_id`）。
     #[serde(default)]
     pub(crate) text: String,
-    /// 消息种类：`text`（默认）或 `image`。其它值在 handler 层 400。
+    /// 消息种类：`text`（默认）/ `image` / `voice` / `file` / `sticker`。其它值在 handler 层 400。
     #[serde(default)]
     pub(crate) kind: Option<String>,
     /// 图片消息引用的媒体对象 id（`kind=="image"` 时必填）。
@@ -258,6 +258,21 @@ pub(crate) struct SendBody {
     /// 与 `duration_ms` 一起进 voice payload，读回时原样平铺，客户端不得当文本渲染。
     #[serde(default)]
     pub(crate) waveform: Option<Vec<u8>>,
+    /// 文件消息展示名。`kind=="file"` 时必填，不含路径分隔符。
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    /// 文件字节数。`kind=="file"` 时可选：缺省取媒体对象实际大小，给出则必须一致。
+    #[serde(default)]
+    pub(crate) size: Option<u64>,
+    /// 文件 SHA-256。`kind=="file"` 时可选：缺省取媒体对象 digest，给出则必须一致。
+    #[serde(default)]
+    pub(crate) sha256: Option<String>,
+    /// 表情包名。`kind=="sticker"` 时可选，缺省 `default`。
+    #[serde(default)]
+    pub(crate) pack: Option<String>,
+    /// 表情 id。`kind=="sticker"` 时必填。
+    #[serde(default)]
+    pub(crate) sticker: Option<String>,
     /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
     #[serde(default)]
     pub(crate) idempotency_key: Option<String>,
