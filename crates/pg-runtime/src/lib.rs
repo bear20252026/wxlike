@@ -105,10 +105,7 @@ impl SharedPg {
         let mut guard = registry()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(guard
-            .entry(key)
-            .or_insert_with(|| fresh.clone())
-            .clone())
+        Ok(guard.entry(key).or_insert_with(|| fresh.clone()).clone())
     }
 
     /// Async-friendly entry point: connects on the blocking pool when the DSN
@@ -240,5 +237,4 @@ mod tests {
         assert!(expected.is_some());
         assert_eq!(observed, expected);
     }
-
 }
