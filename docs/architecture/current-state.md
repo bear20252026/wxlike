@@ -37,7 +37,7 @@
 
 **剩余阻塞项（`server/src/message_backend.rs` `pg_stack_blockers()`）**
 
-1. **节点本地 sidecar 残留**：hub `core::Store` 的 `delivery_outbox` 在 PG 模式随 `storage=None` 停用；`GovernanceLinks` 治理链接仍是节点本地 SQLite/文件，多实例读不一致；media 对象字节仍节点本地。
+1. **节点本地 sidecar 残留**：media 对象字节仍节点本地（hub `delivery_outbox` 已按 M040 `hub_delivery_outbox` + `PgDeliveryOutbox` 迁入 PG，`GovernanceLinks` 已走共享 PG 池）；多实例 PG 部署/故障切换/回滚演练尚未完成。
 2. **设备本地会话语义不完整**：PG 账号级会话投影中的设备本地手动未读、本机删除墓碑仍返回默认值，跨实例写语义未对齐 SQLite。
 
 **同步/双轨现状**

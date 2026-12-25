@@ -288,12 +288,22 @@ async fn pending_recipients(
     unique: Vec<String>,
     msg_key: &str,
 ) -> Option<Vec<String>> {
-    let Some(store) = &state.storage else {
-        return Some(unique);
-    };
     if msg_key.is_empty() {
         return Some(unique);
     }
+    if let Some(outbox) = &state.delivery_outbox {
+        return match outbox.pending_deliveries(msg_key).await {
+            Ok(list) if list.is_empty() => None,
+            Ok(list) => Some(list),
+            Err(err) => {
+                eprintln!("[mq-hub] read delivery outbox failed: {err:#}");
+                Some(unique)
+            }
+        };
+    }
+    let Some(store) = &state.storage else {
+        return Some(unique);
+    };
     let store = store.clone();
     let key = msg_key.to_owned();
     match offload_store(store, move |store| store.pending_deliveries(&key)).await {
@@ -323,12 +333,18 @@ fn spawn_delivery(
 }
 /// 投递成功后记进任务表；失败只进日志，下一轮 patrol 会重领。
 pub(super) async fn mark_content_delivered(state: &Arc<HubState>, msg_key: &str, rcpt: &str) {
-    let Some(store) = &state.storage else {
-        return;
-    };
     if msg_key.is_empty() {
         return;
     }
+    if let Some(outbox) = &state.delivery_outbox {
+        if let Err(err) = outbox.mark_delivered(msg_key, rcpt).await {
+            eprintln!("[mq-hub] mark delivered {msg_key}/{rcpt} failed: {err:#}");
+        }
+        return;
+    }
+    let Some(store) = &state.storage else {
+        return;
+    };
     let store = store.clone();
     let key = msg_key.to_owned();
     let rcpt_owned = rcpt.to_owned();

@@ -26,7 +26,7 @@
 ### A1 清零 PG 全栈阻塞
 
 - ~~补齐 `MessageStorePort` 剩余路径~~（2026-12-25 完成：`sender_of`/`reset_member_snapshot`/`sync_plan`/`conversation_prefs` 已进端口，`Platform` 删除 `sqlite_mailbox`/`with_message_store`，`append_ephemeral` 死代码删除）。
-- 关闭节点本地 sidecar 残留：`delivery_outbox`、`GovernanceLinks` 迁入 PG（共享 schema），media 对象字节迁往 S3 兼容对象存储。
+- 关闭剩余节点本地 sidecar 残留：media 对象字节迁往 S3 兼容对象存储，并完成真实多实例 PG 部署/故障切换/回滚演练（`delivery_outbox` 已按 M040 迁入 PG，`GovernanceLinks` 已走共享 PG 池）。
 - 对齐设备本地语义：PG 手动未读、本机删除墓碑写语义；跨实例测试覆盖。
 - 目标配置：PG 是生产默认/唯一生产库；SQLite 只保留本地单节点开发与测试；生产使用 `WXLIKE_PG_PARTIAL_OPT_IN` 的路径应关闭。
 - **部署链路接入 PG**：`docker-compose.yml`、`containers/server/`、`deploy/**` 补齐 `WXLIKE_STORAGE=postgres` 与连接配置；`deploy/production/backup.sh` 增加 PG base backup + WAL/PITR 归档与恢复演练，不再只有 SQLite `.backup`；`docs/ops/pg-cutover-runbook.md` 从演练文档升级为可执行割接清单。

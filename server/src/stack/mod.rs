@@ -24,7 +24,9 @@ use crate::{
 use wxlike_message::PgHistoryArchive;
 
 mod hub;
+mod hub_outbox_pg;
 use hub::{build_hub, drain_governance_disconnects, HubSink};
+pub use hub_outbox_pg::PgDeliveryOutbox;
 
 /// A running stack: one QUIC hub + one HTTP router over one SQLite file.
 pub struct Stack {
@@ -404,15 +406,24 @@ pub async fn start_stack_with_secrets(
 ) -> anyhow::Result<Stack> {
     let (secrets, message_port, platform, content_pg, commerce_pg, message_backend, video_pg) =
         prepare_stack_runtime(&opts, supplied_secrets).await?;
-    let (router, store, offline, video_state, history_archive, archive_writer, hub_storage, search) =
-        build_backend_handles(
-            &opts,
-            &message_backend,
-            &platform,
-            &secrets,
-            video_pg.as_ref(),
-        )
-        .await?;
+    let (
+        router,
+        store,
+        offline,
+        video_state,
+        history_archive,
+        archive_writer,
+        hub_storage,
+        hub_outbox,
+        search,
+    ) = build_backend_handles(
+        &opts,
+        &message_backend,
+        &platform,
+        &secrets,
+        video_pg.as_ref(),
+    )
+    .await?;
 
     // W1d：把后端中立消息端口克隆给 hub 写路径（SQLite 下端口背后是组合根共享
     // MessageStore，PG 下为 PgMessageStore 原生端口）；`message_port` 本体随后
@@ -422,6 +433,7 @@ pub async fn start_stack_with_secrets(
         router,
         hub_storage,
         archive_writer,
+        hub_outbox,
         message_port.clone(),
         offline,
         &platform,
@@ -513,6 +525,7 @@ async fn build_backend_handles(
     Arc<dyn HistoryArchivePort>,
     Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
     Option<Arc<Store>>,
+    Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
     Arc<dyn MessageSearchPort>,
 )> {
     let router = build_mq_router(&opts.mq_mode).await?;
@@ -526,7 +539,7 @@ async fn build_backend_handles(
     // #684 3B-3a：history 归档读路径 + hub 归档写路径按后端分派（SQLite 包共享
     // Store；PG 走同一 PgHistoryArchive 池的读/写适配器），详见 [`build_history_archive`]。
     // #684 3B-3g：PG 模式额外拿回共享 PG 归档池，供消息搜索原生投影使用。
-    let (history_archive, archive_writer, hub_storage, pg_archive) =
+    let (history_archive, archive_writer, hub_storage, hub_outbox, pg_archive) =
         build_history_archive(message_backend, store.clone()).await?;
     // 全局消息搜索按后端显式选择（#684 3B-3g）：SQLite 走节点本地 Tantivy（零回归）；
     // PG 走 M039 归档表 search_text ILIKE 投影（PgArchiveMessageSearch），不挂本地 Tantivy。
@@ -549,6 +562,7 @@ async fn build_backend_handles(
         history_archive,
         archive_writer,
         hub_storage,
+        hub_outbox,
         search,
     ))
 }
@@ -648,16 +662,18 @@ async fn build_feature_app(
 
 /// #684 3B-3a：按消息后端装配 history 归档读端口、hub 归档写端口与 hub 本地 Store。
 ///
-/// 返回四元组：
+/// 返回五元组：
 /// 1. `history_archive`：history 处理器读端口（SQLite 包共享 [`Store`]，同步调用经
 ///    spawn_blocking 卸到阻塞池，既有 SQLite 路径零回归；PG 为纯 async sqlx
 ///    [`PgHistoryArchive`]，M037 `history_archive_*` 表）；
 /// 2. `archive_writer`：hub 写端口，仅 PG 模式为 `Some`（与读适配器共用同一
 ///    `Arc<PgHistoryArchive>` 池），hub 内容帧写/撤回/重放/回执经它落 M037；
 /// 3. `hub_storage`：hub 的节点本地 Store，仅 SQLite 模式为 `Some`（legacy 归档写 +
-///    delivery_outbox）；PG 模式为 `None`，hub 不再把节点本地 SQLite 当归档真相，
-///    delivery_outbox 随之下线（持久投递由 mailbox 端口承担）；
-/// 4. `pg_archive`：共享 PG 归档池，仅 PG 模式为 `Some`，供 #684 3B-3g 的
+///    delivery_outbox）；PG 模式为 `None`，hub 不再把节点本地 SQLite 当归档真相；
+/// 4. `hub_outbox`：hub 投递任务端口，仅 PG 模式为 `Some`（M040
+///    `hub_delivery_outbox`，与归档写共用同一共享池）；SQLite 为 `None`，回退
+///    `hub_storage` 的本地 `delivery_outbox`；
+/// 5. `pg_archive`：共享 PG 归档池，仅 PG 模式为 `Some`，供 #684 3B-3g 的
 ///    `PgArchiveMessageSearch`（M039 原生 ILIKE 投影）复用同一连接池；SQLite 为 `None`。
 ///
 /// 收藏 / 视频 / 媒体等仍直接使用 `store`（见 `assemble_apps`），其 PG 化残留由
@@ -670,6 +686,7 @@ async fn build_history_archive(
     Arc<dyn HistoryArchivePort>,
     Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
     Option<Arc<Store>>,
+    Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
     Option<Arc<PgHistoryArchive>>,
 )> {
     match message_backend {
@@ -678,13 +695,16 @@ async fn build_history_archive(
             None,
             Some(store),
             None,
+            None,
         )),
         crate::message_backend::MessageBackend::Postgres { url } => {
             let pg = Arc::new(PgHistoryArchive::open(url).await?);
             let adapter = Arc::new(PgHistoryArchiveAdapter::new(pg.clone()));
             let reader: Arc<dyn HistoryArchivePort> = adapter.clone();
             let writer: Arc<dyn wxlike_net::ArchiveWritePort> = adapter;
-            Ok((reader, Some(writer), None, Some(pg)))
+            let outbox: Arc<dyn wxlike_net::DeliveryOutboxPort> =
+                Arc::new(PgDeliveryOutbox::from_pool(pg.pool().clone()));
+            Ok((reader, Some(writer), None, Some(outbox), Some(pg)))
         }
     }
 }

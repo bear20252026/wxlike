@@ -194,6 +194,12 @@ for _ in 1 2; do
   psql_run "M039 message_search_projection ($_/2)" -f schema/proposals/G03/0005_message_search_pg.sql
 done
 
+# M040 hub delivery_outbox PG 落点：把节点本地 SQLite 的 delivery_outbox 搬到 PG，
+# 多实例共享投递任务/已送达状态；CREATE TABLE/INDEX IF NOT EXISTS，首次 + 重跑均幂等。
+for _ in 1 2; do
+  psql_run "M040 hub_delivery_outbox ($_/2)" -f schema/proposals/G03/0006_hub_delivery_outbox_pg.sql
+done
+
 # M023 导入控制表 首次 + 重跑
 for _ in 1 2; do
   psql_run "M023 import_control ($_/2)" -f schema/proposals/G00/0001_import_control.sql

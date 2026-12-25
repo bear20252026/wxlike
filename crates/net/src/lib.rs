@@ -28,8 +28,8 @@ pub use delivery::{InflightLedger, Pending, MAX_INFLIGHT_PER_CONNECTION};
 pub use membership::Membership;
 pub use metrics::{prometheus_text, HubMetrics};
 pub use mq_hub::{
-    run_mq_hub, run_mq_hub_with, ArchiveWritePort, ConnId, HubHandle, HubLease, MqHub,
-    MqHubOptions, OfflinePush, DEFAULT_CLAIM_IDLE_MS, DEFAULT_DEDUP_CAP,
+    run_mq_hub, run_mq_hub_with, ArchiveWritePort, ConnId, DeliveryOutboxPort, HubHandle, HubLease,
+    MqHub, MqHubOptions, OfflinePush, DEFAULT_CLAIM_IDLE_MS, DEFAULT_DEDUP_CAP,
 };
 pub use policy::{
     jittered_backoff, DeliveryPolicy, Limits, SendGate, TokenBucket, MAX_SEND_GATE_SLEEP_MS,

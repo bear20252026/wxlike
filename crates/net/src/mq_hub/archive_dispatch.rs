@@ -4,8 +4,8 @@
 //! [`ArchiveWritePort`]（M037 `history_archive_*` 表，多实例共享），SQLite 模式
 //! 回退 legacy [`wxlike_core::Store`] 同步路径（既有行为零回归）。
 //!
-//! 这里只覆盖归档正文链路（回执归属读取、撤回作者裁决）；delivery_outbox 仍由
-//! `state.storage` 承担，PG 模式 `storage=None` 时在调用点优雅停用。
+//! 这里只覆盖归档正文链路（回执归属读取、撤回作者裁决）；delivery_outbox 由
+//! `state.delivery_outbox`（PG 模式）或 `state.storage`（SQLite 模式）承担。
 
 use std::sync::Arc;
 

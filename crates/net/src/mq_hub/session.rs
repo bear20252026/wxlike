@@ -731,11 +731,15 @@ async fn handle_content(
     } else {
         hex::encode(env.msg_id)
     };
-    if let (Some(store), false) = (&state.storage, env.msg_id == NO_MSG_ID) {
-        let store = store.clone();
-        let key = msg_key.clone();
-        let rcpts = recipients.clone();
-        offload_store(store, move |store| store.ensure_deliveries(&key, &rcpts)).await?;
+    if env.msg_id != NO_MSG_ID {
+        if let Some(outbox) = &state.delivery_outbox {
+            outbox.ensure_deliveries(&msg_key, &recipients).await?;
+        } else if let Some(store) = &state.storage {
+            let store = store.clone();
+            let key = msg_key.clone();
+            let rcpts = recipients.clone();
+            offload_store(store, move |store| store.ensure_deliveries(&key, &rcpts)).await?;
+        }
     }
     fanout_content(state, env, &recipients, &msg_key).await
 }
@@ -748,9 +752,11 @@ async fn replay_content(
     let msg_key = hex::encode(env.msg_id);
     let recipients = content_recipients(env, members);
     if let Some(writer) = &state.archive_writer {
-        // PG 端口后端：重放冲突校验走 M037；节点本地 delivery_outbox 随
-        // storage=None 停用，持久投递由 mailbox 端口负责。
+        // PG 端口后端：重放冲突校验走 M037。
         super::guards::check_replay_port(writer.as_ref(), env).await?;
+        if let Some(outbox) = &state.delivery_outbox {
+            outbox.ensure_deliveries(&msg_key, &recipients).await?;
+        }
     } else if let Some(store) = &state.storage {
         let store = store.clone();
         let replay_env = env.clone();

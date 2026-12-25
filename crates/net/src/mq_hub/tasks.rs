@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
-use wxlike_core::Store;
 use wxlike_mq::hub_queue;
 
 use super::model::DELIVERY_RETENTION_MS;
@@ -136,18 +135,26 @@ async fn reclaim_stale(
 /// 投递任务的清理（issue #11）：任务行只在"这条消息可能还要补投"时有意义。
 /// 留一周足够覆盖客户端重试窗口，再老的删掉——否则表只增不减。
 pub(super) fn spawn_delivery_prune(state: Arc<HubState>) -> Option<JoinHandle<()>> {
-    let store = state.storage.clone()?;
-    Some(tokio::spawn(prune_deliveries_loop(store)))
+    if state.delivery_outbox.is_none() && state.storage.is_none() {
+        return None;
+    }
+    Some(tokio::spawn(prune_deliveries_loop(state)))
 }
-async fn prune_deliveries_loop(store: Arc<Store>) {
+async fn prune_deliveries_loop(state: Arc<HubState>) {
     let period = DELIVERY_RETENTION_MS / 4;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(period as u64)).await;
-        match offload_store(store.clone(), |store| {
-            store.prune_deliveries(DELIVERY_RETENTION_MS)
-        })
-        .await
-        {
+        let outcome: anyhow::Result<usize> = if let Some(outbox) = &state.delivery_outbox {
+            outbox.prune_deliveries(DELIVERY_RETENTION_MS).await
+        } else if let Some(store) = &state.storage {
+            offload_store(store.clone(), |store| {
+                store.prune_deliveries(DELIVERY_RETENTION_MS)
+            })
+            .await
+        } else {
+            return;
+        };
+        match outcome {
             Ok(0) => {}
             Ok(n) => tracing::debug!(rows = n, "pruned delivery outbox"),
             Err(err) => eprintln!("[mq-hub] prune delivery outbox failed: {err:#}"),

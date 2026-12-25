@@ -19,8 +19,8 @@
 //! `HistoryArchivePort`/`ArchiveWritePort`）、全局消息搜索（M039 `search_text` 投影 +
 //! `PgArchiveMessageSearch` 原生 ILIKE）、离线队列 M033、video M034、mini M035、catalog M036、
 //! discovery M038 已各自走 PG 原生仓储；media 元数据走基线 #716 from_pool 口径。残留：hub
-//! delivery_outbox、media 本地目录等 sidecar 仍为节点本地 SQLite/文件；`GovernanceLinks`
-//! 治理镜像/计数已走共享 PostgresPool。
+//! media 本地目录/对象字节等 sidecar 仍为节点本地文件；`GovernanceLinks`
+//! 治理镜像/计数已走共享 PostgresPool，hub `delivery_outbox` 已按 M040 迁入 PG。
 //! [`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`] 默认对
 //! Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地 sidecar”的分裂脑。
 //!
@@ -110,11 +110,11 @@ pub fn pg_partial_opt_in_from_env() -> bool {
 /// `conversation_prefs` 全部进入 [`MessageStorePort`] 并有 PG 实现；platform 已删除
 /// `sqlite_mailbox` 过渡桥与 `with_message_store`，消息信箱只有一个端口实例。
 ///
-/// 1. **节点本地 sidecar 残留**：hub `core::Store` 的 `delivery_outbox`
-///    （`ensure_deliveries`/`pending_deliveries`/`mark_delivered` 与 tasks 巡检）在 PG
-///    模式随 `storage=None` 停用（持久投递由 mailbox `MessageStorePort` 承担）；media
-///    本地目录/对象字节仍为节点本地文件。`GovernanceLinks` 治理镜像/计数已走共享
-///    PostgresPool（`crates/platform/src/domain/governance.rs`），不再列为节点本地缺口。
+/// 1. **节点本地 sidecar 残留**：hub `delivery_outbox` 已在 PG 闭环——M040
+///    `hub_delivery_outbox` + `PgDeliveryOutbox` + `DeliveryOutboxPort`（PG 模式由
+///    组合根注入，`ensure_deliveries`/`pending_deliveries`/`mark_delivered`/清理均走
+///    共享池）；media 本地目录/对象字节仍为节点本地文件。`GovernanceLinks` 治理
+///    镜像/计数已走共享 PostgresPool（`crates/platform/src/domain/governance.rs`）。
 /// 2. **多实例 PG 部署验证**：设备本地手动未读/本机删除墓碑不在
 ///    [`MessageStorePort`] 与服务端会话列表读写路径中（没有可双写的写接口），不构成
 ///    双写缺口；尚未完成的是真实多实例 PG 全栈部署、故障切换与回滚演练验证。
@@ -129,14 +129,15 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          PgArchiveMessageSearch + MessageSearchPort 原生 ILIKE 跨实例查询；离线队列经 M033 \
          PgOfflineStore 原生 PG 化（SQLite 模式保留 SqliteOffline 零回归）；video 三表经 M034 \
          由 PgVideo async 仓储接管，请求面与 worker 均切到 PG；mini/catalog/discovery 元数据分别经 M035/M036/M038 的 \
-         PG 仓储闭环；media 元数据走基线 #716 from_pool 口径，media 本地目录与对象字节仍为 \
-         节点本地残留。仍为节点本地残留：hub core::Store 的 delivery_outbox \
-         （ensure_deliveries/pending_deliveries/mark_delivered 与 tasks 巡检）在 PG 模式随 \
-         storage=None 停用（持久投递由 mailbox MessageStorePort 承担）；GovernanceLinks \
+         PG 仓储闭环；hub 投递任务 outbox 经 M040 hub_delivery_outbox 表 + PgDeliveryOutbox + \
+         DeliveryOutboxPort 原生 PG 化（ensure_deliveries/pending_deliveries/mark_delivered/清理 \
+         均走共享池，SQLite 模式保留本地 delivery_outbox 零回归）；media 元数据走基线 #716 \
+         from_pool 口径，media 本地目录与对象字节仍为节点本地残留；GovernanceLinks \
          治理镜像/计数已走共享 PostgresPool，不再列为节点本地缺口。多实例 PG 部署仍未 \
-         完成交付验证（outbox 读一致性与回滚演练；代码见 server/src/stack/mod.rs、\
-         server/src/stack/hub.rs、server/src/history/archive_port.rs、\
-         server/src/history/search_port.rs、crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs）",
+         完成交付验证（media 对象节点本地与回滚演练；代码见 server/src/stack/mod.rs、\
+         server/src/stack/hub.rs、server/src/stack/hub_outbox_pg.rs、\
+         server/src/history/archive_port.rs、server/src/history/search_port.rs、\
+         crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs）",
         "多实例 PG 部署验证：设备本地手动未读/本机删除墓碑不在 MessageStorePort 与 \
          服务端会话列表读写路径（无对应写接口，不是双写缺口）；消息信箱端口已补齐 \
          MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, conversation_prefs} \
@@ -321,12 +322,15 @@ mod tests {
             "墓碑",
             "history archive pending",
             // #684 3B-3a：history 归档读 + hub 写侧均已 PG 闭环，台账必须如实记录
-            // ArchiveWritePort/M037/PgHistoryArchive/HistoryArchivePort；同时保留 hub
-            // delivery_outbox 与其余节点本地 sidecar 残留（不得宣称全栈就绪）。
+            // ArchiveWritePort/M037/PgHistoryArchive/HistoryArchivePort；delivery_outbox
+            // 经 M040 闭环（PgDeliveryOutbox/DeliveryOutboxPort），media 本地字节仍残留。
             "M037",
             "PgHistoryArchive",
             "HistoryArchivePort",
             "ArchiveWritePort",
+            "M040",
+            "PgDeliveryOutbox",
+            "DeliveryOutboxPort",
             // #684 3B-3g：全局消息搜索已经 M039 search_text 投影 + PgArchiveMessageSearch
             // 原生 ILIKE 闭环，台账必须如实记录该闭环（不得再把消息搜索列为节点本地残留）。
             "M039",
@@ -346,6 +350,10 @@ mod tests {
                 "阻塞台账必须诚实覆盖 {keyword}（实际：{joined}）"
             );
         }
+        assert!(
+            !joined.contains("仍为节点本地残留：hub core::Store 的 delivery_outbox"),
+            "delivery_outbox 已经 M040 闭环，不得继续列为未收口阻塞"
+        );
         // #684 3B-3c：video 三表从“剩余本地 sidecar”移除必须有真实接线依据——
         // 台账要写明请求面与 worker 都切到 PgVideo async 仓储，且不得再把 video.db
         // 列为节点本地阻塞（对象二进制仍本地是有意保留，不算三表未迁）。

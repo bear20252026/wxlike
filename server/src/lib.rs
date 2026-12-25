@@ -37,6 +37,8 @@ pub mod identity_mount;
 pub mod media_mount;
 // #571 方向 2 W1b：组合根消息后端选择 + history 读端口装配（env-gated PG 读）。
 pub mod message_backend;
+
+pub use stack::PgDeliveryOutbox;
 /// G08/D6：小程序域的组合根装配（目录/授权/安装落盘，install 与包体下载诚实阻塞）。
 pub mod mini_mount;
 /// #684 3B-3d：小程序控制面（apps/grants/installs）原生 PostgreSQL 仓储（M035）。
