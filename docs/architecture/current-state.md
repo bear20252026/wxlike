@@ -12,7 +12,7 @@
 
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
-| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **未达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产源码 12 处独立建池；仍有 `block_on`/`spawn_blocking` 桥 |
+| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产池构造已统一到 `wxlike-pg-runtime` 进程级共享 `PgPool` + 单同步桥 runtime（2026-12-25）；同步 `block_on`/`spawn_blocking` 桥仍在 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**`transport-client` 与移动 FFI 已切 wire v3（ClientHello+Hello→Auth→Subscribe→Resume）**；桌面/Web 仍各自持有循环（桌面 QUIC/outbox 泵、Web 20ms 桥） |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
@@ -43,13 +43,13 @@
 **同步/双轨现状**
 
 - 服务端仍默认 SQLite（`WXLIKE_DB` 未设置时为文件库，生产 `:memory:` fail-closed 但不等于 PG）；`G00-04-PG` 仍 OPEN。
-- 平台信箱端口化后，生产源码仍有 **12 处**独立建池：`PgPoolOptions::new` 11 处 + `PgPool::connect` 1 处（`crates/ledger` 中另有 2 处仅测试用未计）；各自设置 `max_connections(8/10)`，不是组合根单共享池。
-- `crates/platform/src/storage.rs` 的 `PostgresPool` 自建专属 Tokio runtime：multi-thread 内用 `block_in_place(|| runtime.block_on(...))`，current-thread 用额外线程兜底，连接上限硬编码 8（`storage.rs:194-259`）。
+- **进程级共享连接池已落地（2026-12-25）**：新增 `crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`），按 DSN 复用同一个 `PgPool`（上限 16）与同一个同步桥 Tokio runtime。platform `PostgresPool`、commerce、content（含 favorites）、discovery、ledger、message archive/store、net offline、service-catalog、server mini_pg、video 的生产构造全部改为取该共享池；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身，单测仍可自建隔离池。
+- `crates/platform/src/storage.rs` 的 `PostgresPool` 现为 `SharedPg` 薄包装，不再自建 runtime/连接上限；同步 trait 调用仍经共享 runtime 的 `block_on`（multi-thread worker 走 `block_in_place`，current-thread 测试走 scoped 线程）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
 - **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉剩余 blocker，按现有 deploy 资产仍切不到多实例 PG。
 - `#735` 为了避免同步 DB 饿死 MqHub 的异步投递，曾在测试中把两个重型用例串行化并把 Tokio `worker_threads` 从 4 提到 8；这是**症状压制**，不是并发架构修复（见 roadmap Phase A3 的退出条件）。
 
-**判断**：PG 不是“还差 10% 的小尾巴”；消息端口已闭环，但剩余 2 条是节点本地 sidecar/多实例一致性与设备语义的结构性缺口，而 12 个池与同步桥会让任何“已 PG 化”的声明失真。
+**判断**：PG 不是“还差 10% 的小尾巴”；消息端口与连接池已闭环（全进程 1 个共享 `PgPool`/1 个同步桥 runtime），但剩余 2 条是节点本地 sidecar/多实例一致性与设备语义的结构性缺口，且同步 `block_on`/`spawn_blocking` 桥在请求路径仍存，任何“已 PG 化”的声明仍不成立。
 
 ## 4. 客户端：共享核心已建，但生产应用大多绕开
 
@@ -87,7 +87,7 @@
 
 ## 7. 仓库体量、门禁与流程
 
-- 受跟踪文件 **3,286**，workspace **44** 个 crate；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个），`artifacts/agent-reports` 90 文件、已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip` 仍待清理。
+- 受跟踪文件 **3,284**，workspace **45** 个 crate（新增 `crates/pg-runtime` 作为唯一 PG 池/runtime 所有者）；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个），`artifacts/agent-reports` 90 文件、已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip` 仍待清理。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
 - **旧外部阻塞口径**：`11-external-blockers.md` 的 B1（workflow scope 阻塞 Stage S7）已被 HEAD 的 workflow 实际改动（如 `842816e9` 及后续多次 `.github/workflows/ci.yml` 合入）超越，本地也存在 workflow token，不应再作为 CI 收口借口；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
@@ -95,7 +95,7 @@
 
 ## 8. 根因：为什么双轨一直存在
 
-1. **旧并行规则优化“互不冲突的新增”，不优化“改热点并删除旧轨”**：`docs/parallel-tracks.md` 原文写明“能开新 crate 就别往既有文件里塞”，热点文件（`platform/lib.rs`、`server/src/lib.rs`、`mq_hub/`、`storage.rs`、`client-core`）被避开，44 个 crate 与多套适配器由此增长。
+1. **旧并行规则优化“互不冲突的新增”，不优化“改热点并删除旧轨”**：`docs/parallel-tracks.md` 原文写明“能开新 crate 就别往既有文件里塞”，热点文件（`platform/lib.rs`、`server/src/lib.rs`、`mq_hub/`、`storage.rs`、`client-core`）被避开，45 个 crate 与多套适配器由此增长。
 2. **计划本身多轨**：旧 `10-migration-roadmap.md`（0.4.3 基线）、“域切片” `#668`、RFC `#571` 两个方向、`parallel-tracks.md` 同时存在，执行者可以对每套规则各取所需，却没有人对最终架构收敛负责。
 3. **“零回归渐进”没有硬切换与删除期限**：PG 移植期间 SQLite 保默认，迫使每域双后端并催生 `PostgresPool` 同步桥；桥一建就被同步调用方依赖成永久承重墙。
 4. **范围过载**：IM、E2EE、朋友圈、视频、直播、钱包/电商、小程序、RTC、管理、四端并行，串行的集成/删除瓶颈被饿死。
@@ -113,7 +113,7 @@
 
 | # | 附件条目 | 核对结果（基线 `7732bea8`） |
 | --- | --- | --- |
-| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **准确**；`storage.rs` 现为 `194–259` 行（附件 201–267 是旧行号），`block_in_place(|| runtime.block_on(...))`、`max_connections(8)`、55 处 `spawn_blocking` 均存在 |
+| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零，全进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（节点本地 sidecar、设备本地会话语义）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |

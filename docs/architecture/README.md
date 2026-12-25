@@ -10,7 +10,7 @@
 ## 当前状态（摘要，详见 current-state.md）
 
 - 目标方向成立且仍在坚持；已落地 admin 内嵌、原生 async PG 仓储（publishing/commerce/content 等）、浏览器 wire v3、PG fail-closed 启动守卫、诚实 `known-gaps`。
-- **核心问题仍是双轨蔓延**：服务端默认 SQLite + 3 条 `pg_stack_blockers()`、12 处独立 PgPool、`block_on`/55 处 `spawn_blocking`；客户端 4 套实时栈 + 两套握手方言；iOS 双 FFI 核心双 SQLite；通话 300ms HTTP 轮询 + 双 API + 未接线 LiveKit；运维缺 `/ready`/`trace_id`/优雅排空/OS 密钥链。
+- **核心问题仍是双轨蔓延**：服务端默认 SQLite + 2 条 `pg_stack_blockers()`、PG 池与同步桥 runtime 已统一为进程级共享 `SharedPg`、仍有 `block_on`/`spawn_blocking`；客户端 4 套实时栈 + 两套握手方言；iOS 双 FFI 核心双 SQLite；通话 300ms HTTP 轮询 + 双 API + 未接线 LiveKit；运维缺 `/ready`/`trace_id`/优雅排空/OS 密钥链。
 - 旧 `docs/parallel-tracks.md` 的“新增 crate 优先”规则已废止；统一按 [roadmap.md](roadmap.md) 的 Phase 0 + A–D 执行。
 
 ## 文档清单

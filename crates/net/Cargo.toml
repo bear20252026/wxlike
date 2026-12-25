@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wxlike-pg-runtime = { path = "../pg-runtime" }
 wxlike-core = { path = "../core" }
 wxlike-wire = { path = "../wire", features = ["frame-io"] }
 wxlike-mq = { path = "../mq" }

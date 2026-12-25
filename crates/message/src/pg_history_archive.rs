@@ -21,16 +21,13 @@
 
 use std::collections::HashMap;
 
-use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
 
 use wxlike_core::store::{Conversation, StoredMessage};
 use wxlike_core::types::{Envelope, MsgBody, MsgId, MsgKind, NO_MSG_ID, PROTOCOL_VERSION};
 
 use crate::pg_store::{now_i64, saturating_i64};
-
-/// 连接池上限：归档读多写少，池容量兜底避免无限建连。
-const MAX_POOL_CONNECTIONS: u32 = 8;
 
 /// `page_messages` 单次拉取上限（对齐 SQLite `Store::page_messages` 的 clamp 1..=200）。
 const PAGE_LIMIT_MAX: i64 = 200;
@@ -80,11 +77,10 @@ pub struct PgHistoryArchive {
 impl PgHistoryArchive {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgHistoryArchiveResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(MAX_POOL_CONNECTIONS)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
+            .await?
+            .pool()
+            .clone();
         Ok(Self { pool })
     }
 

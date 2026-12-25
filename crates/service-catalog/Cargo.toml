@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wxlike-pg-runtime = { path = "../pg-runtime" }
 # #680 PR-A：鉴权脊柱统一到 wxlike-api（SessionResolver / bearer_token / AuthError）。
 wxlike-api = { path = "../api" }
 serde = { workspace = true }

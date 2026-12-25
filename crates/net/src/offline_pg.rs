@@ -34,7 +34,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 
 use crate::offline::{
@@ -72,11 +72,10 @@ impl PgOfflineStore {
         cap_per_user: usize,
         limits: OfflineLimits,
     ) -> anyhow::Result<Arc<Self>> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
+            .await?
+            .pool()
+            .clone();
         Ok(Arc::new(Self {
             pool,
             cap_per_user: cap_per_user.max(1),

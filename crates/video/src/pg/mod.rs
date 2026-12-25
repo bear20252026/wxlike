@@ -38,7 +38,10 @@ impl PgVideo {
 
     /// 直接按连接串建池（懒连接：首次查询才真正建连，与 commerce PG 装配一致）。
     pub async fn connect(url: &str) -> anyhow::Result<Self> {
-        let pool = PgPool::connect(url).await?;
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
+            .await?
+            .pool()
+            .clone();
         Ok(Self { pool })
     }
 

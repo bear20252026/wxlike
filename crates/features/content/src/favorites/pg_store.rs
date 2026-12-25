@@ -24,7 +24,7 @@
 //! 本模块**不接 server mount**（PR 2.2 边界）；PR 2.2 可直接 `PgFavoritesStore::from_pool`
 //! 注入 `server/src/favorites_mount.rs`。
 
-use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::Row;
 
 use crate::error::ContentError;
@@ -84,11 +84,10 @@ pub struct PgFavoritesStore {
 impl PgFavoritesStore {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
+            .await?
+            .pool()
+            .clone();
         Ok(Self { pool })
     }
 

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wxlike-pg-runtime = { path = "../pg-runtime" }
 wxlike-core = { path = "../core" }
 thiserror = { workspace = true }
 serde = { workspace = true }

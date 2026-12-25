@@ -8,6 +8,7 @@ license.workspace = true
 wxlike-core = { path = "../core" }
 # G00-04 S2：跨 crate 的持久化端口（trait + DTO），不绑定数据库驱动。
 wxlike-persistence = { path = "../persistence" }
+wxlike-pg-runtime = { path = "../pg-runtime" }
 # HTTP 错误契约的唯一实现（`{"error": ...}` + `ApiJson`）
 wxlike-api = { path = "../api" }
 # 领域错误码（`DomainError`）：`PlatformError` → `DomainError` 的转换是

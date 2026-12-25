@@ -35,7 +35,7 @@
 
 ### A2 单共享 PgPool + 去 sync-over-async
 
-- 组合根创建 1 个 `PgPool` 并以 `Arc<PgPool>`/引用注入所有 service/feature；删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`（当前 12 处：commerce、content、content favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video）。
+- ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 全部改走共享池，生产构造点只剩 `crates/pg-runtime`）。剩余：把隐式 DSN 注册表改成组合根显式构造并通过 `Arc<PgPool>` 注入。
 - 清理生产请求路径的 `PostgresPool::block_on` / `block_in_place`；将 commerce、ledger、platform storage 以及 identity/sessions/devices/keys/recovery、relations 剩余同步 SQL（`server/src/relations_mount/repo/*`、`server/src/identity_mount/legacy/*`、`crates/platform/src/domain/identity/repo/*`）迁为 `sqlx::PgPool` 原生 async，并删除旧同步双后端代码与 `StorageSqlExec` 方言重写桥。
 - 只保留根 `migrations/` 单一 PG 迁移链；admin SQLite 迁移只用于本地测试。
 
@@ -92,7 +92,7 @@
 | `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
 | `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
-| Phase A | A1 剩 2 条 `pg_stack_blockers()`（消息信箱端口已收口）→ A2 单 PgPool/去同步桥 |
+| Phase A | A1 剩 2 条 `pg_stack_blockers()`（消息信箱端口已收口）；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩同步桥去化 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
 | Phase D | 在 C1 统一 FFI + v3 实时接口、C2 信令单轨决策后推进；不要求 A/B 全绿 |
@@ -101,5 +101,5 @@
 
 1. 更新 `#668` 账本并挂接 `#684`；其他工作照常推进。
 2. Phase A1：按 `server/src/message_backend.rs` `pg_stack_blockers()` 剩余两条 blocker 拆子任务（每条包含代码、PG 测试、旧 SQLite 路径退场三部分）。
-3. Phase A2：组合根单 `PgPool` + identity/relations/platform 同步桥去化（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
+3. Phase A2：共享 `PgPool` 已落地；下一步把 `SharedPg` 改为组合根显式注入并去 identity/relations/platform 同步桥（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
 4. 可并行启动 B1（wire v3 统一）与 C1（移动 FFI 收口设计）；A/B/C 的接口边界不冲突时可同时推进，共享文件按正常小批量 PR 合并。

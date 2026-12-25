@@ -6,7 +6,7 @@
 //! 不在此实现，走 Redis。
 
 use async_trait::async_trait;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 
 use crate::contact_qr::{ContactCardRecord, ContactCardStore};
@@ -23,11 +23,11 @@ impl PgDiscoveryFactStore {
     /// 连接 PG 并幂等建表（与 M038 迁移同构；CI 已由 pg_apply_migrations.sh 应用，
     /// 这里的 `CREATE TABLE IF NOT EXISTS` 让 env-gated 集成测试与本地 dev 可自举）。
     pub async fn open(url: &str) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(url)
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
             .await
-            .map_err(|_| DiscoveryError::DependencyUnavailable)?;
+            .map_err(|_| DiscoveryError::DependencyUnavailable)?
+            .pool()
+            .clone();
         let store = Self { pool };
         store.ensure_schema().await?;
         Ok(store)

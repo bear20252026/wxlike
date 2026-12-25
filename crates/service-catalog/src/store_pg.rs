@@ -31,7 +31,7 @@ use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 
 use crate::catalog::ServiceType;
@@ -55,15 +55,11 @@ impl PgOrderStore {
     /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
     /// （M036）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgOfflineStore` 同风格）。
     pub async fn open(url: &str) -> Result<Arc<Self>> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
+        let pool = wxlike_pg_runtime::SharedPg::connect(url)
             .await
-            .map_err(pg_err)?;
-        sqlx::query("SELECT 1")
-            .execute(&pool)
-            .await
-            .map_err(pg_err)?;
+            .map_err(pg_err)?
+            .pool()
+            .clone();
         Ok(Arc::new(Self { pool }))
     }
 
