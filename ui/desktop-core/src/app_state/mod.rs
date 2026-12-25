@@ -67,6 +67,7 @@ mod local_store;
 mod media;
 mod messaging;
 mod messaging_http;
+pub(crate) use messaging::rich_msg_body;
 mod secret;
 mod sessions;
 mod social;
