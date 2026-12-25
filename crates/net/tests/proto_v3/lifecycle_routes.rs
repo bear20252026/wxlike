@@ -43,7 +43,7 @@ async fn a_revoked_credential_stops_the_connection_at_the_next_frame() {
     .await
     .unwrap();
     let mut peer = Peer::attach(&hub);
-    hello_v2(&mut peer, "alice").await;
+    hello_v3(&mut peer, "alice", "dev-alice", &[]).await;
     revoker
         .revoked
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -72,7 +72,7 @@ async fn a_stale_connection_cannot_unbind_a_route_it_no_longer_owns() {
     .await
     .unwrap();
     let mut old = Peer::attach(&hub);
-    hello_v2(&mut old, "bob").await;
+    hello_v3(&mut old, "bob", "dev-bob", &[]).await;
     assert_eq!(
         routes.route_of("bob").await.unwrap(),
         Some("hub-gen".into())

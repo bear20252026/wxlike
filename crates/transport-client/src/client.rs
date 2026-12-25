@@ -8,7 +8,7 @@ use tokio::sync::Mutex;
 use wxlike_core::Envelope;
 
 use crate::framing;
-use crate::wire::WireFrame;
+use crate::wire::{WireFrame, CAP_RESUME, PROTOCOL_V3};
 
 #[derive(Clone)]
 pub struct Client {
@@ -25,15 +25,18 @@ impl Client {
     /// pins the server certificate fingerprint in `pins_path`.
     ///
     /// 第二个参数是**凭据**（HTTP 登录拿到的 token），不是 `user_id`：
-    /// 身份由服务端解析后通过 [`WireFrame::HelloAck`] 告知（issue #3）。
+    /// 身份由服务端解析后通过 v3 `HelloAck` + `Auth` 告知（issue #3）。
+    /// `device_id` 是 v3 `ClientHello` 里由设备认领的稳定 id（桌面传
+    /// `desktop-tauri`，与设备治理/E2EE 使用的设备标识一致）。
     pub async fn connect_verified(
         server_addr: SocketAddr,
         server_name: &str,
         token: impl Into<String>,
+        device_id: impl Into<String>,
         pins_path: impl AsRef<std::path::Path>,
     ) -> anyhow::Result<Self> {
         let conn = crate::transport::connect_tofu(server_addr, server_name, pins_path).await?;
-        Self::hello(conn, token.into()).await
+        Self::hello(conn, token.into(), device_id.into()).await
     }
 
     /// Lab constructor: skips certificate verification.
@@ -48,7 +51,7 @@ impl Client {
         user_id: impl Into<String>,
     ) -> anyhow::Result<Self> {
         let conn = crate::transport::connect_insecure(server_addr, server_name).await?;
-        Self::hello(conn, user_id.into()).await
+        Self::hello(conn, user_id.into(), "lab-device".to_string()).await
     }
 
     /// **生产重连**：带退避重试，且每次都走 TOFU + 证书固定。
@@ -60,7 +63,8 @@ impl Client {
     pub async fn connect_retry_verified(
         server_addr: SocketAddr,
         server_name: &str,
-        user_id: &str,
+        token: &str,
+        device_id: &str,
         pins_path: impl AsRef<std::path::Path>,
         deadline: std::time::Duration,
     ) -> anyhow::Result<Self> {
@@ -68,8 +72,9 @@ impl Client {
             deadline,
             |addr, name: String| {
                 let pins = pins_path.as_ref().to_path_buf();
-                let user = user_id.to_string();
-                async move { Self::connect_verified(addr, &name, user, pins).await }
+                let token = token.to_string();
+                let device = device_id.to_string();
+                async move { Self::connect_verified(addr, &name, token, device, pins).await }
             },
             server_addr,
             server_name,
@@ -154,27 +159,46 @@ impl Client {
         }
     }
 
-    /// 握手：发凭据，等 `HelloAck` 告诉我们**自己是谁**。
+    /// 握手：v3 `ClientHello{device_id, protocol:3, caps:Resume}` → `Hello{token}`，
+    /// 收齐 `HelloAck` + `Auth` 后才返回 `Client`，确保 `user_id` 已由服务端确认。
     ///
-    /// 顺序很重要——先收 ack 再返回 `Client`，否则调用方会拿到一个
-    /// `user_id` 还是空的连接，第一条消息的 `sender` 就是空串。
-    /// 认证失败时服务端直接关连接，这里表现为读帧出错。
-    async fn hello(conn: quinn::Connection, token: String) -> anyhow::Result<Self> {
+    /// 服务端只接受这一条 v3 握手路径；旧 `Hello` 直连会被 `HelloReject` 拒绝。
+    async fn hello(
+        conn: quinn::Connection,
+        token: String,
+        device_id: String,
+    ) -> anyhow::Result<Self> {
         let (mut send, mut recv) = conn.open_bi().await.context("open control stream")?;
         // QUIC streams are lazy: the server only sees the stream once data
-        // arrives. The Hello frame materializes the stream and authenticates us.
-        framing::write_frame(&mut send, &WireFrame::Hello { token }.to_bytes()?)
-            .await
-            .context("send hello")?;
+        // arrives. ClientHello materializes the stream and declares v3.
+        let frames = [
+            WireFrame::ClientHello {
+                device_id,
+                protocol: PROTOCOL_V3,
+                caps: CAP_RESUME,
+            },
+            WireFrame::Hello { token },
+        ];
+        for frame in &frames {
+            framing::write_frame(&mut send, &frame.to_bytes()?)
+                .await
+                .context("send v3 hello")?;
+        }
 
-        let frame = framing::read_frame(&mut recv)
-            .await
-            .context("await hello ack (认证失败时服务端会直接关连接)")?;
-        let user_id = match WireFrame::from_bytes(&frame)? {
-            WireFrame::HelloAck { user_id, .. } => user_id,
-            // 服务端明确拒绝：把原因原样带出去，别让调用方去猜"是网断了还是凭据废了"
-            WireFrame::HelloReject { reason } => anyhow::bail!("credential rejected: {reason}"),
-            other => anyhow::bail!("expected HelloAck, got {other:?}"),
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        let user_id = loop {
+            let frame = tokio::time::timeout_at(deadline, framing::read_frame(&mut recv))
+                .await
+                .context("await v3 auth timed out (认证失败时服务端会直接关连接)")?
+                .context("read v3 auth")?;
+            match WireFrame::from_bytes(&frame)? {
+                WireFrame::HelloAck { .. } => continue,
+                WireFrame::Auth { user_id, .. } => break user_id,
+                WireFrame::HelloReject { reason } => {
+                    anyhow::bail!("credential rejected: {reason}")
+                }
+                other => anyhow::bail!("expected v3 Auth, got {other:?}"),
+            }
         };
 
         Ok(Self {

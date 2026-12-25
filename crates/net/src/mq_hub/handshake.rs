@@ -40,24 +40,26 @@ async fn reject_hello(conn: &PeerConn, reason: &str) {
 }
 /// 读首帧并协商协议。拒绝路径统一先发原因再断开。
 async fn accept_hello(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result<Hello> {
-    // 首帧必须是 Hello{token}——**客户端不自报身份**（issue #3 / A01）。
-    // v3 多一个前置 `ClientHello{device_id}`：设备认领自己，身份仍然只从凭据解析。
+    // 首帧必须是 `ClientHello{device_id, protocol:3}`，接着才是凭据 `Hello{token}`——
+    // 设备认领自己，身份仍然只从凭据解析。旧 `Hello` 直连（v2）已退役：拒绝并给出原因。
     let first = read_hello_frame(state, conn).await?;
-    let mut negotiated = Negotiated::V2;
-    let mut device_id = String::new();
-    let token = match WireFrame::from_bytes(&first)? {
+    let (device_id, protocol, caps) = match WireFrame::from_bytes(&first)? {
         WireFrame::ClientHello {
-            device_id: dev,
+            device_id,
             protocol,
             caps,
-        } => {
-            negotiated = negotiate_or_reject(conn, protocol, caps).await?;
-            device_id = dev;
-            read_credential(state, conn).await?
+        } => (device_id, protocol, caps),
+        _ => {
+            reject_hello(
+                conn,
+                "legacy handshake retired; ClientHello with protocol 3 required",
+            )
+            .await;
+            anyhow::bail!("first frame was not ClientHello");
         }
-        WireFrame::Hello { token } => token,
-        _ => anyhow::bail!("first frame was not Hello"),
     };
+    let negotiated = negotiate_or_reject(conn, protocol, caps).await?;
+    let token = read_credential(state, conn).await?;
     Ok(Hello {
         token,
         device_id,

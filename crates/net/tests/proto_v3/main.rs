@@ -3,9 +3,8 @@
 //!
 //! The connection here is an in-process frame pipe attached with
 //! `HubHandle::attach_transport`, so `serve_transport` — the same code path a
-//! QUIC or WebSocket peer runs — is what these tests exercise. The v2 paths stay
-//! covered by the existing QUIC/WS suites (`offline_reconnect`, `multi_device`,
-//! `route_lease`), which is what "旧协议兼容" has to mean in practice.
+//! QUIC or WebSocket peer runs — is what these tests exercise. v2 `Hello` 直连
+//! 已退役；所有测试对端统一走 v3 `ClientHello` → `Hello` → `HelloAck` + `Auth`。
 
 // 根文件位于 tests/proto_v3/main.rs；由 crates/net/tests/proto_v3.rs 机械拆分（只搬代码，未改断言）。
 // 共享 use 与夹具保留在本入口，子模块经 `use super::*;` 引用；外部共享模块用 #[path] 指回。
@@ -122,19 +121,6 @@ impl Peer {
         drop(to_hub);
         drop(from_hub);
     }
-}
-
-/// v2 handshake: `Hello{token}` only.
-async fn hello_v2(peer: &mut Peer, user: &str) {
-    peer.send(&WireFrame::Hello {
-        token: user.to_string(),
-    })
-    .await;
-    let ack = peer.next().await.expect("hello ack");
-    assert!(
-        matches!(&ack, WireFrame::HelloAck { user_id, .. } if user_id == user),
-        "{ack:?}"
-    );
 }
 
 /// v3 handshake: `ClientHello{device}` then the same credential frame.

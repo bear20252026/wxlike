@@ -19,6 +19,7 @@ impl AppState {
             sock,
             "localhost",
             token,
+            "desktop-tauri",
             pins_path,
         )) {
             Ok(client) => client,

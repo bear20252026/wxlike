@@ -276,18 +276,9 @@ async fn next_incoming(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result
     }
     Ok(Incoming::Frame(frame))
 }
-/// 解码并做 v3 控制帧的世代校验；坏帧返回 `None`（静默跳过）。
-fn decode_wire(session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<WireFrame>> {
-    let Ok(wire) = WireFrame::from_bytes(frame) else {
-        return Ok(None);
-    };
-    // v3 控制帧只属于已经协商出 v3 的连接；v2 对端发来它们说明实现有 bug，
-    // 静默忽略会把协议错误变成长期兼容层——直接断。
-    if session.negotiated.version < crate::proto::PROTOCOL_V3 && crate::proto::is_v3_control(&wire)
-    {
-        anyhow::bail!("v3 control frame on a v2 connection; closing");
-    }
-    Ok(Some(wire))
+/// 解码；坏帧返回 `None`（静默跳过）。所有连接都是 v3，不再有 v2 世代回退。
+fn decode_wire(_session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<WireFrame>> {
+    Ok(WireFrame::from_bytes(frame).ok())
 }
 /// 心跳与每条入站帧都复查凭据：HTTP 那边退出登录/远程下线之后，
 /// 这条 QUIC/WS 连接最多只能再活一帧的时间（原来是一个心跳周期）。

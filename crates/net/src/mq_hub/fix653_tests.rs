@@ -720,7 +720,7 @@ async fn handle_resume_propagates_sync_hint_error() {
         user_id: "alice",
         token: "t",
         device_id: "d",
-        negotiated: crate::proto::Negotiated::V2,
+        negotiated: crate::proto::Negotiated::negotiate(3, 0).expect("v3"),
     };
 
     let err = handle_resume(&state, &conn, &session, 1, "d-alice~bob", 0)

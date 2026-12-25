@@ -12,7 +12,7 @@ use wxlike_server::{start_stack, StackOptions};
 use wxlike_transport_client::Client;
 
 /// Minimal WS-side client speaking the wxlike wire protocol: one binary
-/// WebSocket message per bincode WireFrame; Hello first.
+/// WebSocket message per bincode WireFrame; v3 ClientHello + Hello first.
 struct WsClient {
     socket: tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -27,20 +27,37 @@ impl WsClient {
     async fn connect(url: &str, token: &str) -> (Self, String) {
         let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
         let mut me = Self { socket };
-        let hello = WireFrame::Hello {
-            token: token.to_string(),
+        let hello = WireFrame::ClientHello {
+            device_id: "ws-test-device".to_string(),
+            protocol: PROTOCOL_V3,
+            caps: CAP_RESUME,
         };
         me.send_frame(&hello.to_bytes().unwrap()).await;
+        me.send_frame(
+            &WireFrame::Hello {
+                token: token.to_string(),
+            }
+            .to_bytes()
+            .unwrap(),
+        )
+        .await;
 
-        let frame = me.socket.next().await.unwrap().unwrap();
-        let bytes = match frame {
-            Message::Binary(b) => b,
-            other => panic!("expected binary HelloAck, got {other:?}"),
-        };
-        match WireFrame::from_bytes(&bytes).unwrap() {
-            WireFrame::HelloAck { user_id, .. } => (me, user_id),
-            other => panic!("expected HelloAck, got {other:?}"),
+        let mut acked = None;
+        for _ in 0..2 {
+            let frame = me.socket.next().await.unwrap().unwrap();
+            let bytes = match frame {
+                Message::Binary(b) => b,
+                other => panic!("expected binary handshake frame, got {other:?}"),
+            };
+            match WireFrame::from_bytes(&bytes).unwrap() {
+                WireFrame::HelloAck { user_id, .. } => acked = Some(user_id),
+                WireFrame::Auth { .. } => {
+                    return (me, acked.expect("HelloAck must precede Auth"));
+                }
+                other => panic!("expected HelloAck/Auth, got {other:?}"),
+            }
         }
+        panic!("handshake did not yield Auth");
     }
 
     async fn send_frame(&mut self, bytes: &[u8]) {
@@ -94,7 +111,7 @@ impl WsClient {
     }
 }
 
-use wxlike_net::wire::WireFrame;
+use wxlike_net::wire::{WireFrame, CAP_RESUME, PROTOCOL_V3};
 
 /// HTTP 注册，返回 (user_id, token)。
 fn register(stack: &wxlike_server::Stack, name: &str) -> (String, String) {

@@ -163,10 +163,16 @@ async fn hub_crash_restart_reconnect_and_nothing_lost() {
     // 重连路径比首次连接更容易被中间人利用
     let pins = std::env::temp_dir().join(format!("wxlike-pins-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&pins);
-    let alice2 =
-        Client::connect_retry_verified(addr, "localhost", "alice", &pins, Duration::from_secs(30))
-            .await
-            .expect("reconnect inside the deadline");
+    let alice2 = Client::connect_retry_verified(
+        addr,
+        "localhost",
+        "alice",
+        "ops-test-device",
+        &pins,
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("reconnect inside the deadline");
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "reconnect took {:?}",
