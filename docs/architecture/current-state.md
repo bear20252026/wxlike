@@ -90,7 +90,7 @@
 - 受跟踪文件 **3,191**，workspace **45** 个 crate（新增 `crates/pg-runtime` 作为唯一 PG 池/runtime 所有者）；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个）、`artifacts/agent-reports` 90 个文件及 3 个已提交 zip（`design/ui-v2/ui-design-v2-source.zip`、`docs/full-platform-delivery/...handoff-v1/v2.zip`）。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
-- **外部阻塞口径**：当前 `gh` OAuth App token 无 `workflow` scope（2026-12-25 实际推送 `.github/workflows/ci.yml` 被 GitHub 拒绝），因此流程/工作流改动仍需域主代推或授权；这不影响业务代码与 `ci/jobs/**` 改动推送。真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
+- **外部阻塞口径**：2026-12-25 已切换到含 `workflow` scope 的账号 token（验证 scopes 包含 `repo`、`workflow` 等），`.github/workflows/**` 可直接推送，不再需要域主代推；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
 - `known-gaps` 8 个 open（`DART-BINDGEN-RETIRED` closed）；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
 
 ## 8. 根因：为什么双轨一直存在
@@ -100,7 +100,7 @@
 3. **“零回归渐进”没有硬切换与删除期限**：PG 移植期间 SQLite 保默认，迫使每域双后端并催生 `PostgresPool` 同步桥；桥一建就被同步调用方依赖成永久承重墙。
 4. **范围过载**：IM、E2EE、朋友圈、视频、直播、钱包/电商、小程序、RTC、管理、四端并行，串行的集成/删除瓶颈被饿死。
 5. **门禁奖励拆分而非删除**：文件/函数行数门禁诱发机械拆文件与包装层，未度量“双轨数/生产调用点数”。
-6. **外部阻塞被当成长期借口**：签名证书、真机与 runner 容量仍真实；当前 token 仍缺 `workflow` scope，工作流文件修改需域主代推，但业务代码/测试收口不应以此为由停摆。
+6. **外部阻塞被当成长期借口**：签名证书、真机与 runner 容量仍真实；`workflow` scope 已于 2026-12-25 恢复，但签名证书、真机与 runner 容量仍不应成为业务代码/测试收口停摆的借口。
 
 ## 9. 已核对的“易误读口径”
 
@@ -120,6 +120,6 @@
 | 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |
-| 8 | CI / token / 签名阻塞 | **待授权**；当前 token 仍缺 workflow scope（推送 `.github/workflows/**` 会被拒），工作流改动需域主代推；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
+| 8 | CI / token / 签名阻塞 | **token 已恢复 workflow scope**（2026-12-25 验证，工作流文件可直接推送）；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
 
 > 附件的旧文档引用（`00-summary.md`、`08-target-architecture.md`、`10-migration-roadmap.md`、`11-external-blockers.md`、`parallel-tracks.md`）已随本次文档收口失效，现行依据只保留本文与 [roadmap.md](roadmap.md)。
