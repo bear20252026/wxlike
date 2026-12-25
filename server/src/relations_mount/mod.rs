@@ -65,7 +65,7 @@ impl axum::extract::FromRequestParts<RelationsState> for wxlike_platform::auth::
 /// 关系域同步服务层。
 ///
 /// 搬迁自原 `impl Platform` 的关系域方法；通过 [`std::ops::Deref`] 复用
-/// `Platform` 上仍存活的公共能力（`db()`、`profile_of()`、`message_store()`、
+/// `Platform` 上仍存活的公共能力（`db()`、`profile_of()`、`message_port()`、
 /// 风控/审计/事件等），避免重写跨切面协作。关系域自有的群成员缓存与建群故障
 /// 注入开关作为本结构字段持有。
 pub struct RelationsService {

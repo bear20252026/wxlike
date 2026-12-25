@@ -252,11 +252,10 @@ fn spawn_g07_workers(
     ]
 }
 
-/// 组合根信箱 + platform 装配：SQLite 共享同一 `MessageStore` 实例（端口与
-/// platform 归档/已读投影同源，避免各开一份内存库导致 404）；PG 只连
-/// `PgMessageStore` 端口并经 `with_message_port` 注入——该注入会清零 platform
-/// 私开的 `sqlite_mailbox`，PG 模式不再保留/写入本地 SQLite 信箱（剩余桥接方法
-/// 受控不可用，由启动守卫默认 fail-closed 兜底）。
+/// 组合根信箱 + platform 装配：SQLite 共享同一 `MessageStore` 实例并包成端口注入；
+/// PG 只连 `PgMessageStore` 端口并经 `with_message_port` 注入。platform 不再持有
+/// 独立的 SQLite 信箱，两种后端都只有同一个 `MessageStorePort` 实例；节点本地
+/// sidecar 等剩余缺口由启动守卫默认 fail-closed 兜底。
 async fn open_message_wiring(
     message_backend: &crate::message_backend::MessageBackend,
     db_path: Option<&str>,
@@ -267,7 +266,7 @@ async fn open_message_wiring(
             let mailbox = Arc::new(wxlike_message::MessageStore::open(db_path)?);
             let port: Arc<dyn wxlike_message::MessageStorePort> = mailbox.clone();
             let platform = Platform::open_with(db_path, platform_options_from_env(secrets))?
-                .with_message_store(mailbox)
+                .with_message_port(port.clone())
                 .shared();
             Ok((port, platform))
         }

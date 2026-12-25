@@ -66,7 +66,7 @@ fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
     // #652 CRITICAL 1：PG 仍为部分可用，台账必须非空；禁止空列表宣称全栈就绪。
     assert!(
         !pg_stack_blockers().is_empty(),
-        "PG 阻塞台账必须保持非空（sqlite_mailbox 桥接 / 节点本地 sidecar / 未端口操作仍在）"
+        "PG 阻塞台账必须保持非空（节点本地 sidecar / 设备本地会话语义仍在）"
     );
 
     // 默认 fail-closed（纯函数参数 false，不依赖进程 env，避免测试并发污染）。

@@ -185,10 +185,9 @@ async fn recall_channel_message(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let msg_id = body.msg_id;
-    offload(&platform, move |p| {
-        p.recall_channel_message(&id, &actor, &msg_id)
-    })
-    .await?;
+    platform
+        .recall_channel_message(&id, &actor, &msg_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

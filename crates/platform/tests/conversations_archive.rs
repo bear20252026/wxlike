@@ -58,12 +58,18 @@ async fn archive_toggle_is_per_user_and_isolated() {
     assert!(body["version"].as_u64().unwrap_or(0) >= 1);
 
     // 存储层：alice 已归档。
-    let store = state.message_store().expect("mailbox");
-    assert!(store.conversation_prefs(&alice, &ch).unwrap().archived);
+    let store = state.message_port().expect("mailbox");
+    assert!(
+        store
+            .conversation_prefs(&alice, &ch)
+            .await
+            .unwrap()
+            .archived
+    );
 
     // 跨用户隔离：bob 的归档标记不受影响（默认未归档）。
     assert!(
-        !store.conversation_prefs(&bob, &ch).unwrap().archived,
+        !store.conversation_prefs(&bob, &ch).await.unwrap().archived,
         "归档必须按用户维度存储，bob 不应被 alice 的归档影响"
     );
 
@@ -79,8 +85,14 @@ async fn archive_toggle_is_per_user_and_isolated() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(store.conversation_prefs(&bob, &ch).unwrap().archived);
-    assert!(store.conversation_prefs(&alice, &ch).unwrap().archived);
+    assert!(store.conversation_prefs(&bob, &ch).await.unwrap().archived);
+    assert!(
+        store
+            .conversation_prefs(&alice, &ch)
+            .await
+            .unwrap()
+            .archived
+    );
 
     // alice 取消归档；bob 仍归档。
     let (status, body) = call(
@@ -95,8 +107,14 @@ async fn archive_toggle_is_per_user_and_isolated() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["archived"], false);
-    assert!(!store.conversation_prefs(&alice, &ch).unwrap().archived);
-    assert!(store.conversation_prefs(&bob, &ch).unwrap().archived);
+    assert!(
+        !store
+            .conversation_prefs(&alice, &ch)
+            .await
+            .unwrap()
+            .archived
+    );
+    assert!(store.conversation_prefs(&bob, &ch).await.unwrap().archived);
 }
 
 #[tokio::test]

@@ -219,9 +219,10 @@ async fn danmaku_goes_to_viewers_only_and_is_not_persisted() {
     assert!(!env.to.contains(&f.owner), "弹幕不回显给发送者");
 
     // 不落库、不进频道时间线（不变式 3）
-    let store = f.platform.message_store().unwrap();
+    let store = f.platform.message_port().unwrap();
     let (timeline, _) = store
         .fetch((wxlike_message::OwnerType::Channel, &f.channel), 0, 50)
+        .await
         .unwrap();
     assert!(timeline.is_empty(), "弹幕不得占用频道序列号");
 }

@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::error::{ApiError, PlatformError};
 use crate::PlatformState;
 use axum::extract::{Path, Query, State};
@@ -71,6 +70,6 @@ async fn sync(
     Query(q): Query<SyncQuery>,
 ) -> std::result::Result<Json<SyncView>, ApiError> {
     let actor = authed.user_id.clone();
-    let view = offload(&platform, move |p| p.conv_sync(&actor, &conv, q.version)).await?;
+    let view = platform.conv_sync(&actor, &conv, q.version).await?;
     Ok(Json(view))
 }

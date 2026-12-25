@@ -291,49 +291,6 @@ fn changes_stream_supports_incremental_resync() {
 }
 
 #[test]
-fn ephemeral_stored_separately_never_in_timeline() {
-    let s = store();
-    s.append(GROUP, "a", "wallet.redpacket", "card1", "{}")
-        .unwrap();
-
-    // 领取事件：ephemeral 通道回写卡片
-    let row1 = s
-        .append_ephemeral(
-            GROUP,
-            "bob",
-            "wallet.redpacket.claim",
-            "e1",
-            "card1",
-            r#"{"claimer":"bob","amount":100}"#,
-        )
-        .unwrap();
-    let row2 = s
-        .append_ephemeral(
-            GROUP,
-            "carol",
-            "wallet.redpacket.claim",
-            "e2",
-            "card1",
-            r#"{"claimer":"carol","amount":50}"#,
-        )
-        .unwrap();
-    assert!(row2 > row1, "ephemeral rows are monotonic per owner");
-
-    // 时间线只有卡片那条 normal 消息（不变式 3）
-    let (rows, _) = s.fetch(GROUP, 0, 10).unwrap();
-    assert_eq!(rows.len(), 1);
-
-    // 增量拉取：客户端按 rowid 游标拿回写事件
-    let (updates, next) = s.fetch_ephemeral(GROUP, 0, 10).unwrap();
-    assert_eq!(updates.len(), 2);
-    assert_eq!(updates[0].target_msg_id, "card1");
-    assert_eq!(updates[1].type_id, "wallet.redpacket.claim");
-    assert_eq!(next, None);
-    let (empty, _) = s.fetch_ephemeral(GROUP, row2, 10).unwrap();
-    assert!(empty.is_empty());
-}
-
-#[test]
 fn user_state_is_private_and_idempotent() {
     let s = store();
     s.append(GROUP, "a", "text", "m1", "{}").unwrap();

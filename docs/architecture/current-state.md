@@ -29,22 +29,27 @@
 - PG 在 `pg_stack_blockers()` 非空时 fail-closed（`server/src/message_backend.rs:129` 起）；`pg_partial_opt_in` 只能用于本地/测试，不能用于多实例生产。
 - `known-gaps.json` 8 个 open gap：`G00-04-PG`、`OBS-TRACE-ID`、`READINESS-ENDPOINT`、`MOBILE-DEVICE-EVIDENCE`、`RTC-WEAK-NET`、`SECRETS-OS-BACKED`、`MOBILE-NATIVE-SHELLS`、`OLD-UI-RETIREMENT`（`DART-BINDGEN-RETIRED` 已于 2026-12-25 关闭）。
 
-**阻塞项（`server/src/message_backend.rs:129-159`）**
+**已收口（2026-12-25 第二批，分支 `arch/converge-ffi-storage`）**
 
-1. **消息操作未全量端口**：`recall_channel_message`、`sync_mailbox_members`/`sync_channel_members(reset_member_snapshot)`、`conv_sync(sync_plan)`、`wallet append_ephemeral` 等仍只走具体 SQLite `MessageStore`；PG 模式下这些路径受控不可用/跳过。
-2. **节点本地 sidecar 残留**：hub `core::Store` 的 `delivery_outbox` 在 PG 模式随 `storage=None` 停用；`GovernanceLinks` 治理链接仍是节点本地 SQLite/文件，多实例读不一致；media 对象字节仍节点本地。
-3. **设备本地语义不完整**：全量会话偏好/成员快照/五层 sync 指令/管理员撤回未进 `MessageStorePort`；PG 设备本地手动未读、本机删除墓碑仍是默认值，跨实例语义未对齐。
+- `MessageStorePort` 补齐 `sender_of`、`reset_member_snapshot`、`sync_plan`、`conversation_prefs`，PG/SQLite 两端都有实现；`recall_channel_message`、`sync_mailbox_members`/`sync_channel_members`、`conv_sync` 已全部改走端口。
+- `Platform` 删除 `sqlite_mailbox` 字段、`with_message_store` 与 `message_store()` 过渡桥；SQLite 与 PG 都只通过同一个 `MessageStorePort` 实例访问信箱。死代码 `append_ephemeral`/`fetch_ephemeral` 已删除。
+- 测试同步迁移到端口：SQLite 端口等价测试 + PG env-gated 集成测试覆盖新增方法。
+
+**剩余阻塞项（`server/src/message_backend.rs` `pg_stack_blockers()`）**
+
+1. **节点本地 sidecar 残留**：hub `core::Store` 的 `delivery_outbox` 在 PG 模式随 `storage=None` 停用；`GovernanceLinks` 治理链接仍是节点本地 SQLite/文件，多实例读不一致；media 对象字节仍节点本地。
+2. **设备本地会话语义不完整**：PG 账号级会话投影中的设备本地手动未读、本机删除墓碑仍返回默认值，跨实例写语义未对齐 SQLite。
 
 **同步/双轨现状**
 
 - 服务端仍默认 SQLite（`WXLIKE_DB` 未设置时为文件库，生产 `:memory:` fail-closed 但不等于 PG）；`G00-04-PG` 仍 OPEN。
-- 生产源码仍有 **12 处**独立建池：`PgPoolOptions::new` 11 处 + `PgPool::connect` 1 处（`crates/ledger` 中另有 2 处仅测试用未计）；各自设置 `max_connections(8/10)`，不是组合根单共享池。
+- 平台信箱端口化后，生产源码仍有 **12 处**独立建池：`PgPoolOptions::new` 11 处 + `PgPool::connect` 1 处（`crates/ledger` 中另有 2 处仅测试用未计）；各自设置 `max_connections(8/10)`，不是组合根单共享池。
 - `crates/platform/src/storage.rs` 的 `PostgresPool` 自建专属 Tokio runtime：multi-thread 内用 `block_in_place(|| runtime.block_on(...))`，current-thread 用额外线程兜底，连接上限硬编码 8（`storage.rs:194-259`）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
-- **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉 3 条 blocker，按现有 deploy 资产仍切不到多实例 PG。
+- **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉剩余 blocker，按现有 deploy 资产仍切不到多实例 PG。
 - `#735` 为了避免同步 DB 饿死 MqHub 的异步投递，曾在测试中把两个重型用例串行化并把 Tokio `worker_threads` 从 4 提到 8；这是**症状压制**，不是并发架构修复（见 roadmap Phase A3 的退出条件）。
 
-**判断**：PG 不是“还差 10% 的小尾巴”；剩余 3 条是消息语义/多实例一致性/设备语义的结构性缺口，而 12 个池与同步桥会让任何“已 PG 化”的声明失真。
+**判断**：PG 不是“还差 10% 的小尾巴”；消息端口已闭环，但剩余 2 条是节点本地 sidecar/多实例一致性与设备语义的结构性缺口，而 12 个池与同步桥会让任何“已 PG 化”的声明失真。
 
 ## 4. 客户端：共享核心已建，但生产应用大多绕开
 

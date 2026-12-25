@@ -38,7 +38,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::model::{MailChange, MailMessage, MemberChange, OwnerType};
+use crate::model::{MailChange, MailMessage, MemberChange, OwnerType, SyncDirective};
 use crate::{
     ConvPrefs, ConversationCursor, ConversationFilter, ConversationPage, ConversationScope,
     MailError, MessageStore, PgMessageError, PgMessageStore, PrefField,
@@ -139,6 +139,14 @@ pub trait MessageStorePort: Send + Sync {
         after: Option<&'a ConversationCursor>,
         limit: usize,
     ) -> MessageStorePortFuture<'a, ConversationPage>;
+
+    /// 读取会话偏好（置顶/免打扰/归档/隐藏与版本）；无记录返回默认值。
+    /// 对齐 SQLite [`MessageStore::conversation_prefs`] 与 PG 同名方法。
+    fn conversation_prefs<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+    ) -> MessageStorePortFuture<'a, ConvPrefs>;
 
     /// 设置会话归档偏好（仅 `archived` 字段）：会话投影缺失时返回底层 `BadOwner`；
     /// 重复写同值不递增 version。对齐 SQLite `MessageStore::set_conversation_pref`
@@ -271,6 +279,30 @@ pub trait MessageStorePort: Send + Sync {
         conv_id: &str,
         before_seq: u64,
     ) -> MessageStorePortFuture<'a, u64>;
+
+    /// 某条消息的作者（不存在返回 `None`）；管理员撤回据此区分本人/代撤。
+    /// 对齐 SQLite [`MessageStore::sender_of`] 与 PG [`PgMessageStore::sender_of`]。
+    fn sender_of<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+    ) -> MessageStorePortFuture<'a, Option<String>>;
+
+    /// 全量重建成员快照（频道/群成员变更后的权威名单）。
+    /// 对齐 SQLite [`MessageStore::reset_member_snapshot`] 与 PG 同名方法。
+    fn reset_member_snapshot<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        members: &[String],
+    ) -> MessageStorePortFuture<'a, ()>;
+
+    /// 五层成员同步决策：客户端摘要版本 → 下一步（全量/增量/批量收口/已最新）。
+    /// 对齐 SQLite [`MessageStore::sync_plan`] 与 PG [`PgMessageStore::sync_plan`]。
+    fn sync_plan<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        client_version: u64,
+    ) -> MessageStorePortFuture<'a, SyncDirective>;
 }
 
 /// SQLite 后端适配：把端口方法委托给同步 [`MessageStore`]，并经
@@ -400,6 +432,22 @@ impl MessageStorePort for MessageStore {
                     Some(ids) => ConversationScope::Only(ids),
                 };
                 MessageStore::conversations(s, &user, scope, filter, after.as_ref(), limit)
+            })
+            .await
+        })
+    }
+
+    fn conversation_prefs<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::conversation_prefs(s, &user, &conv_id)
             })
             .await
         })
@@ -664,6 +712,56 @@ impl MessageStorePort for MessageStore {
             .await
         })
     }
+
+    fn sender_of<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+    ) -> MessageStorePortFuture<'a, Option<String>> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::sender_of(s, (owner_type, &owner_id), &msg_id)
+            })
+            .await
+        })
+    }
+
+    fn reset_member_snapshot<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        members: &[String],
+    ) -> MessageStorePortFuture<'a, ()> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let members = members.to_vec();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::reset_member_snapshot(s, (owner_type, &owner_id), &members)
+            })
+            .await
+        })
+    }
+
+    fn sync_plan<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        client_version: u64,
+    ) -> MessageStorePortFuture<'a, SyncDirective> {
+        let store = self.clone();
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            run_sqlite_blocking(store, move |s| {
+                MessageStore::sync_plan(s, (owner_type, &owner_id), client_version)
+            })
+            .await
+        })
+    }
 }
 
 /// 原生 PostgreSQL 后端适配：委托给 [`PgMessageStore`] 的原生 async 方法。
@@ -766,6 +864,20 @@ impl MessageStorePort for PgMessageStore {
         let after = after.cloned();
         Box::pin(async move {
             PgMessageStore::conversations(self, &user, scope, filter, after.as_ref(), limit)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn conversation_prefs<'a>(
+        &'a self,
+        user: &str,
+        conv_id: &str,
+    ) -> MessageStorePortFuture<'a, ConvPrefs> {
+        let user = user.to_owned();
+        let conv_id = conv_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::conversation_prefs(self, &user, &conv_id)
                 .await
                 .map_err(Into::into)
         })
@@ -999,6 +1111,50 @@ impl MessageStorePort for PgMessageStore {
         let conv_id = conv_id.to_owned();
         Box::pin(async move {
             PgMessageStore::clear_local_history(self, &user, &conv_id, before_seq)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn sender_of<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+    ) -> MessageStorePortFuture<'a, Option<String>> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let msg_id = msg_id.to_owned();
+        Box::pin(async move {
+            PgMessageStore::sender_of(self, (owner_type, &owner_id), &msg_id)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn reset_member_snapshot<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        members: &[String],
+    ) -> MessageStorePortFuture<'a, ()> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        let members = members.to_vec();
+        Box::pin(async move {
+            PgMessageStore::reset_member_snapshot(self, (owner_type, &owner_id), &members)
+                .await
+                .map_err(Into::into)
+        })
+    }
+
+    fn sync_plan<'a>(
+        &'a self,
+        owner: (OwnerType, &str),
+        client_version: u64,
+    ) -> MessageStorePortFuture<'a, SyncDirective> {
+        let owner_type = owner.0;
+        let owner_id = owner.1.to_owned();
+        Box::pin(async move {
+            PgMessageStore::sync_plan(self, (owner_type, &owner_id), client_version)
                 .await
                 .map_err(Into::into)
         })
