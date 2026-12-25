@@ -9,14 +9,16 @@
 //! * `Msg` → 规范 `EventEnvelope`，`HelloReject` 立刻失败，`Event` 范围提示
 //!   留给 HTTP 补齐（不伪造消息）；
 //! * 断线后指数退避重连，保留每个会话的 `seq`，重连时用 `Resume` 续传；
-//! * 每条事件入队，`next()` 轮询交付；取消/Drop 时摘回调并关 socket。
+//! * 每条事件入队并唤醒等待中的 `next()`；取消/Drop 时摘回调并关 socket。
 //!
 //! 浏览器 `WebSocket` 是回调式 API，没有 async 迭代器；这里用“回调塞队列 +
-//! `next()` 轮询”接成 [`EventSource`]，轮询间隔 20ms。
+//! 唤醒器”接成真正的推送式 [`EventSource`]，不再靠 20ms 定时轮询。
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
+use std::future::poll_fn;
 use std::rc::Rc;
+use std::task::{Poll, Waker};
 
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -29,14 +31,12 @@ use crate::clock::WebClock;
 use crate::events::envelope_to_event;
 use wxlike_wire::{WireFrame, CAP_RESUME, PROTOCOL_V3};
 
-/// 轮询间隔（毫秒）。
-const POLL_MS: u64 = 20;
 /// 首次重连等待；之后翻倍。
 const RECONNECT_MIN_MS: u64 = 1_000;
 /// 重连等待上限。
 const RECONNECT_MAX_MS: u64 = 15_000;
 /// keepalive：服务端没有 Pong，只要求连接别被中间层判空闲。
-const PING_INTERVAL_MS: f64 = 25_000.0;
+const PING_INTERVAL_MS: i32 = 25_000;
 
 /// 一条订阅的连接参数。
 #[derive(Clone)]
@@ -68,8 +68,25 @@ struct Shared {
     generation: Cell<u64>,
     /// 重连次数（onopen 归零）。
     attempts: Cell<u32>,
-    /// 上次 Ping 时间（`Date.now()`）。
-    last_ping_ms: Cell<f64>,
+    /// 等待中的 `next()` 唤醒器；回调入队/断开/致命错误时唤醒。
+    waker: RefCell<Option<Waker>>,
+}
+
+impl Shared {
+    /// 唤醒正在等待下一条事件的 `next()`。
+    fn notify(&self) {
+        if let Some(waker) = self.waker.borrow_mut().take() {
+            waker.wake();
+        }
+    }
+
+    /// 是否有无需等待即可消费的状态（队列非空、已停止、致命错误、需重连）。
+    fn has_ready_work(&self) -> bool {
+        !self.queue.borrow().is_empty()
+            || self.stopped.get()
+            || self.fatal.borrow().is_some()
+            || (!self.online.get() && self.socket_closed.get())
+    }
 }
 
 /// `/ws` 事件源。
@@ -81,6 +98,9 @@ pub struct WebSocketEvents {
     on_message: Option<Closure<dyn FnMut(MessageEvent)>>,
     on_close: Option<Closure<dyn FnMut(Event)>>,
     on_error: Option<Closure<dyn FnMut(Event)>>,
+    /// keepalive 定时器句柄；连接代次变化/关闭时清除。
+    ping_timer: Option<i32>,
+    on_ping: Option<Closure<dyn FnMut()>>,
 }
 
 /// 浏览器设备 id：首次生成后写 localStorage，同一浏览器多 tab 共用一个。
@@ -154,7 +174,7 @@ impl WebSocketEvents {
             last_seq: RefCell::new(initial),
             generation: Cell::new(0),
             attempts: Cell::new(0),
-            last_ping_ms: Cell::new(0.0),
+            waker: RefCell::new(None),
         });
         let config = Config {
             url: url.to_string(),
@@ -170,6 +190,8 @@ impl WebSocketEvents {
             on_message: None,
             on_close: None,
             on_error: None,
+            ping_timer: None,
+            on_ping: None,
         };
         events.connect()?;
         Ok(events)
@@ -221,6 +243,28 @@ impl WebSocketEvents {
         let on_error = error_handler(self.shared.clone(), generation);
         socket.set_onerror(Some(on_error.as_ref().unchecked_ref()));
 
+        let shared_ping = self.shared.clone();
+        let socket_ping = socket.clone();
+        let on_ping = Closure::<dyn FnMut()>::new(move || {
+            if shared_ping.generation.get() != generation
+                || !shared_ping.online.get()
+                || socket_ping.ready_state() != WebSocket::OPEN
+            {
+                return;
+            }
+            let _ = send_frame(&socket_ping, &WireFrame::Ping);
+        });
+        let ping_timer = web_sys::window().and_then(|window| {
+            window
+                .set_interval_with_callback_and_timeout_and_arguments_0(
+                    on_ping.as_ref().unchecked_ref(),
+                    PING_INTERVAL_MS,
+                )
+                .ok()
+        });
+        self.ping_timer = ping_timer;
+        self.on_ping = Some(on_ping);
+
         self.socket = Some(socket);
         self.on_open = Some(on_open);
         self.on_message = Some(on_message);
@@ -233,6 +277,12 @@ impl WebSocketEvents {
         // 先推代次：旧 socket 的 onclose/onerror 不再影响新连接。
         self.shared.generation.set(self.shared.generation.get() + 1);
         self.shared.online.set(false);
+        if let Some(timer) = self.ping_timer.take() {
+            if let Some(window) = web_sys::window() {
+                window.clear_interval_with_handle(timer);
+            }
+        }
+        self.on_ping = None;
         if let Some(socket) = self.socket.take() {
             socket.set_onopen(None);
             socket.set_onmessage(None);
@@ -264,18 +314,18 @@ impl WebSocketEvents {
         }
         Err(last)
     }
+}
 
-    fn maybe_ping(&self) {
-        let now = js_sys::Date::now();
-        if now - self.shared.last_ping_ms.get() < PING_INTERVAL_MS {
-            return;
+/// 等待下一次回调唤醒，期间不占 CPU、不做定时轮询。
+async fn wait_for_wake(shared: &Rc<Shared>) {
+    poll_fn(|cx| {
+        if shared.has_ready_work() {
+            return Poll::Ready(());
         }
-        if let Some(socket) = self.socket.as_ref() {
-            if send_frame(socket, &WireFrame::Ping).is_ok() {
-                self.shared.last_ping_ms.set(now);
-            }
-        }
-    }
+        shared.waker.borrow_mut().replace(cx.waker().clone());
+        Poll::Pending
+    })
+    .await;
 }
 
 fn open_handler(
@@ -291,7 +341,6 @@ fn open_handler(
         shared.online.set(true);
         shared.socket_closed.set(false);
         shared.attempts.set(0);
-        shared.last_ping_ms.set(js_sys::Date::now());
         // v3 先认领设备，再交 token；身份仍只由服务端从 token 解析。
         let _ = send_frame(
             &socket,
@@ -307,6 +356,7 @@ fn open_handler(
                 token: config.token.clone(),
             },
         );
+        shared.notify();
     })
 }
 
@@ -345,6 +395,7 @@ fn close_handler(shared: Rc<Shared>, generation: u64) -> Closure<dyn FnMut(Event
         if shared.error.borrow().is_none() {
             *shared.error.borrow_mut() = Some("WebSocket 连接已关闭".into());
         }
+        shared.notify();
     })
 }
 
@@ -356,6 +407,7 @@ fn error_handler(shared: Rc<Shared>, generation: u64) -> Closure<dyn FnMut(Event
         shared.online.set(false);
         shared.socket_closed.set(true);
         *shared.error.borrow_mut() = Some("WebSocket 错误".into());
+        shared.notify();
     })
 }
 
@@ -379,6 +431,7 @@ fn handle_frame(shared: &Shared, socket: &WebSocket, config: &Config, frame: Wir
             *shared.error.borrow_mut() = Some(format!("凭据被拒：{reason}"));
             shared.online.set(false);
             shared.socket_closed.set(true);
+            shared.notify();
         }
         WireFrame::Msg(env) => {
             shared
@@ -413,6 +466,8 @@ fn resume_subscriptions(shared: &Shared, socket: &WebSocket) {
 fn queue_event(shared: &Shared, event: EventEnvelope) {
     if let Ok(mut queue) = shared.queue.try_borrow_mut() {
         queue.push_back(event);
+        drop(queue);
+        shared.notify();
     }
 }
 
@@ -446,6 +501,7 @@ impl Drop for WebSocketEvents {
     fn drop(&mut self) {
         self.shared.stopped.set(true);
         self.detach();
+        self.shared.notify();
     }
 }
 
@@ -466,20 +522,21 @@ impl EventSource for WebSocketEvents {
             if !self.shared.online.get() {
                 if self.shared.socket_closed.get() {
                     self.reconnect().await?;
-                } else {
-                    // 正在 open，等 onopen 回调。
-                    WebClock::new().sleep(POLL_MS).await;
+                    continue;
                 }
+                // 正在 open，等 onopen/onclose 回调唤醒。
+                wait_for_wake(&self.shared).await;
                 continue;
             }
-            self.maybe_ping();
-            WebClock::new().sleep(POLL_MS).await;
+            // 在线时由 onmessage/onclose/HelloReject 回调唤醒，不做 20ms 轮询。
+            wait_for_wake(&self.shared).await;
         }
     }
 
     async fn close(&mut self) {
         self.shared.stopped.set(true);
         self.detach();
+        self.shared.notify();
     }
 }
 
