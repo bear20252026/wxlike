@@ -66,24 +66,6 @@ async fn state(
     Path(conv): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let me = authed.user_id.clone();
-    // 1v1 信令会话详情（cs_ 前缀）走持久化 call_session，与多人房间内存态区分。
-    // 放在既有 GET /api/call/{conv} 处理器内分派，避免与静态 /api/call/ice 等
-    // 路由在 axum 合并时产生重复路由 panic。
-    if conv.starts_with("cs_") {
-        let id = conv.clone();
-        let me_cs = me.clone();
-        let session = offload(&platform, move |p| p.call_session_get(&me_cs, &id)).await?;
-        return Ok(Json(serde_json::json!({
-            "id": session.id,
-            "conv_id": session.conv_id,
-            "caller_id": session.caller_id,
-            "callee_id": session.callee_id,
-            "kind": session.kind,
-            "state": session.state,
-            "created_at": session.created_at,
-            "ended_at": session.ended_at,
-        })));
-    }
     let conv_for_task = conv.clone();
     let view = offload(&platform, move |p| p.call_state(&conv_for_task, &me)).await?;
     match view {

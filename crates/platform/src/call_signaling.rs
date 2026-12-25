@@ -9,9 +9,7 @@
 //! - `POST /api/call/{id}/decline`      被叫拒绝
 //! - `POST /api/call/{id}/hangup`       任一方挂断（振铃期按角色记取消/拒绝）
 //! - `GET  /api/call/ice`               诚实的 ICE/TURN 配置探测
-//!
-//! 会话详情 `GET /api/call/{id}` 复用 `call::state`，在那里按 `cs_` 前缀分派
-//! 到 `call_session_get`（避免与多人房间的 `{conv}` 路由重复注册导致 axum panic）。
+//! - `GET  /api/call/session/{id}`      1v1 会话详情（独立路径，不与多人房间 `/api/call/{conv}` 复用分派）
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -29,6 +27,7 @@ use crate::{Platform, PlatformState};
 pub fn routes() -> Router<PlatformState> {
     Router::new()
         .route("/api/call/invite", post(invite))
+        .route("/api/call/session/{id}", get(get_session))
         .route("/api/call/{id}/accept", post(accept))
         .route("/api/call/{id}/decline", post(decline))
         .route("/api/call/{id}/hangup", post(hangup))
@@ -58,6 +57,25 @@ async fn invite(
     })
     .await?;
     Ok(Json(view))
+}
+
+async fn get_session(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let me = authed.user_id.clone();
+    let session = offload(&platform, move |p| p.call_session_get(&me, &id)).await?;
+    Ok(Json(json!({
+        "id": session.id,
+        "conv_id": session.conv_id,
+        "caller_id": session.caller_id,
+        "callee_id": session.callee_id,
+        "kind": session.kind,
+        "state": session.state,
+        "created_at": session.created_at,
+        "ended_at": session.ended_at,
+    })))
 }
 
 async fn accept(

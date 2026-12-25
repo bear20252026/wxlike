@@ -60,7 +60,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
     for token in [&ta, &tb] {
         let (status, body) = call(
             &app,
-            req("GET", &format!("/api/call/{id}"), None, Some(token)),
+            req("GET", &format!("/api/call/session/{id}"), None, Some(token)),
         )
         .await;
         assert_eq!(status, 200, "{body}");
@@ -70,7 +70,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
     // 第三方读详情 → 404（不是 403）。
     let (status, _) = call(
         &app,
-        req("GET", &format!("/api/call/{id}"), None, Some(&tc)),
+        req("GET", &format!("/api/call/session/{id}"), None, Some(&tc)),
     )
     .await;
     assert_eq!(status, 404, "第三方不得读到会话");
@@ -80,7 +80,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
         &app,
         req(
             "GET",
-            "/api/call/cs_doesnotexist0000000000",
+            "/api/call/session/cs_doesnotexist0000000000",
             None,
             Some(&ta),
         ),
@@ -149,7 +149,7 @@ async fn accept_hangup_happy_path_and_illegal_transition_400() {
     // 终态后详情仍可被双方读取，状态为 ended。
     let (status, body) = call(
         &app,
-        req("GET", &format!("/api/call/{id}"), None, Some(&ta)),
+        req("GET", &format!("/api/call/session/{id}"), None, Some(&ta)),
     )
     .await;
     assert_eq!(status, 200);

@@ -71,7 +71,7 @@
 
 ## 5. 通话（RTC）：双 HTTP API + 300ms 轮询 + 未接线 LiveKit
 
-- `crates/platform/src/call.rs`：多方房间 `/api/call/{conv}/*` + HTTP 信令轮询；`crates/platform/src/call_signaling.rs`：1v1 `/api/call/invite`–`hangup`，两者共同占用 `/api/call/{conv}` 头部，并在 `call.rs:69-75` 用 `cs_` 前缀 hack 分流。
+- `crates/platform/src/call.rs`：多方房间 `/api/call/{conv}/*` + HTTP 信令轮询；`crates/platform/src/call_signaling.rs`：1v1 `/api/call/invite`–`hangup` 与详情 `GET /api/call/session/{id}`。2026-12-25 已将 1v1 详情从 `call::state` 的 `cs_` 前缀分派拆成独立路由，消除“一个 handler 按前缀走两种状态”；两族 API 仍在同一 `/api/call/*` 命名空间下，后续按 C2 合并信令与实时连接。
 - 桌面 `ui/src-tauri/src/callrtc` 死引擎已于 2026-12-25 整体删除（专用 OS 线程、10ms UDP/str0m、300ms HTTP 信令轮询及 `call://rtc` 死事件随之消失）；`ui/src-tauri` 与 `ui/desktop-core` 均移除 `wxlike-rtc` 依赖和 `audio` feature，`store_orphan_events.rs` 守卫断言 `callrtc/` 不得回流。桌面仅保留 `core_bridge::call::*` 对服务端 `/api/call/*` 的 HTTP 控制面转发。
 - ADR-25 选定 LiveKit 作为生产 RTC 引擎，但 sidecar 编排/凭证/信令接线未完成；生产仍走 str0m“冷备”路径（`crates/rtc/docs/engine-decision.md`）。
 
@@ -117,7 +117,7 @@
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（节点本地 sidecar、设备本地会话语义）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |
-| 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
+| 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |
 | 8 | CI / token / 签名阻塞 | **部分过时**；B1 workflow scope 已不阻塞（workflow 已多次直接合入）；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
