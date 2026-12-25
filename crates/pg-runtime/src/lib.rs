@@ -21,16 +21,33 @@ pub struct SharedPg {
     runtime: Arc<tokio::runtime::Runtime>,
 }
 
-fn registry() -> &'static Mutex<HashMap<String, SharedPg>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<String, SharedPg>>> = OnceLock::new();
+/// Cache key: DSN + the Tokio runtime that owns the pool's connection tasks.
+///
+/// sqlx binds connection driver/return-to-pool tasks to the runtime that polls
+/// the pool. Sharing one pool across distinct runtimes breaks when any of them
+/// shuts down (`A Tokio 1.x context was found, but it is being shutdown`).
+/// Keying by runtime id keeps one pool per DSN in a server process (one Tokio
+/// runtime shared by sync bridges and async handlers) while isolating tests
+/// that each build their own runtime; pure sync callers (no runtime) use
+/// `None` and their dedicated runtime.
+type RegistryKey = (String, Option<tokio::runtime::Id>);
+
+fn runtime_key() -> Option<tokio::runtime::Id> {
+    tokio::runtime::Handle::try_current()
+        .ok()
+        .map(|handle| handle.id())
+}
+
+fn registry() -> &'static Mutex<HashMap<RegistryKey, SharedPg>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<RegistryKey, SharedPg>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cached(url: &str) -> Option<SharedPg> {
+fn cached(key: &RegistryKey) -> Option<SharedPg> {
     registry()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(url)
+        .get(key)
         .cloned()
 }
 
@@ -80,7 +97,8 @@ impl SharedPg {
     /// Synchronous callers must not be inside an async runtime context; the
     /// async [`SharedPg::connect`] handles that case.
     pub fn open(url: &str) -> Result<Self, sqlx::Error> {
-        if let Some(pg) = cached(url) {
+        let key = (url.to_owned(), runtime_key());
+        if let Some(pg) = cached(&key) {
             return Ok(pg);
         }
         let fresh = open_fresh(url)?;
@@ -88,7 +106,7 @@ impl SharedPg {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(guard
-            .entry(url.to_owned())
+            .entry(key)
             .or_insert_with(|| fresh.clone())
             .clone())
     }
@@ -96,7 +114,8 @@ impl SharedPg {
     /// Async-friendly entry point: connects on the blocking pool when the DSN
     /// is new, and returns the cached shared pool afterwards.
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        if let Some(pg) = cached(url) {
+        let key = (url.to_owned(), runtime_key());
+        if let Some(pg) = cached(&key) {
             return Ok(pg);
         }
         let url = url.to_owned();
@@ -140,7 +159,7 @@ impl SharedPg {
 
 #[cfg(test)]
 mod tests {
-    use super::block_on_dedicated;
+    use super::{block_on_dedicated, runtime_key};
     use std::sync::Arc;
 
     #[test]
@@ -211,4 +230,15 @@ mod tests {
             .expect("drop rt");
         assert!(caught.is_err(), "future panic 必须传播");
     }
+
+    #[tokio::test]
+    async fn spawn_blocking_keeps_parent_runtime_key() {
+        let expected = runtime_key();
+        let observed = tokio::task::spawn_blocking(runtime_key)
+            .await
+            .expect("blocking task");
+        assert!(expected.is_some());
+        assert_eq!(observed, expected);
+    }
+
 }
