@@ -106,7 +106,7 @@
 
 - 旧文档中的 `57.7%` 双轨债是 0.4.3 基线 `9fe3a6d` 的审计数字，不是 HEAD 的实时统计；双轨结构仍存在，但当前度量用本文可复核计数。
 - README 曾写“18 个职责组、100 张任务卡”，不是 18 个 workflow；当前 `.github/workflows` 为 7 个文件（`ci.yml` 27 个 job）。
-- `SendFlightGate` 已删除；`call://rtc` 已冻结/不再发射；**Android 与 iOS 现在都已是 `WxlikeClient` 单核单库**，`CoreHandle` 已不存在；wire v3 已在 `transport-client`/FFI 落地。
+- `SendFlightGate` 已删除；`call://rtc` 已冻结/不再发射；**Android 与 iOS 现在都已是 `WxlikeClient` 单核单库**，`CoreHandle` 已不存在；wire v3 已在 `transport-client`（含 QUIC `Client`）/FFI/Web 落地，服务端 v2 `Hello` 已退役。
 - `docs/security/*`、`docs/patches/*` 中引用的旧 Phase 1 架构审计 00–11 已不再存在于现行文档树；它们只是历史证据引用，现行结论以本文与 [roadmap.md](roadmap.md) 为准。
 
 ## 10. 对《Synchronous SQLite Code vs. Async PostgreSQL》问题清单的核对（2026-12-25）
@@ -115,7 +115,7 @@
 | --- | --- | --- |
 | 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零；按 runtime id 缓存，单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（media 节点本地、多实例部署验证）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
-| 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
+| 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，关键 CI job 已绿**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI，Android Gradle `preBuild` 已加 `.so` 缺库预检；剩余真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面仍自建接收泵/1s outbox 线程；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>` |
 | 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
