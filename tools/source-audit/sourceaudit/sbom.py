@@ -1,8 +1,8 @@
-"""SBOM：按锁文件生成 CycloneDX 1.6（Rust / npm / Dart / 容器镜像）。
+"""SBOM：按锁文件生成 CycloneDX 1.6（Rust / npm / 容器镜像；Dart 已彻底删除）。
 
 三条硬要求写在实现里：
 
-1. **只认锁文件**（`Cargo.lock`、`package-lock.json`、`pubspec.lock`、Dockerfile
+1. **只认锁文件**（`Cargo.lock`、`package-lock.json`、Dockerfile
    / compose）。`Cargo.toml` 只有版本范围，用它生成 SBOM 等于写"大概是这个"。
 2. **可复现**：不写生成时间、serialNumber 由组件集合派生。同一份锁跑两次必须
    字节相同——否则"重复生成"这件事无法被验证，diff 会永远噪声。
@@ -25,7 +25,6 @@ from typing import Any, Iterable
 from .inventory import (
     CARGO_LOCKS,
     NPM_LOCKS,
-    PUBSPEC_LOCKS,
     validate as validate_lock_coverage,
 )
 from .model import Report, Severity
@@ -76,7 +75,6 @@ def collect(root: Path) -> list[Component]:
     comps: list[Component] = []
     comps.extend(_cargo(root, _cargo_licenses(root)))
     comps.extend(_npm(root))
-    comps.extend(_dart(root))
     comps.extend(_images(root))
     # 去重（同一包可能被多个锁文件覆盖），保留首个来源并排序 → 可复现
     uniq: dict[str, Component] = {}
@@ -214,36 +212,6 @@ def _npm(root: Path) -> Iterable[Component]:
                     license_source="npm-lock" if license_text else "npm-lock:no-license",
                 )
             )
-    return out
-
-
-def _dart(root: Path) -> Iterable[Component]:
-    """`pubspec.lock` 是 YAML，但结构极其固定；用 15 行状态机解析，
-    比为它引一个 YAML 依赖更划算（CI 的 Python 环境不想再装包）。"""
-    out = []
-    for rel, _surface in PUBSPEC_LOCKS:
-        path = root / rel
-        if not path.is_file():
-            continue
-        name: str | None = None
-        for line in read_text(path).splitlines():
-            if re.match(r"^  [A-Za-z0-9_]+:\s*$", line):
-                name = line.strip().rstrip(":")
-                continue
-            m = re.match(r"^    version:\s*[\"']?([^\"'\s]+)[\"']?", line)
-            if m and name and name != "root":
-                version = m.group(1)
-                out.append(
-                    Component(
-                        type="library",
-                        name=name,
-                        version=version,
-                        purl=f"pkg:pub/{name}@{version}",
-                        source=f"pubspec-lock:{rel}",
-                        license_source="pubspec-lock:no-license-field",
-                    )
-                )
-                name = None
     return out
 
 

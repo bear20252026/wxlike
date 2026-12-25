@@ -2,7 +2,7 @@
 //!
 //! 打的是本机起的假 HTTP 服务（`crates/client` 只会走 HTTP），断言的是行为：
 //! 幂等键、离线兜底、错误分类、队列状态机、凭据落盘。不测 uniffi 生成的代码——
-//! 那是 `crates/ffi/regenerate.sh` 与 `apps/mobile/test/ffi_smoke_test.dart` 的事。
+//! 那是 `crates/ffi/regenerate.sh` 与 `scripts/mobile/verify-bindings.mjs` 的事。
 #![allow(unknown_lints, linker_messages)] // 见 crates/ffi/src/lib.rs 里的同一条说明
 
 use std::io::{Read as _, Write as _};

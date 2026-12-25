@@ -12,6 +12,8 @@ import com.wxlike.mobile.data.model.ContactProfile
 import com.wxlike.mobile.data.session.SessionExecutor
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
+import uniffi.wxlike_ffi.FfiGroupCreated
+import uniffi.wxlike_ffi.FfiGroupInfo
 import uniffi.wxlike_ffi.FfiProfile
 
 /**
@@ -41,6 +43,19 @@ class ContactsRepository(
     suspend fun acceptFriendRequest(reqId: String) = wxlike.friendRequestAccept(reqId)
 
     suspend fun declineFriendRequest(reqId: String) = wxlike.friendRequestDecline(reqId)
+
+    /** 建群：走 WxlikeClient 类型化 FFI（POST /api/groups + Idempotency-Key）。 */
+    suspend fun createGroup(
+        name: String,
+        memberIds: List<String>,
+        idempotencyKey: String,
+    ): FfiGroupCreated = wxlike.groupCreate(name, memberIds, idempotencyKey)
+
+    /** 群改名：走 WxlikeClient 类型化 FFI（PUT /api/groups/{id}）。 */
+    suspend fun renameGroup(groupId: String, name: String): FfiGroupInfo =
+        wxlike.groupRename(groupId, name)
+
+    suspend fun groupInfo(groupId: String): FfiGroupInfo = wxlike.groupInfo(groupId)
 
     suspend fun profile(userId: String): FfiProfile =
         sessionExecutor.withSessionRetry { wxlike.profile(userId) }

@@ -60,7 +60,7 @@
 
 ## 3. Phase B：桌面端 + Web 收敛到单核单协议
 
-- **B1 统一 wire v3**：`crates/transport-client` 成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Subscribe` + 按会话 `Resume`；退役 v1/v2 `Hello{token}` 路径；`client-web/src/ws.rs` 与原生/桌面共用同一套帧/版本/重连逻辑。
+- **B1 统一 wire v3**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；剩余：桌面 `ui/desktop-core` 接入该实现并删自建泵、`client-web` 去掉 20ms 桥，退役旧 v1/v2 路径。
 - **B2 桌面端接入共享核心**：`ui/desktop-core` 改用 `client-core::Session` + `EventSource`（QUIC 走 `QuicEventSource` 或合并后的统一实现），删除自定义 `recv_pump_loop`、独立 1 秒 outbox OS 线程与重复本地状态层；发送/重连/租约/幂等只保留一套。
 - **B3 幂等与密钥**：HTTP/QUIC 跨通道统一幂等键，服务端与客户端本地存储均以 DB 唯一约束兜底；桌面密钥迁 OS 密钥链/Keystore，`FileSecrets` 不再是默认；关闭 `SECRETS-OS-BACKED`。
 - **B4 核心 IM 对等**：`apps/desktop-web` 新壳完成核心 IM 页面与 8 状态模型，未实现能力显示 `Unavailable(reason)`，生产零 demo/mock 回退；逐步关闭 `OLD-UI-RETIREMENT`。
@@ -70,9 +70,9 @@
 
 ## 4. Phase C：删除重复与死重
 
-- **C1 一个移动 FFI 核心**：以 `WxlikeClient`（现有 Android 单核与业务 typed FFI）收编所需 `CoreHandle` 动作面，iOS 停止双开 `CoreHandle` + `WxlikeClient`，合并为单核单 SQLite；删除另一套 FFI 运行时外壳与相关适配。Android 因删 `CoreHandle` 丢失的通用写动作（`GroupManagePolicy` 的建群/群改名当前固定 `NOT_IMPLEMENTED`）需要补齐（由类型化 FFI 导出，或给出明确产品决策并写入 known-gaps）；本地 Android debug 构建前 preflight 可断言 `jniLibs` 三 ABI `.so` 存在（CI 已有 APK 内三 ABI `.so` 断言）。
+- **C1 一个移动 FFI 核心（2026-12-25 基本完成）**：`CoreHandle`/`CoreGateway`/`SecretsCallback` 与 `core_handle` 模块已删除，`EventSink` 抽到根 `events.rs`；Android/iOS 只走 `WxlikeClient` + 单 SQLite；新增类型化群管理 `groupCreate/groupRename/groupInfo`，Android `GroupManagePolicy` 不再 `NOT_IMPLEMENTED`；两端已接 `subscribeEvents`/`startRealtime`（wire v3）。剩余：本地 Android debug 构建前 `.so` preflight（CI 已有 APK 三 ABI 断言）、真机/签名/推送证据。
 - **C2 通话单轨**：合并 `/api/call/{conv}/*` 与 1v1 `/api/call/invite–hangup` 为一套 API 族（去掉 `cs_` 前缀分流），信令收敛到 MqHub 现有实时连接；删除桌面 300ms HTTP 轮询与冻结的 `call://rtc` 死路径。
-- **C3 仓库减重**：删除 `archive/flutter-mobile/`（154 文件）、`archive/sfu/`（10 文件）、`artifacts/agent-reports/`（90 文件）、已提交 zip（`design/ui-v2/ui-design-v2-source.zip`、历史 handoff zip 在解除测试/校验依赖后移除）及无人引用的旧协议/旧适配器；对禁止回归的路径加静态守卫。
+- **C3 仓库减重（部分完成）**：已删除整个 `archive/`（flutter-mobile/sfu/server）、FFI `uniffi-bindgen-dart` 依赖/feature/bin/`uniffi.toml`、Dart emitter/生成物/契约测试与 `PUBSPEC_LOCKS`/SBOM Dart 解析，并由 `test_mobile_support`/`test_test_truth` 守卫禁止 `.dart` 与 `archive/flutter-mobile` 回流；剩余：`artifacts/agent-reports`、已提交 zip、`docs/full-platform-delivery` 等死重与旧适配器。
 - **C4 文档维护**：现状/路线更新到 `current-state.md` / `roadmap.md`；可以新增专题或实验文档，只要在 `docs/README.md` 索引并注明与现行事实的关系，不需要为写文档先申请。
 
 **验收参考**：存在单个移动 FFI 核心；Android 原 CoreHandle 通用动作有真实落地或明确产品决策，不存在因删核新增的 `NOT_IMPLEMENTED` 静默回归；通话只有一个信令路由族且无 300ms 轮询；死重目录/zip 删除并有防回潮守卫；扫不到重复运行时/旧协议入口。

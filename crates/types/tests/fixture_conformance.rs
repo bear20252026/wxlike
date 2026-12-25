@@ -1,6 +1,6 @@
 //! 契约 fixture 的 Rust 端一致性测试。
 //!
-//! `fixtures/contract-v1/*.json` 是**三端共用**的样例：Rust、TS、Dart 各自
+//! `fixtures/contract-v1/*.json` 是**两端共用**的样例：Rust、TS 各自
 //! 解析同一个 `value`，再按同一条规则（对象键排序、无空白、数字一律字符串）
 //! 输出规范化 JSON，必须与文件里的 `canonical` **逐字节**相同。
 //!
@@ -8,7 +8,7 @@
 //! 规范化文本能覆盖**全部**字段与顺序差异。三端跑同一份 fixture 的输出一致，
 //! 才叫"同源"。
 //!
-//! TS 端：`fixtures/run_conformance.mjs`；Dart 端：`fixtures/run_conformance.dart`。
+//! TS 端：`fixtures/run_conformance.mjs`。
 
 use std::fs;
 use std::path::{Path, PathBuf};

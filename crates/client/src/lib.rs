@@ -607,6 +607,45 @@ impl Http {
         }
     }
 
+    /// 带额外请求头的 JSON 写请求（典型是 `Idempotency-Key`）。
+    ///
+    /// 只用于写方法；错误格式与 [`Http::expect_json`] 完全一致，避免调用方
+    /// 自己拼 URL/解析状态码而绕过统一错误分类。
+    pub fn expect_json_with_headers(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        headers: &[(&str, &str)],
+    ) -> Result<serde_json::Value, String> {
+        if !matches!(method, "POST" | "PUT" | "PATCH") {
+            return Err(format!(
+                "{method} {path}: expect_json_with_headers 只支持写方法"
+            ));
+        }
+        let mut builder = self.req_write(method, path);
+        for (key, value) in headers {
+            builder = builder.header(*key, *value);
+        }
+        let payload = body.cloned().unwrap_or_else(|| serde_json::json!({}));
+        let mut resp = builder
+            .send_json(&payload)
+            .map_err(|err| request_error(method, path, &err))?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().unwrap_or_default();
+        let value =
+            decode_json_body(status, &text).map_err(|err| format!("{method} {path}: {err}"))?;
+        if (200..300).contains(&status) {
+            Ok(value)
+        } else {
+            let error = value["error"].as_str().unwrap_or("request failed");
+            match value["code"].as_str() {
+                Some(code) if !code.is_empty() => Err(format!("{error} [{code}] ({status})")),
+                _ => Err(format!("{error} ({status})")),
+            }
+        }
+    }
+
     /// 2xx-or-bust for endpoints that return no body (204 and friends).
     pub fn expect_empty(
         &self,

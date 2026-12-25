@@ -7,11 +7,11 @@
 //   (a) 壳派发的 action（`dispatch("a.b")` 直接字面量，以及喂给 dispatch 的
 //       action 常量 / `actionId = "a.b"` 构造）是否存在于 crates/cmd 目录
 //       （src/**/*.rs 命令字面量 + data/entries/*.json 的 command）；
-//   (b) 壳引用的 FFI 类型（CoreHandle/EventSink/SessionInfo/WxlikeError 及
+//   (b) 壳引用的 FFI 类型（WxlikeClient/EventSink/SessionInfo/WxlikeError 及
 //       crates/ffi 导出的其余类型；Kotlin 错误名为 WxlikeException）是否出现在
 //       对应平台生成的 Kotlin/Swift 绑定里；
-//   (c) 壳调用的 core 方法（dispatch/poll/subscribe/cancel/pending/dispose/open
-//       以及 core-like 接收者上的方法）是否出现在对应平台生成绑定里。
+//   (c) 壳调用的 WxlikeClient 方法（含实时 subscribeEvents/startRealtime 与
+//       群管理 groupCreate/groupRename）是否出现在对应平台生成绑定里。
 //
 // 流程：
 //   1. 真实跑 `cargo build -p wxlike-ffi --features bindgen` +
@@ -59,36 +59,34 @@ const BINDING_DIRS = [
 
 // crates/ffi/src/lib.rs `pub use` 之外的兜底类型清单（防止解析失败时漏检）。
 const FALLBACK_FFI_TYPES = [
-  'CoreHandle', 'EventSink', 'SessionInfo', 'WxlikeError', 'Cache', 'WxlikeClient',
+  'EventSink', 'SessionInfo', 'WxlikeError', 'Cache', 'WxlikeClient',
   'ChatMessage', 'FfiMediaBlob', 'FfiMediaUploadResult', 'FfiMediaUploadSession',
   'FfiMediaUploadStatus', 'FfiQrDecision', 'FfiQrExchangeResult', 'FfiQrPoll',
   'FfiQrScanResult', 'FfiQrTicket', 'FfiSmsChallenge', 'FfiUploadPartAck',
   'ConversationList', 'ConversationRow', 'FlushReport', 'LiveInfo', 'LiveState',
   'MessagePage', 'OutboxEntry', 'OutboxState', 'OutboxSummary', 'SendOutcome', 'UnreadState',
   // 平台生成名 / 协议名（uniffi 官方后端差异）
-  'WxlikeException', 'CoreHandleProtocol',
+  'WxlikeException', 'RealtimeInfo', 'FfiGroupCreated', 'FfiGroupInfo',
 ];
 
-// CoreHandle / WxlikeClient 的公开方法（crates/ffi/src/core_handle.rs、client/mod.rs）。
-// 壳里以这些名字调用时，即使接收者变量名不含 core/handle/client 也纳入校验。
+// WxlikeClient 的公开方法（crates/ffi/src/client/mod.rs 及子模块）。
+// 壳里以这些名字调用时，即使接收者变量名不含 client 也纳入校验。
 // 统一存 normIdent 形式（小写去下划线），使壳里的 camelCase（setToken）与 Rust
 // snake_case（set_token）都能命中；比对时同样走 normIdent。
 const KNOWN_CORE_METHODS = new Set([
-  // CoreHandle 基础面
-  'open', 'dispatch', 'poll', 'subscribe', 'cancel', 'pending', 'dispose',
-  // Round2：CoreHandle token / outbox / secrets 注入（core_handle.rs）
-  'settoken', 'cleartoken', 'outboxstatus', 'outboxflush', 'outboxretry', 'outboxdrop',
-  'openwithsecrets',
-  // WxlikeClient 类型化面（壳经网关调用，兜底识别；client/mod.rs）
+  'settoken', 'cleartoken', 'sessiontoken', 'setsessioncredentials',
+  'outboxstatus', 'outboxflush', 'outboxretry', 'outboxdrop',
   'mediauploadpart', 'mediauploadbegin', 'mediauploadcomplete', 'mediauploadstatus',
   'mediablobget', 'flushoutbox', 'retryoutbox', 'dropoutbox', 'registerpushtoken',
+  'subscribeevents', 'startrealtime', 'stoprealtime', 'realtimestatus',
+  'groupcreate', 'grouprename', 'groupinfo',
 ]);
 
 // FFI 类型名（Kotlin/Swift 生成）。壳里以 `name: FfiType` 声明的接收者才是
-// 真正的 FFI 对象；包装层（CoreGateway / WxlikeClientGateway）的变量虽常叫
-// core/client，但类型不是 FFI，其上的壳自定义方法（startSubscribing/smsChallenge）
+// 真正的 FFI 对象；包装层（WxlikeClientGateway）的变量虽常叫 client，
+// 但类型不是 FFI，其上的壳自定义方法（connect/liveInfo）
 // 不应被当成 FFI 方法校验。
-const FFI_TYPE_NAMES = 'CoreHandle|CoreHandleProtocol|CoreHandleInterface|WxlikeClient|EventSink';
+const FFI_TYPE_NAMES = 'WxlikeClient|EventSink';
 const FFI_TYPE_RE = new RegExp(`\\b([A-Za-z_][A-Za-z0-9_]*)\\s*:\\s*(?:${FFI_TYPE_NAMES})\\b`, 'g');
 
 const ACTION_RE = /^[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+$/;
@@ -96,7 +94,7 @@ const DOTTED_TOKEN_RE = /[a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+/g;
 const STRING_LITERAL_RE = /"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g;
 const METHOD_CALL_RE = /\b([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
 // 显式 action 构造上下文：actionId = "x" / action = "x" / action_id: "x" / CoreActionRequest(...)
-const ACTION_CONTEXT_RE = /(action_?id|coreactionrequest|dispatch)\b[^"']{0,120}$/i;
+const ACTION_CONTEXT_RE = /(action_?id|dispatch)\b[^"']{0,120}$/i;
 
 function log(msg) {
   process.stdout.write(`${msg}\n`);
@@ -486,21 +484,23 @@ function run(root, opts = {}) {
   return { code: missingCount === 0 ? 0 : 1, report };
 }
 
-// 期望在生成绑定中出现的 Round2 关键导出（canonical snake 名；语料归一化后匹配 camelCase）。
+// 期望在生成绑定中出现的关键导出（canonical snake 名；语料归一化后匹配 camelCase）。
 // 仅普查"生成绑定是否真的导出"，不替代壳↔绑定的方法交叉校验（run）。
 const EXPECTED_EXPORTS = [
-  { name: 'CoreHandle', langs: ['kotlin', 'swift'] },
   { name: 'EventSink', langs: ['kotlin', 'swift'] },
   { name: 'WxlikeClient', langs: ['kotlin', 'swift'] },
   { name: 'OutboxSummary', langs: ['kotlin', 'swift'] },
+  { name: 'RealtimeInfo', langs: ['kotlin', 'swift'] },
+  { name: 'FfiGroupCreated', langs: ['kotlin', 'swift'] },
+  { name: 'FfiGroupInfo', langs: ['kotlin', 'swift'] },
   { name: 'set_token', langs: ['kotlin', 'swift'] },
   { name: 'clear_token', langs: ['kotlin', 'swift'] },
-  { name: 'open_with_secrets', langs: ['kotlin', 'swift'] },
   { name: 'outbox_status', langs: ['kotlin', 'swift'] },
-  { name: 'outbox_flush', langs: ['kotlin', 'swift'] },
-  { name: 'outbox_retry', langs: ['kotlin', 'swift'] },
-  { name: 'outbox_drop', langs: ['kotlin', 'swift'] },
   { name: 'media_upload_part', langs: ['kotlin', 'swift'] },
+  { name: 'subscribe_events', langs: ['kotlin', 'swift'] },
+  { name: 'start_realtime', langs: ['kotlin', 'swift'] },
+  { name: 'group_create', langs: ['kotlin', 'swift'] },
+  { name: 'group_rename', langs: ['kotlin', 'swift'] },
 ];
 
 function checkExports(root) {
@@ -522,7 +522,7 @@ function checkExports(root) {
   log('== FFI 导出普查（--check-exports）==');
   log(`期望导出 ${checked} 项（${EXPECTED_EXPORTS.length} 个符号 × 平台）；绑定语料文件 kotlin=${corpora.kotlin.files.length} swift=${corpora.swift.files.length}`);
   if (missing.length === 0) {
-    log('PASS: Round2 关键导出（CoreHandle token/outbox/secrets、WxlikeClient media 分片、OutboxSummary）均在生成绑定中。');
+    log('PASS: 关键导出（WxlikeClient 实时/群管理/outbox/media、EventSink、OutboxSummary、RealtimeInfo、FfiGroup*）均在生成绑定中。');
     return 0;
   }
   for (const m of missing) log(`  [MISSING] ${m}`);
@@ -554,16 +554,12 @@ function runSelfTest() {
     fs.writeFileSync(path.join(good, 'apps/mobile-android/src/Main.kt'), [
       'package com.wxlike',
       'class Main {',
-      '  fun f(h: CoreHandle, s: EventSink, i: SessionInfo, e: WxlikeException, c: WxlikeClient) {',
-      '    h.dispatch("conv.list")',
-      '    h.poll(100)',
-      '    h.subscribe(s)',
-      '    h.cancel("r1")',
-      '    h.dispose()',
-      '    h.setToken("t")',
-      '    h.clearToken()',
-      '    h.outboxStatus()',
-      '    h.openWithSecrets("{}", "{}")',
+      '  fun f(s: EventSink, i: SessionInfo, e: WxlikeException, c: WxlikeClient) {',
+      '    c.setToken("t")',
+      '    c.clearToken()',
+      '    c.subscribeEvents(s)',
+      '    c.startRealtime()',
+      '    c.groupCreate("g", emptyList(), "k")',
       '    val o: OutboxSummary = c.outboxStatus()',
       '    c.mediaUploadPart("u", 0UL, byteArrayOf(), "d")',
       '  }',
@@ -571,23 +567,20 @@ function runSelfTest() {
     ].join('\n'));
     fs.writeFileSync(path.join(good, 'crates/cmd/src/catalog/mod.rs'), 'const A: &[&str] = &["conv.list", "msg.send"];\n');
     fs.writeFileSync(path.join(good, 'crates/ffi/src/lib.rs'), [
-      'pub use core_handle::{CoreHandle, EventSink};',
+      'pub use events::EventSink;',
       'pub use types::{SessionInfo};',
       'pub use error::{WxlikeError};',
     ].join('\n'));
     fs.writeFileSync(path.join(good, 'crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt'), [
-      'class CoreHandle { fun dispatch(requestJson: String): String; fun poll(timeoutMs: ULong): String;',
-      '  fun subscribe(sink: EventSink); fun cancel(requestId: String); fun dispose();',
-      '  fun setToken(token: String); fun clearToken(); fun outboxStatus(): String;',
-      '  fun openWithSecrets(configJson: String, secretsJson: String): CoreHandle; }',
       'interface EventSink { fun onEvent(eventJson: String) }',
       'data class SessionInfo(val id: String)',
       'sealed class WxlikeException : Exception()',
-      'class WxlikeClient { fun outboxStatus(): OutboxSummary; fun mediaUploadPart(uploadId: String, offset: ULong, bytes: ByteArray, digest: String): FfiUploadPartAck; }',
+      'class WxlikeClient { fun setToken(token: String); fun clearToken(); fun subscribeEvents(sink: EventSink); fun startRealtime(); fun groupCreate(name: String, memberIds: List<String>, idempotencyKey: String): FfiGroupCreated; fun outboxStatus(): OutboxSummary; fun mediaUploadPart(uploadId: String, offset: ULong, bytes: ByteArray, digest: String): FfiUploadPartAck; }',
+      'data class FfiGroupCreated(val groupId: String)',
       'data class OutboxSummary(val pending: UInt)',
       'data class FfiUploadPartAck(val partId: String)',
     ].join('\n'));
-    fs.writeFileSync(path.join(good, 'crates/ffi/generated/swift/wxlike_ffi.swift'), 'public class CoreHandle {}\n');
+    fs.writeFileSync(path.join(good, 'crates/ffi/generated/swift/wxlike_ffi.swift'), 'public class WxlikeClient {}\n');
     const r1 = run(good, { skipBuild: true, json: true });
     assert(r1.code === 0, `良好夹具应通过，实际 code=${r1.code}，报告=${JSON.stringify(r1.report?.missing ?? r1.report?.reason)}`);
 
@@ -600,9 +593,9 @@ function runSelfTest() {
     fs.writeFileSync(path.join(bad, 'apps/mobile-ios/Sources/Shell.swift'), [
       'final class Shell {',
       '  static let bogus: String = "conv.nope"',
-      '  func call(_ core: CoreHandle) {',
-      '    core.dispatch("conv.list")',
-      '    core.bogusMethod()',
+      '  func call(_ c: WxlikeClient) {',
+      '    wrapper.dispatch("conv.list")',
+      '    c.bogusMethod()',
       '    let s: SessionInfo? = nil',
       '  }',
       '  func fallback(_ client: AnyObject) {',
@@ -611,9 +604,9 @@ function runSelfTest() {
       '}',
     ].join('\n'));
     fs.writeFileSync(path.join(bad, 'crates/cmd/src/lib.rs'), 'const A: &[&str] = &["conv.list"];\n');
-    fs.writeFileSync(path.join(bad, 'crates/ffi/src/lib.rs'), 'pub use core_handle::CoreHandle; pub use types::SessionInfo;\n');
+    fs.writeFileSync(path.join(bad, 'crates/ffi/src/lib.rs'), 'pub use client::WxlikeClient; pub use types::SessionInfo;\n');
     fs.writeFileSync(path.join(bad, 'crates/ffi/generated/swift/wxlike_ffi.swift'), [
-      'public class CoreHandle { public func dispatch(requestJson: String) throws -> String { "" } }',
+      'public class WxlikeClient { public func startRealtime() throws {} }',
     ].join('\n'));
     const r2 = run(bad, { skipBuild: true, json: true });
     assert(r2.code === 1, '坏夹具应退出 1');

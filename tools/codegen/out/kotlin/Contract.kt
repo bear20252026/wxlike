@@ -168,7 +168,7 @@ val actionParams: Map<String, List<ParamSpec>> = mapOf(
 // 解码一条命令结果；未知 status 返回 null（跳过，不抛）。
 //
 // 服务端先上线新状态、旧客户端后升级是常态：这时候应当"跳过并记一笔"，
-// 不是抛异常把整条渲染链打断。与 TS/Dart 的 decodeActionResult 同语义。
+// 不是抛异常把整条渲染链打断。与 TS 的 decodeActionResult 同语义。
 fun decodeActionResult(raw: Any?): ActionResult? {
     val value = raw as? Map<*, *> ?: return null
     val actionId = value["action_id"] as? String ?: return null

@@ -11,7 +11,7 @@
 //! * 错误类型不是 `WxlikeError` 的导出对象（`FfiTranslationClient`）用泛型
 //!   [`catch_unwind_result`] 配自己的错误映射；自由函数用 [`catch_or`] 降级。
 //!
-//! 与 `core_handle::guard` 同一套口径：`AssertUnwindSafe` 包裹闭包，panic payload
+//! 所有导出方法共用同一套口径：`AssertUnwindSafe` 包裹闭包，panic payload
 //! 优先取 `&str` / `String`，其余给通用文案。
 
 use std::panic::{catch_unwind, AssertUnwindSafe};

@@ -36,6 +36,7 @@ use crate::Cache;
 mod call_signaling;
 mod commerce;
 mod favorites;
+mod groups;
 mod internal;
 mod mappers;
 mod panic_guard;
@@ -69,7 +70,7 @@ fn usable_token(token: &str) -> bool {
 
 /// 直聊会话 id 的算法在 `crates/client`（它是协议的一部分）。
 ///
-/// 导出来是为了让 Dart 不用照着抄一遍——抄错就是"同一个人两个会话"。
+/// 导出来是为了让 Kotlin/Swift 不用照着抄一遍——抄错就是"同一个人两个会话"。
 #[uniffi::export]
 pub fn direct_conv_id(a: String, b: String) -> String {
     // 自由函数同样是 FFI 导出面：panic 不得穿过边界，降级为空串（不伪造会话 id）。
@@ -105,8 +106,8 @@ pub struct WxlikeClient {
     /// 补发防雪崩漏斗（与桌面端共用 `client-core::avalanche` 口径）。
     pub(super) avalanche: Avalanche,
     pub(super) cache: Arc<Cache>,
-    /// 实时事件回调（沿用 CoreHandle 的 [`EventSink`] 与专用分发线程）。
-    pub(super) sinks: Arc<crate::core_handle::Sinks>,
+    /// 实时事件回调（[`EventSink`] + 每 sink 专用分发线程）。
+    pub(super) sinks: Arc<crate::events::Sinks>,
     /// 实时长连接会话（`start_realtime` 之后存在；Drop/`stop_realtime` 停止）。
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
     /// 401 续期薄适配：内核状态机 `wxlike_client_core::refresh_kernel::SessionKernel`
@@ -135,7 +136,7 @@ impl Drop for WxlikeClient {
     }
 }
 
-/// 绑定面。方法名就是 Dart/Kotlin 侧看到的名字（Dart 侧转成 camelCase）。
+/// 绑定面。方法名就是 Kotlin/Swift 侧看到的名字。
 // 按职责拆分到 client/<domain>.rs；导出面与方法签名保持不变
 // （UniFFI 仍由各子模块的 `#[uniffi::export] impl WxlikeClient` 导出）。
 mod conversations;

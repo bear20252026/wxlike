@@ -3,16 +3,12 @@ import SwiftUI
 
 // MARK: - 连接状态
 //
-// 两条真实信号合并，不造假绿：
-// 1. CoreHandle EventSink → CoreGateway.events（result/error/fatal/overflow 帧）。
-//    回调在 Rust 专用分发线程触发，CoreGateway 内部 hop 到 actor 后 yield 到
-//    AsyncStream；本 Store 在 @MainActor 消费流并更新 UI 状态（不在回调线程改 UI）。
-// 2. WxlikeClient.liveInfo() 周期性探测：其 LiveState（signedOut/offline/online）
-//    来自带 token 的业务客户端，是登录/可达性的权威来源。
-//
-// 已知缺口（contracts/mobile/ffi-binding.md §7.2）：CoreHandle 当前无 token 注入，
-// 其 JSON 通道上的鉴权动作会返回 unauthorized 帧；因此状态条以 liveInfo 为主，
-// CoreHandle 事件仅作为“JSON 通道最近一帧”的诊断展示。
+// 全部来自唯一的 WxlikeClient 内核，不造假绿：
+// 1. 实时长连接：subscribeEvents 注册 EventSink（Rust 专用分发线程回调，hop 回
+//    MainActor）→ startRealtime 启动 protocol v3 WS；connected/disconnected/
+//    reconnecting/rejected 事件即时更新状态条。
+// 2. liveInfo() 周期探测：LiveState（signedOut/offline/online）与 Rust outbox 状态
+//    是登录与可达性的服务端权威来源。
 
 @MainActor
 final class ConnectionStore: ObservableObject {
@@ -35,24 +31,49 @@ final class ConnectionStore: ObservableObject {
     }
 
     @Published var status: Status = .unknown
-    @Published var lastCoreEvent: String = "尚未收到 CoreHandle 事件"
+    @Published var lastRealtimeEvent: String = "尚未收到实时事件"
     @Published var liveInfo: LiveInfo?
     @Published var isProbing = false
 
-    private weak var core: CoreGateway?
     private weak var client: WxlikeClientGateway?
-    private var eventTask: Task<Void, Never>?
     private var probeTask: Task<Void, Never>?
+    private var realtimeStarted = false
 
-    func attach(core: CoreGateway, client: WxlikeClientGateway) {
-        self.core = core
+    /// 绑定唯一业务客户端并注册 EventSink（回调里 hop 回 MainActor 再改状态）。
+    func attach(client: WxlikeClientGateway) async {
         self.client = client
-        eventTask = Task { [weak self] in
-            let stream = await core.events
-            for await event in stream {
-                await self?.handle(event)
+        do {
+            try await client.subscribeEvents { [weak self] raw in
+                Task { @MainActor [weak self] in
+                    self?.handleRealtime(raw)
+                }
             }
+        } catch {
+            lastRealtimeEvent = "实时事件订阅失败：\(error.localizedDescription)"
         }
+    }
+
+    /// 启动实时连接（幂等）；未登录不启动，错误如实记录。
+    func startRealtime() async {
+        guard let client else { return }
+        guard client.session().signedIn else {
+            realtimeStarted = false
+            return
+        }
+        do {
+            try await client.startRealtime()
+            realtimeStarted = true
+            lastRealtimeEvent = "已请求启动实时连接"
+        } catch {
+            realtimeStarted = false
+            lastRealtimeEvent = "实时启动失败：\(error.localizedDescription)"
+        }
+    }
+
+    func markSignedOut() {
+        realtimeStarted = false
+        status = .signedOut
+        lastRealtimeEvent = "已停止实时连接"
     }
 
     /// 周期探测（5s）。App 启动后调用；视图消失不强制取消（App 级单例）。
@@ -70,68 +91,61 @@ final class ConnectionStore: ObservableObject {
         isProbing = true
         defer { isProbing = false }
 
-        // 1) 业务客户端权威状态（带 token）。
-        if let client {
-            do {
-                let info = try await client.liveInfo()
-                liveInfo = info
-                apply(liveState: info.state, pumpError: info.pumpError)
-            } catch let failure as CoreFailure {
-                apply(clientError: failure)
-            } catch {
-                status = .offline(error.localizedDescription)
-            }
-        }
-
-        // 2) CoreHandle JSON 通道探测（无 token，可能 unauthorized；这是真实帧，不吞）。
-        if let core {
-            do {
-                let frame = try await core.send(CoreActionRequestBuilder.meInfo(), timeoutNanoseconds: 8_000_000_000)
-                lastCoreEvent = "core result \(frame.actionId ?? "me.info") · status=\(frame.status ?? "?")"
-            } catch let failure as CoreFailure {
-                switch failure {
-                case .unauthorized(let detail):
-                    lastCoreEvent = "core 通道未鉴权（CoreHandle 暂无 token 注入）：\(detail)"
-                case .offline(let detail):
-                    lastCoreEvent = "core 通道离线：\(detail)"
-                default:
-                    lastCoreEvent = "core 通道错误：\(failure.message)"
-                }
-            } catch {
-                lastCoreEvent = "core 通道错误：\(error.localizedDescription)"
-            }
+        guard let client else { return }
+        do {
+            let info = try await client.liveInfo()
+            liveInfo = info
+            apply(liveState: info.state, pumpError: info.pumpError)
+        } catch let failure as CoreFailure {
+            apply(clientError: failure)
+        } catch {
+            status = .offline(error.localizedDescription)
         }
     }
 
     func reconnect() async {
-        // WxlikeClient.connect() 会校验 token 并触发 outbox 补发；失败如实展示。
-        if let client {
-            do {
-                let info = try await client.connect()
-                liveInfo = info
-                apply(liveState: info.state, pumpError: info.pumpError)
-            } catch {
-                status = .offline(error.localizedDescription)
-            }
+        guard let client else { return }
+        do {
+            let info = try await client.connect()
+            liveInfo = info
+            apply(liveState: info.state, pumpError: info.pumpError)
+            await startRealtime()
+        } catch {
+            status = .offline(error.localizedDescription)
         }
         await probe()
     }
 
-    // MARK: - 事件流（@MainActor 消费）
+    // MARK: - 实时事件（@MainActor 消费，WxlikeClient 输出 JSON 字符串）
 
-    private func handle(_ event: CoreEvent) {
-        switch event {
-        case .result(let frame):
-            lastCoreEvent = "core result \(frame.actionId ?? "?") · status=\(frame.status ?? "?")"
-        case .error(let frame):
-            lastCoreEvent = "core error \(frame.error.code): \(frame.error.message)"
-        case .fatal(let message):
-            status = .coreFatal(message)
-            lastCoreEvent = "core fatal: \(message)"
-        case .overflow(let dropped):
-            lastCoreEvent = "core 事件队列溢出，丢弃 \(dropped) 条（需重同步）"
-        case .unparsed(let raw):
-            lastCoreEvent = "core 未解析事件：\(String(raw.prefix(100)))"
+    private func handleRealtime(_ raw: String) {
+        guard let data = raw.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let kind = object["kind"] as? String else {
+            lastRealtimeEvent = "实时未解析事件：\(String(raw.prefix(100)))"
+            return
+        }
+        switch kind {
+        case "realtime.connected":
+            status = .online
+            lastRealtimeEvent = "实时已连接"
+        case "realtime.message":
+            lastRealtimeEvent = "收到实时消息"
+        case "realtime.disconnected":
+            let reason = object["reason"] as? String ?? ""
+            status = .offline(reason.isEmpty ? "实时连接断开，重连中" : reason)
+            lastRealtimeEvent = "实时断开：\(reason)"
+        case "realtime.reconnecting":
+            let attempt = object["attempt"] as? Int ?? 0
+            lastRealtimeEvent = "实时重连中（第 \(attempt) 次）"
+        case "realtime.rejected":
+            let reason = object["reason"] as? String ?? ""
+            lastRealtimeEvent = "实时被拒：\(reason)"
+            if reason.lowercased().contains("unauth") {
+                status = .signedOut
+            }
+        default:
+            lastRealtimeEvent = "实时事件：\(kind)"
         }
     }
 
@@ -139,6 +153,9 @@ final class ConnectionStore: ObservableObject {
         switch liveState {
         case .online:
             status = .online
+            if !realtimeStarted {
+                Task { await startRealtime() }
+            }
         case .offline:
             status = .offline(pumpError.isEmpty ? "无法连接服务端" : pumpError)
         case .signedOut:

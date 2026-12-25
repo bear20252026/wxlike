@@ -35,7 +35,7 @@
 - **运维未收口**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 明文默认、`MqHub::leak()` 关停不排空连接、媒体字节与 `GovernanceLinks` 仍节点本地。
 - **工作流自相矛盾**：本文档清理前，仓库同时存在多套互相冲突的计划/并行规则；本轮已把旧架构审计 00–11、旧迁移路线、RFC 分轨设计移出现行集（`architecture/12` 仅留重定向），旧并行规则废止，统一到 `roadmap.md`。
 
-仓库规模约 3,484 个受跟踪文件（`archive/flutter-mobile` 154、`archive/sfu` 10、`artifacts/agent-reports` 90，均属待清死重）；workspace 共 44 个 crate；当前 87 个 OPEN issue、0 个 OPEN PR。
+仓库规模约 3,286 个受跟踪文件（已删 `archive/` 与全部 Dart 链路；`artifacts/agent-reports` 等死重待清）；workspace 共 44 个 crate；当前 87 个 OPEN issue、0 个 OPEN PR。
 
 ## 仓库结构（顶层）
 

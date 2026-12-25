@@ -2,7 +2,7 @@
 //!
 //! 传输实现全部在 `wxlike-transport-client`（纯客户端、零 axum/tower）；
 //! 这里只负责：连接生命周期（`start_realtime` / `stop_realtime` / `realtime_status`）、
-//! 事件 JSON 帧（沿用 `CoreHandle` 的 `EventSink` 回调与专用分发线程）、
+//! 事件 JSON 帧（`EventSink` 回调与专用分发线程）、
 //! 入站消息写入本地渲染缓存。
 
 use super::panic_guard::{catch_or, catch_result};
@@ -24,7 +24,7 @@ pub(crate) struct RealtimeSession {
 impl RealtimeSession {
     pub(super) fn stop(&mut self) {
         // RealtimeHandle::stop 已置停止标志并 abort 后台任务；共享 runtime
-        // 进程级常驻，绝不在此 shutdown（否则会连带关掉 CoreHandle/outbox 等任务）。
+        // 进程级常驻，绝不在此 shutdown（否则会连带关掉 outbox 等任务）。
         self.handle.stop();
     }
 }
@@ -71,7 +71,7 @@ fn event_json<T: serde::Serialize>(frame: &T) -> String {
 /// 返回的身份为准，保证 `ChatMessage.mine` 的判断在 Rust 侧完成。
 fn realtime_callback(
     cache: Arc<Cache>,
-    sinks: Arc<crate::core_handle::Sinks>,
+    sinks: Arc<crate::events::Sinks>,
     initial_my_id: String,
 ) -> impl Fn(RealtimeEvent) + Send + Sync + 'static {
     let my_id = Mutex::new(initial_my_id);
@@ -136,7 +136,8 @@ impl WxlikeClient {
         })
     }
 
-    /// 启动实时长连接：连接 `<base>/ws`，发 `Hello{token}` 握手，成功后通过
+    /// 启动实时长连接：连接 `<base>/ws`，按 protocol v3 发 `ClientHello{device_id}` +
+    /// `Hello{token}`，收到 `Auth` 后 `Subscribe` 并按游标 `Resume`，成功后通过
     /// [`WxlikeClient::subscribe_events`] 回调推送入站消息与连接态；断线自动退避重连。
     ///
     /// 要求已有 access token；重复调用幂等（已在运行时直接返回 `Ok`）。
@@ -169,7 +170,8 @@ impl WxlikeClient {
             let rt_handle = crate::runtime::handle().map_err(|err| {
                 WxlikeError::unexpected(format!("共享 tokio 运行时不可用：{err}"))
             })?;
-            let config = RealtimeConfig::new(self.base.clone(), token);
+            let config =
+                RealtimeConfig::new(self.base.clone(), token).with_device_id(self.device_id());
             let callback = realtime_callback(
                 Arc::clone(&self.cache),
                 Arc::clone(&self.sinks),

@@ -23,15 +23,9 @@ NPM_LOCKS = (
     ("design/ui-v2/prototype/package-lock.json", "design"),
     ("apps/admin/package-lock.json", "admin"),
 )
-# Flutter 壳已按 ADR-29 退役并归档到 archive/flutter-mobile（PR #516 / a8a69b927，
-# 2026-12-15）；pubspec.lock 随归档保留在仓库内，仍登记进扫描面（不豁免、不跳过），
-# 由 advisories/sbom 覆盖。ci/jobs/policy/mobile-support.json: supported=false。
-PUBSPEC_LOCKS = (("archive/flutter-mobile/pubspec.lock", "mobile"),)
-
 SURFACE_ECOSYSTEM = {
     **{surface: "crates.io" for _, surface in CARGO_LOCKS},
     **{surface: "npm" for _, surface in NPM_LOCKS},
-    **{surface: "Pub" for _, surface in PUBSPEC_LOCKS},
 }
 
 # 独立安全回归工程：不属于产品依赖图，也不随发布物分发。显式豁免而不是
@@ -40,14 +34,14 @@ EXEMPT_LOCKS = {
     "tests/security/Cargo.lock": "独立安全回归 workspace，不随产品分发",
 }
 
-_LOCK_NAMES = {"Cargo.lock", "package-lock.json", "pubspec.lock"}
+_LOCK_NAMES = {"Cargo.lock", "package-lock.json"}
 _SKIP_DIRS = {".git", "node_modules", "target", ".venv", "venv", "__pycache__"}
 
 
 def registered_locks() -> dict[str, str]:
     """相对路径 → surface；产品锁的唯一权威清单。"""
     out: dict[str, str] = {}
-    for rel, surface in (*CARGO_LOCKS, *NPM_LOCKS, *PUBSPEC_LOCKS):
+    for rel, surface in (*CARGO_LOCKS, *NPM_LOCKS):
         if rel in out:
             raise DataError(f"锁文件重复登记：{rel}")
         out[rel] = surface

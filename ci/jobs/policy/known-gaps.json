@@ -110,19 +110,18 @@
       "blocks_release": false,
       "check": "mobile",
       "support_status": "unsupported",
-      "evidence": "The shared-core realtime path exists (Envelope->EventEnvelope adapter, QuicEventSource, caps-driven subscribe_events) and Swift/Kotlin bindings generate, but there is no native iOS/Android shell app consuming them. apps/mobile-ios does not exist; the retired Flutter shell was archived to archive/flutter-mobile and its Flutter CI/release jobs were deleted in P2-8 (the disabled-jobs.json ledger no longer lists them). Mobile support is explicitly unsupported (ci/jobs/policy/mobile-support.json, docs/mobile-support.md), and a disabled CI job must never be cited as native parity evidence. Connection lifecycle (connect/reconnect) is the host assembly layer's responsibility and is not yet built. The desktop host pump also still uses the legacy render path; QuicEventSource and subscribe_events have no production caller yet (R2 wired envelope_to_event into forward_inbound classification only).",
-      "close_when": "Native iOS (XCFramework + Swift shell) and Android (Kotlin + cargo-ndk) shells consume the shared core, build on macOS/Android runners, and record real-device push/reconnect evidence."
+      "evidence": "Native Kotlin (apps/mobile-android) and Swift (apps/mobile-ios) shells exist and now consume the single WxlikeClient core: one SQLite per app, typed group create/rename/info, realtime EventSink + protocol v3 start_realtime/subscribe_events. Dart/Flutter and the old CoreHandle channel are fully deleted. Mobile support remains explicitly unsupported (ci/jobs/policy/mobile-support.json, docs/mobile-support.md) because signed release artifacts and real-device push/reconnect/upgrade evidence are still missing; no disabled CI job may be cited as native parity evidence.",
+      "close_when": "Native Android/Kotlin and iOS/Swift shells build on Android/macOS runners with signed release artifacts and real-device push/reconnect/upgrade evidence."
     },
     {
       "id": "DART-BINDGEN-RETIRED",
       "owner": "G13",
       "task": "ADR-29 D1",
-      "status": "open",
+      "status": "closed",
       "blocks_release": false,
       "check": "contract",
-      "evidence": "The third-party uniffi-bindgen-dart 0.2.0 cannot generate valid Dart for the EventSink callback interface (assigns a callback object to an int). regenerate.sh defaults to kotlin+swift only; Dart is behind an explicit --dart flag. P2-8 (2026-12-15): the retired Flutter client apps/mobile was moved wholesale to archive/flutter-mobile (154 tracked files / 112 Dart files / 29,014 Dart lines, git rename history preserved), and the flutter/android/ios CI jobs plus android-release/ios-release release jobs were deleted together with their disabled-jobs.json ledger entries; the native Android release path is .github/workflows/mobile-apk.yml (Kotlin shell apps/mobile-android). The Dart codegen tooling (tools/codegen/dart/gen_dart.py) remains in the repo pending a later full removal.",
+      "evidence": "2026-12-25 完成彻底清理：uniffi-bindgen-dart 依赖/feature/bin、uniffi.toml、Dart emitter 与生成产物 crates/types/fixtures/run_conformance.dart、archive/flutter-mobile（Flutter 壳与 pubspec.lock）、相关源码审计/CI 测试与已知缺口联动全部删除；仓库不再包含任何 .dart 文件或 Dart 构建链路。历史原因：第三方 uniffi-bindgen-dart 0.2.0 无法为 EventSink 回调生成可编译 Dart。",
       "close_when": "Either the archived Flutter shell (archive/flutter-mobile) and Dart toolchain are fully removed in a later P3 cleanup, or a Dart bindgen with callback support is adopted and new Flutter CI/release jobs are added (the old jobs were deleted in P2-8, not merely disabled)."
-
     },
     {
       "id": "OLD-UI-RETIREMENT",

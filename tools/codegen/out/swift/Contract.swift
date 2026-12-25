@@ -218,7 +218,7 @@ public let actionParams: [String: [ParamSpec]] = [
 /// 解码一条命令结果；未知 status 返回 nil（跳过，不抛）。
 ///
 /// 服务端先上线新状态、旧客户端后升级是常态：这时候应当"跳过并记一笔"，
-/// 不是抛异常把整条渲染链打断。与 TS/Dart 的 decodeActionResult 同语义。
+/// 不是抛异常把整条渲染链打断。与 TS 的 decodeActionResult 同语义。
 public func decodeActionResult(_ raw: Any?) -> ActionResult? {
     guard let value = raw as? [String: Any] else { return nil }
     guard let actionId = value["action_id"] as? String else { return nil }

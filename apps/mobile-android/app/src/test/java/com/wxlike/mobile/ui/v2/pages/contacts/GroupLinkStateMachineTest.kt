@@ -11,8 +11,8 @@ import org.junit.Test
 /**
  * 核心链路④群聊（含建群改名）：
  *  - 群列表读链路走 RepositoryLoadMachine（真实 conversations() 过滤 group）；
- *  - 建群/改名在当前移动端 FFI 无导出，[GroupManagePolicy] 必须显式 NOT_IMPLEMENTED 降级，
- *    禁止假成功/假 toast。
+ *  - 建群/改名由 WxlikeClient 类型化 FFI 导出，[GroupManagePolicy] 声明为可用；
+ *    Repository 提供 createGroup/renameGroup 真实调用，不再走 NOT_IMPLEMENTED 占位。
  */
 class GroupLinkStateMachineTest {
 
@@ -51,34 +51,8 @@ class GroupLinkStateMachineTest {
     }
 
     @Test
-    fun createGroup_isHonestUnavailable_withFeatureAndReason() {
-        assertFalse(GroupManagePolicy.isSupported(GroupManagePolicy.GroupManageAction.CREATE_GROUP))
-        val reason = GroupManagePolicy.unavailableReason(GroupManagePolicy.GroupManageAction.CREATE_GROUP)
-        assertEquals("NOT_IMPLEMENTED", reason.code)
-        assertEquals("创建群聊", reason.feature)
-        // 断言强度不降：reason 必须非空、含功能关键词，且指向真实缺口（FFI/延后/通道）。
-        assertTrue(
-            "建群 reason 必须指向真实缺口：${reason.reason}",
-            reason.reason.contains("建群") &&
-                (reason.reason.contains("FFI") ||
-                    reason.reason.contains("延后") ||
-                    reason.reason.contains("通道")),
-        )
-    }
-
-    @Test
-    fun renameGroup_isHonestUnavailable_withFeatureAndReason() {
-        assertFalse(GroupManagePolicy.isSupported(GroupManagePolicy.GroupManageAction.RENAME_GROUP))
-        val reason = GroupManagePolicy.unavailableReason(GroupManagePolicy.GroupManageAction.RENAME_GROUP)
-        assertEquals("NOT_IMPLEMENTED", reason.code)
-        assertEquals("修改群名称", reason.feature)
-        // 断言强度不降：reason 必须非空、含功能关键词，且指向真实缺口（FFI/延后/通道）。
-        assertTrue(
-            "群改名 reason 必须指向真实缺口：${reason.reason}",
-            reason.reason.contains("群改名") &&
-                (reason.reason.contains("FFI") ||
-                    reason.reason.contains("延后") ||
-                    reason.reason.contains("通道")),
-        )
+    fun groupManageActions_areSupportedThroughWxlikeClient() {
+        assertTrue(GroupManagePolicy.isSupported(GroupManagePolicy.GroupManageAction.CREATE_GROUP))
+        assertTrue(GroupManagePolicy.isSupported(GroupManagePolicy.GroupManageAction.RENAME_GROUP))
     }
 }

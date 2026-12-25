@@ -14,23 +14,10 @@ def _read(rel: str) -> str:
 
 
 class TestTruthTest(unittest.TestCase):
-    def test_ffi_smoke_missing_library_is_blocking(self) -> None:
-        text = _read("archive/flutter-mobile/test/ffi_smoke_test.dart")
-        self.assertIn("setUpAll", text)
-        self.assertIn("这是阻断项，不再 skip", text)
-        self.assertNotIn("skip: reason", text)
-        self.assertIn("fail(", text)
-
-    def test_timeline_flush_assertion_can_fail(self) -> None:
-        text = _read("archive/flutter-mobile/test/g12/timeline_test.dart")
-        self.assertNotIn("flushCalls, greaterThanOrEqualTo(0)", text)
-        self.assertIn("flushCalls, 1", text)
-        self.assertIn("onSignal(ChatSignal.resumed)", text)
-
-    def test_qr_source_guard_strips_comments(self) -> None:
-        text = _read("archive/flutter-mobile/test/g12/qr_flow_test.dart")
-        self.assertIn("_withoutDartComments", text)
-        self.assertIn("_withoutDartComments(root.readAsStringSync())", text)
+    def test_dart_and_archived_flutter_shell_are_gone(self) -> None:
+        # Dart/Flutter 已彻底删除：仓库不能残留 .dart 文件或归档壳（防止以 skip/旧测试充数）。
+        self.assertFalse((ROOT / "archive/flutter-mobile").exists())
+        self.assertEqual(list(ROOT.rglob("*.dart")), [])
 
     def test_catalog_drift_contract_is_required(self) -> None:
         text = _read("ui/src-tauri/tests/catalog_drift.rs")

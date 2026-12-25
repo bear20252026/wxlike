@@ -30,6 +30,23 @@ impl WxlikeClient {
             .clone()
     }
 
+    /// 稳定设备 id：首次启动生成并写入本地 meta，跨重启复用；仅用于 v3 连接认领，
+    /// 不是身份凭据（身份仍只由 token 解析）。
+    pub(super) fn device_id(&self) -> String {
+        if let Ok(Some(existing)) = self.cache.meta("device_id") {
+            if !existing.trim().is_empty() {
+                return existing;
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let generated = format!("ffi-{}-{nanos:x}", std::process::id());
+        let _ = self.cache.set_meta("device_id", &generated);
+        generated
+    }
+
     /// 仅更新进程内 access token 槽（**不写盘**）。导出面的 `set_token`/`clear_token`
     /// 与登录/登出流程都走这里；issue #514 P0-1/P0-2：token 只留内存。
     pub(super) fn set_token_memory(&self, token: Option<String>) {
@@ -100,7 +117,7 @@ impl WxlikeClient {
     }
 
     /// `register` / `login` 的同一条路。它们不在命令 catalog 里：那是 agent 能力表，
-    /// 而建立凭据是客户端自己的动作。仍然由 Rust 发——Dart 全程碰不到 token。
+    /// 而建立凭据是客户端自己的动作。仍然由 Rust 发——Kotlin/Swift 壳全程碰不到 token。
     pub(super) fn credentials(
         &self,
         name: &str,

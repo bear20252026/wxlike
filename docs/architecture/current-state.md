@@ -13,12 +13,12 @@
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
 | 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **未达成**：默认 SQLite；PG 被 3 条 `pg_stack_blockers()` 阻塞；生产源码 12 处独立建池；仍有 `block_on`/`spawn_blocking` 桥 |
-| 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**客户端 4 套实时栈并存**、两套握手方言 |
-| 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **未达成**：桌面自持 QUIC/outbox 泵；iOS 双 FFI 核心双 SQLite；Android 单核但未接实时 |
+| 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**`transport-client` 与移动 FFI 已切 wire v3（ClientHello+Hello→Auth→Subscribe→Resume）**；桌面/Web 仍各自持有循环（桌面 QUIC/outbox 泵、Web 20ms 桥） |
+| 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：300ms HTTP 轮询 + `call.rs`/`call_signaling.rs` 双轨；LiveKit 未接线；str0m 冷备 |
 | 契约与 UI | `contracts/` 生成四端类型/动作/错误码；每屏 8 状态；未实现显示 `Unavailable(reason)` | 契约与 codegen 已存在；desktop-web 对等与 `OLD-UI-RETIREMENT` 仍未完成 |
 | 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、S3 媒体、OS 密钥链 | **未达成**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 默认、`MqHub::leak()`、节点本地媒体/`GovernanceLinks` |
-| 交付与仓库 | 单一主线文档/计划；无重复运行时/旧协议/归档死重 | 本文清理后文档收口；代码死重与 `archive/flutter-mobile`、`archive/sfu`、`artifacts/agent-reports` 等仍待 Phase C |
+| 交付与仓库 | 单一主线文档/计划；无重复运行时/旧协议/归档死重 | 2026-12-25 已删 `archive/`、Dart 工具链/生成器/`.dart` 产物（仓库 `.dart`=0）；`artifacts/agent-reports`、旧 zip 等仍待继续清理 |
 
 ## 3. 服务端：PG 已推进，但仍被同步桥和双后端拖住
 
@@ -27,7 +27,7 @@
 - `wxlike-server` 组合根包含内嵌回环 admin（`WXLIKE_ADMIN_HTTP`，默认 `127.0.0.1:8090`）；公网 router 不再挂 `/api/admin/*`。
 - `#734`/`#735` 把 publishing、commerce backoffice、mini/service 运行时投影、原生 async publishing 仓储、退款域内双人阈值与迁移演练落地；`/api/miniapps`、`/api/services` 不再用空目录/假字段。
 - PG 在 `pg_stack_blockers()` 非空时 fail-closed（`server/src/message_backend.rs:129` 起）；`pg_partial_opt_in` 只能用于本地/测试，不能用于多实例生产。
-- `known-gaps.json` 9 个 open gap：`G00-04-PG`、`OBS-TRACE-ID`、`READINESS-ENDPOINT`、`MOBILE-DEVICE-EVIDENCE`、`RTC-WEAK-NET`、`SECRETS-OS-BACKED`、`MOBILE-NATIVE-SHELLS`、`DART-BINDGEN-RETIRED`、`OLD-UI-RETIREMENT`。
+- `known-gaps.json` 8 个 open gap：`G00-04-PG`、`OBS-TRACE-ID`、`READINESS-ENDPOINT`、`MOBILE-DEVICE-EVIDENCE`、`RTC-WEAK-NET`、`SECRETS-OS-BACKED`、`MOBILE-NATIVE-SHELLS`、`OLD-UI-RETIREMENT`（`DART-BINDGEN-RETIRED` 已于 2026-12-25 关闭）。
 
 **阻塞项（`server/src/message_backend.rs:129-159`）**
 
@@ -52,16 +52,15 @@
 | --- | --- | --- | --- |
 | 桌面 `ui/desktop-core` | 直连 QUIC（`Client::connect_verified` + TOFU） | 自定义 `recv_pump_loop`（`app_state/events.rs`）+ 1 秒 OS 线程 `run_outbox_pump`（`app_state/hub.rs`） | 否；只借用了 `outbox_kernel` 的常量/刷新判定等零散片段 |
 | 浏览器/WASM `crates/client-web` | `web_sys::WebSocket` `/ws` | wire v3（`ClientHello protocol 3` + `Subscribe` + 按会话 `Resume`），20ms 轮询桥接 | 是 |
-| FFI `WxlikeClient` | `tokio-tungstenite` `/ws`，经 `transport-client::spawn_realtime` | v1/v2 `Hello{token}`，`crates/transport-client/src/realtime.rs:280`，无 `device_id`/`Resume` | 否 |
-| FFI `CoreHandle` | `NativeCore → RealtimeEventSource → spawn_realtime` | 专用 `wxlike-core` OS 线程 + 每 sink 的 `wxlike-sink` 线程 + `poll()` 队列 | 是 |
+| FFI `WxlikeClient`（唯一移动内核） | `tokio-tungstenite` `/ws`，经 `transport-client::spawn_realtime` | **2026-12-25 已切 protocol v3**：`ClientHello{device_id, protocol:3}` + `Hello{token}`→`HelloAck`/`Auth`→`Subscribe`→按会话游标 `Resume`；`EventSink` 每 sink 有界队列分发；Android/iOS 登录后 `startRealtime` 已接线 | 是 |
 | 桌面通话 `ui/src-tauri/src/callrtc` | 专用 `wxlike-call` OS 线程 + 10ms UDP/str0m | 每 300ms HTTP 轮询 `/api/call/{conv}/signal`（`event_loop.rs:95`） | 否 |
 
 **关键事实**
 
 - `QuicEventSource` 已在 `client-native`/`transport-client` 提供，但 `ui/desktop-core` 无引用（0 命中）；`SendFlightGate` 因无生产调用方已在 HEAD 删除（`crates/client-core/src/outbox_kernel.rs:17-21`），FFI 仍用粗粒度 `send_lock: Mutex<()>`。
-- iOS `apps/mobile-ios/WxlikeMobile/App.swift:69,75` 同时启动 `CoreHandle`（CoreGateway）与 `WxlikeClient`（WxlikeClientGateway），各自一个数据目录/SQLite 文件。
-- Android 已删除 `CoreHandle/CoreGateway`（生产只有 `WxlikeClient` 单核，`WxlikeCore.kt`），但 `apps/mobile-android` 与 `apps/mobile-ios` 均 **没有任何 `start_realtime`/`subscribe_events` 调用**；Android 仍有独立的 Kotlin `SessionRefreshCoordinator`，未接 FCM，iOS 未接 APNs/CallKit，且 iOS 当前仍是未编译签名的脚手架。
-- Android 单核化留下功能缺口：类型化 `WxlikeClient` 没有导出群写动作，`GroupManagePolicy.kt` 的建群/群改名固定返回 `NOT_IMPLEMENTED`（显式降级而非假成功）；iOS 则仍双开 `CoreHandle` + `WxlikeClient` 两份数据库。Phase C1 必须收编动作面并补齐缺口，不能只删一套 FFI。
+- **2026-12-25 移动单核收口已完成**：`crates/ffi/src/core_handle/`、`CoreHandle`/`SecretsCallback` 导出与相关测试全部删除，`EventSink`/`Sinks` 抽到根 `events.rs`；iOS 删除 `CoreGateway.swift`/`ActionCatalog.swift` 与旧帧模型，只打开 `WxlikeClient` 和唯一 `wxlike-client/wxlike.db`（启动时清理旧 `wxlike-core`）；Android 清掉 `CoreFailure` 的 `CoreHandle.dispatch` 分支。
+- 两端均已注册 `EventSink`（`subscribeEvents`）并在登录/恢复凭证后调用 `startRealtime()`（protocol v3，断线自动重连）；`WxlikeClient` 新增类型化 `groupCreate/groupRename/groupInfo`（`POST /api/groups` + `Idempotency-Key`、`PUT/GET /api/groups/{id}`），Android `GroupManagePolicy` 恒可用，`CoreRepository` 有真实封装。
+- 仍未完成：Android 独立 `SessionRefreshCoordinator`、FCM/APNs/CallKit 推送、iOS 真实 Xcode 编译/签名/真机证据；`MOBILE-NATIVE-SHELLS` 保持 open（发布仍 unsupported）。
 - UniFFI 工程风险仍在：`crates/ffi/regenerate.sh` 产出的 cdylib 约 162 MB（4 核约 10+ 分钟）并竞争 Cargo `target/` 锁；`apps/mobile-android/.gitignore` 忽略 `app/src/main/jniLibs/**/*.so`，本地单独 `assembleDebug` 不会因缺 `.so` 失败；但 CI `mobile-android` 已强制三 ABI 构建、拷入并校验 APK 内 `libwxlike_ffi.so`，所以“新增 CI 检查 APK ABI”不是待办，待办是本地构建前 preflight 与 release 签名链。
 - 发送/幂等仍不对称：桌面文本/图片带 `idempotency_key` 走 HTTP，文件/语音/贴纸或降级走 QUIC；本地唯一性历史上靠应用层约束。`SendFlightGate` 已因无生产调用方在 HEAD 删除（剩余 `Mutex<()>` 粗锁在 FFI），不要按“已建但未接线”计。
 
@@ -83,11 +82,11 @@
 
 ## 7. 仓库体量、门禁与流程
 
-- 受跟踪文件 **3,484**，workspace **44** 个 crate；死重：`archive/flutter-mobile` 154 文件、`archive/sfu` 10 文件、`artifacts/agent-reports` 90 文件，另有已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip`。
+- 受跟踪文件 **3,286**，workspace **44** 个 crate；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个），`artifacts/agent-reports` 90 文件、已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip` 仍待清理。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
 - **旧外部阻塞口径**：`11-external-blockers.md` 的 B1（workflow scope 阻塞 Stage S7）已被 HEAD 的 workflow 实际改动（如 `842816e9` 及后续多次 `.github/workflows/ci.yml` 合入）超越，本地也存在 workflow token，不应再作为 CI 收口借口；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
-- `known-gaps` 9 个 open；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
+- `known-gaps` 8 个 open（`DART-BINDGEN-RETIRED` closed）；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
 
 ## 8. 根因：为什么双轨一直存在
 
@@ -102,7 +101,7 @@
 
 - 旧文档中的 `57.7%` 双轨债是 0.4.3 基线 `9fe3a6d` 的审计数字，不是 HEAD 的实时统计；双轨结构仍存在，但当前度量用本文可复核计数。
 - README 曾写“18 个职责组、100 张任务卡”，不是 18 个 workflow；当前 `.github/workflows` 为 7 个文件（`ci.yml` 27 个 job）。
-- `SendFlightGate` 已删除；`call://rtc` 已冻结/不再发射；Android 是 `WxlikeClient` 单核，iOS 才是双核双库。
+- `SendFlightGate` 已删除；`call://rtc` 已冻结/不再发射；**Android 与 iOS 现在都已是 `WxlikeClient` 单核单库**，`CoreHandle` 已不存在；wire v3 已在 `transport-client`/FFI 落地。
 - `docs/security/*`、`docs/patches/*` 中引用的旧 Phase 1 架构审计 00–11 已不再存在于现行文档树；它们只是历史证据引用，现行结论以本文与 [roadmap.md](roadmap.md) 为准。
 
 ## 10. 对《Synchronous SQLite Code vs. Async PostgreSQL》问题清单的核对（2026-12-25）

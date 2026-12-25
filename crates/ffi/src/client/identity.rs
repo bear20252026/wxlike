@@ -184,7 +184,7 @@ impl WxlikeClient {
     /// 契约入参 `challenge_id` + 6 位数字 `code`；`consents_json` 为移动端收集的
     /// 协议同意记录数组（可选，序列化为 `consents` 字段）。成功回包按契约
     /// `$defs.grant` 取 `access_token/refresh_token/expires_at/audience`，
-    /// 拿到 token 后由 Rust 写入本地凭据（与 `login()` 同口径），Dart 全程不碰 token。
+    /// 拿到 token 后由 Rust 写入本地凭据（与 `login()` 同口径），Kotlin/Swift 壳全程不碰 token。
     /// 成功但缺 `access_token` 时明确报错，不伪造登录态。
     pub fn identity_login_verify(
         &self,
@@ -355,7 +355,7 @@ impl WxlikeClient {
     ///
     /// 契约（identity.md §7 鉴权总表 + 7.7）：
     /// - 成功 `{bound:true, already_bound:bool}`；同 secret+verifier 重复 bind 幂等返回
-    ///   `already_bound=true`（不重复写、不报错），Dart 据此直接进入轮询；
+    ///   `already_bound=true`（不重复写、不报错），Kotlin/Swift 据此直接进入轮询；
     /// - 错误：401 `QR_SECRET_INVALID`（secret 不匹配）、401 `QR_VERIFIER_INVALID`、
     ///   404 `QR_NOT_FOUND`、409 `QR_ALREADY_CONSUMED`、409 `QR_BIND_CONFLICT`（异 verifier）、
     ///   410 `QR_EXPIRED`，均经 `classify` 上抛，不伪造绑定成功。
@@ -474,7 +474,7 @@ impl WxlikeClient {
     /// `GET /api/qr/login/{id}?verifier=`（公开，PKCE 校验在域内）：轮询状态。
     ///
     /// 状态串原样透传；409 `QR_ALREADY_CONSUMED`/`QR_NOT_CONFIRMED`、410 `QR_EXPIRED`、
-    /// 401 `QR_VERIFIER_INVALID`、404 `QR_NOT_FOUND` 经 classify 上抛，Dart 按码分支。
+    /// 401 `QR_VERIFIER_INVALID`、404 `QR_NOT_FOUND` 经 classify 上抛，Kotlin/Swift 按码分支。
     pub fn qr_login_poll(&self, qr_id: String, verifier: String) -> Result<FfiQrPoll, WxlikeError> {
         catch_result(|| {
             let id = qr_id.trim();

@@ -65,8 +65,7 @@ impl WxlikeClient {
     /// 建一个客户端：`base` 是服务端 HTTP 地址，`db_path` 是应用私有目录里的一个文件。
     ///
     /// 构造器是**可失败**的：库打不开必须让调用方看见。（用 constructor 而不是
-    /// 顶层工厂函数，还有一层现实原因：`uniffi-bindgen-dart` 0.2.0 生成的
-    /// "返回对象的顶层函数"少了 handle→对象的提升，Dart 侧编不过。）
+    /// 顶层工厂函数；Kotlin/Swift 官方绑定对顶层对象的提升行为一致。）
     #[uniffi::constructor]
     pub fn new(base: String, db_path: String) -> Result<Arc<Self>, WxlikeError> {
         catch_result(|| {
@@ -106,7 +105,7 @@ impl WxlikeClient {
                 outbox,
                 avalanche: Avalanche::new(AvalancheConfig::messages()),
                 cache,
-                sinks: Arc::new(crate::core_handle::Sinks::default()),
+                sinks: Arc::new(crate::events::Sinks::default()),
                 realtime: Mutex::new(None),
                 refresh: session_refresh::RefreshFlight::new(),
             });

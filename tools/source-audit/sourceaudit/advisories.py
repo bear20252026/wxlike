@@ -25,7 +25,6 @@ from typing import Any, Iterable
 from .inventory import (
     CARGO_LOCKS,
     NPM_LOCKS,
-    PUBSPEC_LOCKS,
     SURFACE_ECOSYSTEM,
     validate as validate_lock_coverage,
 )
@@ -133,21 +132,6 @@ def _inventory(root: Path) -> dict[str, dict[str, set[str]]]:
         for key, meta in (load_json(path).get("packages") or {}).items():
             if key.startswith("node_modules/"):
                 add(key.rsplit("node_modules/", 1)[-1], meta.get("version", ""), surface)
-
-    for rel, surface in PUBSPEC_LOCKS:
-        pub = root / rel
-        if not pub.is_file():
-            continue
-        name = None
-        for line in read_text(pub).splitlines():
-            m = re.match(r"^  ([A-Za-z0-9_]+):\s*$", line)
-            if m:
-                name = m.group(1)
-                continue
-            v = re.match(r"^    version:\s*[\"']?([^\"'\s]+)", line)
-            if v and name:
-                add(name, v.group(1), surface)
-                name = None
 
     compose = root / "docker-compose.yml"
     if compose.is_file():

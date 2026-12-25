@@ -4,9 +4,9 @@ import java.util.Properties
 
 // WxLike 原生 Android 壳（ADR-29 D1）。
 //
-// 唯一 Rust 核心：crates/ffi 的 CoreHandle（UniFFI 生成 Kotlin 绑定 +
-// cargo-ndk 产出 libwxlike_ffi.so）。本模块不包含 Dart/Flutter，也不自带
-// 第二套发送队列：消息/outbox 真相在 Rust core（client-native Session）。
+// 唯一 Rust 核心：crates/ffi 的 WxlikeClient（UniFFI 生成 Kotlin 绑定 +
+// cargo-ndk 产出 libwxlike_ffi.so）。CoreHandle 第二内核已删除；本模块不包含
+// Dart/Flutter，也不自带第二套发送队列：消息/outbox/实时事件真相都在 Rust core。
 plugins {
     id("com.android.application")
     // AGP 9 内置 Kotlin：不再 apply org.jetbrains.kotlin.android（KGP 由 AGP 内置提供）。

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""契约发射器自测：Swift/Kotlin 与 TS/Dart 四端同源（无网络、无编译器）。
+"""契约发射器自测：TS/Swift/Kotlin 三端同源（无网络、无编译器）。
 
-D5 给 codegen 加了 Swift/Kotlin 发射器。这里不编译产物（Windows CI 上没有
-swiftc/kotlinc），而是把"四端必须同源"这条纪律变成可执行断言：
+Dart/Flutter 已彻底删除（ADR-29），这里不编译产物（CI 无 swiftc/kotlinc），
+而是把"三端必须同源"这条纪律变成可执行断言：
 
-1. 四个发射器登记的 action id / capability 集合完全一致（都来自 parse_catalog）；
+1. 三个发射器登记的 action id / capability 集合完全一致（都来自 parse_catalog）；
 2. 五份共享类型（Money/DomainError/ActionRequest/ActionResult/EventEnvelope）
-   在四端都出现；
-3. 未知 status 安全失败：四端解码器都只认 ok/empty/failed，且走 null/nil 返回；
+   在三端都出现；
+3. 未知 status 安全失败：三端解码器都只认 ok/empty/failed，且走 null/nil 返回；
 4. manifest 登记了 swift/kotlin 产物；
 5. 生成是确定性的，且与已入库产物逐字节一致（--check 的语义）。
 """
@@ -48,7 +48,6 @@ class CodegenEmittersTest(unittest.TestCase):
         cls.digest = gen.digest_of(cls.schemas)
         cls.actions = gen.parse_catalog()
         cls.ts = gen.emit_ts(cls.schemas, cls.digest, cls.actions)
-        cls.dart = gen.emit_dart(cls.schemas, cls.digest, cls.actions)
         cls.swift = gen.emit_swift(cls.schemas, cls.digest, cls.actions)
         cls.kotlin = gen.emit_kotlin(cls.schemas, cls.digest, cls.actions)
         cls.catalog_ids = {a["id"] for a in cls.actions}
@@ -96,10 +95,9 @@ class CodegenEmittersTest(unittest.TestCase):
             "generated.rs 与 parse_catalog() 动作集合不同源",
         )
 
-    def test_four_emitters_share_action_ids(self):
+    def test_three_emitters_share_action_ids(self):
         blocks = (
             ("ts", self.ts, "export const ACTIONS = [", "] as const;"),
-            ("dart", self.dart, "const Map<String, String> actionCapabilities = {", "};"),
             ("swift", self.swift, "public let actionCapabilities: [String: String] = [", "\n]"),
             ("kotlin", self.kotlin, "val actionCapabilities: Map<String, String> = mapOf(", "\n)"),
         )
@@ -144,23 +142,20 @@ class CodegenEmittersTest(unittest.TestCase):
         # 该断言仍是精确快照：目录再变时必须同步更新基线并在注释写清来源，漂移会被这里抓住。
         self.assertEqual(sum(len(a["params"]) for a in self.actions), 105)
 
-    def test_param_notes_emitted_in_swift_kotlin_dart(self):
-        # conv.history 的 conv 参数 note 是「会话 id」，三端都应带上。
+    def test_param_notes_emitted_in_swift_kotlin(self):
+        # conv.history 的 conv 参数 note 是「会话 id」，Swift/Kotlin 都应带上。
         note = "会话 id"
         self.assertIn(f'note: "{note}"', self.swift)
         self.assertIn(f'"{note}"', self.kotlin)
-        self.assertIn(f'"{note}"', self.dart)
-        # ParamSpec 三端都有 note 字段。
+        # ParamSpec 两端都有 note 字段。
         self.assertIn("public let note: String", self.swift)
         self.assertIn("val note: String", self.kotlin)
-        self.assertIn("final String note;", self.dart)
 
     def test_action_params_cover_all_actions_in_all_languages(self):
         blocks = (
             ("ts", self.ts, "export interface ActionParams {", "\n}"),
             ("swift", self.swift, "public let actionParams: [String: [ParamSpec]] = [", "\n]"),
             ("kotlin", self.kotlin, "val actionParams: Map<String, List<ParamSpec>> = mapOf(", "\n)"),
-            ("dart", self.dart, "const Map<String, List<ParamSpec>> actionParams = {", "\n};"),
         )
         for name, text, start, end in blocks:
             self.assertEqual(
@@ -173,7 +168,6 @@ class CodegenEmittersTest(unittest.TestCase):
         types = ("Money", "DomainError", "ActionRequest", "ActionResult", "EventEnvelope")
         for name, text in (
             ("ts", self.ts),
-            ("dart", self.dart),
             ("swift", self.swift),
             ("kotlin", self.kotlin),
         ):
@@ -181,10 +175,9 @@ class CodegenEmittersTest(unittest.TestCase):
                 self.assertIn(type_name, text, f"{name} 缺共享类型 {type_name}")
 
     def test_safe_failure_decoder_in_all_languages(self):
-        # 四端解码器都只认 ok/empty/failed，未知 status 走 null/nil（不抛）。
+        # 三端解码器都只认 ok/empty/failed，未知 status 走 null/nil（不抛）。
         for name, text, nullish in (
             ("ts", self.ts, "null"),
-            ("dart", self.dart, "null"),
             ("swift", self.swift, "nil"),
             ("kotlin", self.kotlin, "null"),
         ):
@@ -210,7 +203,6 @@ class CodegenEmittersTest(unittest.TestCase):
             self.digest,
             [
                 "ts/contract.ts",
-                "dart/contract.dart",
                 "swift/Contract.swift",
                 "kotlin/Contract.kt",
                 "actions.json",
@@ -237,27 +229,25 @@ class CodegenEmittersTest(unittest.TestCase):
             )
 
     def test_str_lit_escapes_interpolation_per_language(self):
-        # Dart/Kotlin 双引号串里 $ 触发插值 → 必须转义；Swift 不转义 $。
-        self.assertEqual(gen._str_lit("cost $5", "dart"), "cost \\$5")
+        # Kotlin 双引号串里 $ 触发插值 → 必须转义；Swift 不转义 $。
         self.assertEqual(gen._str_lit("cost $5", "kotlin"), "cost \\$5")
         self.assertEqual(gen._str_lit("cost $5", "swift"), "cost $5")
         # Swift 的 \( 插值：反斜杠先转义成 \\，\( 变 \\( 即字面量。
         self.assertEqual(gen._str_lit("a\\(b)", "swift"), "a\\\\(b)")
         # 通用转义：引号/反斜杠/换行。
         self.assertEqual(gen._str_lit('q"q', "swift"), 'q\\"q')
-        self.assertEqual(gen._str_lit("a\nb", "dart"), "a\\nb")
+        self.assertEqual(gen._str_lit("a\nb", "kotlin"), "a\\nb")
 
     def test_frame_decoders_present_in_all_languages(self):
-        # S2：四端都有 decodeCoreFrame，且 result 帧复用 decodeActionResult。
+        # S2：三端都有 decodeCoreFrame，且 result 帧复用 decodeActionResult。
         for name, text in (
             ("ts", self.ts),
-            ("dart", self.dart),
             ("swift", self.swift),
             ("kotlin", self.kotlin),
         ):
             self.assertIn("decodeCoreFrame", text, f"{name} 缺帧解码器")
             self.assertIn("CoreFrame", text, f"{name} 缺帧类型")
-            # 三种 kind 都要处理（Dart 用单引号，其余双引号）。
+            # 三种 kind 都要处理。
             for kind in ("result", "error", "fatal"):
                 self.assertTrue(
                     f'"{kind}"' in text or f"'{kind}'" in text,

@@ -101,7 +101,7 @@ sealed class CoreFailure(
                     c.contains("offset") ->
                     Conflict(message)
                 c.contains("not_implemented") || c.contains("unimplemented") ->
-                    NotImplemented("CoreHandle.dispatch($code)", message)
+                    NotImplemented(code, message)
                 c.contains("invalid") || c.contains("missing") || c.contains("bad_request") ||
                     c == "validation" ->
                     Invalid(message)

@@ -4,9 +4,8 @@ import Security
 // MARK: - Keychain 本地偏好存储
 //
 // 只存 App 级非敏感偏好：服务端 base URL、设备标识 deviceId。
-// 注意：登录 token / 会话由 Rust FFI 自己持久化（WxlikeClient 的 SQLite Cache/Outbox，
-// CoreHandle 的 secrets.tsv + client.db），当前 FFI 没有把 secrets 后端暴露给 Swift，
-// 因此这里**不**重复存 token，避免出现两套凭据。待 FFI 增加 secrets 端口后再迁移。
+// 注意：登录 token / 会话只由唯一的 Rust 内核 WxlikeClient 自己持久化，
+// 这里**不**存 token，避免出现两套凭据；旧 CoreHandle 的 secrets.tsv 已随目录清理。
 
 public enum KeychainError: Error, Equatable {
     case unexpectedStatus(OSStatus)

@@ -24,7 +24,7 @@ pub fn rendition_heights(src_h: u32) -> Vec<u32> {
 /// 选流时最多允许用掉可用带宽的这几成。
 ///
 /// 为什么留两成：`available_bps` 是客户端上一段的**实测**值，用它跑满档必然
-/// 卡在下一段的抖动上。留余量这条规则写在 Rust 里（不是 TS/Dart 里），三端
+/// 卡在下一段的抖动上。留余量这条规则写在 Rust 里（不是 TS 里），三端
 /// 才会选到同一档。
 pub const SELECTION_HEADROOM_PCT: u64 = 80;
 

@@ -18,8 +18,8 @@ class MobileSupportStatusTest(unittest.TestCase):
     def test_status_is_unsupported_and_has_no_release_targets(self):
         self.assertFalse(self.support["supported"])
         self.assertEqual(self.support["release_targets"], [])
-        self.assertEqual(self.support["shell"], "flutter-retired")
-        self.assertEqual(self.support["native_shells"], "not-built")
+        self.assertEqual(self.support["shell"], "native-kotlin-swift")
+        self.assertEqual(self.support["native_shells"], "static-guards-only")
 
     # P2-8：原 test_every_mobile_build_job_is_declared_retired 已删除——其主语（ci.yml 的
     # flutter/android/ios 与 release.yml 的 android-release/ios-release 五个作业及其
@@ -41,13 +41,9 @@ class MobileSupportStatusTest(unittest.TestCase):
         self.assertIn("不产出 APK/AAB/IPA", docs)
         self.assertIn("不得写成发布证据", docs)
 
-        readme = (ROOT / "archive/flutter-mobile/README.md").read_text(encoding="utf-8")
-        self.assertIn("发布状态：不受支持（unsupported）", readme)
-        self.assertIn("不产出 APK/AAB/IPA", readme)
-
-        main = (ROOT / "archive/flutter-mobile/lib/main.dart").read_text(encoding="utf-8")
-        self.assertIn("不是受支持的移动端发布入口", main)
-        self.assertIn("不得作为 native parity 证据", main)
+        # Dart/Flutter 退役归档已彻底删除，不得回流。
+        self.assertFalse((ROOT / "archive/flutter-mobile").exists())
+        self.assertEqual(list(ROOT.rglob("*.dart")), [])
 
 
 if __name__ == "__main__":

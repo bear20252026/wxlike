@@ -7,7 +7,7 @@
 //! * 传错类型 = 编译错误，不是线上事故；
 //! * 校验在**构造时**做一次，之后每个消费点都不用再判空；
 //! * 序列化形态固定为字符串（`MessageId` 是 32 位小写十六进制），
-//!   与 TS / Dart 的生成类型一字不差。
+//!   与 TS 的生成类型一字不差。
 
 use std::fmt;
 use std::str::FromStr;
@@ -345,7 +345,7 @@ impl<'de> Deserialize<'de> for IdempotencyKey {
 /// 消息 id：16 字节，序列化成 32 位小写十六进制。
 ///
 /// 与 `crates/core::types::MsgId`（`[u8; 16]`）**同一批字节**，只是这里换了
-/// 表示：JSON 上必须是字符串，否则 TS 端拿 `number` 接会丢精度、Dart web
+/// 表示：JSON 上必须是字符串，否则 TS 端拿 `number` 接会丢精度、JS
 /// 端更是直接溢出。bincode 线上的 `[u8; 16]` 不动（那是另一条通道）。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MessageId([u8; 16]);
