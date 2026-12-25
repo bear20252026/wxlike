@@ -12,7 +12,7 @@
 
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
-| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **未达成**：默认 SQLite；PG 被 3 条 `pg_stack_blockers()` 阻塞；生产源码 12 处独立建池；仍有 `block_on`/`spawn_blocking` 桥 |
+| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **未达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产源码 12 处独立建池；仍有 `block_on`/`spawn_blocking` 桥 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**`transport-client` 与移动 FFI 已切 wire v3（ClientHello+Hello→Auth→Subscribe→Resume）**；桌面/Web 仍各自持有循环（桌面 QUIC/outbox 泵、Web 20ms 桥） |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：300ms HTTP 轮询 + `call.rs`/`call_signaling.rs` 双轨；LiveKit 未接线；str0m 冷备 |
@@ -79,11 +79,11 @@
 
 - **启动/探针**：只有 `/health` 存活探针，没有检查 DB+MQ 的 `/ready`（`READINESS-ENDPOINT` open）。
 - **可观测**：无请求级 `trace_id` 贯穿日志/错误信封（`OBS-TRACE-ID` open）。
-- **密钥**：`CoreHandle::open` 默认仍用 `FileSecrets`（磁盘十六进制明文 `secrets.tsv`）；OS 密钥链/keystore 只是接缝（`SECRETS-OS-BACKED` open）。
+- **密钥**：桌面 `NativeCore::open` 默认仍用 `FileSecrets`（磁盘十六进制明文 `secrets.tsv`）；移动端由平台密钥库承接；桌面 OS 密钥链只是接缝（`SECRETS-OS-BACKED` open）。
 - **MqHub 生命周期**：`server/src/stack/mod.rs:104` 使用 `MqHub::leak()` + `HubLease`；关停只注销路由，不排空存活 QUIC/WS 连接与 Hub 任务，依赖进程退出清理。
 - **多实例**：媒体对象字节与 `GovernanceLinks` 仍节点本地，阻断无状态多实例部署。
 - **桌面宿主例外面**：业务面已收口到 `core_dispatch`/`core_subscribe`/`core_capabilities`，但 `ui/src-tauri/src/lib.rs` 仍有 `win_control`、`win_state` 以及 macOS 的 `mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window` 作为 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（`ui/README.md`、`ci/jobs/tests/test_ci.py` 守卫）；这些命令需要与 `core_dispatch` 同样的锁策略/错误信封测试，且不得新增例外。
-- **Tauri/glib 告警已过时**：`ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT` evidence 仍写 tauri 2.12.7 + glib 0.18.5 受 `RUSTSEC-2024-0429` 影响；实际 `ui/src-tauri/Cargo.toml`/`Cargo.lock` 已是 tauri 2.13.1、gtk 0.19.0、glib 0.22.11（高于修复线 0.20.0），该告警不应再作为 Linux 桌面已知风险引用，但 JSON 台账文字尚未更新（修改它属于代码/policy 变更，需 PR+gate）。
+- **Tauri/glib 告警已关闭（2026-12-25）**：`ui/src-tauri/Cargo.toml`/`Cargo.lock` 为 tauri 2.13.1、gtk 0.19.0、glib 0.22.11（高于 `RUSTSEC-2024-0429` 修复线 0.20.0）；`ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT` evidence 与 `security/advisory-policy/advisories.json` 已同步更新，不再把该公告列为 Linux 桌面风险。
 
 ## 7. 仓库体量、门禁与流程
 
@@ -114,11 +114,11 @@
 | # | 附件条目 | 核对结果（基线 `7732bea8`） |
 | --- | --- | --- |
 | 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **准确**；`storage.rs` 现为 `194–259` 行（附件 201–267 是旧行号），`block_in_place(|| runtime.block_on(...))`、`max_connections(8)`、55 处 `spawn_blocking` 均存在 |
-| 2 | SQLite 默认 vs 多实例 PG 割接 | **准确并补强**；3 条 `pg_stack_blockers()` 与消息/节点本地 sidecar 缺口成立；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
-| 3 | UniFFI + 移动工具链现实 | **主体准确，CI 结论过时**；Flutter 归档 112 个 Dart 文件/29,014 行，iOS 双核双 SQLite，Android 单核且 `GroupManagePolicy` 建群/改名返回 `NOT_IMPLEMENTED`，UniFFI 坑与 162 MB cdylib 成立；“需新增 CI 检查 APK 缺 `.so`”已过时——`mobile-android` 已硬断言三 ABI `.so`；本地 `assembleDebug` 缺 `.so` 仍不报错，preflight 尚缺 |
+| 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（节点本地 sidecar、设备本地会话语义）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
+| 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |
 | 5 | str0m vs LiveKit SFU | **准确**；两套 `/api/call/*` HTTP 路由、桌面 300ms 轮询、`call://rtc` 已冻结不发射、LiveKit 未接线、RTC-WEAK-NET open 均与 HEAD 一致 |
-| 6 | 单 IPC / Tauri 原生 API / 上游告警 | **边界判断准确，版本与告警过时**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外，desktop-web 对等缺口成立；实际 Tauri 已是 2.13.1、gtk 0.19.0、glib 0.22.11（已高于 glib 0.20.0 修复线），不再是附件所写 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429`；`known-gaps.json` 旧文字需单独 policy PR 更新 |
+| 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |
 | 8 | CI / token / 签名阻塞 | **部分过时**；B1 workflow scope 已不阻塞（workflow 已多次直接合入）；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
 

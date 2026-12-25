@@ -2003,6 +2003,30 @@ class OldUiRetirementTest(unittest.TestCase):
         self.assertTrue(gap["owner"])
         self.assertTrue(gap["close_when"])
 
+    def test_old_ui_gap_evidence_matches_desktop_dependency_lock(self):
+        """旧 UI 台账不能继续引用已不存在的 Tauri 2.12.7 / glib 0.18.5 告警。"""
+        data = json.loads((JOBS / "policy" / "known-gaps.json").read_text(encoding="utf-8"))
+        gap = next(g for g in data["gaps"] if g["id"] == "OLD-UI-RETIREMENT")
+        evidence = gap["evidence"]
+        self.assertIn("tauri 2.13.1", evidence)
+        self.assertIn("glib 0.22.11", evidence)
+        self.assertNotIn("tauri 2.12.7 pins", evidence)
+        self.assertNotIn("glib 0.18.5 VariantStrIter", evidence)
+        manifest = (ROOT / "ui" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        lock = (ROOT / "ui" / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8")
+        self.assertIn('tauri = { version = "2.13.1"', manifest)
+        for pkg, version in (("tauri", "2.13.1"), ("gtk", "0.19.0"), ("glib", "0.22.11")):
+            self.assertRegex(
+                lock,
+                rf'\[\[package\]\]\nname = "{re.escape(pkg)}"\nversion = "{re.escape(version)}"',
+            )
+        advisories = json.loads(
+            (ROOT / "security" / "advisory-policy" / "advisories.json").read_text(encoding="utf-8")
+        )
+        advisory = next(a for a in advisories["advisories"] if a["id"] == "RUSTSEC-2024-0429")
+        self.assertIn("glib 0.22.11", advisory["note"])
+        self.assertNotIn("0.18.5 在受影响区间", advisory["note"])
+
     def _readme_listed(self) -> set[str]:
         """README「命令面盘点」两条清单 bullet 里列出的命令名。
 

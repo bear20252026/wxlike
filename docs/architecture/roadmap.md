@@ -92,7 +92,7 @@
 | `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
 | `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
-| Phase A | A1 的 3 条 `pg_stack_blockers()` → A2 单 PgPool/去同步桥 |
+| Phase A | A1 剩 2 条 `pg_stack_blockers()`（消息信箱端口已收口）→ A2 单 PgPool/去同步桥 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
 | Phase D | 在 C1 统一 FFI + v3 实时接口、C2 信令单轨决策后推进；不要求 A/B 全绿 |
@@ -100,6 +100,6 @@
 ## 7. 下一步建议（不是许可或前置条件）
 
 1. 更新 `#668` 账本并挂接 `#684`；其他工作照常推进。
-2. Phase A1：按 `server/src/message_backend.rs:129-159` 三条 blocker 拆子任务（每条包含代码、PG 测试、旧 SQLite 路径退场三部分）。
+2. Phase A1：按 `server/src/message_backend.rs` `pg_stack_blockers()` 剩余两条 blocker 拆子任务（每条包含代码、PG 测试、旧 SQLite 路径退场三部分）。
 3. Phase A2：组合根单 `PgPool` + identity/relations/platform 同步桥去化（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
 4. 可并行启动 B1（wire v3 统一）与 C1（移动 FFI 收口设计）；A/B/C 的接口边界不冲突时可同时推进，共享文件按正常小批量 PR 合并。
