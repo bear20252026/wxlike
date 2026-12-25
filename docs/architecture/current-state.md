@@ -12,12 +12,12 @@
 
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
-| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime，2026-12-25 并修复测试跨 runtime 复用池导致关停报错）；同步 `block_on`/`spawn_blocking` 桥仍在 |
+| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 仅剩 1 条外部验证类 `pg_stack_blockers()`（多实例部署/故障切换/回滚演练未签收；媒体对象字节已按 `migrations/0009` 入 PG `media.media_object_blob`，消息信箱/归档/搜索/离线/视频/投递 outbox/媒体元数据与对象均 PG 闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime）；同步 `block_on`/`spawn_blocking` 桥仍在 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**v2 `Hello` 直连已退役（2026-12-25），QUIC `Client`、`transport-client` 与移动 FFI 统一走 v3（ClientHello+Hello→HelloAck+Auth）**；Web 已改回调推送唤醒（2026-12-25 去掉 20ms 轮询）；桌面接收泵已走共享 `QuicEventSource` 并在建连后发 `Subscribe`+按会话 `Resume`，但 outbox 仍是 1 秒 OS 线程、未接 `client-core::Session` |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面接收走共享 `EventSource`，但未接 `client-core::Session`，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
 | 契约与 UI | `contracts/` 生成四端类型/动作/错误码；每屏 8 状态；未实现显示 `Unavailable(reason)` | 契约与 codegen 已存在；desktop-web 对等与 `OLD-UI-RETIREMENT` 仍未完成 |
-| 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、S3 媒体、OS 密钥链 | **未达成**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 默认、`MqHub::leak()`、节点本地媒体 |
+| 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、共享媒体对象存储、OS 密钥链 | **2026-12-25 大部分达成**：`/ready`（DB+MQ）、请求级 `trace_id`（日志/错误信封/响应头）、MqHub 优雅排空（删除 `MqHub::leak()`）、PG 媒体对象字节入库、桌面 `NativeCore::open` 默认 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底）；剩余：真实多实例部署/故障切换/回滚演练、移动端真机与签名证据、真实 OS keyring/Keystore 实机证据 |
 | 交付与仓库 | 单一主线文档/计划；无重复运行时/旧协议/归档死重 | 2026-12-25 已删 `archive/`、Dart 工具链/生成器/`.dart` 产物（仓库 `.dart`=0）；`artifacts/agent-reports`、旧 zip 等仍待继续清理 |
 
 ## 3. 服务端：PG 已推进，但仍被同步桥和双后端拖住
@@ -27,7 +27,7 @@
 - `wxlike-server` 组合根包含内嵌回环 admin（`WXLIKE_ADMIN_HTTP`，默认 `127.0.0.1:8090`）；公网 router 不再挂 `/api/admin/*`。
 - `#734`/`#735` 把 publishing、commerce backoffice、mini/service 运行时投影、原生 async publishing 仓储、退款域内双人阈值与迁移演练落地；`/api/miniapps`、`/api/services` 不再用空目录/假字段。
 - PG 在 `pg_stack_blockers()` 非空时 fail-closed（`server/src/message_backend.rs:129` 起）；`pg_partial_opt_in` 只能用于本地/测试，不能用于多实例生产。
-- `known-gaps.json` 8 个 open gap：`G00-04-PG`、`OBS-TRACE-ID`、`READINESS-ENDPOINT`、`MOBILE-DEVICE-EVIDENCE`、`RTC-WEAK-NET`、`SECRETS-OS-BACKED`、`MOBILE-NATIVE-SHELLS`、`OLD-UI-RETIREMENT`（`DART-BINDGEN-RETIRED` 已于 2026-12-25 关闭）。
+- `known-gaps.json` 6 个 open gap：`G00-04-PG`、`MOBILE-DEVICE-EVIDENCE`、`RTC-WEAK-NET`、`SECRETS-OS-BACKED`、`MOBILE-NATIVE-SHELLS`、`OLD-UI-RETIREMENT`（`READINESS-ENDPOINT`、`OBS-TRACE-ID` 已于 2026-12-25 关闭；`DART-BINDGEN-RETIRED` 同批关闭）。
 
 **已收口（2026-12-25 第二批，分支 `arch/converge-ffi-storage`）**
 
@@ -35,10 +35,10 @@
 - `Platform` 删除 `sqlite_mailbox` 字段、`with_message_store` 与 `message_store()` 过渡桥；SQLite 与 PG 都只通过同一个 `MessageStorePort` 实例访问信箱。死代码 `append_ephemeral`/`fetch_ephemeral` 已删除。
 - 测试同步迁移到端口：SQLite 端口等价测试 + PG env-gated 集成测试覆盖新增方法。
 
-**剩余阻塞项（`server/src/message_backend.rs` `pg_stack_blockers()`）**
+**剩余阻塞项（`server/src/message_backend.rs` `pg_stack_blockers()`，2026-12-25 第三批后 2 → 1）**
 
-1. **media 节点本地残留**：media 元数据已走 PG，但对象字节仍落节点本地目录（hub `delivery_outbox` 已按 M040 `hub_delivery_outbox` + `PgDeliveryOutbox` 迁入 PG，`GovernanceLinks` 已走共享 PG 池）；多实例 PG 部署/故障切换/回滚演练尚未完成。
-2. **多实例 PG 部署验证未完成**：设备本地手动未读/本机删除墓碑不在 `MessageStorePort` 与服务端会话列表读写路径（无对应写接口，不是双写缺口）；真实多实例全栈部署、故障切换与回滚演练仍待验证。
+1. **已收口（不再列为 blocker）**：媒体对象字节已从节点本地目录迁入 PG `media.media_object_blob`（根迁移 `migrations/0009_media_object_blob.sql` + `crates/features/media/src/store_pg.rs::PgObjectStore` + `MediaService::open_pg` 接线）；上传暂存与转码工作目录只是节点级 scratch，不再是对象真相。hub `delivery_outbox` 已按 M040 迁入 PG，`GovernanceLinks` 已走共享 PG 池。
+2. **多实例 PG 部署验证未完成（唯一剩余 blocker）**：设备本地手动未读/本机删除墓碑不在 `MessageStorePort` 与服务端会话列表读写路径（无对应写接口，不是双写缺口）；真实多实例全栈部署、故障切换与回滚演练仍待验证签收。部署链已补齐配置与脚本，但尚不能在未演练的情况下把 PG 设为生产唯一库。
 
 **同步/双轨现状**
 
@@ -46,10 +46,10 @@
 - **进程级共享连接池已落地（2026-12-25）**：新增 `crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`），按 `(DSN, Tokio runtime id)` 复用同一个 `PgPool`（上限 16）与同一个同步桥 Tokio runtime：生产服务进程只有一个 Tokio runtime，因此同步桥与 async 处理器共享 1 池 1 runtime；测试各自创建 runtime 时互不复用，避免某个测试 runtime 关停后池内连接任务报 `A Tokio 1.x context was found, but it is being shutdown`。platform `PostgresPool`、commerce、content（含 favorites）、discovery、ledger、message archive/store、net offline、service-catalog、server mini_pg、video 的生产构造全部改为取该共享池；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身，单测仍可自建隔离池。
 - `crates/platform/src/storage.rs` 的 `PostgresPool` 现为 `SharedPg` 薄包装，不再自建 runtime/连接上限；同步 trait 调用仍经共享 runtime 的 `block_on`（multi-thread worker 走 `block_in_place`，current-thread 测试走 scoped 线程）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
-- **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉剩余 blocker，按现有 deploy 资产仍切不到多实例 PG。
+- **部署链路已补 PG 配置与备份脚本（尚未实跑签收）**：`docker-compose.yml`、`containers/server/compose.prod.yml`、`deploy/production/wxlike.env.example` 已暴露 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`（PG 当前仍需 `WXLIKE_PG_PARTIAL_OPT_IN=1`，compose healthcheck 改为 `/ready`）；`deploy/production/backup.sh` 同时支持 SQLite 与 PG `pg_dump --format=custom`，新增 `pg-backup.sh`（`pg_basebackup` + `pg_verifybackup`）与 `pg-restore-drill.sh`（离线产物校验），`deploy/runbooks/backup-restore.md` 已补 PG 备份/PITR 说明。本机无 PG 工具链，脚本只做了 `bash -n` 与逻辑审查，尚未在真实 PG/多实例环境执行演练；`docs/ops/pg-cutover-runbook.md` 仍不是已签收的生产割接记录。
 - `#735` 为了避免同步 DB 饿死 MqHub 的异步投递，曾在测试中把两个重型用例串行化并把 Tokio `worker_threads` 从 4 提到 8；这是**症状压制**，不是并发架构修复（见 roadmap Phase A3 的退出条件）。
 
-**判断**：PG 不是“还差 10% 的小尾巴”；消息端口与连接池已闭环（全进程 1 个共享 `PgPool`/1 个同步桥 runtime），但剩余 2 条是节点本地 sidecar/多实例一致性与设备语义的结构性缺口，且同步 `block_on`/`spawn_blocking` 桥在请求路径仍存，任何“已 PG 化”的声明仍不成立。
+**判断**：代码侧节点本地 sidecar（媒体对象字节、历史归档、搜索、离线、视频、投递 outbox）已全部 PG 闭环，消息端口与连接池也已闭环（全进程 1 个共享 `PgPool`/1 个同步桥 runtime）；剩余唯一 blocker 是真实多实例 PG 部署/故障切换/回滚演练未签收，加上同步 `block_on`/`spawn_blocking` 桥仍在请求路径，因此仍不能宣称 PG 已是生产唯一库。
 
 ## 4. 客户端：共享核心已建，但生产应用大多绕开
 
@@ -77,11 +77,11 @@
 
 ## 6. 运维、安全与生命周期
 
-- **启动/探针**：只有 `/health` 存活探针，没有检查 DB+MQ 的 `/ready`（`READINESS-ENDPOINT` open）。
-- **可观测**：无请求级 `trace_id` 贯穿日志/错误信封（`OBS-TRACE-ID` open）。
-- **密钥**：桌面 `NativeCore::open` 默认仍用 `FileSecrets`（磁盘十六进制明文 `secrets.tsv`）；移动端由平台密钥库承接；桌面 OS 密钥链只是接缝（`SECRETS-OS-BACKED` open）。
-- **MqHub 生命周期**：`server/src/stack/mod.rs:104` 使用 `MqHub::leak()` + `HubLease`；关停只注销路由，不排空存活 QUIC/WS 连接与 Hub 任务，依赖进程退出清理。
-- **多实例**：媒体对象字节仍落节点本地，阻断无状态多实例部署（`GovernanceLinks` 与 hub `delivery_outbox` 已走共享 PG）。
+- **启动/探针（2026-12-25 关闭）**：新增 `GET /ready`（`server/src/feature_apps.rs`），同时探测数据库（SQLite `SELECT 1` / PG 共享池 `health()`）与 MQ hub（`HubHandle::is_ready()`，优雅关停开始即摘流）；任一失败返回 503 并给出 `database`/`mq` 分项；`server/tests/readiness.rs` 2 测试、`graceful_shutdown` 3 测试通过。`READINESS-ENDPOINT` 已关闭。
+- **可观测（2026-12-25 关闭）**：`crates/api/src/trace.rs` 的最外层 `trace_context` 中间件接受/生成 `x-request-id`（`x-trace-id` 亦可），放入 `tracing` 的 `http_request` span，响应头回写 `x-request-id`，非 2xx JSON 错误信封注入同一 `trace_id`；`crates/api` 4 个单测 + `server/tests/readiness.rs` 覆盖错误信封同 id。`OBS-TRACE-ID` 已关闭。
+- **密钥（桌面已接 OS 后端，实机证据待补）**：`NativeCore::open` 默认改用 `OsSecrets`（OS keyring 优先，Linux 无 D-Bus 快速跳过，AEAD `secrets-file.json` 加密兜底，不再写明文 `secrets.tsv`）；`OsSecrets` 实现 Rust `Secrets` 端口（二进制用 `hex:` 编码），单测证明缓存密钥写入 OS keyring 而非明文文件；桌面 `core_bridge` 同用 `OsSecrets`，`secrets_os_backed` 为运行时探测。真实 macOS/Windows/Android/iOS 钥匙串实机证据仍缺，`SECRETS-OS-BACKED` 保持 open。
+- **MqHub 生命周期（2026-12-25 完成）**：删除 `MqHub::leak()`/`HubLease`；`MqHub::shutdown_with_grace` 注销路由 → 取消 accept 循环 → 关闭连接 `TaskTracker` 并等待存活连接泵退出（有 grace 超时，超时后 abort）→ 关闭 endpoint；`Stack::shutdown` 在 HTTP 排空后按剩余预算关闭 hub。`server/tests/graceful_shutdown.rs` 覆盖 SIGTERM 退出 0 与停止接受连接。
+- **多实例（2026-12-25 代码闭环）**：媒体对象字节已入 PG `media.media_object_blob`（`PgObjectStore`），不再写节点本地对象目录；上传暂存/转码工作目录仍为节点级 scratch（进行中上传需会话粘滞，不影响已发布对象跨实例读取）。真实多实例 PG 部署/故障切换/回滚演练仍待签收。
 - **桌面宿主例外面**：业务面已收口到 `core_dispatch`/`core_subscribe`/`core_capabilities`，但 `ui/src-tauri/src/lib.rs` 仍有 `win_control`、`win_state` 以及 macOS 的 `mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window` 作为 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（`ui/README.md`、`ci/jobs/tests/test_ci.py` 守卫）；这些命令需要与 `core_dispatch` 同样的锁策略/错误信封测试，且不得新增例外。
 - **Tauri/glib 告警已关闭（2026-12-25）**：`ui/src-tauri/Cargo.toml`/`Cargo.lock` 为 tauri 2.13.1、gtk 0.19.0、glib 0.22.11（高于 `RUSTSEC-2024-0429` 修复线 0.20.0）；`ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT` evidence 与 `security/advisory-policy/advisories.json` 已同步更新，不再把该公告列为 Linux 桌面风险。
 
@@ -92,7 +92,7 @@
 - **质量门禁策略（2026-12-25 重构期）**：`scripts/quality-gate.py` 中所有代码形态/复杂度/体量/里程碑指标统一只输出警告（`!`），不再阻断；硬阻断只保留不变量守卫（依赖图/分层/孤儿、`unwrap/expect=0`、`.inc=0`、FFI 导出面、契约权威源）。`--strict`/`--trend-strict` 保留为兼容参数，不再把任何指标变成退出码 1；指标阈值仍保留用于趋势展示，重构期不再据此机械拆分。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
 - **外部阻塞口径**：2026-12-25 已切换到含 `workflow` scope 的账号 token（验证 scopes 包含 `repo`、`workflow` 等），`.github/workflows/**` 可直接推送，不再需要域主代推；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
-- `known-gaps` 8 个 open（`DART-BINDGEN-RETIRED` closed）；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
+- `known-gaps` 6 个 open（`READINESS-ENDPOINT`、`OBS-TRACE-ID`、`DART-BINDGEN-RETIRED` closed）；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
 
 ## 8. 根因：为什么双轨一直存在
 
@@ -115,9 +115,9 @@
 | # | 附件条目 | 核对结果（基线 `7732bea8`） |
 | --- | --- | --- |
 | 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零；按 runtime id 缓存，单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
-| 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（media 节点本地、多实例部署验证）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
+| 2 | SQLite 默认 vs 多实例 PG 割接 | **代码侧基本收口**：消息信箱端口已补齐，媒体对象字节已入 PG `media.media_object_blob`（`migrations/0009` + `PgObjectStore`），`pg_stack_blockers()` 从 2 条降为 1 条（仅剩真实多实例部署/故障切换/回滚演练签收）；`docker-compose.yml`/`containers/server/compose.prod.yml`/`deploy/production/wxlike.env.example` 已补 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`，`backup.sh` 支持 PG 逻辑备份，新增 `pg-backup.sh`/`pg-restore-drill.sh` 物理备份与离线校验（仅 `bash -n`，尚未在真实 PG 实跑） |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，关键 CI job 已绿**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI，Android Gradle `preBuild` 已加 `.so` 缺库预检；剩余真实签名/真机证据与推送 |
-| 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面接收泵已走共享 `QuicEventSource` 并发送 `Subscribe`/`Resume`，但 outbox 仍是 1s OS 线程、未接 `client-core::Session`；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>` |
+| 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面接收泵已走共享 `QuicEventSource` 并发送 `Subscribe`/`Resume`，但 outbox 仍是 1s OS 线程、未接 `client-core::Session`；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`；桌面 `NativeCore::open` 已改用 `OsSecrets`（keyring 优先 + AEAD 文件兜底），不再默认 `FileSecrets` 明文 `secrets.tsv` |
 | 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |

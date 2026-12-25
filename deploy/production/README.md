@@ -55,14 +55,22 @@ admin 不再是独立容器/镜像，而是 **server 进程内的独立回环监
 | `prometheus-alerts.yml` | 告警规则 |
 | `grafana-dashboard.json` | 看板 |
 | `observability.md` | 指标/日志/脱敏/缺口 |
-| `backup.sh` / `restore-drill.sh` | 备份与恢复演练（实测 RPO/RTO） |
+| `backup.sh` / `restore-drill.sh` | 备份与恢复演练（SQLite 实测 RPO/RTO；`backup.sh` 已支持 PG 逻辑备份） |
+| `pg-backup.sh` / `pg-restore-drill.sh` | PG 物理备份（`pg_basebackup`+`pg_verifybackup`）与离线恢复产物校验（需真实 PG 工具链实跑签收） |
 | `check-image-ref.sh` / `up.sh` | 启动前拒绝 tag/CHANGE_ME 镜像，再调用 Compose |
 | `../runbooks/` | 事故、发布、回滚、备份恢复手册 |
 
+## 数据库选择与健康探针
+
+- 默认仍是 SQLite（`WXLIKE_STORAGE=sqlite`），单机写入；多节点共享同一 SQLite 文件不受支持。
+- 生产目标 PostgreSQL：`WXLIKE_STORAGE=postgres` + `WXLIKE_PG_URL`。当前 `pg_stack_blockers()` 仍保留 1 条外部验证项（真实多实例部署/故障切换/回滚演练未签收），因此 PG 启动仍需显式 `WXLIKE_PG_PARTIAL_OPT_IN=1`，在演练签收前不要将其作为生产唯一数据库。
+- `containers/server/compose.prod.yml` 已带 `postgres` profile（`postgres:19.0`，未 digest-pin；生产请使用已签名的受管 PG 或显式锁定 digest），并带 `wxlike-pgdata` 卷。
+- 备份：`backup.sh --db ...` 仍支持 SQLite；PG 模式用 `backup.sh --pg-url-file ...`（`pg_dump --format=custom` + `pg_restore --list` 校验）；物理备份/恢复产物校验用 `pg-backup.sh` / `pg-restore-drill.sh`（需要本机安装 PG 客户端工具，脚本已通过语法检查但尚未在真实 PG 环境实跑）。
+- 健康探针：`/health` 仅存活；`GET /ready` 检查数据库与 MQ hub（任一失败 503，分项 `database`/`mq`），compose healthcheck 已指向 `/ready`。
+- 请求级 `trace_id`：入口接受/生成 `x-request-id`（或 `x-trace-id`）并写入日志 span、响应头 `x-request-id` 与错误信封 `trace_id`（`OBS-TRACE-ID` 已关闭）。
+
 ## 未闭环的硬限制
 
-- 数据库仍是 SQLite（G00-04 未合入 PG），单机写入；多节点共享同一 SQLite 文件
-  不受支持。
-- `/health` 只是存活探针；没有就绪探针（`READINESS-ENDPOINT`）。
-- 日志没有统一 request id（`OBS-TRACE-ID`）。
+- PG 真实多实例部署/故障切换/回滚演练尚未签收（`G00-04-PG` open）；演练完成前 PG 只能 opt-in，SQLite 仍是默认。
 - 移动端没有真机证据（`MOBILE-DEVICE-EVIDENCE`）：缺口仍 open，但 2026-11-05 起不再拦发布，需要时给 `make_release_manifest.py` 传 `--require-device-evidence` 恢复硬门槛。
+- 真实 macOS/Windows/Android/iOS OS 钥匙串实机证据仍缺（`SECRETS-OS-BACKED` open）；桌面默认已改用 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底，不再写明文 `secrets.tsv`）。

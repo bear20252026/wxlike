@@ -88,5 +88,17 @@ deploy/production/restore-drill.sh \
 - 恢复后旧会话 token 仍然有效（会话在数据库里）；若怀疑泄露，用
   `POST /api/sessions/revoke-others` 或提高 session 版本（见认证代码）。
 - SQLite 恢复必须是整库替换，不能把旧库的 `-wal` 文件留下。
-- PG 割接（G00-04）完成后，此手册需要改为 `pg_dump/pg_restore` 并重新演练；
-  在完成前不要声称支持 PG 备份。
+### PostgreSQL 备份与恢复（代码/脚本已就绪，真实环境演练待签收）
+
+- **逻辑备份**：`backup.sh` 支持 `--pg-url` 或 `--pg-url-file`（与 `--db` 二选一），执行
+  `pg_dump --format=custom --no-owner --no-privileges` → 备份目录 `wxlike.pg.dump`，
+  用 `pg_restore --list` 校验并写 manifest（`database.kind="postgres"`、sha256、bytes、
+  schema_version）；只恢复数据库，媒体对象字节已在 PG 内，不再需要 `--media` 本地目录。
+- **物理备份/PITR 归档**：`pg-backup.sh --pg-url-file ... --out DIR --label ... [--wal-archive DIR]`
+  采集源端 `archive_mode/archive_command` 元数据 → `pg_basebackup -Fp -X stream --checkpoint=fast`
+  → `pg_verifybackup` → 生成 `base.tar.gz`、可选 `wal-archive.tar.gz` 与 manifest（`kind="pg_basebackup"`）。
+- **恢复演练（离线产物）**：`pg-restore-drill.sh --backup DIR --out DIR` 校验 manifest、tar 哈希/字节数、
+  解包后再次 `pg_verifybackup`，输出 `drill.json`（`integrity_check="pg_verifybackup_ok"`）。
+- **真实 PITR/实例恢复**：见 `scripts/pg_physical_restore_drill.sh`、`scripts/pg_pitr_drill.sh` 与
+  `docs/ops/pg-cutover-runbook.md`；当前这些脚本只在语法层校验，尚未在真实多实例 PG 环境完成签收演练。
+  在演练签收前不要声称已完成 PG 生产割接，PG 启动仍需 `WXLIKE_PG_PARTIAL_OPT_IN=1`。

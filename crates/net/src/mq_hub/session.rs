@@ -301,7 +301,12 @@ async fn pump_frames(
     conn_id: ConnId,
 ) -> anyhow::Result<()> {
     loop {
-        let frame = match next_incoming(state, conn).await? {
+        let incoming = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => break Ok(()),
+            incoming = next_incoming(state, conn) => incoming?,
+        };
+        let frame = match incoming {
             Incoming::Frame(frame) => frame,
             Incoming::End => break Ok(()),
         };
@@ -734,6 +739,45 @@ async fn handle_content(
     }
     fanout_content(state, env, &recipients, &msg_key).await
 }
+/// 等待并发首个请求把 message 落进本地 Store（最多约 1 秒）。
+async fn wait_store_visible(
+    store: &Arc<wxlike_core::Store>,
+    msg_id: &[u8; 16],
+) -> anyhow::Result<()> {
+    for attempt in 0..100u32 {
+        let found = {
+            let store = store.clone();
+            let id = *msg_id;
+            offload_store(store, move |store| Ok(store.message_by_id(&id)?))
+                .await?
+                .is_some()
+        };
+        if found {
+            return Ok(());
+        }
+        if attempt + 1 < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    anyhow::bail!("persisted message missing during replay check")
+}
+
+/// 等待并发首个请求把 message 归档到 PG 端口（最多约 1 秒）。
+async fn wait_archive_visible(
+    writer: &dyn super::archive_port::ArchiveWritePort,
+    msg_id: &[u8; 16],
+) -> anyhow::Result<()> {
+    for attempt in 0..100u32 {
+        if writer.archive_message_by_id(msg_id).await?.is_some() {
+            return Ok(());
+        }
+        if attempt + 1 < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    anyhow::bail!("persisted message missing during replay check")
+}
+
 /// 已落库的重放：跳过 append/mirror，只补投上次失败的收件人。
 async fn replay_content(
     state: &Arc<HubState>,
@@ -743,12 +787,19 @@ async fn replay_content(
     let msg_key = hex::encode(env.msg_id);
     let recipients = content_recipients(env, members);
     if let Some(writer) = &state.archive_writer {
-        // PG 端口后端：重放冲突校验走 M037。
+        // PG 端口后端：重放冲突校验走 M037。并发同 msg_id 的第二个请求可能在
+        // 第一个请求还没完成归档时就看到 seen 占位，因此先短暂等待首次落库，
+        // 避免把"仍在写"误报成"已落库但内容不一致"。
+        wait_archive_visible(writer.as_ref(), &env.msg_id).await?;
         super::guards::check_replay_port(writer.as_ref(), env).await?;
         if let Some(outbox) = &state.delivery_outbox {
             outbox.ensure_deliveries(&msg_key, &recipients).await?;
         }
     } else if let Some(store) = &state.storage {
+        // 与 PG 分支同一竞态：seen 占位先于 Store::append 完成；等待首个请求
+        // 的持久化结果可见后再做重放冲突比较（正常情况下第一次查询就命中，
+        // 不引入额外延迟）。
+        wait_store_visible(store, &env.msg_id).await?;
         let store = store.clone();
         let replay_env = env.clone();
         let key = msg_key.clone();

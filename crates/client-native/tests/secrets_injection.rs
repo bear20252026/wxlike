@@ -101,7 +101,7 @@ async fn injected_backend_is_used_for_cache_key() {
 }
 
 #[tokio::test]
-async fn default_open_still_uses_file_secrets() {
+async fn default_open_never_writes_plaintext_secrets_tsv() {
     let dir = tempfile::tempdir().expect("临时目录");
     let core = NativeCore::open(config(dir.path()))
         .await
@@ -111,10 +111,16 @@ async fn default_open_still_uses_file_secrets() {
         core.get_cache("note").await.expect("读缓存"),
         Some(b"hi".to_vec())
     );
-    // 默认路径行为不变：密钥文件照常生成。
+    // 桌面默认走 OsSecrets（keyring 优先，不可用时 AEAD 加密文件兜底）；
+    // 无论哪种后端，都不允许再生成十六进制明文的 secrets.tsv。
     assert!(
-        dir.path().join("secrets.tsv").exists(),
-        "默认 open 应仍用 FileSecrets 生成 secrets.tsv"
+        !dir.path().join("secrets.tsv").exists(),
+        "默认 open 不得回退到明文 secrets.tsv"
+    );
+    assert!(
+        dir.path().join("secrets-file.json").exists()
+            || dir.path().join("keys").join("secrets-file.key").exists(),
+        "keyring 不可用的测试环境应生成 AEAD 加密密钥库"
     );
     core.shutdown();
 }

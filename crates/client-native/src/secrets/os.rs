@@ -151,6 +151,26 @@ impl KeyringPort for RealKeyring {
     }
 }
 
+/// 平台明确没有可用 keyring（例如无 D-Bus 的 Linux）时的快速失败端口：
+/// 不再尝试 `Entry::new`/`set_password`，直接让编排层降级 AEAD 文件。
+struct UnavailableKeyring {
+    reason: String,
+}
+
+impl KeyringPort for UnavailableKeyring {
+    fn read(&self, _key: &str) -> KeyringRead {
+        KeyringRead::Unavailable(self.reason.clone())
+    }
+
+    fn write_durable(&self, _key: &str, _value: &str) -> KeyringWrite {
+        KeyringWrite::Failed(self.reason.clone())
+    }
+
+    fn delete(&self, _key: &str) -> KeyringDelete {
+        KeyringDelete::Failed(self.reason.clone())
+    }
+}
+
 /// 统一密钥后端：OS keyring 优先，AEAD 文件兜底。
 pub struct OsSecrets {
     vault: Option<SecretVault>,
@@ -169,10 +189,14 @@ impl OsSecrets {
                 dir.join("keys").join(SECRETS_KEY_FILE),
             )
         });
-        Self {
-            vault,
-            keyring: Arc::new(RealKeyring::new(service)),
-        }
+        let keyring: Arc<dyn KeyringPort> = if keyring_dbus_precheck() {
+            Arc::new(RealKeyring::new(service))
+        } else {
+            Arc::new(UnavailableKeyring {
+                reason: "当前会话没有可用的系统钥匙串（Linux 无 D-Bus/Secret Service）".to_string(),
+            })
+        };
+        Self { vault, keyring }
     }
 
     /// 测试/装配注入自定义 keyring 端口（生产走 [`OsSecrets::new`]）。
@@ -311,6 +335,58 @@ impl OsSecrets {
             Some(vault) => vault.delete(key),
             None => Ok(false),
         }
+    }
+}
+
+/// 把任意字节编码成 keyring/vault 能保存的文本：`hex:` 前缀 + 十六进制。
+/// 缓存密钥是随机 32 字节，不是合法 UTF-8；不编码会在 keyring 写入时丢失字节。
+fn encode_secret_bytes(bytes: &[u8]) -> String {
+    format!(
+        "hex:{}",
+        wxlike_client_core::cache_cipher::hex::encode(bytes)
+    )
+}
+
+/// 兼容历史桌面写入的纯文本 token（无 `hex:` 前缀按原字节读取）。
+fn decode_secret_bytes(value: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(value) else {
+        return value.to_vec();
+    };
+    let Some(hex_text) = text.strip_prefix("hex:") else {
+        return value.to_vec();
+    };
+    wxlike_client_core::cache_cipher::hex::decode(hex_text).unwrap_or_else(|| value.to_vec())
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl wxlike_client_core::ports::Secrets for OsSecrets {
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<wxlike_client_core::ports::Secret>, SecretError> {
+        match self.read(key)? {
+            SecretRead::OsFound(value) | SecretRead::FileFound(value) => Ok(Some(
+                wxlike_client_core::ports::Secret::new(decode_secret_bytes(&value)),
+            )),
+            SecretRead::OsMissing | SecretRead::Unavailable => Ok(None),
+        }
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        value: wxlike_client_core::ports::Secret,
+    ) -> Result<(), SecretError> {
+        self.write(key, &encode_secret_bytes(value.expose()))?;
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), SecretError> {
+        let outcome = self.erase(key)?;
+        if let Some(err) = outcome.keyring_error {
+            return Err(SecretError::Unavailable(err));
+        }
+        Ok(())
     }
 }
 
@@ -615,5 +691,42 @@ mod tests {
         let secrets = OsSecrets::with_port(None, mock);
         let err = secrets.write("k", "v").expect_err("无文件兜底时必须硬失败");
         assert!(matches!(err, SecretError::Unavailable(_)), "{err:?}");
+    }
+    #[tokio::test]
+    async fn secrets_port_cache_key_lands_in_os_keyring_not_plaintext_file() {
+        use wxlike_client_core::ports::Secrets as _;
+        let dir = temp_dir("os-backed-cache-key");
+        let store = Arc::new(MockKeyring::default().with_write(KeyringWrite::Durable));
+        let os = OsSecrets::with_port(Some(&dir), store.clone());
+        // 通过统一 Secrets 端口生成并写入缓存密钥：keyring 持久化成功时不能
+        // 同时落一个明文/回退文件。
+        let cipher = crate::secrets::CacheCipher::load_or_create(&os)
+            .await
+            .expect("load_or_create cache key");
+        let sealed = cipher.seal(b"payload").expect("seal");
+        assert_eq!(cipher.open(&sealed).expect("open"), b"payload");
+
+        let stored = store
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert!(
+            stored.contains_key("wxlike.cache.key") || stored.keys().any(|k| k.contains("cache")),
+            "缓存密钥应写入 OS keyring，实际键：{:?}",
+            stored.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !dir.join("secrets.tsv").exists(),
+            "OS 后端路径不得生成明文 secrets.tsv"
+        );
+        assert!(
+            os.vault()
+                .expect("vault")
+                .get("wxlike.cache.key")
+                .expect("vault get")
+                .is_none(),
+            "keyring 持久化成功后不得同时保留回退文件同名值"
+        );
     }
 }

@@ -26,12 +26,13 @@
 ### A1 清零 PG 全栈阻塞
 
 - ~~补齐 `MessageStorePort` 剩余路径~~（2026-12-25 完成：`sender_of`/`reset_member_snapshot`/`sync_plan`/`conversation_prefs` 已进端口，`Platform` 删除 `sqlite_mailbox`/`with_message_store`，`append_ephemeral` 死代码删除）。
-- 关闭剩余节点本地 sidecar 残留：media 对象字节迁往 S3 兼容对象存储，并完成真实多实例 PG 部署/故障切换/回滚演练（`delivery_outbox` 已按 M040 迁入 PG，`GovernanceLinks` 已走共享 PG 池）。
+- ~~关闭 media 节点本地对象字字节残留~~（2026-12-25 完成：根迁移 `migrations/0009_media_object_blob.sql` + `crates/features/media/src/store_pg.rs::PgObjectStore`，`MediaService::open_pg` 将 canonical 对象字节写入 `media.media_object_blob`；上传暂存/转码工作目录保留为节点级 scratch。`delivery_outbox` 已按 M040 迁入 PG，`GovernanceLinks` 已走共享 PG 池）。
+- 完成真实多实例 PG 部署/故障切换/回滚演练并签收（当前 `pg_stack_blockers()` 唯一剩余项）。
 - 对齐设备本地语义：PG 手动未读、本机删除墓碑写语义；跨实例测试覆盖。
 - 目标配置：PG 是生产默认/唯一生产库；SQLite 只保留本地单节点开发与测试；生产使用 `WXLIKE_PG_PARTIAL_OPT_IN` 的路径应关闭。
-- **部署链路接入 PG**：`docker-compose.yml`、`containers/server/`、`deploy/**` 补齐 `WXLIKE_STORAGE=postgres` 与连接配置；`deploy/production/backup.sh` 增加 PG base backup + WAL/PITR 归档与恢复演练，不再只有 SQLite `.backup`；`docs/ops/pg-cutover-runbook.md` 从演练文档升级为可执行割接清单。
+- **部署链路接入 PG（配置与脚本已落，未实跑签收）**：`docker-compose.yml`、`containers/server/compose.prod.yml`、`deploy/production/wxlike.env.example` 已补 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`（PG 仍需 `WXLIKE_PG_PARTIAL_OPT_IN=1`）；`deploy/production/backup.sh` 支持 PG `pg_dump --format=custom`，新增 `pg-backup.sh`（`pg_basebackup`+`pg_verifybackup`）与 `pg-restore-drill.sh`（离线校验），`deploy/runbooks/backup-restore.md` 已补 PG 口径。剩余：真实 PG/多实例环境实跑并记录 RTO/RPO，`docs/ops/pg-cutover-runbook.md` 升级为签收后的割接清单。
 
-**验收参考**：`pg_stack_blockers()` 长度为 0；`G00-04-PG` 关闭；无 partial opt-in 时 PG 全栈可启动；多实例 PG E2E 覆盖消息/治理/媒体元数据/离线；compose/容器/deploy 清单与备份恢复演练通过。
+**验收参考**：`pg_stack_blockers()` 长度为 0；`G00-04-PG` 关闭；无 partial opt-in 时 PG 全栈可启动；多实例 PG E2E 覆盖消息/治理/媒体对象字节与元数据/离线；compose/容器/deploy 清单与备份恢复演练在真实环境通过。
 
 ### A2 单共享 PgPool + 去 sync-over-async
 
@@ -51,10 +52,10 @@
 
 ### A4 运维与生命周期收口
 
-- `/ready`：检查 DB 与 MQ（Redis/NATS 配置时）健康；`/health` 只做存活。
-- 请求 `trace_id`：入口生成/透传，日志与错误信封携带，测试覆盖。
-- MqHub 优雅关停：替换 `MqHub::leak()` 的“只注销路由”路径，关闭监听、排空/超时终止存活 QUIC/WS 连接与 Hub 任务，进程可正常退出。
-- 关闭 `OBS-TRACE-ID`、`READINESS-ENDPOINT`；`SECRETS-OS-BACKED` 在 Phase B 完成（桌面端）。
+- ~~`/ready`~~（2026-12-25 完成：检查 DB + MQ hub 是否在接流量，503 分项，compose healthcheck 已切换；`READINESS-ENDPOINT` 关闭）。
+- ~~请求 `trace_id`~~（2026-12-25 完成：最外层中间件写入 tracing span、响应头 `x-request-id` 与非 2xx 错误信封 `trace_id`；`OBS-TRACE-ID` 关闭）。
+- ~~MqHub 优雅关停~~（2026-12-25 完成：删除 `MqHub::leak()`/`HubLease`，取消 accept、关闭并等待连接 TaskTracker（带 grace 超时）、关闭 endpoint；`graceful_shutdown` 3 测试通过）。
+- 桌面 OS 密钥链（Phase B 已做）：`NativeCore::open` 默认 `OsSecrets` + `Secrets` 端口单测通过；真实 mac/Windows/Android/iOS 钥匙串实机证据仍待 runner，`SECRETS-OS-BACKED` 保持 open。
 
 **验收参考**：新增 `/ready` 与 `trace_id`、关停排空测试绿；open known-gaps 中这 2 项关闭；文档同步。
 
@@ -62,7 +63,7 @@
 
 - **B1 统一 wire v3（握手已单轨）**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；QUIC `Client::connect_verified` 也已改发 v3 `ClientHello{device_id:"desktop-tauri"}` + `Hello` 并等 `Auth`，桌面自持 QUIC 泵（仍喂 `next_event`）已吃 v3；服务端删除 v2 `Hello` 首帧与 v2 控制帧分支，`MIN_SUPPORTED=3`，旧握手/`ClientHello protocol=2` 直接 `HelloReject`（2026-12-25）；`client-web` 去掉 20ms 轮询改为回调 `Waker` 唤醒（2026-12-25）。桌面 `ui/desktop-core` 接收泵已改用 `QuicEventSource`（2026-12-25），建连后发 `Subscribe{conv:*}` 并按本地 `MAX(seq)` 逐会话 `Resume`；剩余：接入 `client-core::Session` 并删除自建 1 秒 outbox OS 线程。
 - **B2 桌面端接入共享核心（部分完成）**：`ui/desktop-core` 接收泵已改走 `QuicEventSource`/`EventSource`，并发送 `Subscribe`+`Resume`；剩余改用 `client-core::Session`，删除独立 1 秒 outbox OS 线程与重复本地状态层，发送/重连/租约/幂等只保留一套。
-- **B3 幂等与密钥（发送侧已统一）**：带 `idempotency_key` 的 text/image/voice/file/sticker 已统一走 HTTP 幂等发送 + 同键重放/同键 QUIC 回退（2026-12-25），服务端 `idempotent_msg_id` 与客户端 `messaging_quic_fallback_msg_id` 同算法；剩余：桌面无键发送/直接 QUIC 路径与 HTTP 统一语义、客户端本地存储唯一约束兜底；桌面密钥迁 OS 密钥链/Keystore，`FileSecrets` 不再是默认；关闭 `SECRETS-OS-BACKED`。
+- **B3 幂等与密钥（发送侧已统一，桌面密钥默认已接 OS 后端）**：带 `idempotency_key` 的 text/image/voice/file/sticker 已统一走 HTTP 幂等发送 + 同键重放/同键 QUIC 回退（2026-12-25），服务端 `idempotent_msg_id` 与客户端 `messaging_quic_fallback_msg_id` 同算法；桌面 `NativeCore::open` 默认改 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底，不再写明文 `secrets.tsv`），`OsSecrets` 实现 `Secrets` 端口且有缓存密钥入 keyring 单测。剩余：桌面无键发送/直接 QUIC 路径与 HTTP 统一语义、客户端本地存储唯一约束兜底；真实 OS 钥匙串实机证据待 runner（`SECRETS-OS-BACKED` 仍 open）。
 - **B4 核心 IM 对等**：`apps/desktop-web` 新壳完成核心 IM 页面与 8 状态模型，未实现能力显示 `Unavailable(reason)`，生产零 demo/mock 回退；逐步关闭 `OLD-UI-RETIREMENT`。
 - **B5 宿主边界收口**：`ui/src-tauri` 的 `NATIVE_PLATFORM_COMMANDS`（`win_control`/`win_state`/`mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window`）保持有界例外，补与 `core_dispatch` 一致的锁策略/错误信封测试；新增 raw IPC 需在 `ui/README.md` 与 `ci/jobs/tests/test_ci.py` 同步登记并说明为何不能走 `core_dispatch`。
 
@@ -92,7 +93,7 @@
 | `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
 | `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
-| Phase A | A1 剩 2 条 `pg_stack_blockers()`（消息信箱端口已收口）；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩同步桥去化 |
+| Phase A | A1 剩 1 条 `pg_stack_blockers()`（媒体对象字介入 PG、消息信箱端口已收口；只剩多实例部署/故障切换/回滚演练签收）；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩显式注入与同步桥去化 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
 | Phase D | 在 C1 统一 FFI + v3 实时接口、C2 信令单轨决策后推进；不要求 A/B 全绿 |
@@ -100,6 +101,6 @@
 ## 7. 下一步建议（不是许可或前置条件）
 
 1. 更新 `#668` 账本并挂接 `#684`；其他工作照常推进。
-2. Phase A1：按 `server/src/message_backend.rs` `pg_stack_blockers()` 剩余两条 blocker 拆子任务（每条包含代码、PG 测试、旧 SQLite 路径退场三部分）。
+2. Phase A1：只剩真实多实例 PG 部署/故障切换/回滚演练签收；部署配置与备份脚本已补，需在真实 PG 环境执行并登记 RTO/RPO。
 3. Phase A2：共享 `PgPool` 已落地；下一步把 `SharedPg` 改为组合根显式注入并去 identity/relations/platform 同步桥（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
 4. 可并行启动 B1（wire v3 统一）与 C1（移动 FFI 收口设计）；A/B/C 的接口边界不冲突时可同时推进，共享文件按正常小批量 PR 合并。

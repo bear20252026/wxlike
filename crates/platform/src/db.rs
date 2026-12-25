@@ -69,6 +69,14 @@ impl Db {
         Ok(Self { storage })
     }
 
+    /// 后端探活：SQLite 跑 `SELECT 1`，PG 走共享池健康检查。
+    pub fn health(&self) -> Result<()> {
+        match &self.storage {
+            DbStorage::Sqlite(s) => <SqliteStorage as crate::storage::Storage>::health(s),
+            DbStorage::Postgres(s) => <PgStorage as crate::storage::Storage>::health(s.as_ref()),
+        }
+    }
+
     /// 当前后端是否是 PostgreSQL。迁移期只给明确的 PG 分支用。
     #[cfg(test)]
     pub(crate) fn is_postgres(&self) -> bool {

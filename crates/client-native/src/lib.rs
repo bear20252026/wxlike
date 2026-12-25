@@ -30,6 +30,8 @@ pub use clock::SystemClock;
 pub use core::{default_data_dir, NativeConfig, NativeCore, NativeError};
 pub use notify::ChannelNotifications;
 pub use platform::FileLockPlatform;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub use secrets::OsSecrets;
 pub use secrets::{CacheCipher, FileSecrets, CACHE_KEY};
 pub use store::SqliteStore;
 pub use transport::HttpTransport;

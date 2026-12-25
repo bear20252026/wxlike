@@ -79,8 +79,9 @@ CI 中由 `e2e` / `performance` job 生成并保留 14 天。
 | 恢复演练与实测 RPO/RTO | `restore-drill.sh` 实测：`rpo_seconds=10.2`、`rto_ms=27712`、计数一致 | 已验证（合成库；生产快照演练仍待做） |
 | 发布清单与签名/SBOM/digest | `ci/jobs/release/*` | 未执行：无 registry/OIDC/Docker daemon、无签名密钥 |
 | 回滚手册 | `deploy/runbooks/rollback.md`、`deploy/runbooks/migration.md` | 静态检查 |
-| trace/request id | — | **缺失**，`OBS-TRACE-ID` 保持 open |
-| 生产 PG 备份 | — | **缺失**，`G00-04-PG` 保持 open |
+| trace/request id | `crates/api/src/trace.rs` 最外层 `trace_context`：日志 span + `x-request-id` 响应头 + 非 2xx 错误信封 `trace_id`；`crates/api` 4 单测 + `server/tests/readiness.rs` | 已验证（`OBS-TRACE-ID` closed） |
+| 就绪探针 `/ready` | 检查 DB + MQ hub；`server/tests/readiness.rs`、`server/tests/graceful_shutdown.rs`；compose healthcheck 已切换 | 已验证（`READINESS-ENDPOINT` closed） |
+| 生产 PG 备份 | `backup.sh --pg-url-file`（`pg_dump --format=custom` + `pg_restore --list`）、`pg-backup.sh`（`pg_basebackup`+`pg_verifybackup`）、`pg-restore-drill.sh`（离线校验）；本机无 PG 工具仅 `bash -n` | 未在真实 PG 实跑，`G00-04-PG` 保持 open（真实多实例演练待签收） |
 
 ## 明确未验证的边界
 

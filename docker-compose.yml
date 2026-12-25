@@ -27,6 +27,12 @@ services:
       WXLIKE_MQ: redis
       WXLIKE_REDIS_URL: redis://redis:6379
       WXLIKE_DB: /data/wxlike.db
+      # 存储后端：默认 sqlite（零回归）；显式 postgres 时配合下方 postgres 服务
+      # 与 WXLIKE_PG_URL 使用。当前 PG 仍受 pg_stack_blockers() 守卫，需同时设
+      # WXLIKE_PG_PARTIAL_OPT_IN=1；生产不得依赖该部分 opt-in。
+      WXLIKE_STORAGE: "${WXLIKE_STORAGE:-sqlite}"
+      WXLIKE_PG_URL: "${WXLIKE_PG_URL:-}"
+      WXLIKE_PG_PARTIAL_OPT_IN: "${WXLIKE_PG_PARTIAL_OPT_IN:-0}"
       WXLIKE_MEDIA_DIR: /data/media
       WXLIKE_HTTP: 0.0.0.0:8099
       WXLIKE_QUIC: 0.0.0.0:9443
@@ -54,7 +60,9 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/health"]
+      # 就绪探针会真实探测数据库（SQLite SELECT 1 / PG 共享池）；数据库不可用时
+      # 容器被标为 unhealthy，而不是只证明进程还活着。
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/ready"]
       interval: 10s
       timeout: 5s
       retries: 12

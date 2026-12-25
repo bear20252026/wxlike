@@ -42,7 +42,7 @@ mod tests;
 // 子模块本身全部私有；内部项经 `pub(super)` 在 mq_hub 模块树内共享，不扩大到 crate。
 pub use archive_port::{ArchiveWritePort, DeliveryOutboxPort};
 pub use guards::QuoteReplayConflict;
-pub use hub::{run_mq_hub, run_mq_hub_with, HubLease, MqHub};
+pub use hub::{run_mq_hub, run_mq_hub_with, MqHub};
 pub use model::{ConnId, MqHubOptions, OfflinePush, DEFAULT_CLAIM_IDLE_MS, DEFAULT_DEDUP_CAP};
 pub use reject::{InboundRejected, RejectKind};
 pub use state::{dedup_len, HubHandle};

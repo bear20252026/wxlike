@@ -48,7 +48,7 @@ services:
       - wxlike-data:/data
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/ready"]
       interval: 10s
       timeout: 3s
       retries: 6
@@ -63,6 +63,35 @@ services:
   # #683：独立 adminx 服务已退场——admin 嵌入上面的 server 容器，进程内独立
   # 回环监听器 127.0.0.1:8090（复用同一 PlatformState，不并入公网 router），
   # 不发布 8090 端口。admin 令牌/会话令牌/master key 统一在 wxlike.env 注入。
+
+  # 可选的生产参考 PostgreSQL（profile `postgres`）。真实生产建议使用受管
+  # PostgreSQL；该服务只给自托管部署一个最小参考：不发布端口、持久卷、强口令。
+  # 启用时在 wxlike.env 中设置 WXLIKE_STORAGE=postgres 与 WXLIKE_PG_URL。
+  # 当前 PG 全栈仍有 media 对象本地落盘等 blocker，启动需要
+  # WXLIKE_PG_PARTIAL_OPT_IN=1；不得把该开关当作生产验收。
+  postgres:
+    # 与 CI pg-migration / pg-integration 的版本一致；生产请优先使用受管 PG，
+    # 或由部署方把此引用替换为经审计的不可变 digest。
+    image: postgres:19.0
+    profiles: ["postgres"]
+    cpus: "1.0"
+    mem_limit: 1g
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-wxlike}"
+      POSTGRES_DB: "${POSTGRES_DB:-wxlike}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD for the postgres profile}"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    volumes:
+      - wxlike-pgdata:/var/lib/postgresql/data
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
 
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
@@ -84,4 +113,5 @@ services:
 
 volumes:
   wxlike-data:
+  wxlike-pgdata:
   redis-data:

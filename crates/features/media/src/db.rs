@@ -32,13 +32,13 @@ impl MediaDb {
             "SELECT COUNT(*) FROM information_schema.tables \
              WHERE table_schema = 'media' AND table_name IN \
              ('media_object','media_ref','media_upload','media_upload_chunk','media_file',\
-              'media_share','media_job','media_backup','media_backup_entry')",
+              'media_share','media_job','media_backup','media_backup_entry','media_object_blob')",
             (),
             |r| r.get(0),
         )?;
-        if missing != 9 {
+        if missing != 10 {
             return Err(MediaError::internal(format!(
-                "media PG schema incomplete: expected 9 tables, found {missing}; run migrations/0003_media_native.sql"
+                "media PG schema incomplete: expected 10 tables, found {missing}; run migrations/0003_media_native.sql and migrations/0009_media_object_blob.sql"
             )));
         }
         Ok(Self {

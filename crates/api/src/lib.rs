@@ -311,11 +311,13 @@ mod tests {
 pub mod client_ip;
 pub mod secrets;
 pub mod security_headers;
+pub mod trace;
 pub mod validate;
 
 pub use client_ip::{resolve_client_ip, IpCidr, TrustedClientIp, TrustedProxyConfig};
 pub use secrets::{AppSecrets, SecretsError, MIN_MEDIA_SECRET_BYTES};
 pub use security_headers::security_headers;
+pub use trace::{trace_context, TraceId};
 pub use validate::{
     PassiveInlineMime, PathSegment, SafeHttpsUrl, Sha256Hex, ValidatedId, ValidationError,
 };

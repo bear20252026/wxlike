@@ -18,10 +18,11 @@
 //! 整合后，history 归档读写（M037 + `PgHistoryArchive` +
 //! `HistoryArchivePort`/`ArchiveWritePort`）、全局消息搜索（M039 `search_text` 投影 +
 //! `PgArchiveMessageSearch` 原生 ILIKE）、离线队列 M033、video M034、mini M035、catalog M036、
-//! discovery M038 已各自走 PG 原生仓储；media 元数据走基线 #716 from_pool 口径。残留：hub
-//! media 本地目录/对象字节等 sidecar 仍为节点本地文件；`GovernanceLinks`
-//! 治理镜像/计数已走共享 PostgresPool，hub `delivery_outbox` 已按 M040 迁入 PG。
-//! [`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`] 默认对
+//! discovery M038 已各自走 PG 原生仓储；media 元数据走基线 #716 from_pool 口径，对象字节经
+//! 根部 0009 迁移的 `media.media_object_blob` + `PgObjectStore` 入库共享，上传暂存/转码
+//! 工作目录仅节点级 scratch；`GovernanceLinks` 治理镜像/计数已走共享 PostgresPool，hub
+//! `delivery_outbox` 已按 M040 迁入 PG。剩余唯一 blocker 是真实多实例部署/故障切换/回滚
+//! 演练签收，因此 [`pg_stack_blockers`] **不得返回空 slice**；[`ensure_stack_message_backend`] 默认对
 //! Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地 sidecar”的分裂脑。
 //!
 //! 仅当操作者显式设置 `WXLIKE_PG_PARTIAL_OPT_IN=1`（常量 [`PG_PARTIAL_OPT_IN_ENV`]，
@@ -110,11 +111,12 @@ pub fn pg_partial_opt_in_from_env() -> bool {
 /// `conversation_prefs` 全部进入 [`MessageStorePort`] 并有 PG 实现；platform 已删除
 /// `sqlite_mailbox` 过渡桥与 `with_message_store`，消息信箱只有一个端口实例。
 ///
-/// 1. **节点本地 sidecar 残留**：hub `delivery_outbox` 已在 PG 闭环——M040
+/// 1. **节点本地 sidecar 闭环台账**：hub `delivery_outbox` 已在 PG 闭环——M040
 ///    `hub_delivery_outbox` + `PgDeliveryOutbox` + `DeliveryOutboxPort`（PG 模式由
 ///    组合根注入，`ensure_deliveries`/`pending_deliveries`/`mark_delivered`/清理均走
-///    共享池）；media 本地目录/对象字节仍为节点本地文件。`GovernanceLinks` 治理
-///    镜像/计数已走共享 PostgresPool（`crates/platform/src/domain/governance.rs`）。
+///    共享池）；media 对象字节经根部 0009 迁移的 `media.media_object_blob` +
+///    `PgObjectStore` 入库共享，上传暂存/转码工作目录仅为节点级 scratch。
+///    `GovernanceLinks` 治理镜像/计数已走共享 PostgresPool（`crates/platform/src/domain/governance.rs`）。
 /// 2. **多实例 PG 部署验证**：设备本地手动未读/本机删除墓碑不在
 ///    [`MessageStorePort`] 与服务端会话列表读写路径中（没有可双写的写接口），不构成
 ///    双写缺口；尚未完成的是真实多实例 PG 全栈部署、故障切换与回滚演练验证。
@@ -132,12 +134,13 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          PG 仓储闭环；hub 投递任务 outbox 经 M040 hub_delivery_outbox 表 + PgDeliveryOutbox + \
          DeliveryOutboxPort 原生 PG 化（ensure_deliveries/pending_deliveries/mark_delivered/清理 \
          均走共享池，SQLite 模式保留本地 delivery_outbox 零回归）；media 元数据走基线 #716 \
-         from_pool 口径，media 本地目录与对象字节仍为节点本地残留；GovernanceLinks \
-         治理镜像/计数已走共享 PostgresPool，不再列为节点本地缺口。多实例 PG 部署仍未 \
-         完成交付验证（media 对象节点本地与回滚演练；代码见 server/src/stack/mod.rs、\
-         server/src/stack/hub.rs、server/src/stack/hub_outbox_pg.rs、\
-         server/src/history/archive_port.rs、server/src/history/search_port.rs、\
-         crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs）",
+         from_pool 口径，对象字节经根迁移 0009 media.media_object_blob + PgObjectStore 入库，\
+         多实例共享同一份 content-addressed 对象；上传暂存与转码工作目录仍为节点级 scratch（非对象真相）；\
+         GovernanceLinks 治理镜像/计数已走共享 PostgresPool，不再列为节点本地缺口。\
+         代码闭环清单见 server/src/stack/mod.rs、server/src/stack/hub.rs、\
+         server/src/stack/hub_outbox_pg.rs、server/src/history/archive_port.rs、\
+         server/src/history/search_port.rs、crates/features/media/src/store_pg.rs、\
+         crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs",
         "多实例 PG 部署验证：设备本地手动未读/本机删除墓碑不在 MessageStorePort 与 \
          服务端会话列表读写路径（无对应写接口，不是双写缺口）；消息信箱端口已补齐 \
          MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, conversation_prefs} \

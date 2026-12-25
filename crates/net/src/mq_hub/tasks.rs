@@ -16,7 +16,13 @@ pub(super) fn spawn_accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>)
     tokio::spawn(accept_loop(endpoint, state))
 }
 async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
-    while let Some(incoming) = endpoint.accept().await {
+    loop {
+        let incoming = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => break,
+            incoming = endpoint.accept() => incoming,
+        };
+        let Some(incoming) = incoming else { break };
         let Ok(conn) = incoming.await else { continue };
         // 预鉴权预算必须在 accept_bi()/起握手任务**之前**获取：否则空连接可以
         // 先占住控制流、再慢慢发 Hello，绕过全局/每 IP 的未认证连接上限。
@@ -33,9 +39,11 @@ async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
         spawn_conn_task(conn, state.clone(), permit);
     }
 }
-/// 一条连接一个任务；连接级错误只记一行。
+/// 一条连接一个任务；连接级错误只记一行。任务交给 `conn_tasks` 追踪，
+/// 优雅停机时可按宽限期等待连接泵退出并完成注销。
 fn spawn_conn_task(conn: quinn::Connection, state: Arc<HubState>, permit: Option<PreauthPermit>) {
-    tokio::spawn(async move {
+    let tasks = state.conn_tasks.clone();
+    tasks.spawn(async move {
         if let Err(err) = serve_conn(conn, state, permit).await {
             eprintln!("[mq-hub] conn error: {err:#}");
         }

@@ -20,6 +20,7 @@ bincode = { workspace = true }
 serde = { workspace = true }
 async-trait = { workspace = true }
 futures-util = "0.3"
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 rusqlite = { workspace = true }
 # #684 3B-3b：服务端 PG 离线队列（offline_pg.rs），与 wxlike-message/security
 # 同一 sqlx 0.9 / runtime-tokio / rustls / postgres 特性组合；纯 async，无同步桥。

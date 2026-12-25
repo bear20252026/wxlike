@@ -38,11 +38,10 @@ pub struct Stack {
     /// G06/N7：支付/账本域句柄。集成测试用它创建意图、签名回调、独立 SQL 取证。
     pub commerce: Arc<wxlike_commerce::Commerce>,
     pub hub: HubHandle,
-    /// M-11（#32）：hub 常驻钩子（`MqHub::leak` 的返回物）。hub 本体泄漏
-    /// 到进程退出（与原 `mem::forget` 语义一致，ops_recovery 这类依赖
-    /// Drop 停 hub 的测试不受影响）；优雅停机时经它从路由表注销本 hub——
-    /// 多节点下别的 hub 不再向死地址投递。
-    hub_lease: wxlike_net::HubLease,
+    /// 运行中的 QUIC hub 本体。由 `Stack` 持有，优雅停机时调用
+    /// `MqHub::shutdown`：注销路由、停止接新连接、在宽限期内置等待连接泵
+    /// 释放登记并回收后台任务；不再 `mem::forget` 泄漏到进程退出。
+    hub_runner: Option<wxlike_net::MqHub>,
     pub http_addr: std::net::SocketAddr,
     /// #683：/admin 的独立回环内部监听地址（未启用 admin 时为 `None`）。
     /// 它**不在** `app` 这个公网 Router 里，测试可据此确认端口分离。
@@ -73,7 +72,7 @@ impl Stack {
     /// 调用方拿到信号（SIGTERM/SIGINT）后调它，然后正常退出进程。
     /// QUIC hub 与 MQ 不单独拆——进程退出时一并回收；这里保证的是
     /// **HTTP 请求不被腰斩**与**SQLite 干净落盘**这两件会留下可见损坏的事。
-    pub async fn shutdown(self, grace: std::time::Duration) {
+    pub async fn shutdown(mut self, grace: std::time::Duration) {
         let started = std::time::Instant::now();
         let _ = self.shutdown.send(true);
         if let Some(admin_shutdown) = &self.admin_shutdown {
@@ -101,11 +100,14 @@ impl Stack {
                 Err(_) => tracing::warn!("embedded admin 未在剩余停机预算内停止"),
             }
         }
-        // M-11：HTTP 排空后注销 hub 路由（MQ 侧其他节点立刻停止向本 hub
-        // 投递），再做 WAL 落盘——顺序保证停机窗口内不再产生新的投递需求。
-        // hub 本体随进程退出回收（泄漏常驻是刻意语义，见 HubLease 注释）。
-        if let Err(err) = self.hub_lease.unregister().await {
-            tracing::warn!("hub unregister on shutdown failed: {err:#}");
+        // HTTP 排空后完整关闭 hub：注销路由（其他节点立刻停止向本 hub
+        // 投递）→ 停止接新连接 → 在剩余宽限期内等待连接泵与后台任务退出，
+        // 再做 WAL 落盘——顺序保证停机窗口内不再产生新的投递需求。
+        if let Some(runner) = self.hub_runner.take() {
+            let remaining = grace
+                .saturating_sub(started.elapsed())
+                .max(std::time::Duration::from_millis(1));
+            runner.shutdown_with_grace(remaining).await;
         }
         // #636 P2：先停后台 DB 写入 worker 并给一个短收尾窗口，再做 WAL
         // checkpoint，避免 checkpoint 与在途写事务抢锁/写半截。abort 在 sleep/
@@ -475,7 +477,6 @@ pub async fn start_stack_with_secrets(
         deps,
     })
     .await?;
-    let hub_lease = hub.leak();
     let (http_addr, shutdown_tx, http_task, admin_addr, admin_shutdown, admin_task) =
         start_stack_listeners(&opts, app.clone(), &platform, commerce.clone()).await?;
     Ok(Stack {
@@ -484,7 +485,7 @@ pub async fn start_stack_with_secrets(
         store,
         commerce,
         hub: handle,
-        hub_lease,
+        hub_runner: Some(hub),
         app,
         http_addr,
         admin_addr,
