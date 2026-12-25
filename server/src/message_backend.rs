@@ -19,7 +19,8 @@
 //! `HistoryArchivePort`/`ArchiveWritePort`）、全局消息搜索（M039 `search_text` 投影 +
 //! `PgArchiveMessageSearch` 原生 ILIKE）、离线队列 M033、video M034、mini M035、catalog M036、
 //! discovery M038 已各自走 PG 原生仓储；media 元数据走基线 #716 from_pool 口径。残留：hub
-//! delivery_outbox、media 本地目录、`GovernanceLinks` 等 sidecar 仍为节点本地 SQLite/文件。
+//! delivery_outbox、media 本地目录等 sidecar 仍为节点本地 SQLite/文件；`GovernanceLinks`
+//! 治理镜像/计数已走共享 PostgresPool。
 //! [`pg_stack_blockers`] 因此**不得返回空 slice**；[`ensure_stack_message_backend`] 默认对
 //! Postgres fail-closed，在开库/绑端口之前拒绝启动，避免“读 PG、写 SQLite/本地 sidecar”的分裂脑。
 //!
@@ -112,10 +113,11 @@ pub fn pg_partial_opt_in_from_env() -> bool {
 /// 1. **节点本地 sidecar 残留**：hub `core::Store` 的 `delivery_outbox`
 ///    （`ensure_deliveries`/`pending_deliveries`/`mark_delivered` 与 tasks 巡检）在 PG
 ///    模式随 `storage=None` 停用（持久投递由 mailbox `MessageStorePort` 承担）；media
-///    本地目录/对象字节与 `GovernanceLinks` 治理链接仍为节点本地 SQLite/文件。
-/// 2. **设备本地会话语义**：PG 账号级会话投影中的设备本地手动未读、本机删除墓碑仍
-///    返回默认值，跨实例写语义未对齐 SQLite（`crates/message/tests/postgres_message_extra.rs`
-///    的 M030 说明）；真实多实例 PG 部署验证尚未完成。
+///    本地目录/对象字节仍为节点本地文件。`GovernanceLinks` 治理镜像/计数已走共享
+///    PostgresPool（`crates/platform/src/domain/governance.rs`），不再列为节点本地缺口。
+/// 2. **多实例 PG 部署验证**：设备本地手动未读/本机删除墓碑不在
+///    [`MessageStorePort`] 与服务端会话列表读写路径中（没有可双写的写接口），不构成
+///    双写缺口；尚未完成的是真实多实例 PG 全栈部署、故障切换与回滚演练验证。
 pub fn pg_stack_blockers() -> &'static [&'static str] {
     &[
         "节点本地 sidecar 残留与已 PG 闭环域（#684 3B-3 整合）：\
@@ -130,15 +132,16 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          PG 仓储闭环；media 元数据走基线 #716 from_pool 口径，media 本地目录与对象字节仍为 \
          节点本地残留。仍为节点本地残留：hub core::Store 的 delivery_outbox \
          （ensure_deliveries/pending_deliveries/mark_delivered 与 tasks 巡检）在 PG 模式随 \
-         storage=None 停用（持久投递由 mailbox MessageStorePort 承担），GovernanceLinks 治理 \
-         链接仍为节点本地 SQLite/文件；多实例 PG 部署存在 outbox/治理链接读不一致 \
-         （server/src/stack/mod.rs、server/src/stack/hub.rs、server/src/history/archive_port.rs、\
+         storage=None 停用（持久投递由 mailbox MessageStorePort 承担）；GovernanceLinks \
+         治理镜像/计数已走共享 PostgresPool，不再列为节点本地缺口。多实例 PG 部署仍未 \
+         完成交付验证（outbox 读一致性与回滚演练；代码见 server/src/stack/mod.rs、\
+         server/src/stack/hub.rs、server/src/history/archive_port.rs、\
          server/src/history/search_port.rs、crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs）",
-        "设备本地会话语义：账号级会话投影中的设备本地手动未读/本机删除墓碑在 PG 读取\
-         路径仍为默认值，跨实例写语义未对齐 SQLite；消息信箱端口已补齐 \
+        "多实例 PG 部署验证：设备本地手动未读/本机删除墓碑不在 MessageStorePort 与 \
+         服务端会话列表读写路径（无对应写接口，不是双写缺口）；消息信箱端口已补齐 \
          MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, conversation_prefs} \
-         且 platform 不再保留具体 SQLite 句柄或过渡注入接口，但真实多实例 PG \
-         全栈部署验证尚未完成",
+         且 platform 不再保留具体 SQLite 句柄或过渡注入接口，但真实多实例 PG 全栈部署、\
+         故障切换与回滚演练验证尚未完成",
     ]
 }
 
