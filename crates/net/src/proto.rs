@@ -92,18 +92,6 @@ impl Negotiated {
     }
 }
 
-/// Is this frame one of the v3 control frames? (A v2-only connection that sends
-/// one is a protocol error, not a feature: the hub must close, not ignore.)
-pub fn is_v3_control(frame: &WireFrame) -> bool {
-    matches!(
-        frame,
-        WireFrame::ClientHello { .. }
-            | WireFrame::Subscribe { .. }
-            | WireFrame::Ack { .. }
-            | WireFrame::Resume { .. }
-    )
-}
-
 /// One shared-fixture entry: the bytes and the frame they must decode to.
 #[derive(Clone, Debug)]
 pub struct Vector {

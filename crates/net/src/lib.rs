@@ -35,8 +35,8 @@ pub use policy::{
     jittered_backoff, DeliveryPolicy, Limits, SendGate, TokenBucket, MAX_SEND_GATE_SLEEP_MS,
 };
 pub use proto::{
-    caps_bits, caps_of, is_v3_control, parse_vectors_blob, vectors, vectors_blob, Capability,
-    Negotiated, Vector, MIN_SUPPORTED, PROTOCOL_V3,
+    caps_bits, caps_of, parse_vectors_blob, vectors, vectors_blob, Capability, Negotiated, Vector,
+    MIN_SUPPORTED, PROTOCOL_V3,
 };
 pub use server::run_hub;
 pub use transport::{

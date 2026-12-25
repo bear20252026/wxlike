@@ -2,9 +2,9 @@
 """Minimal stdlib-only WebSocket client for the wxlike `/ws` gateway.
 
 The gateway speaks the SAME binary wire protocol as QUIC: one RFC6455 binary
-frame per bincode `WireFrame`, `Hello { token }` first, `HelloAck` back.
-The gateway only accepts protocol v3: `ClientHello{device_id, protocol=3,
-caps=Resume}` followed by `Hello{token}`, answered by `HelloAck` + `Auth`.
+frame per bincode `WireFrame`. It only accepts protocol v3:
+`ClientHello{device_id, protocol=3, caps=Resume}` followed by `Hello{token}`,
+answered by `HelloAck` + `Auth`.
 This helper exists so the 0.6.0 smoke can assert **real-time push over a real
 socket** without adding a third-party Python dependency (the existing e2e
 harness is stdlib-only so it runs in minimal CI containers).

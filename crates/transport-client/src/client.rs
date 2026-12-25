@@ -284,11 +284,7 @@ impl Client {
                 WireFrame::HelloReject { reason } => {
                     anyhow::bail!("server rejected hello: {reason}");
                 }
-                WireFrame::Hello { .. } | WireFrame::HelloAck { .. } => continue,
-                // A v2 client must never be fed a v3 downlink frame: the hub only
-                // sends one after a v3 ClientHello. If it happens anyway the
-                // server broke the negotiation — skip the frame rather than
-                // pretend it is an envelope.
+                // 所有连接都是 v3；握手/控制帧不是业务信封，跳过而不是当消息上抛。
                 _ => continue,
             }
         }
