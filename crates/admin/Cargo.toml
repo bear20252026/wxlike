@@ -1,6 +1,6 @@
 [features]
 default = ["sqlite-tests"]
-sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests", "wxlike-publishing/sqlite-tests"]
 
 [package]
 name = "wxlike-admin"
@@ -17,7 +17,7 @@ path = "src/bin/wxlike_admin.rs"
 wxlike-platform = { path = "../platform" }
 wxlike-commerce = { path = "../features/commerce" }
 wxlike-ledger = { path = "../ledger" }
-wxlike-publishing = { path = "../features/publishing" }
+wxlike-publishing = { path = "../features/publishing", default-features = false }
 # #683：管理面复用 #680 共享鉴权脊柱 AdminSession/SessionResolver。
 wxlike-api = { path = "../api" }
 # 举报工单的状态机与类型（工单看板只做展示与流转编排，规则不复制）
@@ -55,6 +55,7 @@ http = "1"
 dirs = "6"
 
 [dev-dependencies]
+wxlike-publishing = { path = "../features/publishing", features = ["sqlite-tests"] }
 rusqlite = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

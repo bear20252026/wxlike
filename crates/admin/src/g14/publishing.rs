@@ -38,17 +38,16 @@ pub(super) async fn publish_queue(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let page = offload(move || {
-        read_role(&app, &incoming, Resource::Content, &t)?;
-        let filter = QueueFilter {
-            kind: qstr(&q, "kind"),
-            state: qstr(&q, "state").and_then(|v| ItemState::parse(&v)),
-            limit: qusize(&q, "limit"),
-            offset: qint(&q, "offset"),
-        };
-        app.g14().publishing.queue(&filter)
-    })
-    .await?;
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    let filter = QueueFilter {
+        kind: qstr(&q, "kind"),
+        state: qstr(&q, "state").and_then(|v| ItemState::parse(&v)),
+        limit: qusize(&q, "limit"),
+        offset: qint(&q, "offset"),
+    };
+    offload(move || read_role(&auth_app, &incoming, Resource::Content, &t).map(|_| ())).await?;
+    let page = svc.queue(&filter).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "page": page}),
     ))
@@ -60,12 +59,18 @@ pub(super) async fn submit_review(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let item = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Content, Action::Write, &t)?;
-        app.g14().publishing.submit(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    let (actor, role) = offload(move || {
+        let caller = write_caller(&auth_app, &incoming, Resource::Content, Action::Write, &t)?;
+        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
+    })
+    .await?;
+    let item = svc
+        .submit(
+            &actor,
+            role,
+            &trace,
             crate::publishing::Submission {
                 kind: body.kind,
                 subject_id: body.subject_id,
@@ -73,8 +78,7 @@ pub(super) async fn submit_review(
                 idem: body.idem,
             },
         )
-    })
-    .await?;
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "item": item}),
     ))
@@ -110,11 +114,10 @@ pub(super) async fn list_releases(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let releases = offload(move || {
-        read_role(&app, &incoming, Resource::MiniApp, &t)?;
-        app.g14().publishing.releases(Some(&app_id))
-    })
-    .await?;
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    offload(move || read_role(&auth_app, &incoming, Resource::MiniApp, &t).map(|_| ())).await?;
+    let releases = svc.releases(Some(&app_id)).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "releases": releases}),
     ))
@@ -127,18 +130,32 @@ pub(super) async fn create_release(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let release = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t)?;
-        app.g14().publishing.create_release(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    let (actor, role) = offload(move || {
+        let caller = write_caller(&auth_app, &incoming, Resource::MiniApp, Action::Write, &t)?;
+        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
+    })
+    .await?;
+    let manifest = crate::publishing::ReleaseManifest {
+        name: body.name,
+        icon: body.icon,
+        description: body.description,
+        origins: body.origins,
+        manifest_digest: body.manifest_digest,
+        package_url: body.package_url,
+    };
+    let release = svc
+        .create_release_with_manifest(
+            &actor,
+            role,
+            &trace,
             &app_id,
             &body.version,
             &body.idem,
+            manifest,
         )
-    })
-    .await?;
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),
     ))
@@ -210,13 +227,14 @@ pub(super) async fn reconcile_release(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let release = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t)?;
-        app.g14()
-            .publishing
-            .reconcile_release(&caller.session.actor, caller.session.role, &t, &id)
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    let (actor, role) = offload(move || {
+        let caller = write_caller(&auth_app, &incoming, Resource::MiniApp, Action::Write, &t)?;
+        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
     })
     .await?;
+    let release = svc.reconcile_release(&actor, role, &trace, &id).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),
     ))
@@ -228,11 +246,10 @@ pub(super) async fn list_services(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let services = offload(move || {
-        read_role(&app, &incoming, Resource::Service, &t)?;
-        app.g14().publishing.services()
-    })
-    .await?;
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    offload(move || read_role(&auth_app, &incoming, Resource::Service, &t).map(|_| ())).await?;
+    let services = svc.services().await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
         "services": services,
@@ -247,17 +264,14 @@ pub(super) async fn upsert_service(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let cfg = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Service, Action::Write, &t)?;
-        app.g14().publishing.upsert_service(
-            &caller.session.actor,
-            caller.session.role,
-            &t,
-            &id,
-            body,
-        )
+    let svc = app.g14().publishing.clone();
+    let auth_app = app.clone();
+    let (actor, role) = offload(move || {
+        let caller = write_caller(&auth_app, &incoming, Resource::Service, Action::Write, &t)?;
+        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
     })
     .await?;
+    let cfg = svc.upsert_service(&actor, role, &trace, &id, body).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "service": cfg}),
     ))

@@ -8,6 +8,6 @@ mod tests;
 
 pub use model::{
     rules, ContentPort, Decision, DomainContentPort, Item, ItemState, QueueFilter, Release,
-    ReleaseState, RuleInfo, ServiceConfig, ServicePatch, Submission,
+    ReleaseManifest, ReleaseState, RuleInfo, ServiceConfig, ServicePatch, Submission,
 };
 pub use service::PublishingService;

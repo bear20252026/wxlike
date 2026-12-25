@@ -48,9 +48,8 @@ pub trait ContentPort: Send + Sync {
     ) -> Result<String>;
 }
 
-/// 真实发布域端口：四个动作落 `wxlike-publishing` 域台账/状态（#683 R2）。
-/// 运行时 `/api/miniapps`、`/api/services` 的目录同步依赖 #684 3B-3（JSON→PG），
-/// 作为显式 blocking 项跟踪，不在此伪造外部成功。
+/// 真实发布域端口：四个动作落 `wxlike-publishing` 域台账/状态并同步运行时投影
+/// （`runtime_visibility`），`/api/miniapps` 与 `/api/services` 直接读取域内结果。
 pub struct DomainContentPort {
     domain: std::sync::Arc<wxlike_publishing::PublishingDomain>,
 }
@@ -82,6 +81,7 @@ impl ContentPort for DomainContentPort {
                 idempotency_key,
                 crate::read::now_ms(),
             )
+            .await
             .map_err(AdminError::from)
     }
     async fn sign_package(
@@ -100,6 +100,7 @@ impl ContentPort for DomainContentPort {
                 idempotency_key,
                 crate::read::now_ms(),
             )
+            .await
             .map_err(AdminError::from)
     }
     async fn publish_release(
@@ -119,6 +120,7 @@ impl ContentPort for DomainContentPort {
                 idempotency_key,
                 crate::read::now_ms(),
             )
+            .await
             .map_err(AdminError::from)
     }
     async fn revoke_release(
@@ -138,6 +140,7 @@ impl ContentPort for DomainContentPort {
                 idempotency_key,
                 crate::read::now_ms(),
             )
+            .await
             .map_err(AdminError::from)
     }
 }
@@ -329,6 +332,17 @@ impl ReleaseState {
     }
 }
 
+/// 管理面登记的真实小程序目录/包元数据；空字段不伪造。
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseManifest {
+    pub name: Option<String>,
+    pub icon: Option<String>,
+    pub description: Option<String>,
+    pub origins: Vec<String>,
+    pub manifest_digest: String,
+    pub package_url: String,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Release {
     pub id: String,
@@ -339,6 +353,8 @@ pub struct Release {
     pub published_by: Option<String>,
     /// 只回签名摘要，不把整串签名放进列表。
     pub signature_digest: String,
+    pub manifest_digest: String,
+    pub package_url: String,
     pub created_at: i64,
     pub updated_at: i64,
 }

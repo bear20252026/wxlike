@@ -2038,6 +2038,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "flume"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e139bc46ca777eb5efaf62df0ab8cc5fd400866427e56c68b22e414e53bd3be"
+dependencies = [
+ "futures-core",
+ "futures-sink",
+ "spin",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5906,6 +5917,9 @@ name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
+]
 
 [[package]]
 name = "sptr"
@@ -5932,6 +5946,7 @@ dependencies = [
  "sqlx-core",
  "sqlx-macros",
  "sqlx-postgres",
+ "sqlx-sqlite",
 ]
 
 [[package]]
@@ -6001,6 +6016,7 @@ dependencies = [
  "sha2 0.11.1",
  "sqlx-core",
  "sqlx-postgres",
+ "sqlx-sqlite",
  "syn 2.0.119",
  "tokio",
  "url",
@@ -6039,6 +6055,30 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "whoami",
+]
+
+[[package]]
+name = "sqlx-sqlite"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
+dependencies = [
+ "atoi",
+ "flume",
+ "form_urlencoded",
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-intrusive",
+ "futures-util",
+ "libsqlite3-sys",
+ "log",
+ "percent-encoding",
+ "serde",
+ "sqlx-core",
+ "thiserror 2.0.21",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -8880,8 +8920,8 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "wxlike-platform",
- "wxlike-sqlstore",
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -9028,6 +9068,7 @@ dependencies = [
  "wxlike-net",
  "wxlike-persistence",
  "wxlike-platform",
+ "wxlike-publishing",
  "wxlike-push",
  "wxlike-relations",
  "wxlike-report",

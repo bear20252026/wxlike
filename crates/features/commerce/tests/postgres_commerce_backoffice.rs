@@ -107,7 +107,7 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
         .expect("request refund pg");
     assert_eq!(req.state, "pending");
     let approval = commerce
-        .approve_merchant_refund("pg-fin", &req.id, false, "同意")
+        .approve_merchant_refund("pg-fin", &req.id, "同意")
         .expect("approve refund pg");
     assert_eq!(approval.request.state, "approved");
     let stored = commerce

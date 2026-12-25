@@ -86,11 +86,17 @@ pub struct RefundRequest {
     pub updated_at: i64,
 }
 
+/// 双人审批阈值（分）：超过 50 万分 = ¥5000 必须两个不同审批人。
+/// 规则属于 commerce 域，由域按退款金额判定；admin 不得传布尔绕过。
+pub const DUAL_APPROVAL_THRESHOLD_CENTS: i64 = 500_000;
+
 /// 审批结果：更新后的请求与域侧退款回执（未到出账门槛时为空）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefundApproval {
     pub request: RefundRequest,
     pub reference: String,
+    /// 域按金额判定的双人审批要求（供审计回执，不接受调用方覆盖）。
+    pub dual_required: bool,
 }
 
 #[derive(Clone)]
@@ -477,7 +483,6 @@ impl Commerce {
         &self,
         actor: &str,
         refund_id: &str,
-        requires_two: bool,
         note: &str,
     ) -> Result<RefundApproval> {
         if note.trim().is_empty() {
@@ -486,10 +491,12 @@ impl Commerce {
         let current = self
             .merchant_refund(refund_id)?
             .ok_or(CommerceError::NotFound)?;
+        let requires_two = current.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
         if current.state == "approved" {
             return Ok(RefundApproval {
                 request: current.clone(),
                 reference: current.apply_ref.clone(),
+                dual_required: requires_two,
             });
         }
         validate_approvable(&current, actor)?;
@@ -517,9 +524,11 @@ impl Commerce {
         let request = self
             .merchant_refund(refund_id)?
             .ok_or(CommerceError::NotFound)?;
+        let dual_required = request.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
         Ok(RefundApproval {
             request,
             reference: String::new(),
+            dual_required,
         })
     }
 
@@ -579,9 +588,11 @@ impl Commerce {
                 let request = self
                     .merchant_refund(refund_id)?
                     .ok_or(CommerceError::NotFound)?;
+                let dual_required = request.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
                 Ok(RefundApproval {
                     request,
                     reference: refund.id,
+                    dual_required,
                 })
             }
             Err(err) => {

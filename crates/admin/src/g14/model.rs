@@ -47,8 +47,8 @@ impl G14 {
             Arc::new(DirectPort::new(platform.clone(), token.clone()));
         let domain = match platform.postgres_pool() {
             Some(pool) => Arc::new(wxlike_publishing::PublishingDomain::open_pg(
-                (*pool).clone(),
-            )?),
+                pool.pool().clone(),
+            )),
             None => Arc::new(wxlike_publishing::PublishingDomain::in_memory()?),
         };
         let content: Arc<dyn ContentPort> = Arc::new(DomainContentPort::new(domain.clone()));
@@ -181,6 +181,18 @@ pub(super) struct DecideBody {
 pub(super) struct ReleaseBody {
     pub(super) version: String,
     pub(super) idem: String,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) icon: Option<String>,
+    #[serde(default)]
+    pub(super) description: Option<String>,
+    #[serde(default)]
+    pub(super) origins: Vec<String>,
+    #[serde(default)]
+    pub(super) manifest_digest: String,
+    #[serde(default)]
+    pub(super) package_url: String,
 }
 #[derive(Deserialize)]
 pub(super) struct ReasonBody {

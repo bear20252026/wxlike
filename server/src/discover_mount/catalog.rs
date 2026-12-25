@@ -21,7 +21,7 @@ use axum::Router;
 use wxlike_api::{Audience, AuthError, SessionResolver};
 use wxlike_platform::PlatformState;
 use wxlike_service_catalog::auth::Authenticator;
-use wxlike_service_catalog::http::{AppState, CatalogApp};
+use wxlike_service_catalog::http::{AppState, CatalogApp, DirectoryEntry, ServiceDirectory};
 use wxlike_service_catalog::{
     Catalog, Clock, OrderService, OrderStore, PaymentIntent, PaymentIntentRequest, PaymentPort,
     PgOrderStore, ProviderError, RefundReceipt, RefundRequest, ServiceProvider, SystemClock,
@@ -83,6 +83,74 @@ fn production_providers() -> Vec<Arc<dyn ServiceProvider>> {
     Vec::new()
 }
 
+/// 发布域目录适配器：`/api/services` 实时读 `publishing.service_config` 与
+/// `runtime_visibility`（启用且区域匹配、未下架）。
+struct PublishingDirectory {
+    domain: Arc<wxlike_publishing::PublishingDomain>,
+}
+
+#[async_trait::async_trait]
+impl ServiceDirectory for PublishingDirectory {
+    async fn list_services(
+        &self,
+        region: &str,
+    ) -> Result<Vec<DirectoryEntry>, wxlike_service_catalog::ServiceError> {
+        self.domain
+            .runtime_services(region)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|row| DirectoryEntry {
+                        service_id: row.service_id,
+                        name: row.title,
+                        category: row.category,
+                        regions: serde_json::from_str(&row.regions).unwrap_or_default(),
+                        revision: row.version,
+                    })
+                    .collect()
+            })
+            .map_err(|err| {
+                tracing::error!(error = %err, "load publishing services failed");
+                wxlike_service_catalog::ServiceError::new(
+                    wxlike_service_catalog::ServiceErrorCode::DependencyUnavailable,
+                    "service directory unavailable",
+                )
+            })
+    }
+
+    async fn resolve_service(
+        &self,
+        service_id: &str,
+        region: &str,
+    ) -> Result<Option<DirectoryEntry>, wxlike_service_catalog::ServiceError> {
+        let row = self
+            .domain
+            .runtime_service(service_id)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "resolve publishing service failed");
+                wxlike_service_catalog::ServiceError::new(
+                    wxlike_service_catalog::ServiceErrorCode::DependencyUnavailable,
+                    "service directory unavailable",
+                )
+            })?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let regions: Vec<String> = serde_json::from_str(&row.regions).unwrap_or_default();
+        if !regions.is_empty() && !regions.iter().any(|r| r == region) {
+            return Ok(None);
+        }
+        Ok(Some(DirectoryEntry {
+            service_id: row.service_id,
+            name: row.title,
+            category: row.category,
+            regions,
+            revision: row.version,
+        }))
+    }
+}
+
 /// 装配服务目录域路由。返回值由 `build_app` 直接 `merge`。
 ///
 /// 生产默认：空目录（管理后台配置）+ 空供应商列表（无凭据→报价/下单诚实阻塞）
@@ -93,6 +161,7 @@ pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
     pg_url: Option<&str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
 ) -> anyhow::Result<Router> {
     let catalog = Arc::new(Catalog::new());
     let region =
@@ -121,20 +190,26 @@ pub async fn assemble(
         resolver: Arc::clone(&sessions),
     });
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let orders = Arc::new(OrderService::with_store(
+    let directory = publishing
+        .map(|domain| Arc::new(PublishingDirectory { domain }) as Arc<dyn ServiceDirectory>);
+    let mut orders = OrderService::with_store(
         Arc::clone(&catalog),
         production_providers(),
         Arc::new(UnwiredPayment),
         auth,
         clock,
         store,
-    ));
-
+    );
+    if let Some(directory) = directory.clone() {
+        orders = orders.with_directory(directory, region.clone());
+    }
+    let orders = Arc::new(orders);
     Ok(CatalogApp::new(AppState {
         catalog,
         orders,
         resolver: sessions,
         region,
+        directory,
     })
     .router())
 }

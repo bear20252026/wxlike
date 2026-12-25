@@ -76,37 +76,27 @@ impl PublishingService {
         decision: Decision,
         reason: &str,
     ) -> Result<Item> {
-        let svc = self.clone();
-        let (actor, trace, id, reason) = (
-            actor.to_string(),
-            trace.to_string(),
-            id.to_string(),
-            reason.to_string(),
-        );
-        let (a, i, r) = (actor.clone(), id.clone(), reason.clone());
-        let (item, state, next, reason) =
-            offload(move || svc.decide_prepare(&a, role, &i, decision, &r)).await?;
+        let (item, state, next, reason) = self
+            .decide_prepare(actor, role, id, decision, reason)
+            .await?;
         if decision.needs_step_up() {
-            self.apply_online(&item, decision, &reason, &actor, &trace, role)
+            self.apply_online(&item, decision, &reason, actor, trace, role)
                 .await?;
         }
-        let svc = self.clone();
-        offload(move || {
-            svc.decide_finish(&DecideFinishInput {
-                actor: &actor,
-                role,
-                trace: &trace,
-                id: &id,
-                decision,
-                reason: &reason,
-                state: &state,
-                next,
-            })
+        self.decide_finish(&DecideFinishInput {
+            actor,
+            role,
+            trace,
+            id,
+            decision,
+            reason: &reason,
+            state: &state,
+            next,
         })
         .await
     }
 
-    fn decide_prepare(
+    async fn decide_prepare(
         &self,
         actor: &str,
         role: Role,
@@ -121,7 +111,7 @@ impl PublishingService {
         };
         auth::require(role, Resource::Content, action)?;
         let reason = required_reason(reason)?;
-        let item = self.item(id)?.ok_or(AdminError::NotFound)?;
+        let item = self.item(id).await?.ok_or(AdminError::NotFound)?;
         let state = ItemState::parse(&item.state).ok_or_else(|| {
             AdminError::bad_input(format!("库里的审核状态 {:?} 认不出", item.state))
         })?;
@@ -134,7 +124,7 @@ impl PublishingService {
             )));
         }
         if action.needs_step_up() {
-            self.stepup.require(actor, action)?;
+            self.require_stepup(actor, action).await?;
         }
         let next = match decision {
             Decision::Approve | Decision::Restore => ItemState::Approved,
@@ -144,7 +134,7 @@ impl PublishingService {
         Ok((item, state, next, reason))
     }
 
-    fn decide_finish(&self, input: &DecideFinishInput<'_>) -> Result<Item> {
+    async fn decide_finish(&self, input: &DecideFinishInput<'_>) -> Result<Item> {
         let DecideFinishInput {
             actor,
             role,
@@ -158,20 +148,22 @@ impl PublishingService {
         let now = now_ms();
         if !self
             .domain
-            .decide_item(id, state.as_str(), next.as_str(), actor, reason, now)?
+            .decide_item(id, state.as_str(), next.as_str(), actor, reason, now)
+            .await?
         {
             return Err(AdminError::bad_input(
                 "审核项状态已被其他决定改变，本次决定未落库",
             ));
         }
-        let updated = self.item(id)?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
+        let updated = self.item(id).await?.ok_or(AdminError::NotFound)?;
+        self.audit_append(
             Draft::new(actor, role.as_str(), "publish.decide", "review_item", id)
                 .reason(reason)
                 .trace(trace)
                 .before(serde_json::json!({"state": state.as_str()}))
                 .after(serde_json::json!({"state": next.as_str(), "decision": decision.as_str()})),
-        )?;
+        )
+        .await?;
         Ok(updated)
     }
 }

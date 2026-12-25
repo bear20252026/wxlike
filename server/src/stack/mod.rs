@@ -213,6 +213,25 @@ fn spawn_background_workers(
     .collect()
 }
 
+/// 作业句柄统一收集到 Stack 托管：shutdown 时在 WAL checkpoint 前 abort/收尾
+/// （#636 P2），不再 drop 句柄让 worker detached 写库。内容域 sweep 句柄由
+/// `assemble_content_favorites` 单独返回，由调用方追加。
+fn collect_stack_workers(
+    platform: &PlatformState,
+    media: &Arc<wxlike_media::MediaService>,
+    commerce: &Arc<wxlike_commerce::Commerce>,
+    discovery: &discover_mount::DiscoveryMount,
+    ai: &ai_mount::AiMount,
+) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut workers = spawn_background_workers(platform, media);
+    // G06-02/03/04 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
+    // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
+    workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(commerce)));
+    // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
+    workers.extend(spawn_g07_workers(discovery, ai));
+    workers
+}
+
 /// G07 孤岛接线后的进程级清理循环（integration-requests/G07 登记的 job）：
 /// 扫码支付 nonce 过期清理 + 识别结果 TTL 清理，都是每分钟一轮。
 /// 句柄交给调用方攥着（与 `spawn_background_workers` 同一口径）。
@@ -425,6 +444,19 @@ pub async fn start_stack_with_secrets(
         handle.clone(),
         search,
     )?;
+    // #683 R2 返工：发布域共享平台 PgPool（非 PG 测试走 sqlite-tests 内存域）。
+    let publishing: Option<Arc<wxlike_publishing::PublishingDomain>> = platform
+        .postgres_pool()
+        .map(|pool| {
+            Arc::new(wxlike_publishing::PublishingDomain::open_pg(
+                pool.pool().clone(),
+            ))
+        })
+        .or_else(|| {
+            wxlike_publishing::PublishingDomain::in_memory()
+                .ok()
+                .map(Arc::new)
+        });
     let (app, commerce, workers, relations) = build_feature_app(FeatureAppArgs {
         opts: &opts,
         platform: &platform,
@@ -434,6 +466,7 @@ pub async fn start_stack_with_secrets(
         store: store.clone(),
         content_pg,
         commerce_pg: commerce_pg.as_deref(),
+        publishing,
         video_state,
         quic_addr,
         handle: handle.clone(),
@@ -557,6 +590,7 @@ struct FeatureAppArgs<'a> {
         wxlike_content::PgFavoritesStore,
     )>,
     commerce_pg: Option<&'a str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
     video_state: wxlike_video::VideoState,
     quic_addr: SocketAddr,
     handle: HubHandle,
@@ -580,6 +614,7 @@ async fn build_feature_app(
         store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
         quic_addr,
         handle,
@@ -596,6 +631,7 @@ async fn build_feature_app(
         message_store: store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
     })
     .await?;
@@ -847,7 +883,62 @@ struct AssembleAppsArgs<'a> {
         wxlike_content::PgFavoritesStore,
     )>,
     commerce_pg: Option<&'a str>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
     video_state: wxlike_video::VideoState,
+}
+
+/// `assemble_apps` 尾段的功能域装配结果（拆出以控制主函数体量）。
+struct TailDomains {
+    identity_app: Router,
+    relations_app: Router,
+    relations_service: Arc<crate::relations_mount::RelationsService>,
+    content_fav: ContentFavoritesAssembly,
+    withdrawal_app: Router,
+    ai_mount: ai_mount::AiMount,
+    video_app: Router,
+}
+
+/// 装配 identity/relations/content/withdrawal/ai/video 尾段域；调用方负责后续
+/// 作业句柄收集与 `FeatureApps` 拼装。
+async fn assemble_tail_domains(
+    platform: &PlatformState,
+    secrets: &AppSecrets,
+    media_service: Arc<wxlike_media::MediaService>,
+    message_store: Arc<Store>,
+    content_pg: Option<(
+        wxlike_content::PgContentStore,
+        wxlike_content::PgFavoritesStore,
+    )>,
+    commerce: Arc<wxlike_commerce::Commerce>,
+    video_state: wxlike_video::VideoState,
+) -> anyhow::Result<TailDomains> {
+    // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
+    let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
+    // #684 3B-2f：关系域（好友/群/群管理/陌生人与可见性）。装配时把关系事实
+    // 端口与群缓存清理钩子注入 platform，供存活域与治理联动复用；服务句柄透出
+    // 给 Stack 供集成测试调用建群/禁言 seam。
+    let (relations_app, relations_service) = crate::relations_mount::assemble(platform);
+    // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
+    let content_fav =
+        assemble_content_favorites(platform, media_service, message_store, content_pg).await?;
+    // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
+    let withdrawal_app = withdrawal_mount::assemble(platform, commerce);
+    // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
+    // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
+    // 句柄在 discover_bundle.discovery。
+    let ai_mount = ai_mount::assemble(platform);
+    // #684 3B-3c：视频域路由。video_state 内的 VideoStore 已在 env 组合根按后端
+    // 挂好 PG 仓储（PG）或保持节点本地 SQLite（None）；对象二进制仍在本地/对象存储。
+    let video_app = wxlike_video::routes(video_state);
+    Ok(TailDomains {
+        identity_app,
+        relations_app,
+        relations_service,
+        content_fav,
+        withdrawal_app,
+        ai_mount,
+        video_app,
+    })
 }
 
 async fn assemble_apps(
@@ -867,19 +958,33 @@ async fn assemble_apps(
         message_store,
         content_pg,
         commerce_pg,
+        publishing,
         video_state,
     } = args;
     // media 已在 start_stack 装配（HistoryDeps 与 FeatureApps 共用同一句柄）。
     // #571 方向 3：服务目录 + 发现域经 discover_mount 单一入口一次装配。
     // #684 3B-3d：mini 控制面按后端切换——PG 模式走 MiniPgStore（M035 三表，
     // 纯 async sqlx），SQLite/测试模式保留 JSON MiniService 零回归。
-    let mini_app = mini_mount::assemble_with_pg(platform, db_path, commerce_pg).await?;
+    let mini_app = mini_mount::assemble_with_pg_and_publishing(
+        platform,
+        db_path,
+        commerce_pg,
+        publishing.clone(),
+    )
+    .await?;
     // #684 3B-3e：服务目录订单/报价/幂等按后端切换——commerce_pg 是共享 PG URL
     // （prepare_stack_runtime 由 message_backend 解析，PG 模式为 Some、SQLite 为 None），
     // 传入后 catalog 装配 PgOrderStore（M036），None 时回退 sidecar FileStore。
     // #684 3B-3f：PG 模式把 commerce_pg 同一连接串作为 discovery 持久事实库
     // （M038）；Redis 临时态由 discover_mount 从 WXLIKE_REDIS_URL 解析。
-    let discover_bundle = discover_mount::assemble(platform, db_path, secrets, commerce_pg).await?;
+    let discover_bundle = discover_mount::assemble_with_publishing(
+        platform,
+        db_path,
+        secrets,
+        commerce_pg,
+        publishing,
+    )
+    .await?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
         commerce_mount::assemble_with_secrets_and_pg(platform, db_path, commerce_pg, secrets)?;
@@ -888,43 +993,27 @@ async fn assemble_apps(
     platform.set_account_funds_gate(std::sync::Arc::new(
         crate::account_funds_gate::CommerceFundsGate::new(commerce.clone()),
     ));
-    // G02：身份域（登录/扫码/密钥/隐私）。启动时幂等迁移 identity 表到平台库。
-    let identity_app = identity_mount::assemble_with_secrets(platform, secrets)?;
-    // #684 3B-2f：关系域（好友/群/群管理/陌生人与可见性）。装配时把关系事实
-    // 端口与群缓存清理钩子注入 platform，供存活域与治理联动复用；服务句柄透出
-    // 给 Stack 供集成测试调用建群/禁言 seam。
-    let (relations_app, relations_service) = crate::relations_mount::assemble(platform);
-    // G05：content/favorites/search 装配 + status sweep worker 抽至 helper（控制函数体量）。
-    let content_fav = assemble_content_favorites(
+    let tail = assemble_tail_domains(
         platform,
+        secrets,
         media_service.clone(),
         message_store.clone(),
         content_pg,
+        commerce.clone(),
+        video_state,
     )
     .await?;
-    // G06：提现只读投影（只读查 commerce 库，必须在 commerce 建表之后装配）。
-    let withdrawal_app = withdrawal_mount::assemble(platform, commerce.clone());
-    // G07/第四轮审计：识物/翻译域进组合根（无供应商凭据 → 诚实拒绝面）。
-    // 发现域（扫码/附近/摇一摇）已随 discover_mount 单一入口在上方装配，
-    // 句柄在 discover_bundle.discovery。
-    let ai_mount = ai_mount::assemble(platform);
-    // #684 3B-3c：视频域路由。video_state 内的 VideoStore 已在 env 组合根按后端
-    // 挂好 PG 仓储（PG）或保持节点本地 SQLite（None）；对象二进制仍在本地/对象存储。
-    let video_app = wxlike_video::routes(video_state);
-
     // 作业句柄统一收集到 Stack 托管：shutdown 时在 WAL checkpoint 前 abort/收尾
     // （#636 P2），不再 drop 句柄让 worker detached 写库。
-    let mut workers = Vec::new();
-    workers.extend(spawn_background_workers(platform, &media_service));
-    // #682 PR2.5 §9.3①：状态到期 sweep worker 已在 helper 内按 PG/SQLite 选好，随栈 abort。
-    workers.push(content_fav.sweep_worker);
-    // G06-02/03/04 的 jobs：支付意图到期、转账/红包 24h 退回、processing 提现
-    // 重试、每日对账。没有这几条循环，那些"只入队的表"在真实进程里永远没人推进。
-    workers.extend(commerce_mount::spawn_commerce_workers(Arc::clone(
+    let mut workers = collect_stack_workers(
+        platform,
+        &media_service,
         &commerce,
-    )));
-    // G07 契约登记的两个清理 job：过期 nonce / 过期识别结果（每分钟一轮）。
-    workers.extend(spawn_g07_workers(&discover_bundle.discovery, &ai_mount));
+        &discover_bundle.discovery,
+        &tail.ai_mount,
+    );
+    // #682 PR2.5 §9.3①：状态到期 sweep worker 已在 helper 内按 PG/SQLite 选好，随栈 abort。
+    workers.push(tail.content_fav.sweep_worker);
 
     Ok((
         FeatureApps {
@@ -933,19 +1022,19 @@ async fn assemble_apps(
             mini: mini_app,
             commerce: commerce_app,
             discovery: discover_bundle.discovery.router,
-            ai: ai_mount.router,
-            identity: identity_app,
-            relations: relations_app,
-            content: content_fav.content_router,
-            favorites: content_fav.favorites_router,
-            search: content_fav.search_router,
-            withdrawal: withdrawal_app,
-            video: video_app,
+            ai: tail.ai_mount.router,
+            identity: tail.identity_app,
+            relations: tail.relations_app,
+            content: tail.content_fav.content_router,
+            favorites: tail.content_fav.favorites_router,
+            search: tail.content_fav.search_router,
+            withdrawal: tail.withdrawal_app,
+            video: tail.video_app,
             commerce_handle: Arc::clone(&commerce),
         },
         commerce,
         workers,
-        relations_service,
+        tail.relations_service,
     ))
 }
 

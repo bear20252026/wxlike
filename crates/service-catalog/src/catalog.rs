@@ -7,6 +7,27 @@ use crate::error::{Result, ServiceError, ServiceErrorCode as Code};
 
 pub const CURRENCY_LEN: usize = 3;
 
+/// 发布域服务目录投影条目（真实配置：名称/类别/区域/版本）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectoryEntry {
+    pub service_id: String,
+    pub name: String,
+    pub category: String,
+    pub regions: Vec<String>,
+    pub revision: i64,
+}
+
+/// 异步服务目录端口：组合根注入发布域后，列表、报价与下单都实时解析真实配置。
+#[async_trait::async_trait]
+pub trait ServiceDirectory: Send + Sync {
+    async fn list_services(&self, region: &str) -> Result<Vec<DirectoryEntry>>;
+    async fn resolve_service(
+        &self,
+        service_id: &str,
+        region: &str,
+    ) -> Result<Option<DirectoryEntry>>;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceType {

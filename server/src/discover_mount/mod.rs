@@ -42,7 +42,18 @@ pub async fn assemble(
     secrets: &AppSecrets,
     pg_url: Option<&str>,
 ) -> anyhow::Result<DiscoverBundle> {
-    let catalog = catalog::assemble(platform, db_path, pg_url).await?;
+    assemble_with_publishing(platform, db_path, secrets, pg_url, None).await
+}
+
+/// 组合根装配：把共享发布域注入 `/api/services` 读面，管理面发布/下架/恢复立即生效。
+pub async fn assemble_with_publishing(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    secrets: &AppSecrets,
+    pg_url: Option<&str>,
+    publishing: Option<std::sync::Arc<wxlike_publishing::PublishingDomain>>,
+) -> anyhow::Result<DiscoverBundle> {
+    let catalog = catalog::assemble(platform, db_path, pg_url, publishing).await?;
     let redis_url = std::env::var("WXLIKE_REDIS_URL")
         .ok()
         .map(|s| s.trim().to_owned())
