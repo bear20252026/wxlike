@@ -748,7 +748,7 @@ async fn wait_store_visible(
         let found = {
             let store = store.clone();
             let id = *msg_id;
-            offload_store(store, move |store| Ok(store.message_by_id(&id)?))
+            offload_store(store, move |store| store.message_by_id(&id))
                 .await?
                 .is_some()
         };

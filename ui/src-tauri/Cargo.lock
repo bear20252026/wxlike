@@ -6839,6 +6839,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -8284,6 +8285,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tracing",
  "wxlike-types",
 ]
 
@@ -8622,6 +8624,7 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tracing",
  "wxlike-core",
  "wxlike-message",
