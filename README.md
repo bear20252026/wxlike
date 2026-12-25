@@ -8,7 +8,7 @@
 **当前权威文档（先读这两篇）**
 
 - [当前架构与实况](docs/architecture/current-state.md) — 2026-12-25 对 `main @ 1b1e8070` 的核对：已落地能力、双轨问题、风险与口径。
-- [收敛执行计划](docs/architecture/roadmap.md) — 唯一的现行执行计划：Phase 0（冻结/建账）+ Phase A 服务端单栈 → Phase B 桌面/Web 单核 → Phase C 删重复/死重 → Phase D 扩展。
+- [架构收敛路线图](docs/architecture/roadmap.md) — 现行方向与验收参考（不是审批门或串行闸门，阶段可并行）：建账 + Phase A 服务端单栈、Phase B 桌面/Web 单核、Phase C 删重复/死重、Phase D 扩展。
 - [文档索引](docs/README.md) — 现行文档、专题文档与历史资料的边界。
 
 ## 目标架构

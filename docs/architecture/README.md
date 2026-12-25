@@ -1,6 +1,6 @@
 # 架构文档入口
 
-> 本目录的现行权威只有三篇：本页（导航/目标摘要）、[current-state.md](current-state.md)（截至 2026-12-25 的实况）、[roadmap.md](roadmap.md)（唯一执行计划）。
+> 本目录的现行权威只有三篇：本页（导航/目标摘要）、[current-state.md](current-state.md)（截至 2026-12-25 的实况）、[roadmap.md](roadmap.md)（现行路线图与验收参考，不是审批门，阶段可并行）。
 > 旧 Phase 1 审计 `00`–`11`、旧迁移路线 `10`、RFC 分轨设计 `15`/`16`、`14` 已从现行树移除（`12` 仅保留重定向）；历史原文在 Git 历史中，不再作为现状或计划依据。
 
 ## 目标（一句话版）
@@ -18,7 +18,7 @@
 | 文档 | 性质 |
 | --- | --- |
 | [current-state.md](current-state.md) | **现行实况**：目标 vs 实际、可复核计数、阻塞项、根因、易误读口径 |
-| [roadmap.md](roadmap.md) | **唯一执行计划**：Phase 0 冻结建账 → A 服务端单栈 → B 桌面/Web 单核 → C 删重复/死重 → D 扩展，含硬退出条件 |
+| [roadmap.md](roadmap.md) | **现行路线图与验收参考**（非审批门/非串行闸门）：建账、A 服务端单栈、B 桌面/Web 单核、C 删重复/死重、D 扩展；阶段可按依赖并行 |
 | [adr/](adr/) | 架构决策记录（ADR-001…008）。ADR 是决策背景，不是完成状态；完成状态只看 current-state/roadmap |
 | [13-ffi-binding-pitfalls.md](13-ffi-binding-pitfalls.md) | 专项记录：UniFFI 绑定/生成物踩坑（长期有效） |
 | [17-native-shell-boundary.md](17-native-shell-boundary.md) | 专项规则：原生壳与 Rust 权责边界；`scripts/check-native-shell.py` 的规则依据 |

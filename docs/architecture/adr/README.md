@@ -8,7 +8,7 @@
 | [ADR-002](ADR-002-async-state-model.md) | 统一异步状态模型（8 状态） | Accepted（设计）；落地状态见 current-state |
 | [ADR-003](ADR-003-error-envelope.md) | 统一错误信封，禁止用空值表示失败 | Accepted（设计）；落地状态见 current-state |
 | [ADR-004](ADR-004-storage-uniqueness-migration.md) | 唯一性由存储保证 + 版本化迁移 | Accepted（设计）；落地状态见 current-state |
-| [ADR-005](ADR-005-no-dual-track.md) | 禁止追加式双轨并存，收敛必须带删除期限 | **自 2026-12-25 起作为 roadmap 第 0 节强制约束执行** |
+| [ADR-005](ADR-005-no-dual-track.md) | 禁止追加式双轨并存，收敛必须带删除期限 | 作为工程原则参考：双轨需要有明确退场路径；不是流程审批门 |
 | [ADR-006](ADR-006-capability-probe.md) | 能力状态由运行时探针产生，不靠手写登记表 | Accepted（设计）；落地状态见 current-state |
 | [ADR-007](ADR-007-android-v2-land-as-is.md) | Android v2 原样平移入库，不重写 | Accepted（设计）；历史执行记录 |
 | [ADR-008](ADR-008-ci-tiers-and-triggers.md) | CI 分层与触发模型 | Accepted（设计）；以现行 `ci/jobs/**` 与 `docs/ci-triggers.md` 为准 |

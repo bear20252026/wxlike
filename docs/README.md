@@ -2,7 +2,7 @@
 
 > 更新：2026-12-25｜基线：`origin/main @ 1b1e8070`
 >
-> **唯一权威入口**：[`architecture/current-state.md`](architecture/current-state.md)（当前实况）与 [`architecture/roadmap.md`](architecture/roadmap.md)（唯一执行计划）。其余文档分为“现行专题”和“历史资料”；历史资料中的数字/计划不代表现状，也不得据此开工。
+> **唯一权威入口**：[`architecture/current-state.md`](architecture/current-state.md)（当前实况）与 [`architecture/roadmap.md`](architecture/roadmap.md)（现行路线图与验收参考，非审批门）。其余文档分为“现行专题”和“历史资料”；历史资料中的数字/计划不代表现状，仅作背景阅读。
 
 ## 1. 现行：架构与计划（先读）
 
@@ -10,7 +10,7 @@
 | --- | --- |
 | [architecture/README.md](architecture/README.md) | 架构文档入口与目标摘要 |
 | [architecture/current-state.md](architecture/current-state.md) | 截至 2026-12-25 的目标 vs 实况、可复核指标、阻塞项与根因 |
-| [architecture/roadmap.md](architecture/roadmap.md) | 唯一现行计划：Phase 0 + A（服务端单栈）→ B（桌面/Web 单核）→ C（删重复/死重）→ D（扩展） |
+| [architecture/roadmap.md](architecture/roadmap.md) | 现行路线图与验收参考（不是审批门）：Phase 0 建账、A 服务端单栈、B 桌面/Web 单核、C 删重复/死重、D 扩展；阶段可按依赖并行 |
 | [architecture-boundaries.md](architecture-boundaries.md) | 现行架构边界摘要（旧长文已收口到 current-state/roadmap，本路径保留兼容引用） |
 | [architecture/adr/](architecture/adr/) | ADR-001…008 决策记录（历史决策背景，不是完成度） |
 | [adr/](adr/README.md) | 后续 ADR（当前含 ADR-30 原生移动壳与绑定收口） |
@@ -69,8 +69,8 @@
 
 ## 4. 文档维护纪律
 
-1. 现行事实只写进 `architecture/current-state.md`，现行计划只写进 `architecture/roadmap.md`；其他文档若冲突，以这两篇为准。
-2. 新的历史报告移入 `archive/` 或在文件头加“历史快照 + 基线 SHA + 不代表现状”横幅；不得继续留在现行阅读集里冒充计划。
+1. 现状事实记录在 `architecture/current-state.md`，路线与验收参考记录在 `architecture/roadmap.md`；其他专题可保留并在本页索引，描述现状/计划时与这两篇保持一致即可，不要求为每个 PR 绑定 Phase 或条目。
+2. 新的历史报告移入 `archive/` 或在文件头加“历史快照 + 基线 SHA + 不代表现状”横幅；避免历史内容被误当作现行计划。
 3. 删除/移动文档前先 `grep` 全仓（代码注释、`ci/jobs/tests/`、`.github/`、`integration-requests/`、`THIRD-PARTY-NOTICES.md`）；有硬引用又无法同步改代码时，保留短重定向/废止声明，不保留旧冲突内容。
-4. 纯文档改动按 [direct-docs-merge.md](direct-docs-merge.md) 直接提交 `main`；混入任何代码/脚本/配置必须走 PR 并由 `gate` 判定。
-5. 技术数字（文件数、crate 数、blockers、池数量、open gaps）必须在更新时重新在 HEAD 上核对并注明日期/基线，不沿用旧快照。
+4. 纯文档改动按 [direct-docs-merge.md](direct-docs-merge.md) 直接提交 `main`；混入任何代码/脚本/配置按仓库规则走 PR 并由 `gate` 判定。
+5. 技术数字（文件数、crate 数、blockers、池数量、open gaps）更新时在 HEAD 上核对并注明日期/基线。
