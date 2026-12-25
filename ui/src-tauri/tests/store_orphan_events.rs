@@ -6,7 +6,7 @@
 //! 1. 用**手写静态扫描器**（不依赖 regex/Cargo.toml 改动）抽取后端 `emit("name")`
 //!    与前后端 `listen("name")` / 前端包装订阅 `onHostEvent("name")`；
 //! 2. 用合成源码证明扫描器真能识别孤儿发射点（防止测试自身假绿）；
-//! 3. 硬断言冻结面：`call://` 命名空间零发射、`callrtc/` 模块零原始事件发射、
+//! 3. 硬断言冻结面：`call://` 命名空间零发射、`callrtc/` 模块已删除且不得回流、
 //!    且 `call://rtc` 字面量在 `src/` 下不再作为 emit 出现。
 //!
 //! 范围说明：`call://` 通话面在 0.6.0 冻结（媒体延后、服务端 501）；
@@ -198,21 +198,12 @@ fn no_orphan_emit_in_frozen_call_namespace() {
             .collect::<Vec<_>>()
     );
 
-    // 硬断言 2：callrtc 模块内不得再直接发射原始事件（状态只走 status 快照命令）。
-    let mut callrtc_files = Vec::new();
+    // 硬断言 2：已删除的桌面 callrtc 引擎（专用 OS 线程 + 300ms 信令轮询）不得回流。
     for dir in &src {
-        let callrtc_dir = dir.join("callrtc");
-        if callrtc_dir.is_dir() {
-            collect_files(&callrtc_dir, &["rs"], &mut callrtc_files);
-        }
-    }
-    for f in callrtc_files {
-        let content = read_utf8(&f);
-        let emits = extract_emits(&content);
         assert!(
-            emits.is_empty(),
-            "callrtc/ 模块在 0.6.0 冻结期不得 emit 原始事件: {} -> {emits:?}",
-            f.display()
+            !dir.join("callrtc").exists(),
+            "已删除的桌面 callrtc 引擎不得重新引入: {}",
+            dir.join("callrtc").display()
         );
     }
 

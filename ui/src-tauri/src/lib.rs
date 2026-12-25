@@ -23,10 +23,8 @@
 
 use tauri::Manager as _;
 
-pub mod callrtc;
-
 // Stage 4B (#686)：业务状态/core bridge/本地存储已迁出到 `wxlike-desktop-core`，
-// 本 crate 只保留窗口/托盘/菜单、callrtc 设备桥与薄 Tauri IPC 转发。
+// 本 crate 只保留窗口/托盘/菜单与薄 Tauri IPC 转发。
 pub mod commands;
 pub mod win;
 mod win_size;
@@ -47,7 +45,6 @@ pub use wxlike_desktop_core::{
 /// 三个不同类型各占一行，集中在本函数内。
 fn register_managed_states(app: &tauri::App, state: AppState) {
     app.manage(core_bridge::CoreState::new());
-    app.manage(callrtc::CallEngine::default());
     app.manage(state);
     // 客户端直连混元翻译（第二轮）：进程内 Rust 客户端，默认 local_direct。
     app.manage(translate_local::TranslationState::new());
@@ -67,7 +64,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        // Q-26：CoreState/CallEngine/AppState 统一在 build 之后由
+        // Q-26：CoreState/AppState 统一在 build 之后由
         // [`register_managed_states`] 注册（组合根唯一注册点）；读取侧只走
         // `BridgeStateExt::bridge_state`（`app.bridge_state::<T>()`），缺失回
         // NOT_READY，不做惰性 manage 兜底。

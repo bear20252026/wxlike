@@ -215,7 +215,7 @@ pub(crate) fn act_call_kick<R: tauri::Runtime>(
     )
 }
 
-/// 投递一条信令（offer/answer/ICE/bye）。信封是不透明的 wxlike_rtc::signal::Signal，
+/// 投递一条信令（offer/answer/ICE/bye）。信封是不透明的 JSON 对象，
 /// 桥原样转发，绝不改写内容；`from` 由服务端改写，别信客户端。
 pub(crate) fn act_call_signal_post<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,

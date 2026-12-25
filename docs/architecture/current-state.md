@@ -15,7 +15,7 @@
 | 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **未达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产源码 12 处独立建池；仍有 `block_on`/`spawn_blocking` 桥 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**`transport-client` 与移动 FFI 已切 wire v3（ClientHello+Hello→Auth→Subscribe→Resume）**；桌面/Web 仍各自持有循环（桌面 QUIC/outbox 泵、Web 20ms 桥） |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
-| 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：300ms HTTP 轮询 + `call.rs`/`call_signaling.rs` 双轨；LiveKit 未接线；str0m 冷备 |
+| 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
 | 契约与 UI | `contracts/` 生成四端类型/动作/错误码；每屏 8 状态；未实现显示 `Unavailable(reason)` | 契约与 codegen 已存在；desktop-web 对等与 `OLD-UI-RETIREMENT` 仍未完成 |
 | 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、S3 媒体、OS 密钥链 | **未达成**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 默认、`MqHub::leak()`、节点本地媒体/`GovernanceLinks` |
 | 交付与仓库 | 单一主线文档/计划；无重复运行时/旧协议/归档死重 | 2026-12-25 已删 `archive/`、Dart 工具链/生成器/`.dart` 产物（仓库 `.dart`=0）；`artifacts/agent-reports`、旧 zip 等仍待继续清理 |
@@ -58,7 +58,7 @@
 | 桌面 `ui/desktop-core` | 直连 QUIC（`Client::connect_verified` + TOFU） | 自定义 `recv_pump_loop`（`app_state/events.rs`）+ 1 秒 OS 线程 `run_outbox_pump`（`app_state/hub.rs`） | 否；只借用了 `outbox_kernel` 的常量/刷新判定等零散片段 |
 | 浏览器/WASM `crates/client-web` | `web_sys::WebSocket` `/ws` | wire v3（`ClientHello protocol 3` + `Subscribe` + 按会话 `Resume`），20ms 轮询桥接 | 是 |
 | FFI `WxlikeClient`（唯一移动内核） | `tokio-tungstenite` `/ws`，经 `transport-client::spawn_realtime` | **2026-12-25 已切 protocol v3**：`ClientHello{device_id, protocol:3}` + `Hello{token}`→`HelloAck`/`Auth`→`Subscribe`→按会话游标 `Resume`；`EventSink` 每 sink 有界队列分发；Android/iOS 登录后 `startRealtime` 已接线 | 是 |
-| 桌面通话 `ui/src-tauri/src/callrtc` | 专用 `wxlike-call` OS 线程 + 10ms UDP/str0m | 每 300ms HTTP 轮询 `/api/call/{conv}/signal`（`event_loop.rs:95`） | 否 |
+| 桌面通话 | 无本地媒体循环（`ui/src-tauri/src/callrtc` 已删除，`wxlike-rtc` 依赖已移除） | 仅 `desktop-core` 的 `call.*` HTTP 控制面动作转发到服务端 `/api/call/*` | 不适用 |
 
 **关键事实**
 
@@ -72,7 +72,7 @@
 ## 5. 通话（RTC）：双 HTTP API + 300ms 轮询 + 未接线 LiveKit
 
 - `crates/platform/src/call.rs`：多方房间 `/api/call/{conv}/*` + HTTP 信令轮询；`crates/platform/src/call_signaling.rs`：1v1 `/api/call/invite`–`hangup`，两者共同占用 `/api/call/{conv}` 头部，并在 `call.rs:69-75` 用 `cs_` 前缀 hack 分流。
-- 桌面 `callrtc` 仍每 300ms 轮询；`call://rtc` 事件已在 `callrtc/event_loop.rs:49,208` 冻结、不再发射（并有守卫测试），不是活链路，但仍是未收敛的死路径。
+- 桌面 `ui/src-tauri/src/callrtc` 死引擎已于 2026-12-25 整体删除（专用 OS 线程、10ms UDP/str0m、300ms HTTP 信令轮询及 `call://rtc` 死事件随之消失）；`ui/src-tauri` 与 `ui/desktop-core` 均移除 `wxlike-rtc` 依赖和 `audio` feature，`store_orphan_events.rs` 守卫断言 `callrtc/` 不得回流。桌面仅保留 `core_bridge::call::*` 对服务端 `/api/call/*` 的 HTTP 控制面转发。
 - ADR-25 选定 LiveKit 作为生产 RTC 引擎，但 sidecar 编排/凭证/信令接线未完成；生产仍走 str0m“冷备”路径（`crates/rtc/docs/engine-decision.md`）。
 
 ## 6. 运维、安全与生命周期
@@ -117,7 +117,7 @@
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（节点本地 sidecar、设备本地会话语义）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |
-| 5 | str0m vs LiveKit SFU | **准确**；两套 `/api/call/*` HTTP 路由、桌面 300ms 轮询、`call://rtc` 已冻结不发射、LiveKit 未接线、RTC-WEAK-NET open 均与 HEAD 一致 |
+| 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |
 | 8 | CI / token / 签名阻塞 | **部分过时**；B1 workflow scope 已不阻塞（workflow 已多次直接合入）；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
