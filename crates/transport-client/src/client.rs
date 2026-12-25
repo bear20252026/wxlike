@@ -265,9 +265,28 @@ impl Client {
     }
 
     pub async fn send(&self, env: &Envelope) -> anyhow::Result<()> {
-        let frame = WireFrame::Msg(env.clone()).to_bytes()?;
+        self.send_frame(&WireFrame::Msg(env.clone())).await
+    }
+
+    /// v3 控制面订阅：声明本连接关心的 scope（如 `conv:*`）。
+    /// 所有连接都是 v3，控制帧与内容帧共用同一条双向流。
+    pub async fn subscribe(&self, scopes: Vec<String>) -> anyhow::Result<()> {
+        self.send_frame(&WireFrame::Subscribe { scopes }).await
+    }
+
+    /// v3 断线续传：按会话通知服务端本地已见的最高 seq，由服务端补发缺口。
+    pub async fn resume(&self, conv_id: &str, cursor: u64) -> anyhow::Result<()> {
+        self.send_frame(&WireFrame::Resume {
+            conv_id: conv_id.to_string(),
+            cursor,
+        })
+        .await
+    }
+
+    async fn send_frame(&self, frame: &WireFrame) -> anyhow::Result<()> {
+        let bytes = frame.to_bytes()?;
         let mut s = self.send.lock().await;
-        framing::write_frame(&mut *s, &frame).await?;
+        framing::write_frame(&mut *s, &bytes).await?;
         Ok(())
     }
 

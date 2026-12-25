@@ -61,6 +61,24 @@ impl LocalStore {
         Ok(())
     }
 
+    /// 每个会话本地已见的最大 seq：重连后据此发送 v3 `Resume`。
+    /// 只返回 seq > 0 的会话（纯本地乐观回显用本地序号，不作为服务端游标）。
+    pub fn conversation_cursors(&self) -> anyhow::Result<Vec<(String, u64)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT conv_id, MAX(seq) FROM local_messages WHERE seq > 0 GROUP BY conv_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (conv, seq) = row?;
+            if seq > 0 {
+                out.push((conv, seq as u64));
+            }
+        }
+        Ok(out)
+    }
+
     /// 记住会话的消失消息设置；服务端仍是唯一真相，这里只负责重启后还能清理。
     pub fn set_secret_ttl(&self, conv_id: &str, enabled: bool, ttl_ms: u64) -> anyhow::Result<()> {
         // u64→i64 显式饱和到 `i64::MAX`（与 e2ee 内核

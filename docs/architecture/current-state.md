@@ -13,8 +13,8 @@
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
 | 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime，2026-12-25 并修复测试跨 runtime 复用池导致关停报错）；同步 `block_on`/`spawn_blocking` 桥仍在 |
-| 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**v2 `Hello` 直连已退役（2026-12-25），QUIC `Client`、`transport-client` 与移动 FFI 统一走 v3（ClientHello+Hello→HelloAck+Auth）**；Web 已改回调推送唤醒（2026-12-25 去掉 20ms 轮询）；桌面仍自持 QUIC/outbox 泵 |
-| 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
+| 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**v2 `Hello` 直连已退役（2026-12-25），QUIC `Client`、`transport-client` 与移动 FFI 统一走 v3（ClientHello+Hello→HelloAck+Auth）**；Web 已改回调推送唤醒（2026-12-25 去掉 20ms 轮询）；桌面接收泵已走共享 `QuicEventSource` 并在建连后发 `Subscribe`+按会话 `Resume`，但 outbox 仍是 1 秒 OS 线程、未接 `client-core::Session` |
+| 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面接收走共享 `EventSource`，但未接 `client-core::Session`，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
 | 契约与 UI | `contracts/` 生成四端类型/动作/错误码；每屏 8 状态；未实现显示 `Unavailable(reason)` | 契约与 codegen 已存在；desktop-web 对等与 `OLD-UI-RETIREMENT` 仍未完成 |
 | 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、S3 媒体、OS 密钥链 | **未达成**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 默认、`MqHub::leak()`、节点本地媒体 |
@@ -55,19 +55,19 @@
 
 | 层/应用 | 实时传输 | 协议/循环 | 是否用 `client-core::EventSource` |
 | --- | --- | --- | --- |
-| 桌面 `ui/desktop-core` | 直连 QUIC v3（`Client::connect_verified` + TOFU，`ClientHello{device_id:"desktop-tauri", protocol:3}` + `Hello`→`HelloAck`+`Auth`） | 自定义 `recv_pump_loop`（`app_state/events.rs`）+ 1 秒 OS 线程 `run_outbox_pump`（`app_state/hub.rs`） | 否；只借用了 `outbox_kernel` 的常量/刷新判定等零散片段 |
+| 桌面 `ui/desktop-core` | 直连 QUIC v3（`Client::connect_verified` + TOFU，`ClientHello{device_id:"desktop-tauri", protocol:3}` + `Hello`→`HelloAck`+`Auth`；建连后 `Subscribe{["conv:*"]}` + 按本地游标逐会话 `Resume`） | `recv_pump_loop` 走 `QuicEventSource`（共享 `EventSource`）；outbox 仍是 1 秒 OS 线程 `run_outbox_pump`（`app_state/hub.rs`） | 是（接收泵）；尚未接 `client-core::Session` |
 | 浏览器/WASM `crates/client-web` | `web_sys::WebSocket` `/ws` | wire v3（`ClientHello protocol 3` + `Subscribe` + 按会话 `Resume`）；回调入队后 `Waker` 直接唤醒 `next()`，无定时轮询（2026-12-25） | 是 |
 | FFI `WxlikeClient`（唯一移动内核） | `tokio-tungstenite` `/ws`，经 `transport-client::spawn_realtime` | **2026-12-25 已切 protocol v3**：`ClientHello{device_id, protocol:3}` + `Hello{token}`→`HelloAck`/`Auth`→`Subscribe`→按会话游标 `Resume`；`EventSink` 每 sink 有界队列分发；Android/iOS 登录后 `startRealtime` 已接线 | 是 |
 | 桌面通话 | 无本地媒体循环（`ui/src-tauri/src/callrtc` 已删除，`wxlike-rtc` 依赖已移除） | 仅 `desktop-core` 的 `call.*` HTTP 控制面动作转发到服务端 `/api/call/*` | 不适用 |
 
 **关键事实**
 
-- `QuicEventSource` 已在 `client-native`/`transport-client` 提供，但 `ui/desktop-core` 无引用（0 命中）；`SendFlightGate` 因无生产调用方已在 HEAD 删除（`crates/client-core/src/outbox_kernel.rs:17-21`），FFI 仍用粗粒度 `send_lock: Mutex<()>`。
+- `QuicEventSource` 已在 `client-native`/`transport-client` 提供，`ui/desktop-core` 接收泵已改用该适配器（2026-12-25），并在 QUIC 建连后发 `Subscribe` 与按本地库 `MAX(seq)` 逐会话 `Resume`；仍未接 `client-core::Session`，outbox 仍是自建 1 秒 OS 线程。`SendFlightGate` 因无生产调用方已在 HEAD 删除（`crates/client-core/src/outbox_kernel.rs:17-21`），FFI 仍用粗粒度 `send_lock: Mutex<()>`。
 - **2026-12-25 移动单核收口已完成**：`crates/ffi/src/core_handle/`、`CoreHandle`/`SecretsCallback` 导出与相关测试全部删除，`EventSink`/`Sinks` 抽到根 `events.rs`；iOS 删除 `CoreGateway.swift`/`ActionCatalog.swift` 与旧帧模型，只打开 `WxlikeClient` 和唯一 `wxlike-client/wxlike.db`（启动时清理旧 `wxlike-core`）；Android 清掉 `CoreFailure` 的 `CoreHandle.dispatch` 分支。
 - 两端均已注册 `EventSink`（`subscribeEvents`）并在登录/恢复凭证后调用 `startRealtime()`（protocol v3，断线自动重连）；`WxlikeClient` 新增类型化 `groupCreate/groupRename/groupInfo`（`POST /api/groups` + `Idempotency-Key`、`PUT/GET /api/groups/{id}`），Android `GroupManagePolicy` 恒可用，`CoreRepository` 有真实封装。
 - 仍未完成：Android 独立 `SessionRefreshCoordinator`、FCM/APNs/CallKit 推送、iOS 真实 Xcode 编译/签名/真机证据；`MOBILE-NATIVE-SHELLS` 保持 open（发布仍 unsupported）。
 - UniFFI 工程风险仍在：`crates/ffi/regenerate.sh` 产出的 cdylib 约 162 MB（4 核约 10+ 分钟）并竞争 Cargo `target/` 锁；`apps/mobile-android/.gitignore` 仍忽略 `app/src/main/jniLibs/**/*.so`，但 Gradle `preBuild` 已挂 `checkNativeLibs`（2026-12-25），缺任一 ABI 的 `.so` 时在打包前直接失败并提示 `build-android-so.sh`，不再产出运行时 `UnsatisfiedLinkError` 的 APK；CI `mobile-android` 强制三 ABI 构建、拷入并校验 APK 内 `libwxlike_ffi.so`；剩余 release 签名链与真机证据。
-- 发送/幂等：桌面带 `idempotency_key` 的五类消息（text/image/voice/file/sticker）统一走 HTTP `POST /api/conv/{conv}/send` 幂等发送（服务端支持 file/sticker 并校验媒体归属、大小/digest、sticker 图片类型）；HTTP 传输失败先同键重放确认，仍不可达才用同一 key 派生的 `messaging_quic_fallback_msg_id(key,user,conv)=sha256(key|user|conv)[..16]`（与服务端 `idempotent_msg_id` 一致）回退 QUIC，跨通道同键不产生重复消息；服务端明确拒绝不回退。无键发送仍走既有 QUIC。本地回显按 kind 构造 voice/file/sticker 的 `MsgBody::Custom`，与 QUIC 回显同形。Web 端 `WebSocketEvents` 已由“20ms 轮询队列”改为回调 `Waker` 推送唤醒，保持 wire v3 与按会话 `Resume`；桌面仍保留自己的 QUIC 接收泵和 1s outbox 线程，尚未统一到 `client-core::Session`（B2 未完成）。`SendFlightGate` 已因无生产调用方在 HEAD 删除（剩余 `Mutex<()>` 粗锁在 FFI）。
+- 发送/幂等：桌面带 `idempotency_key` 的五类消息（text/image/voice/file/sticker）统一走 HTTP `POST /api/conv/{conv}/send` 幂等发送（服务端支持 file/sticker 并校验媒体归属、大小/digest、sticker 图片类型）；HTTP 传输失败先同键重放确认，仍不可达才用同一 key 派生的 `messaging_quic_fallback_msg_id(key,user,conv)=sha256(key|user|conv)[..16]`（与服务端 `idempotent_msg_id` 一致）回退 QUIC，跨通道同键不产生重复消息；服务端明确拒绝不回退。无键发送仍走既有 QUIC。本地回显按 kind 构造 voice/file/sticker 的 `MsgBody::Custom`，与 QUIC 回显同形。Web 端 `WebSocketEvents` 已由“20ms 轮询队列”改为回调 `Waker` 推送唤醒，保持 wire v3 与按会话 `Resume`；桌面接收泵已走共享 `QuicEventSource` 并发送 `Subscribe`/`Resume`，但尚保留自己的 1s outbox 线程、未统一到 `client-core::Session`（B2 部分完成）。`SendFlightGate` 已因无生产调用方在 HEAD 删除（剩余 `Mutex<()>` 粗锁在 FFI）。
 
 ## 5. 通话（RTC）：双 HTTP API + 300ms 轮询 + 未接线 LiveKit
 
@@ -116,7 +116,7 @@
 | 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零；按 runtime id 缓存，单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（media 节点本地、多实例部署验证）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，关键 CI job 已绿**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI，Android Gradle `preBuild` 已加 `.so` 缺库预检；剩余真实签名/真机证据与推送 |
-| 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面仍自建接收泵/1s outbox 线程；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>` |
+| 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面接收泵已走共享 `QuicEventSource` 并发送 `Subscribe`/`Resume`，但 outbox 仍是 1s OS 线程、未接 `client-core::Session`；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>` |
 | 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |
 | 6 | 单 IPC / Tauri 原生 API / 上游告警 | **例外面成立，告警台账已更新**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（锁策略/统一信封已有测试），desktop-web 对等缺口成立；实际 Tauri 2.13.1、gtk 0.19.0、glib 0.22.11 已高于修复线，`known-gaps.json` 与 `advisories.json` 已同步，不再引用 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429` |
 | 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |

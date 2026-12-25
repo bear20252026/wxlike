@@ -366,6 +366,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn local_conversation_cursors_take_max_positive_seq_per_conv() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wxlike-cursors-{}-{}",
+            std::process::id(),
+            uniq
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("local.db");
+        let state = AppState::new("http://127.0.0.1:1");
+        state.local_open(&db).unwrap();
+        let a = format!("d-a-{uniq}");
+        let b = format!("d-b-{uniq}");
+        for (conv, seq, mid) in [
+            (a.as_str(), 1, "a1"),
+            (a.as_str(), 3, "a3"),
+            (b.as_str(), 7, "b7"),
+        ] {
+            state.local_append(&serde_json::json!({
+                "kind": "msg.text", "conv_id": conv, "seq": seq,
+                "msg_id": mid, "sender": "a", "text": "hi", "sent_at_ms": 1,
+            }));
+        }
+        let mut cursors = {
+            let guard = state.local.lock().unwrap();
+            guard.as_ref().unwrap().conversation_cursors().unwrap()
+        };
+        cursors.sort();
+        assert_eq!(cursors, vec![(a, 3), (b, 7)]);
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// P0-2（issue #634）：秘密聊天闸门必须 fail-closed——
     /// 1) 缓存未命中且服务端不可达时，`conv_is_secret`/`conv_ttl_ms` 报错而不是
     ///    静默返回 false/0（旧实现会在网络抖动时放行明文）；

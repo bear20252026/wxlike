@@ -29,6 +29,25 @@ impl AppState {
                 return Err(msg);
             }
         };
+        // v3 控制面：建连即声明订阅范围（与 Web/移动端一致），否则连接不进入
+        // 任何 scope；随后按本地已见游标逐会话 Resume，补回断线期间的缺口。
+        if let Err(e) = wait(client.subscribe(vec!["conv:*".to_string()])) {
+            let msg = format!("subscribe: {e:#}");
+            self.record_hub_disconnected(&msg);
+            return Err(msg);
+        }
+        let cursors: Vec<(String, u64)> = {
+            let guard = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_ref()
+                .and_then(|store| store.conversation_cursors().ok())
+                .unwrap_or_default()
+        };
+        for (conv_id, cursor) in cursors {
+            if let Err(e) = wait(client.resume(&conv_id, cursor)) {
+                eprintln!("[desktop] resume {conv_id}@{cursor} failed: {e:#}");
+            }
+        }
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
         *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr.to_string());
         self.record_hub_connected();

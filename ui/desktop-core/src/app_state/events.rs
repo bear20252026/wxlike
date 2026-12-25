@@ -2,6 +2,8 @@
 
 use super::hub::append_local_event;
 use super::*;
+use wxlike_client_core::ports::EventSource as _;
+use wxlike_transport_client::QuicEventSource;
 
 impl AppState {
     /// The next envelope from the hub, as the structured event payload the
@@ -74,22 +76,6 @@ fn pump_generation_is_current(generation: &AtomicU64, mine: u64) -> bool {
     generation.load(Ordering::SeqCst) == mine
 }
 
-/// 拉下一条信封；断流时只有当前代做离线状态记账，返回 `None` 表示泵该退出。
-async fn next_envelope_or_notify<R: tauri::Runtime>(
-    client: &Client,
-    app: &tauri::AppHandle<R>,
-    pump_generation: &AtomicU64,
-    generation: u64,
-) -> Option<wxlike_core::Envelope> {
-    match client.next_envelope().await {
-        Ok(env) => Some(env),
-        Err(_) => {
-            notify_disconnected(app, pump_generation, generation);
-            None
-        }
-    }
-}
-
 /// 断流时只由当前代做离线状态记账（旧泵已经退场，不该再打扰 UI）。
 fn notify_disconnected<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
@@ -116,14 +102,23 @@ async fn recv_pump_loop<R: tauri::Runtime>(
     pump_generation: Arc<AtomicU64>,
     generation: u64,
 ) {
+    // 入站读取统一走共享 `EventSource`（`QuicEventSource`），与移动/Web 同一
+    // 事件映射点；payload 是规范事件里的完整 Envelope JSON。
+    let mut source = QuicEventSource::new(client);
     while pump_generation_is_current(&pump_generation, generation) {
-        let Some(env) = next_envelope_or_notify(&client, &app, &pump_generation, generation).await
-        else {
-            break;
+        let event = match source.next().await {
+            Ok(Some(event)) => event,
+            Ok(None) | Err(_) => {
+                notify_disconnected(&app, &pump_generation, generation);
+                break;
+            }
         };
         if !pump_generation_is_current(&pump_generation, generation) {
             break;
         }
+        let Ok(env) = serde_json::from_value::<Envelope>(event.payload) else {
+            continue;
+        };
         // 收到入站信封 = 泵存活，刷新连接状态的最后事件时间。
         if let Some(state) = app.try_state::<AppState>() {
             state.record_hub_activity();
