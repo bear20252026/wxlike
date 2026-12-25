@@ -24,7 +24,8 @@
 ```bash
 # 生成 Kotlin/Swift 绑定（gitignored）
 bash crates/ffi/regenerate.sh debug
-# 只编译并放入三 ABI .so 后再 assembleDebug（缺 .so 时 APK 会运行时 UnsatisfiedLinkError）
+# 先编译并放入三 ABI .so；Gradle 的 checkNativeLibs 会在 preBuild 校验，
+# 缺任一 ABI 的 libwxlike_ffi.so 时直接失败并给出本命令（不再产出运行时崩溃的 APK）
 bash scripts/mobile/build-android-so.sh
 cd apps/mobile-android && ./gradlew --no-daemon testDebugUnitTest assembleDebug
 ```

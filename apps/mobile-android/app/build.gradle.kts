@@ -195,8 +195,33 @@ val checkFfiBindings by tasks.registering {
     }
 }
 
+// .so 缺失时快速失败：jniLibs 被 .gitignore 忽略，单跑 ./gradlew assembleDebug
+// 会产出能安装但运行时 UnsatisfiedLinkError 的 APK。必须在打包前确认三 ABI
+// 的 libwxlike_ffi.so 已由 build-rust.sh 产出且非空。
+val checkNativeLibs by tasks.registering {
+    group = "ffi"
+    description = "确认三 ABI 的 libwxlike_ffi.so 已由 build-rust.sh 生成且非空"
+    doLast {
+        val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val jniRoot = rootProject.projectDir.resolve("app/src/main/jniLibs")
+        val missing = abis.filter { abi ->
+            val lib = File(jniRoot, "$abi/libwxlike_ffi.so")
+            !lib.isFile || lib.length() == 0L
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "缺少原生库 libwxlike_ffi.so（ABI：${missing.joinToString("、")}），" +
+                    "拒绝产出运行时必然 UnsatisfiedLinkError 的 APK。\n" +
+                    "请先在仓库根执行：\n" +
+                    "  bash scripts/mobile/build-android-so.sh debug\n" +
+                    "（或 cd apps/mobile-android && bash scripts/build-rust.sh debug）",
+            )
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn(checkFfiBindings)
+    dependsOn(checkFfiBindings, checkNativeLibs)
 }
 
 dependencies {

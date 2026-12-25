@@ -70,7 +70,7 @@
 
 ## 4. Phase C：删除重复与死重
 
-- **C1 一个移动 FFI 核心（2026-12-25 基本完成）**：`CoreHandle`/`CoreGateway`/`SecretsCallback` 与 `core_handle` 模块已删除，`EventSink` 抽到根 `events.rs`；Android/iOS 只走 `WxlikeClient` + 单 SQLite；新增类型化群管理 `groupCreate/groupRename/groupInfo`，Android `GroupManagePolicy` 不再 `NOT_IMPLEMENTED`；两端已接 `subscribeEvents`/`startRealtime`（wire v3）。剩余：本地 Android debug 构建前 `.so` preflight（CI 已有 APK 三 ABI 断言）、真机/签名/推送证据。
+- **C1 一个移动 FFI 核心（2026-12-25 基本完成）**：`CoreHandle`/`CoreGateway`/`SecretsCallback` 与 `core_handle` 模块已删除，`EventSink` 抽到根 `events.rs`；Android/iOS 只走 `WxlikeClient` + 单 SQLite；新增类型化群管理 `groupCreate/groupRename/groupInfo`，Android `GroupManagePolicy` 不再 `NOT_IMPLEMENTED`；两端已接 `subscribeEvents`/`startRealtime`（wire v3）。本地 Android debug 构建前 `.so` preflight 已于 2026-12-25 落到 Gradle `preBuild`/`checkNativeLibs`（CI 已有 APK 三 ABI 断言）；剩余真机/签名/推送证据。
 - **C2 通话单轨（部分完成）**：已删除桌面 `ui/src-tauri/src/callrtc` 死引擎（专用 OS 线程 + 300ms HTTP 轮询 + 冻结的 `call://rtc` 事件）及桌面两 crate 的 `wxlike-rtc` 依赖；已消除 `call::state` 按 `cs_` 前缀分派两种状态（1v1 详情改走独立 `/api/call/session/{id}`）；剩余：合并 `/api/call/{conv}/*` 与 1v1 `/api/call/invite–hangup` 为一套 API 族，信令收敛到 MqHub 现有实时连接，并接 LiveKit。
 - **C3 仓库减重（部分完成）**：已删除整个 `archive/`（flutter-mobile/sfu/server）、FFI `uniffi-bindgen-dart` 依赖/feature/bin/`uniffi.toml`、Dart emitter/生成物/契约测试与 `PUBSPEC_LOCKS`/SBOM Dart 解析，并由 `test_mobile_support`/`test_test_truth` 守卫禁止 `.dart` 与 `archive/flutter-mobile` 回流；剩余：`artifacts/agent-reports`、已提交 zip、`docs/full-platform-delivery` 等死重与旧适配器。
 - **C4 文档维护**：现状/路线更新到 `current-state.md` / `roadmap.md`；可以新增专题或实验文档，只要在 `docs/README.md` 索引并注明与现行事实的关系，不需要为写文档先申请。
