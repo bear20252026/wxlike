@@ -29,7 +29,7 @@
 
 **仍未解决的核心问题（详见 current-state.md）**
 
-- **双轨蔓延**：服务端仍默认 SQLite，PG 被 2 条 `pg_stack_blockers()` 阻塞；生产源码的 PgPool/同步桥 runtime 已统一为 `wxlike-pg-runtime::SharedPg`（全进程 1 池 1 runtime，2026-12-25），但请求路径仍有 `block_on`/`spawn_blocking` 同步桥。
+- **双轨蔓延**：服务端仍默认 SQLite，PG 被 2 条 `pg_stack_blockers()` 阻塞；生产源码的 PgPool/同步桥 runtime 已统一为 `wxlike-pg-runtime::SharedPg`（按 (DSN, Tokio runtime) 缓存；单服务进程共享同一 runtime → 1 池 1 runtime，2026-12-25；测试各自 runtime 隔离避免关停污染），但请求路径仍有 `block_on`/`spawn_blocking` 同步桥。
 - **客户端仍不对称**：桌面 `ui/desktop-core` 自持 QUIC 接收泵/outbox 线程；浏览器与 FFI `WxlikeClient` 已走 wire v3；移动端已统一为 `WxlikeClient` 单核单 SQLite 并接实时（`CoreHandle` 与 Dart 链已删除），但桌面密钥链/推送/真机证据未完成。
 - **RTC 双轨**：桌面 `callrtc` 死引擎（300ms HTTP 轮询）已删除；`crates/platform` 仍存在多方与 1v1 两套通话 HTTP API；LiveKit 已选定但未接线。
 - **运维未收口**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 明文默认、`MqHub::leak()` 关停不排空连接、媒体字节仍节点本地。

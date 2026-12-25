@@ -12,7 +12,7 @@
 
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
-| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产池构造已统一到 `wxlike-pg-runtime` 进程级共享 `PgPool` + 单同步桥 runtime（2026-12-25）；同步 `block_on`/`spawn_blocking` 桥仍在 |
+| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 被 2 条 `pg_stack_blockers()` 阻塞（消息信箱端口已闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime，2026-12-25 并修复测试跨 runtime 复用池导致关停报错）；同步 `block_on`/`spawn_blocking` 桥仍在 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**`transport-client` 与移动 FFI 已切 wire v3（ClientHello+Hello→Auth→Subscribe→Resume）**；桌面/Web 仍各自持有循环（桌面 QUIC/outbox 泵、Web 20ms 桥） |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面仍自持 QUIC/outbox 泵，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
@@ -43,7 +43,7 @@
 **同步/双轨现状**
 
 - 服务端仍默认 SQLite（`WXLIKE_DB` 未设置时为文件库，生产 `:memory:` fail-closed 但不等于 PG）；`G00-04-PG` 仍 OPEN。
-- **进程级共享连接池已落地（2026-12-25）**：新增 `crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`），按 DSN 复用同一个 `PgPool`（上限 16）与同一个同步桥 Tokio runtime。platform `PostgresPool`、commerce、content（含 favorites）、discovery、ledger、message archive/store、net offline、service-catalog、server mini_pg、video 的生产构造全部改为取该共享池；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身，单测仍可自建隔离池。
+- **进程级共享连接池已落地（2026-12-25）**：新增 `crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`），按 `(DSN, Tokio runtime id)` 复用同一个 `PgPool`（上限 16）与同一个同步桥 Tokio runtime：生产服务进程只有一个 Tokio runtime，因此同步桥与 async 处理器共享 1 池 1 runtime；测试各自创建 runtime 时互不复用，避免某个测试 runtime 关停后池内连接任务报 `A Tokio 1.x context was found, but it is being shutdown`。platform `PostgresPool`、commerce、content（含 favorites）、discovery、ledger、message archive/store、net offline、service-catalog、server mini_pg、video 的生产构造全部改为取该共享池；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身，单测仍可自建隔离池。
 - `crates/platform/src/storage.rs` 的 `PostgresPool` 现为 `SharedPg` 薄包装，不再自建 runtime/连接上限；同步 trait 调用仍经共享 runtime 的 `block_on`（multi-thread worker 走 `block_in_place`，current-thread 测试走 scoped 线程）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
 - **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉剩余 blocker，按现有 deploy 资产仍切不到多实例 PG。
@@ -113,7 +113,7 @@
 
 | # | 附件条目 | 核对结果（基线 `7732bea8`） |
 | --- | --- | --- |
-| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零，全进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
+| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零；按 runtime id 缓存，单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
 | 2 | SQLite 默认 vs 多实例 PG 割接 | **部分已收口**；消息信箱端口缺口已补齐，`pg_stack_blockers()` 现为 2 条（节点本地 sidecar、设备本地会话语义）；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，证据待 CI/真机**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI；剩余 CI 全绿、Android 本地 `.so` preflight、真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |
