@@ -694,7 +694,6 @@ mod tests {
     }
     #[tokio::test]
     async fn secrets_port_cache_key_lands_in_os_keyring_not_plaintext_file() {
-        use wxlike_client_core::ports::Secrets as _;
         let dir = temp_dir("os-backed-cache-key");
         let store = Arc::new(MockKeyring::default().with_write(KeyringWrite::Durable));
         let os = OsSecrets::with_port(Some(&dir), store.clone());
