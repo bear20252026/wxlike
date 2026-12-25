@@ -1,5 +1,7 @@
 # G06 商业域（ledger + commerce + 桌面钱包/红包 UI）实现计划与交付清单
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：`crates/ledger/**`、`crates/features/commerce/**`、`apps/desktop-web/src/features/commerce/**`、
 > `server/src/commerce_mount.rs`、`integration-requests/G06/**`、`docs/plan/commerce.md`，
 > 以及**仅新建** `ui/src-tauri/src/core_bridge/domains/commerce.inc`。

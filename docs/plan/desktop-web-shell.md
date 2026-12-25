@@ -1,5 +1,7 @@
 # desktop-web shell 接线做实：平台能力 / 服务器配置 / 断线重连
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 - 仓库：`/home/user/Doubao/chats/38455306599034882/wxlike-audit`
 - 基线 HEAD：`985d08d`（开工时工作树仅 `apps/desktop-web/src/shell/core-contract.ts` 为用户预改，已保留，未重命名其中任何 `ACTIONS` 常量与 `PlatformFeatureFlags` 类型）
 - 范围：仅 `apps/desktop-web/src/shell/**`、`src/lib/**`、`src/app.tsx`、`src/main.tsx`、构建配置。**未改 `src/features/**`**（并行 agent 正在改图片消息 UI 与服务器设置页）；`src/main.tsx` 与 `vite.config.ts` 经核对无需改动，保持原样。

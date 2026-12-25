@@ -90,8 +90,8 @@
 
 ### 2.6 CI 作业与门禁边界
 
-- 新增片段 [`ci/jobs/mobile-android.yml`](../../ci/jobs/mobile-android.yml) 与
-  [`ci/jobs/mobile-ios.yml`](../../ci/jobs/mobile-ios.yml)（job id `mobile-android` /
+- 新增片段 [`ci/jobs/mobile-android/job.yml`](../../ci/jobs/mobile-android/job.yml) 与
+  [`ci/jobs/mobile-ios/job.yml`](../../ci/jobs/mobile-ios/job.yml)（job id `mobile-android` /
   `mobile-ios`），由 `ci/jobs/compose.py` 合成进 `ci.yml`。
 - **不加入** `ci/jobs/policy/required-checks.json`，不被 `gate` 依赖：原生工程尚未
   真机构建、未签名、无真机证据，不能成为必过门禁。
@@ -157,7 +157,7 @@
 - 绑定生成：`crates/ffi/regenerate.sh`、`crates/ffi/Cargo.toml`。
 - iOS 打包：`scripts/build-ios.sh`（macOS only）。
 - 契约校验：`scripts/mobile/verify-bindings.mjs`。
-- CI 片段：`ci/jobs/mobile-android.yml`、`ci/jobs/mobile-ios.yml`、
+- CI 片段：`ci/jobs/mobile-android/job.yml`、`ci/jobs/mobile-ios/job.yml`、
   `ci/jobs/workflows/ci.workflow.yml`。
 - 证据文档：`docs/mobile-native/README.md`、`known-gaps.md`、`release-manifest.md`、
   `acceptance-map.md`。

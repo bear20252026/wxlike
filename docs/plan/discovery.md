@@ -1,5 +1,7 @@
 # G07 发现域（二维码 / 识物翻译 / 位置摇一摇 / 服务目录 / 出行生活 / 名片）实现计划与交付清单
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：`crates/features/discovery/**`、`crates/service-catalog/**`、`crates/vision/**`、
 > `crates/translation/**`、`apps/desktop-web/src/features/discover/**`、
 > `integration-requests/G07/**`、`docs/plan/discovery.md`，以及**仅新建**

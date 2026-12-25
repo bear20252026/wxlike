@@ -1,5 +1,7 @@
 # wxlike 已完成项审计报告
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 日期：2026-10-19 · 审计基线：`main @ 4d1d4a0`（Merge branch 'feat/p3-mirror'）
 > 方法：三路并行全量阅读（docs 语料 14 份 + 16 个 crate 全部源码 + server/ui/deploy/scripts）＋ 关键声明逐条人工复核 ＋ 本机实测（`cargo test` / `cargo clippy` / `cargo fmt` / git 取证）
 > 视角：任务书 §0.1 架构铁律——**一切业务逻辑必须在 Rust**，前端 TS 只许 UI 渲染与调 Rust command

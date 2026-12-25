@@ -1,5 +1,7 @@
 # 代码质量审计报告（2026-10-20）
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 范围：`crates/`（22 个 crate）+ `server/src` + `ui/src-tauri/src`，**生产代码**
 > （不含 `tests/` 目录、不含文件内 `#[cfg(test)]` 之后的模块）。
 > 共 131 个文件、41,878 行、1,914 个函数。

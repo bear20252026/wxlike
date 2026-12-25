@@ -1,5 +1,7 @@
 # wxlike 任务分工说明书
 
+> **历史任务文档（非现行计划）**：仅保留作任务/契约历史参考；现行架构与计划见 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md)。
+
 > 版本 1.0 · 2026-10-20 · 适用对象：接手本项目的工程师（可多人并行）
 > 配套文档：`master-blueprint.md`（总蓝图）、`parallel-tracks.md`（并行契约）、
 > `reference-mirror.md`（参考仓库清单）、`THIRD-PARTY-NOTICES.md`（借用登记）

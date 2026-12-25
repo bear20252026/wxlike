@@ -1,5 +1,7 @@
 # G14 运营管理台（adminx 后端 + apps/admin 前端）实现计划与交付清单
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围（本会话独占写权限内实际改动）：
 > - `crates/admin/**`：仅补 1 条只读路由（`g14/commerce.rs`、`g14/mod.rs`，+26 行），**未重写既有 73 个 rs 文件**；
 > - `apps/admin/**`：**新建** Vite + React 18 + TypeScript 管理台骨架（登录 / 布局 / 五个页面）；

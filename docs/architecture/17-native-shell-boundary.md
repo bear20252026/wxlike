@@ -1,8 +1,8 @@
 # 17 · 原生壳边界：native（Kotlin/Compose、Swift）只做壳，product state / 校验 / 策略归 Rust
 
-- 基线：`origin/main` = `b811bad`（2026-12-19 实测，worktree `wt/up-android-boundary`）。
-- 关联：`docs/architecture/12-code-map-and-boundaries.md`（§1 五平面、D6、R1/R2、§9）、`docs/architecture/13-ffi-binding-pitfalls.md`（UniFFI 绑定与 `.so` 打包坑）、`scripts/check-native-shell.py`（本边界的前向静态守卫）、`docs/ops/kotlin-logic-burndown-2026-12-19.md`（既有 Kotlin 逻辑层 burn-down 台账）。
-- **编号说明（任务书指定 16，实际顺延 17）**：任务书原指定文件名 `16-native-shell-boundary.md`，但 `docs/architecture/16-rfc571-direction3-relations-convergence.md` 已被占用（`git ls-tree --name-only origin/main docs/architecture/` 实测），故使用下一个空号 **17**。
+- 性质：专项规则文档（长期有效）；基线为 `origin/main @ b811bad`（2026-12-19 实测），后续状态以 [current-state.md](current-state.md) 为准。
+- 关联：`docs/architecture/current-state.md`（当前架构与边界）、`docs/architecture/roadmap.md`（Phase B/C 的客户端收敛计划）、`docs/architecture/13-ffi-binding-pitfalls.md`（UniFFI 绑定与 `.so` 打包坑）、`scripts/check-native-shell.py`（本边界的前向静态守卫）、`docs/ops/kotlin-logic-burndown-2026-12-19.md`（既有 Kotlin 逻辑层 burn-down 台账）。
+- 历史说明：本文件原顺延编号 17；此前旧架构审计 00–16 已从现行树移除，本路径保留以兼容 `scripts/check-native-shell.py` 与既有引用。
 
 ---
 
@@ -10,9 +10,9 @@
 
 > **native 壳（Android Kotlin/Compose、iOS Swift）只拥有 presentation / lifecycle / permissions / OS 集成；product state（会话、消息、好友、钱包、订单等权威状态）、校验（输入、权限、幂等、一致性）、策略（红包、群管理、风控、会话刷新轮换等业务规则）全部在 Rust**（`crates/ffi` 经 UniFFI 导出 + `crates/*` 核心），通过契约 / FFI 暴露给壳；**native 不得持有第二份业务真值**。
 
-这条原则与 `docs/architecture/12-code-map-and-boundaries.md` §1 的五平面一致：呈现平面（Screen/ViewModel/UiState）与宿主平面（FFI/IPC/本地存储/事件）在端上，服务平面（`crates/features/*`、`crates/platform`）在 Rust；契约平面（`contracts/*.json`、`tools/codegen`）是唯一真值。
+这条原则与 [current-state.md](current-state.md) 的目标分层一致：呈现平面（Screen/ViewModel/UiState）与宿主平面（FFI/IPC/本地存储/事件）在端上，服务平面（`crates/features/*`、`crates/platform`）在 Rust；契约平面（`contracts/*.json`、`tools/codegen`）是唯一真值。
 
-> 注：PR #599（up-gov）已随 `e88763d` 合入 `93b6236`，在 12 号文档补入 **§0.0/§0.1「移动端 / Rust 权责边界」**（`docs/architecture/12-code-map-and-boundaries.md:18-21`），其措辞与本文一致；**12 号 §0.1 为权威原则引用**，本文 17 号是面向静态守卫与 burn-down 落地的展开。
+> 注：本文是面向静态守卫与 burn-down 落地的展开；旧 `12-code-map-and-boundaries.md` 已合并为 [current-state.md](current-state.md)，其路径仅作兼容重定向。当前 Android 为 `WxlikeClient` 单核但尚未接实时，iOS 仍双开 `CoreHandle`+`WxlikeClient`（见 current-state.md §4 与 roadmap Phase C）。
 
 ---
 
@@ -124,5 +124,5 @@
 - FFI 入口：`apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/WxlikeCore.kt:40,410-412`；错误投影 `core/CoreFailure.kt:3`。
 - OS 集成正例：`core/session/AndroidKeyStoreSessionCrypto.kt:7-12,59,117`；`data/call/AndroidHttpCallSignalingGateway.kt`；`data/favorites/AndroidHttpFavoritesGateway.kt`；`ui/v2/pages/discover/platform/AndroidDiscoverPlatform.kt:115-117,139,270-278`；`ui/share/ShareTargetActivity.kt:28`；`data/BuiltInEmoji.kt:107-119`。
 - 过渡债反例：`ui/v2/domain/money/RedPacketPolicy.kt:16`；`ui/v2/pages/contacts/GroupManagePolicy.kt:21`；`ui/v2/domain/money/MoneyAmounts.kt:24`；`ui/v2/pages/auth/LoginPageLogic.kt:45-51`；`core/session/SessionRefreshCoordinator.kt`；`data/CoreRepository.kt`。
-- 既有边界：`docs/architecture/12-code-map-and-boundaries.md` §1（L20-71）、D6（L118）、R1/R2（L218-219）、§9（L319-327）；`docs/architecture/13-ffi-binding-pitfalls.md` 坑 1/3/4。
+- 既有边界：[current-state.md](current-state.md)（当前目标/实况与 §4 客户端现状）；[roadmap.md](roadmap.md) Phase B/C（客户端单核/删重复计划）；`docs/architecture/13-ffi-binding-pitfalls.md` 坑 1/3/4。
 - 守卫与测试：`scripts/check-native-shell.py`、`scripts/tests/test_check_native_shell.py`；CI 接入点 `ci/jobs/audit/job.yml:63-64`（`scripts/tests` discover）。

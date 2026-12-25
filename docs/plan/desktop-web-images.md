@@ -1,5 +1,7 @@
 # desktop-web 图片消息 UI 与服务器地址设置页 — 实施与自检记录
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 - 仓库：`/home/user/Doubao/chats/38455306599034882/wxlike-audit`，HEAD `985d08d`（未 commit、未 push）
 - 范围：仅 `apps/desktop-web/src/features/**`；未改 `src/shell/**`、`src/lib/**`、`src/app.tsx`（并行 agent 负责，会话期间这些文件有其在途改动）
 - 契约：`/home/user/.doubao/agent_mode/workspace/desktop-bridge-contract.md`（media.blob.get / app.server.config.* / app.connection.* 字段一字不差）

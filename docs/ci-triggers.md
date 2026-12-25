@@ -148,7 +148,7 @@
 | `mobile-ios` | **`if: needs.select.outputs.mobile == 'true' \|\| needs.select.outputs.full_tier == 'true'`（#633/`ce84299` 起，与 mobile-android 同形；2026-12-19 复核）**，但**非阻断**（不在 `required-checks.json` / `gate.needs`）：绑定生成等跨平台步骤在 Linux 真跑且 fail-closed，`xcodebuild` / xcframework 仅在 macOS + Xcode + 工程齐备时执行，非 macOS 走 step 级 skip 并写 `GITHUB_STEP_SUMMARY`，不伪造产物；job 被 `if` 跳过时同样由 `gate.py` OR 组判为合法路径跳过。**历史语境**：#633 之前同样无 job 级 `if` |
 | `gate` | `if: always()` |
 
-> **2026-12-18 复核（#593 门禁定性，历史语境保留）**：`performance` 在 quick PR（`full_tier=false`）上是 **tier 性 skipped**（`ci/jobs/performance/job.yml:5` 的 `full_tier == 'true'` 条件）；当时 `mobile-android` 因**无 job 级 `if`** 而**全量硬跑**；二者都不是 pending 卡住。仓库现行做法是**单一 `gate` context** + `ci/jobs/build/gate.py` 解释性聚合 skip，**不**把这两个另加为分支保护 required context；依据与理由见 [`docs/architecture/14-quality-gate-two-tier.md`](architecture/14-quality-gate-two-tier.md) §4。
+> **2026-12-18 复核（#593 门禁定性，历史语境保留）**：`performance` 在 quick PR（`full_tier=false`）上是 **tier 性 skipped**（`ci/jobs/performance/job.yml:5` 的 `full_tier == 'true'` 条件）；当时 `mobile-android` 因**无 job 级 `if`** 而**全量硬跑**；二者都不是 pending 卡住。仓库现行做法是**单一 `gate` context** + `ci/jobs/build/gate.py` 解释性聚合 skip，**不**把这两个另加为分支保护 required context；依据与理由见 [`ci/jobs/README.md`](../ci/jobs/README.md) 的门禁矩阵/C0 说明（旧 `architecture/14-quality-gate-two-tier.md` 已随 Phase 1 旧文档清理移除）。
 >
 > **2026-12-19 更新（#633 / `ce84299`，P3-6）**：上句「`mobile-android` 全量硬跑（无 job 级 `if`）」已过时——`mobile-android`/`mobile-ios` 均已加 `if: mobile == 'true' || full_tier == 'true'`，非 mobile 且非 full_tier 的 PR（docs-only、纯 CI 元数据等）会被路径跳过；`mobile-android` 仍为 required 硬门禁（job 内 fail-closed 步骤不变），`mobile-ios` 仍非阻断。`performance` 的 tier 性 skipped 定性不变。
 

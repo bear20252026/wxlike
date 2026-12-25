@@ -1,5 +1,7 @@
 # P4 交付报告：运营合规 + 资金账本 + 通话房间
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 对应合同第五条 P4（4 周 / 验收门槛：账本守恒 + 对账演示、管线演示、测试 ≥18）。
 > 本文是 P4 的**三件套索引**：代码位置、验收命令、设计边界。
 

@@ -1,5 +1,7 @@
 # 平台集成 E 段（G00 / G01-03 / G16）离线可执行交付与阻塞清单
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：本文件只覆盖 E 段剩余 PARTIAL/SEAM 卡——**G00-01~05、G01-03（SEAM）、G16-01~05**。
 > 写权限：`composition/**`、`contracts/common/**`、`ci/**`、`deploy/**`、`tests/e2e/**`、
 > `tools/**`、`packages/wasm-client/**`、`integration-requests/G00|G01|G16/**`、本文件（新建）。

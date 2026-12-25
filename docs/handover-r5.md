@@ -1,5 +1,7 @@
 # 交接任务书 — wxlike R5 审计整改 + 产品贯通（PR #288）
 
+> **历史交接快照（非现行计划）**：记录当时状态与任务，不代表 HEAD 现状；现行入口见 [architecture/current-state.md](architecture/current-state.md) 与 [architecture/roadmap.md](architecture/roadmap.md)。
+
 > 交接人：ZCode（自动化代理）｜日期：2026-10-26（§3 由后续会话在合并后改写）
 > **状态：已合并**。PR #288 以 rebase 并入 main；本文 §3 记录每个红的真因与判据，
 > 不再是待办清单。分支保护已改成只要求 `gate`（见 §3.0）。

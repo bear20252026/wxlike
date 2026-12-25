@@ -1,5 +1,7 @@
 # G09 通话 / 直播桌面端落地计划与实现说明
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：G09-01 ~ G09-05（PARTIAL 卡）+ 桌面端通话 UI。
 > 所有权：仅写 `crates/rtc/**`、`crates/features/calls/**`、
 > （`crates/sfu/**` 已在 #671 归档至 `archive/sfu/**`，不再是活跃写区）

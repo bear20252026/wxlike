@@ -1,5 +1,7 @@
 # WxLike 桌面端 0.4.2 变更与阻塞说明（r42/docs）
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 面向主控 / 验收 / 后续合并者。本文陈述 `r42/docs`（起点 `4c61355`）的变更，已随 PR **#477** squash 合并进 main
 > （squash commit `5721162ee9ac082f437ca0528868ae3e70f47ac0`，tag `v0.4.2` → `5721162`）；`legacy-ui-final`（→`7e0ec8f`）也已推送 origin。
 > 本文不写"已全部完成"：未做、被阻塞、代码自相矛盾之处均在第 6、9 节如实列出。

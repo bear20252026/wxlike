@@ -1,5 +1,7 @@
 # G08 小程序域（包格式/供应链 · 隔离运行 · 权限 broker · 目录/撤销 · 示例工具链）实现计划与交付清单
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围（G08 独占写权限）：`crates/container/**`、`crates/dpage/**`、`crates/features/miniapps/**`、
 > `packages/mini-sdk/**`、`apps/desktop-web/src/features/mini/**`、`integration-requests/G08/**`、
 > `docs/plan/miniapps.md`，以及**仅新建** `ui/src-tauri/src/core_bridge/domains/mini.inc`。

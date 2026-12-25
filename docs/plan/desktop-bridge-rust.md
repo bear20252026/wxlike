@@ -1,5 +1,7 @@
 # 桌面桥 Rust 侧补齐说明：platform 域 / media.blob.get / app 服务器与连接
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 - 仓库：`/home/user/Doubao/chats/38455306599034882/wxlike-audit`，起始 HEAD `985d08d`
 - crate：`ui/src-tauri`（lib 名 `wxlike_ui_lib`）
 - 契约：`/home/user/.doubao/agent_mode/workspace/desktop-bridge-contract.md`（冻结，字段一字不差）

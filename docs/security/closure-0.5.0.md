@@ -1,5 +1,7 @@
 # 安全漏洞闭合报告 · 0.5.0（A 套 Dependabot 13 条 / B 套代码级 13 条 / OSV 9 条）
 
+> **历史证据口径（2026-12-25）**：本文引用的旧 Phase 1 架构审计 `docs/architecture/00`–`11` 已从现行文档树移除；当前架构实况与计划见 [`../architecture/current-state.md`](../architecture/current-state.md) 与 [`../architecture/roadmap.md`](../architecture/roadmap.md)。
+
 > **基线**：`main @ 9a84abf60c7743cd176922c08d0ae8519bf380bb`（PR #492 合并提交；本表状态覆盖 #480–#492）。
 > **#492 定点更新（2026-12-12）**：S-04 已由 #492 事务化收口并闭合（迁移 v16 `generic_idempotency_state_lease`），B 套计数更新为 **12 闭合 / 0 部分 / 1 外部阻塞（C-11）**；下文 §7 保留 #491 在 `d797718` 的原始修订记录作为历史，其"部分修复"表述以本文件 §0/§2/§6 的最新状态为准。
 > **版本**：`0.5.0`（`ui/src-tauri/tauri.conf.json:4`，PR #489 `904cdab` bump）。

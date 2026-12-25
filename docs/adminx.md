@@ -1,6 +1,6 @@
 # adminx — 运营后台（Zone D：D1 只读后台 / D2 审计检索与工单 / D3 RBAC + MFA）
 
-> 2026-10-20 · 对应 `docs/task-assignment.md` §5 Zone D 与 `docs/parallel-tracks.md` 轨道 A
+> 2026-10-20 初稿曾对应 `docs/task-assignment.md` §5 Zone D 与 `docs/parallel-tracks.md` 轨道 A（两文均已转为历史资料/废止声明，不代表现行组织方式；现行架构与计划见 `docs/architecture/current-state.md` / `roadmap.md`）
 > 代码：`crates/admin`（管理面 crate）· 蓝图位置：ADR-15 / P6
 >
 > **2026-12-22（#683 PR1 #702 + PR2 部署收口）当前形态**：admin **已嵌入 `wxlike-server`

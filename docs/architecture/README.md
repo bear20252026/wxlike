@@ -1,47 +1,26 @@
-# 架构审计与目标设计（Phase 1）导航
+# 架构文档入口
 
-本目录为 Phase 1 只读架构审计与目标设计文档集，基线 `origin/main @ 9fe3a6d`（0.4.3）：12 份审计/设计文档 + 8 份 ADR；工单结论以 `07-issue-register.md` 为准。
+> 本目录的现行权威只有三篇：本页（导航/目标摘要）、[current-state.md](current-state.md)（截至 2026-12-25 的实况）、[roadmap.md](roadmap.md)（唯一执行计划）。
+> 旧 Phase 1 审计 `00`–`11`、旧迁移路线 `10`、RFC 分轨设计 `15`/`16`、`14` 已从现行树移除（`12` 仅保留重定向）；历史原文在 Git 历史中，不再作为现状或计划依据。
 
-> **当前工作树（2026-12-13）的代码地图、目标分层与迁移顺序，见 [12-code-map-and-boundaries.md](12-code-map-and-boundaries.md)。** 00–11 是旧基线审计，读现状时以 12 为准。
+## 目标（一句话版）
 
-## 审计与设计文档（12）
+单一 `wxlike-server`（PG 唯一生产库、单共享 `PgPool`、原生 async sqlx、Redis/NATS MQ 路由、MqHub 同时服务 QUIC + `/ws`、内嵌回环 admin、LiveKit SFU）＋单一共享 Rust 客户端核心（`wire` → `transport-client` → `client-core` → `client-native`/`client-web`，四端薄壳由 `contracts/` 生成物驱动）＋单一 wire v3（`ClientHello{device_id}` + `Subscribe` + 按会话 `Resume`）＋统一运维面（`/ready`、`trace_id`、OS 密钥链、S3 媒体、MqHub 优雅排空）。
 
-- **[00-summary.md](00-summary.md)**：总报告——8 个架构根因、111 条去重 IR 与一页结论。
-- **[01-desktop-win-ui.md](01-desktop-win-ui.md)**：桌面新 UI（win + 保留 shell/lib）审计，D-01…D-28。
-- **[02-tauri-bridge.md](02-tauri-bridge.md)**：Tauri/Rust 宿主与 core bridge 审计，R-01…R-24。
-- **[03-server-api.md](03-server-api.md)**：服务端 `server/**` 与相关 crates 审计，S-01…S-31。
-- **[04-android-v2.md](04-android-v2.md)**：Android v2（32 kt/44 页，WIP 未入库）审计，A-01…A-28。
-- **[05-ci-release-quality.md](05-ci-release-quality.md)**：CI/发布/质量体系审计，C-01…C-20 与 gate 聚合器实测。
-- **[06-qa-security-debt.md](06-qa-security-debt.md)**：跨端 QA/安全/技术债与根因聚类，Q-01…Q-34、RC-1…RC-8。
-- **[07-issue-register.md](07-issue-register.md)**：统一工单底表，165 条去重为 111 IR，含跨审计勘误 E1…E8。
-- **[08-target-architecture.md](08-target-architecture.md)**：目标架构顶层设计，8 根因各对应一条决策与验收。
-- **[09-keep-rewrite-delete-merge.md](09-keep-rewrite-delete-merge.md)**：模块/资产 KEEP/REWRITE/DELETE/MERGE 去留清单。
-- **[10-migration-roadmap.md](10-migration-roadmap.md)**：分阶段重构路线：PR 序列、依赖、验收、回滚、风险。
-- **[11-external-blockers.md](11-external-blockers.md)**：外部阻塞清单（凭据/授权/他人决策）及状态。
+## 当前状态（摘要，详见 current-state.md）
 
-## RFC 演进设计（#571 方向 1）
+- 目标方向成立且仍在坚持；已落地 admin 内嵌、原生 async PG 仓储（publishing/commerce/content 等）、浏览器 wire v3、PG fail-closed 启动守卫、诚实 `known-gaps`。
+- **核心问题仍是双轨蔓延**：服务端默认 SQLite + 3 条 `pg_stack_blockers()`、12 处独立 PgPool、`block_on`/55 处 `spawn_blocking`；客户端 4 套实时栈 + 两套握手方言；iOS 双 FFI 核心双 SQLite；通话 300ms HTTP 轮询 + 双 API + 未接线 LiveKit；运维缺 `/ready`/`trace_id`/优雅排空/OS 密钥链。
+- 旧 `docs/parallel-tracks.md` 的“新增 crate 优先”规则已废止；统一按 [roadmap.md](roadmap.md) 的 Phase 0 + A–D 执行。
 
-- **[15-rfc571-direction1-transport-ffi.md](15-rfc571-direction1-transport-ffi.md)**：RFC #571 方向 1（传输层拆分 + Android FFI 实时长连接 + 端侧共享内核）设计/验收文档：PR #576、#578、#580 均已合并（文档 PR #584 开放中）的依赖边界、FFI 事件协议、outbox/续期共享内核、验收对账、Android 真机步骤与分阶段回滚边界。
+## 文档清单
 
-## RFC 演进设计（#571 方向 3）
+| 文档 | 性质 |
+| --- | --- |
+| [current-state.md](current-state.md) | **现行实况**：目标 vs 实际、可复核计数、阻塞项、根因、易误读口径 |
+| [roadmap.md](roadmap.md) | **唯一执行计划**：Phase 0 冻结建账 → A 服务端单栈 → B 桌面/Web 单核 → C 删重复/死重 → D 扩展，含硬退出条件 |
+| [adr/](adr/) | 架构决策记录（ADR-001…008）。ADR 是决策背景，不是完成状态；完成状态只看 current-state/roadmap |
+| [13-ffi-binding-pitfalls.md](13-ffi-binding-pitfalls.md) | 专项记录：UniFFI 绑定/生成物踩坑（长期有效） |
+| [17-native-shell-boundary.md](17-native-shell-boundary.md) | 专项规则：原生壳与 Rust 权责边界；`scripts/check-native-shell.py` 的规则依据 |
 
-- **[16-rfc571-direction3-relations-convergence.md](16-rfc571-direction3-relations-convergence.md)**：RFC #571 方向 3 阶段 2b 收尾文档：platform relations SQL 经 `RelExec` 薄端口收敛到 `wxlike_relations`（24 个 `*_via`；PR #581/#585/#587/#588/#590/#592/#594/#595 均已合并）的等价性范式、测试与 CI、刻意不做的剩余项及原因，以及 `arch_hotspots.py` 阶段 3 度量基线。
-
-## 架构决策记录（ADR，8）
-
-- **[ADR-001](adr/ADR-001-contract-single-source.md)**：契约作为唯一真值，其余由生成。
-- **[ADR-002](adr/ADR-002-async-state-model.md)**：统一异步状态模型（8 状态），替代四端各自写法。
-- **[ADR-003](adr/ADR-003-error-envelope.md)**：统一错误信封，禁止用空值表示失败。
-- **[ADR-004](adr/ADR-004-storage-uniqueness-migration.md)**：唯一性由存储保证 + 版本化迁移。
-- **[ADR-005](adr/ADR-005-no-dual-track.md)**：禁止追加式双轨并存，收敛必须带删除期限。
-- **[ADR-006](adr/ADR-006-capability-probe.md)**：能力状态由运行时探针产生，不靠手写登记表。
-- **[ADR-007](adr/ADR-007-android-v2-land-as-is.md)**：Android v2 以“原样平移”入库，不重写。
-- **[ADR-008](adr/ADR-008-ci-tiers-and-triggers.md)**：CI 分层与触发模型，含 workflow scope 现实处置。
-
-## 建议阅读路径
-
-先读 [00](00-summary.md) 建立全局 → [07](07-issue-register.md) 工单底表（含勘误）→ [08](08-target-architecture.md) 目标架构 → [10](10-migration-roadmap.md) 落地路线；去留判断查 [09](09-keep-rewrite-delete-merge.md)，外部依赖查 [11](11-external-blockers.md)，域内细节回查 01–06，设计取舍查 `adr/`。
-
-## 变更声明
-
-本轮为 docs-only 提交：仅新增/修订 `docs/architecture/**`，**未改任何代码或配置**，未 push、未开 PR；文中 `file:line` 均指向基线 `9fe3a6d`，保持原样。
+> 其他目录入口见 [docs/README.md](../README.md)。历史审计、旧 handover、旧 `docs/plan/*` 实施记录均标注为历史资料，不得当作现行架构或计划引用。

@@ -1,5 +1,7 @@
 # C-11：Trivy 镜像扫描是假门禁 —— 待应用的补丁
 
+> **历史补丁说明（2026-12-25）**：文中引用的旧 `docs/architecture/11-external-blockers.md` 已从现行树移除；当前外部阻塞/计划口径见 [`../../architecture/current-state.md`](../../architecture/current-state.md) 与 [`../../architecture/roadmap.md`](../../architecture/roadmap.md)。
+
 ## 问题
 
 `ci.yml` 的 `C9 image vulnerability scan` 步骤形同虚设，两道开关都关着：

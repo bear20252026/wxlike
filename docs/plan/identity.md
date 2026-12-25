@@ -1,5 +1,7 @@
 # G02 身份 / 关系 / 安全域桌面端落地计划与实现说明
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：G02-01 ~ G02-07、G02-09（PARTIAL 卡）的**后端 crate + 桌面桥碎片**。
 > 不含桌面 UI（`apps/desktop-web/**`、`ui/src-tauri/src/**` 除本碎片外），属其他代理。
 > 所有权：仅写 `crates/features/identity/**`、`crates/features/relations/**`、

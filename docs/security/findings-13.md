@@ -1,5 +1,7 @@
 # 两份「13 条」：Dependabot 13 条告警 + 代码级 13 条漏洞（复核版）
 
+> **历史证据口径（2026-12-25）**：本文引用的旧 Phase 1 架构审计 `docs/architecture/00`–`11` 已从现行文档树移除，相关编号仅作历史追溯；当前架构实况与计划见 [`../architecture/current-state.md`](../architecture/current-state.md) 与 [`../architecture/roadmap.md`](../architecture/roadmap.md)。
+
 > 本文件同时承载两个**恰好都是 13 条**、但口径完全不同的集合：**A. Dependabot 13 条 npm 依赖告警**（GitHub 安全页面口径，见 §3）与 **B. 代码级 13 条漏洞**（Phase 1 人工审计，`Q-*`/`S-*`/`C-11`，见 §1/§2）。二者不可相加、不可互相替代；另有的 **OSV 9 条**（§4）是第三套依赖卫生口径。详见 §0.1。
 
 > **基线**：`main @ b0d1985`（PR #481，Android v2 全量平移入库）；本文件在分支 `p2/findings` 上撰写，工作树干净。

@@ -1,5 +1,7 @@
 # G05 内容域实施计划（朋友圈 / 公众号 / 收藏 / 视频号 / 统一搜索 / 状态）
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：G05-01 ~ G05-06 六张 PARTIAL 卡的**桌面端落地波次**（G00 纯拆分 + 桥碎片 + UI）。
 > 契约：`contracts/domains/content/contract.json`、`favorites/contract.json`、`search/contract.json`。
 > 桥契约：`desktop-bridge-contract.md` 第七节「全量交付的文件所有权与注册协议」。

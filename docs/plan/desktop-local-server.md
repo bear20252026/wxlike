@@ -1,5 +1,7 @@
 # 本地最小服务端启动（开发用）
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 目标：开发者在本机用**一条命令**起一个能用的最小服务端——SQLite 初始化、
 > HTTP + QUIC 回环监听、健康检查——并真跑验证过。
 >

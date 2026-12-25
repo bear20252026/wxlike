@@ -1,5 +1,7 @@
 # wxlike 开发任务书（WBS + 验收标准）
 
+> **历史任务文档（非现行计划）**：仅保留作任务/契约历史参考；现行架构与计划见 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md)。
+
 > 版本 2026-10-16。面向外包/协作开发者。**每条验收标准都必须可用命令或测试验证**，
 > 无法客观验证的表述一律不作为验收项。
 > 配套阅读：[reference-projects.md](archive/reference-projects.md)（架构参考）、[THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)（许可边界）。

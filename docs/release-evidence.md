@@ -1,5 +1,7 @@
 # WxLike 桌面端发布证据清单与缺口（`r2/signing`）
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 基线：`f79cbe5`（`main`），分支 `r2/signing` 只新增文档与签名脚本，**不依赖**
 > `r2/release` / `release/0.4.1-r2` 的 0.4.1 bump 与真实化改动。
 > 本文如实区分“已存在的证据”与“尚未取得的证据”；**不把未签名/未公证/未真机闭环写成已完成**。

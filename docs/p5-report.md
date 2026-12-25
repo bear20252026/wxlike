@@ -1,5 +1,7 @@
 # P5 进度报告：直播控制面 + 小程序包签名（第一增量）
 
+> **历史时点报告（非现行架构/计划）**：数字与结论属于当时快照；当前架构与计划以 [architecture/current-state.md](architecture/current-state.md) / [architecture/roadmap.md](architecture/roadmap.md) 为准。
+
 > 合同第五条 P5 是 8 周量级（Flutter 三端 / 直播 / 小程序 M1–M5 / 点播完整版 /
 > Web 工程 / 多语言 / 数据导出 / 国内厂商推送）。本文件记录**已交付的第一增量**
 > 与**明确的环境受限项**，不做"已全部完成"的表述。

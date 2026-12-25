@@ -1,5 +1,7 @@
 # G03 桌面壳三块补缺：秘密聊天 / 本地历史 / 会话管理 —— 落地计划与实现说明
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 范围：把旧 UI 独占、新桌面壳（`apps/desktop-web` + `core_bridge`）仍缺的三块在
 > **不恢复旧 UI** 的前提下落成真实代码。
 > 所有权：仅写 `crates/message/**`、`crates/features/messaging/**`（新建 crate）、

@@ -1,5 +1,7 @@
 # #682 PR 2.2 — 旧平台 64 REST 路由 → 新 content/favorites action 覆盖矩阵
 
+> **历史实施记录（非现行计划）**：现行架构与执行计划以 [architecture/current-state.md](../architecture/current-state.md) 与 [architecture/roadmap.md](../architecture/roadmap.md) 为准；本文保留作模块契约/证据参考。
+
 > 分支 `fix/682-pr22`（基于 PR 2.1 `26e9093f`）。本文件记录旧 `crates/platform/src/{video_feed,moments,articles,favorites,notes,stickers,content_index}.rs`
 > 中 **64 个 method+path 处理器**在合并后的 `wxlike-content` 动作面（`crates/features/content/src/http.rs`
 > 的 `CONTENT_ACTIONS` + `dispatch`）的覆盖情况。**未覆盖项不声称 parity 完成**，统一在文末列 PR2.4 阻断项与证据。
