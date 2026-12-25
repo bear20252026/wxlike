@@ -406,24 +406,15 @@ pub async fn start_stack_with_secrets(
 ) -> anyhow::Result<Stack> {
     let (secrets, message_port, platform, content_pg, commerce_pg, message_backend, video_pg) =
         prepare_stack_runtime(&opts, supplied_secrets).await?;
-    let (
-        router,
-        store,
-        offline,
-        video_state,
-        history_archive,
-        archive_writer,
-        hub_storage,
-        hub_outbox,
-        search,
-    ) = build_backend_handles(
-        &opts,
-        &message_backend,
-        &platform,
-        &secrets,
-        video_pg.as_ref(),
-    )
-    .await?;
+    let (router, store, offline, video_state, history_archive, hub_ports, hub_storage, search) =
+        build_backend_handles(
+            &opts,
+            &message_backend,
+            &platform,
+            &secrets,
+            video_pg.as_ref(),
+        )
+        .await?;
 
     // W1d：把后端中立消息端口克隆给 hub 写路径（SQLite 下端口背后是组合根共享
     // MessageStore，PG 下为 PgMessageStore 原生端口）；`message_port` 本体随后
@@ -432,8 +423,8 @@ pub async fn start_stack_with_secrets(
         &opts,
         router,
         hub_storage,
-        archive_writer,
-        hub_outbox,
+        hub_ports.archive_writer,
+        hub_ports.delivery_outbox,
         message_port.clone(),
         offline,
         &platform,
@@ -507,6 +498,12 @@ pub async fn start_stack_with_secrets(
     })
 }
 
+/// hub 写侧端口组：归档写端口 + 投递任务端口（PG 模式均为 `Some`，共用共享池）。
+struct HubPorts {
+    archive_writer: Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    delivery_outbox: Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
+}
+
 /// 组装消息后端相关运行时句柄：MQ 路由、节点本地 Store、离线队列、视频状态、
 /// history 归档读/写端口与全局消息搜索。SQLite/PG 按 [`crate::message_backend::MessageBackend`]
 /// 分派，与 [`build_history_archive`] 同一套后端口径；PG 模式不把节点本地 Store 作为
@@ -523,9 +520,8 @@ async fn build_backend_handles(
     Arc<dyn wxlike_net::offline::OfflineStore>,
     wxlike_video::VideoState,
     Arc<dyn HistoryArchivePort>,
-    Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    HubPorts,
     Option<Arc<Store>>,
-    Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
     Arc<dyn MessageSearchPort>,
 )> {
     let router = build_mq_router(&opts.mq_mode).await?;
@@ -539,7 +535,7 @@ async fn build_backend_handles(
     // #684 3B-3a：history 归档读路径 + hub 归档写路径按后端分派（SQLite 包共享
     // Store；PG 走同一 PgHistoryArchive 池的读/写适配器），详见 [`build_history_archive`]。
     // #684 3B-3g：PG 模式额外拿回共享 PG 归档池，供消息搜索原生投影使用。
-    let (history_archive, archive_writer, hub_storage, hub_outbox, pg_archive) =
+    let (history_archive, archive_writer, hub_storage, delivery_outbox, pg_archive) =
         build_history_archive(message_backend, store.clone()).await?;
     // 全局消息搜索按后端显式选择（#684 3B-3g）：SQLite 走节点本地 Tantivy（零回归）；
     // PG 走 M039 归档表 search_text ILIKE 投影（PgArchiveMessageSearch），不挂本地 Tantivy。
@@ -560,9 +556,11 @@ async fn build_backend_handles(
         offline,
         video_state,
         history_archive,
-        archive_writer,
+        HubPorts {
+            archive_writer,
+            delivery_outbox,
+        },
         hub_storage,
-        hub_outbox,
         search,
     ))
 }
@@ -670,7 +668,7 @@ async fn build_feature_app(
 ///    `Arc<PgHistoryArchive>` 池），hub 内容帧写/撤回/重放/回执经它落 M037；
 /// 3. `hub_storage`：hub 的节点本地 Store，仅 SQLite 模式为 `Some`（legacy 归档写 +
 ///    delivery_outbox）；PG 模式为 `None`，hub 不再把节点本地 SQLite 当归档真相；
-/// 4. `hub_outbox`：hub 投递任务端口，仅 PG 模式为 `Some`（M040
+/// 4. `delivery_outbox`：hub 投递任务端口，仅 PG 模式为 `Some`（M040
 ///    `hub_delivery_outbox`，与归档写共用同一共享池）；SQLite 为 `None`，回退
 ///    `hub_storage` 的本地 `delivery_outbox`；
 /// 5. `pg_archive`：共享 PG 归档池，仅 PG 模式为 `Some`，供 #684 3B-3g 的
