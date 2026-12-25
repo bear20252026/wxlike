@@ -41,6 +41,7 @@
 - 生产源码仍有 **12 处**独立建池：`PgPoolOptions::new` 11 处 + `PgPool::connect` 1 处（`crates/ledger` 中另有 2 处仅测试用未计）；各自设置 `max_connections(8/10)`，不是组合根单共享池。
 - `crates/platform/src/storage.rs` 的 `PostgresPool` 自建专属 Tokio runtime：multi-thread 内用 `block_in_place(|| runtime.block_on(...))`，current-thread 用额外线程兜底，连接上限硬编码 8（`storage.rs:194-259`）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
+- **部署链路仍按 SQLite 写死**：`docker-compose.yml`、`containers/server/`、`deploy/` 没有 `WXLIKE_STORAGE`/`WXLIKE_PG_PARTIAL_OPT_IN` 配置，`deploy/production/backup.sh` 只做 SQLite `.backup`（不含 PG base backup/PITR）；`docs/ops/pg-cutover-runbook.md` 目前只是演练 runbook，不是已接入的部署路径。即使代码侧清掉 3 条 blocker，按现有 deploy 资产仍切不到多实例 PG。
 - `#735` 为了避免同步 DB 饿死 MqHub 的异步投递，曾在测试中把两个重型用例串行化并把 Tokio `worker_threads` 从 4 提到 8；这是**症状压制**，不是并发架构修复（见 roadmap Phase A3 的退出条件）。
 
 **判断**：PG 不是“还差 10% 的小尾巴”；剩余 3 条是消息语义/多实例一致性/设备语义的结构性缺口，而 12 个池与同步桥会让任何“已 PG 化”的声明失真。
@@ -60,7 +61,9 @@
 - `QuicEventSource` 已在 `client-native`/`transport-client` 提供，但 `ui/desktop-core` 无引用（0 命中）；`SendFlightGate` 因无生产调用方已在 HEAD 删除（`crates/client-core/src/outbox_kernel.rs:17-21`），FFI 仍用粗粒度 `send_lock: Mutex<()>`。
 - iOS `apps/mobile-ios/WxlikeMobile/App.swift:69,75` 同时启动 `CoreHandle`（CoreGateway）与 `WxlikeClient`（WxlikeClientGateway），各自一个数据目录/SQLite 文件。
 - Android 已删除 `CoreHandle/CoreGateway`（生产只有 `WxlikeClient` 单核，`WxlikeCore.kt`），但 `apps/mobile-android` 与 `apps/mobile-ios` 均 **没有任何 `start_realtime`/`subscribe_events` 调用**；Android 仍有独立的 Kotlin `SessionRefreshCoordinator`，未接 FCM，iOS 未接 APNs/CallKit，且 iOS 当前仍是未编译签名的脚手架。
-- 发送/幂等仍不对称：桌面文本/图片带 `idempotency_key` 走 HTTP，文件/语音/贴纸或降级走 QUIC；本地唯一性历史上靠应用层约束。
+- Android 单核化留下功能缺口：类型化 `WxlikeClient` 没有导出群写动作，`GroupManagePolicy.kt` 的建群/群改名固定返回 `NOT_IMPLEMENTED`（显式降级而非假成功）；iOS 则仍双开 `CoreHandle` + `WxlikeClient` 两份数据库。Phase C1 必须收编动作面并补齐缺口，不能只删一套 FFI。
+- UniFFI 工程风险仍在：`crates/ffi/regenerate.sh` 产出的 cdylib 约 162 MB（4 核约 10+ 分钟）并竞争 Cargo `target/` 锁；`apps/mobile-android/.gitignore` 忽略 `app/src/main/jniLibs/**/*.so`，本地单独 `assembleDebug` 不会因缺 `.so` 失败；但 CI `mobile-android` 已强制三 ABI 构建、拷入并校验 APK 内 `libwxlike_ffi.so`，所以“新增 CI 检查 APK ABI”不是待办，待办是本地构建前 preflight 与 release 签名链。
+- 发送/幂等仍不对称：桌面文本/图片带 `idempotency_key` 走 HTTP，文件/语音/贴纸或降级走 QUIC；本地唯一性历史上靠应用层约束。`SendFlightGate` 已因无生产调用方在 HEAD 删除（剩余 `Mutex<()>` 粗锁在 FFI），不要按“已建但未接线”计。
 
 ## 5. 通话（RTC）：双 HTTP API + 300ms 轮询 + 未接线 LiveKit
 
@@ -75,11 +78,15 @@
 - **密钥**：`CoreHandle::open` 默认仍用 `FileSecrets`（磁盘十六进制明文 `secrets.tsv`）；OS 密钥链/keystore 只是接缝（`SECRETS-OS-BACKED` open）。
 - **MqHub 生命周期**：`server/src/stack/mod.rs:104` 使用 `MqHub::leak()` + `HubLease`；关停只注销路由，不排空存活 QUIC/WS 连接与 Hub 任务，依赖进程退出清理。
 - **多实例**：媒体对象字节与 `GovernanceLinks` 仍节点本地，阻断无状态多实例部署。
+- **桌面宿主例外面**：业务面已收口到 `core_dispatch`/`core_subscribe`/`core_capabilities`，但 `ui/src-tauri/src/lib.rs` 仍有 `win_control`、`win_state` 以及 macOS 的 `mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window` 作为 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（`ui/README.md`、`ci/jobs/tests/test_ci.py` 守卫）；这些命令需要与 `core_dispatch` 同样的锁策略/错误信封测试，且不得新增例外。
+- **Tauri/glib 告警已过时**：`ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT` evidence 仍写 tauri 2.12.7 + glib 0.18.5 受 `RUSTSEC-2024-0429` 影响；实际 `ui/src-tauri/Cargo.toml`/`Cargo.lock` 已是 tauri 2.13.1、gtk 0.19.0、glib 0.22.11（高于修复线 0.20.0），该告警不应再作为 Linux 桌面已知风险引用，但 JSON 台账文字尚未更新（修改它属于代码/policy 变更，需 PR+gate）。
 
 ## 7. 仓库体量、门禁与流程
 
 - 受跟踪文件 **3,484**，workspace **44** 个 crate；死重：`archive/flutter-mobile` 154 文件、`archive/sfu` 10 文件、`artifacts/agent-reports` 90 文件，另有已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip`。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
+- **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
+- **旧外部阻塞口径**：`11-external-blockers.md` 的 B1（workflow scope 阻塞 Stage S7）已被 HEAD 的 workflow 实际改动（如 `842816e9` 及后续多次 `.github/workflows/ci.yml` 合入）超越，本地也存在 workflow token，不应再作为 CI 收口借口；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
 - `known-gaps` 9 个 open；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
 
 ## 8. 根因：为什么双轨一直存在
@@ -97,3 +104,18 @@
 - README 曾写“18 个职责组、100 张任务卡”，不是 18 个 workflow；当前 `.github/workflows` 为 7 个文件（`ci.yml` 27 个 job）。
 - `SendFlightGate` 已删除；`call://rtc` 已冻结/不再发射；Android 是 `WxlikeClient` 单核，iOS 才是双核双库。
 - `docs/security/*`、`docs/patches/*` 中引用的旧 Phase 1 架构审计 00–11 已不再存在于现行文档树；它们只是历史证据引用，现行结论以本文与 [roadmap.md](roadmap.md) 为准。
+
+## 10. 对《Synchronous SQLite Code vs. Async PostgreSQL》问题清单的核对（2026-12-25）
+
+| # | 附件条目 | 核对结果（基线 `7732bea8`） |
+| --- | --- | --- |
+| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **准确**；`storage.rs` 现为 `194–259` 行（附件 201–267 是旧行号），`block_in_place(|| runtime.block_on(...))`、`max_connections(8)`、55 处 `spawn_blocking` 均存在 |
+| 2 | SQLite 默认 vs 多实例 PG 割接 | **准确并补强**；3 条 `pg_stack_blockers()` 与消息/节点本地 sidecar 缺口成立；附件补充的部署缺口也已核实：`docker-compose.yml`/`containers/`/`deploy/` 无 `WXLIKE_STORAGE`，`deploy/production/backup.sh` 仅 SQLite，已并入本文 §3 与 roadmap A1 |
+| 3 | UniFFI + 移动工具链现实 | **主体准确，CI 结论过时**；Flutter 归档 112 个 Dart 文件/29,014 行，iOS 双核双 SQLite，Android 单核且 `GroupManagePolicy` 建群/改名返回 `NOT_IMPLEMENTED`，UniFFI 坑与 162 MB cdylib 成立；“需新增 CI 检查 APK 缺 `.so`”已过时——`mobile-android` 已硬断言三 ABI `.so`；本地 `assembleDebug` 缺 `.so` 仍不报错，preflight 尚缺 |
+| 4 | HTTP + QUIC 双通道 / 幂等 | **传输双轨准确，`SendFlightGate` 描述过时**；桌面直连 QUIC + 1s outbox 线程、HTTP 发文本/图片、QUIC 发文件/语音/贴纸、v1/v2+v3 双 wire 均成立；`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`，不是“已建未接” |
+| 5 | str0m vs LiveKit SFU | **准确**；两套 `/api/call/*` HTTP 路由、桌面 300ms 轮询、`call://rtc` 已冻结不发射、LiveKit 未接线、RTC-WEAK-NET open 均与 HEAD 一致 |
+| 6 | 单 IPC / Tauri 原生 API / 上游告警 | **边界判断准确，版本与告警过时**；`win_control`/`win_state`/`mac_*` 是 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外，desktop-web 对等缺口成立；实际 Tauri 已是 2.13.1、gtk 0.19.0、glib 0.22.11（已高于 glib 0.20.0 修复线），不再是附件所写 Tauri 2.12.7 + glib 0.18.5 的 `RUSTSEC-2024-0429`；`known-gaps.json` 旧文字需单独 policy PR 更新 |
+| 7 | 并行轨道文件所有权 / 门禁奖励拆分 | **诊断成立，规则已废止**；`parallel-tracks.md` 已改为废止声明、旧“新增 crate 优先”规则失效；57.7% 是 0.4.3 基线 `9fe3a6d` 的旧审计数字，不能作为 HEAD 指标 |
+| 8 | CI / token / 签名阻塞 | **部分过时**；B1 workflow scope 已不阻塞（workflow 已多次直接合入）；`mobile-android` 已在 `required-checks.json` 与 `gate.needs` 且校验三 ABI APK，只有 `mobile-ios` 是非阻断且不在 `gate.needs`；签名证书、真机证据、runner 容量仍真实；仅改 `server/**` 不触发 `mobile=true` 的残余风险仍在 |
+
+> 附件的旧文档引用（`00-summary.md`、`08-target-architecture.md`、`10-migration-roadmap.md`、`11-external-blockers.md`、`parallel-tracks.md`）已随本次文档收口失效，现行依据只保留本文与 [roadmap.md](roadmap.md)。
