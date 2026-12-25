@@ -13,7 +13,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         self.client = client
     }
 
-    /// 打开类型化客户端。dbPath 为 App 私有目录下的 SQLite 文件（Rust 侧 Outbox/Cache）。
+    /// 打开类型化客户端。dbPath 为 App 私有目录下的 SQLite 文件（Rust 侧 Outbox 与本地缓存）。
     public static func open(baseURL: String, dbPath: String) async throws -> WxlikeClientGateway {
         let client = try await runBlocking {
             try WxlikeClient(base: baseURL, dbPath: dbPath)

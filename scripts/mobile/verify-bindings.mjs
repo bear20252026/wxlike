@@ -59,7 +59,7 @@ const BINDING_DIRS = [
 
 // crates/ffi/src/lib.rs `pub use` 之外的兜底类型清单（防止解析失败时漏检）。
 const FALLBACK_FFI_TYPES = [
-  'EventSink', 'SessionInfo', 'WxlikeError', 'Cache', 'WxlikeClient',
+  'EventSink', 'SessionInfo', 'WxlikeError', 'WxlikeClient',
   'ChatMessage', 'FfiMediaBlob', 'FfiMediaUploadResult', 'FfiMediaUploadSession',
   'FfiMediaUploadStatus', 'FfiQrDecision', 'FfiQrExchangeResult', 'FfiQrPoll',
   'FfiQrScanResult', 'FfiQrTicket', 'FfiSmsChallenge', 'FfiUploadPartAck',
