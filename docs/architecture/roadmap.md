@@ -17,7 +17,7 @@
 - 保持 `roadmap.md` / `current-state.md` 为现状/路线的入口；旧架构审计 `00`–`11`、旧路线 `10`、RFC 分轨 `15`/`16` 已从现行树移除（`12` 仅保留重定向；Git 历史与 issue 可追溯）。
 - 重写 `#668`：列出基线计数、工作项、依赖和验收参考；`#684` 作为 Phase A2 的阻塞子项。
 - 把 `batch/684-3b5 @ 7d0da2da` 归类为 **Phase A2 的未验证候选**（未编译、未测试、无 PR，不算交付）。
-- 更新 `ci/jobs/policy/known-gaps.json` 中已过时的外部阻塞口径：`B1 workflow scope` 已被 HEAD 的 workflow 改动超越，不再作为客户端 CI 收口借口；真实外部项保留（签名证书、真机/TCC、runner 容量、产品决策）。
+- 更新外部阻塞口径：`workflow scope` 在当前 token 上仍缺失（工作流文件改动需域主代推），不应作为业务代码/测试收口借口；真实外部项保留（签名证书、真机/TCC、runner 容量、产品决策）。
 
 **完成线索**：`#668` 有最新账本；没有第二份互相冲突的现行计划文档；其他工作照常推进。
 
@@ -60,7 +60,7 @@
 
 ## 3. Phase B：桌面端 + Web 收敛到单核单协议
 
-- **B1 统一 wire v3**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；剩余：桌面 `ui/desktop-core` 接入该实现并删自建泵、`client-web` 去掉 20ms 桥，退役旧 v1/v2 路径。
+- **B1 统一 wire v3**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；`client-web` 去掉 20ms 轮询改为回调 `Waker` 唤醒（2026-12-25）；剩余：桌面 `ui/desktop-core` 接入该实现并删自建泵，退役旧 v1/v2 路径。
 - **B2 桌面端接入共享核心**：`ui/desktop-core` 改用 `client-core::Session` + `EventSource`（QUIC 走 `QuicEventSource` 或合并后的统一实现），删除自定义 `recv_pump_loop`、独立 1 秒 outbox OS 线程与重复本地状态层；发送/重连/租约/幂等只保留一套。
 - **B3 幂等与密钥**：HTTP/QUIC 跨通道统一幂等键，服务端与客户端本地存储均以 DB 唯一约束兜底；桌面密钥迁 OS 密钥链/Keystore，`FileSecrets` 不再是默认；关闭 `SECRETS-OS-BACKED`。
 - **B4 核心 IM 对等**：`apps/desktop-web` 新壳完成核心 IM 页面与 8 状态模型，未实现能力显示 `Unavailable(reason)`，生产零 demo/mock 回退；逐步关闭 `OLD-UI-RETIREMENT`。
