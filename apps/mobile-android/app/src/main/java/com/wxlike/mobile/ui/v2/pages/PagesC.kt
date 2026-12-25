@@ -38,7 +38,7 @@ import com.wxlike.mobile.ui.v2.pages.search.SearchPageV2
 
 // C 组：小程序 / 搜索 / 扫一扫 / 文章 / 位置共享
 //
-// 真实度结论（与 artifacts/agent-reports/android-report.md 页面矩阵一致）：
+// 真实度结论（与页面矩阵一致）：
 // - MiniPage / SearchPage / ReadingPage / LocationPage：BLOCKED（45 个类型化 FFI 方法无入口，服务端无路由）。
 // - ScanPage：BLOCKED（由扫码/同步代理接管；本轮按交接要求保持 HEAD 原样，不改动其取景/手电筒实现）。
 

@@ -87,7 +87,7 @@
 
 ## 7. 仓库体量、门禁与流程
 
-- 受跟踪文件 **3,284**，workspace **45** 个 crate（新增 `crates/pg-runtime` 作为唯一 PG 池/runtime 所有者）；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个），`artifacts/agent-reports` 90 文件、已提交 zip（`design/ui-v2/ui-design-v2-source.zip` 等）与 `docs/full-platform-delivery/archives/*.zip` 仍待清理。
+- 受跟踪文件 **3,191**，workspace **45** 个 crate（新增 `crates/pg-runtime` 作为唯一 PG 池/runtime 所有者）；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个）、`artifacts/agent-reports` 90 个文件及 3 个已提交 zip（`design/ui-v2/ui-design-v2-source.zip`、`docs/full-platform-delivery/...handoff-v1/v2.zip`）。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
 - **旧外部阻塞口径**：`11-external-blockers.md` 的 B1（workflow scope 阻塞 Stage S7）已被 HEAD 的 workflow 实际改动（如 `842816e9` 及后续多次 `.github/workflows/ci.yml` 合入）超越，本地也存在 workflow token，不应再作为 CI 收口借口；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。

@@ -31,7 +31,7 @@ import com.wxlike.mobile.ui.v2.components.WxSheet
  * 页面级真实度矩阵（任务要求重写旧合集 REAL/PARTIAL/演示 自述表；B-2 已把旧合集拆到
  * auth/settings/status/favorites/cards/stickers/profile 各域，本文件仅保留矩阵与状态 Sheet）。
  *
- * 分类口径（与 artifacts/agent-reports/android-report.md 一致）：
+ * 分类口径（与页面矩阵一致）：
  * - REAL：主数据/写操作经 CoreRepository 的 45 个类型化 FFI 方法接通，且具备加载/空/错误三态，错误透出真实 code/message。
  * - PARTIAL：仅有局部真实接线（头部/部分字段/导航壳/少量动作），主域或多数入口仍 BLOCKED。
  * - BLOCKED：FFI 无方法 / 服务端无路由 / 无媒体平面，页面渲染 WxBlockedScreen 或保留交接入口，不渲染伪造条目。

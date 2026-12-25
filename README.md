@@ -29,20 +29,20 @@
 
 **仍未解决的核心问题（详见 current-state.md）**
 
-- **双轨蔓延**：服务端仍默认 SQLite，PG 被 3 条 `pg_stack_blockers()` 阻塞；生产源码仍有 12 处独立创建 PgPool，`crates/platform/src/storage.rs` 用专属 Tokio runtime + `block_in_place` 包装同步 DB，`server/src` 仍有 55 处 `spawn_blocking`。
-- **客户端没有真正共享一个核心**：桌面 `ui/desktop-core` 自持 QUIC 接收泵/outbox 线程；浏览器走 wire v3；FFI `WxlikeClient` 走 v1/v2 `Hello{token}`；`CoreHandle` 是另一套 EventSource 运行时；iOS 同时打开两个 FFI 核心与两个 SQLite 文件，Android 单核但未接实时（无 `start_realtime`/`subscribe_events` 调用）。
-- **RTC 双轨**：桌面通话仍每 300ms HTTP 轮询信令；`crates/platform` 同时存在多方与 1v1 两套通话 HTTP API；LiveKit 已选定但未接线。
-- **运维未收口**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 明文默认、`MqHub::leak()` 关停不排空连接、媒体字节与 `GovernanceLinks` 仍节点本地。
-- **工作流自相矛盾**：本文档清理前，仓库同时存在多套互相冲突的计划/并行规则；本轮已把旧架构审计 00–11、旧迁移路线、RFC 分轨设计移出现行集（`architecture/12` 仅留重定向），旧并行规则废止，统一到 `roadmap.md`。
+- **双轨蔓延**：服务端仍默认 SQLite，PG 被 2 条 `pg_stack_blockers()` 阻塞；生产源码的 PgPool/同步桥 runtime 已统一为 `wxlike-pg-runtime::SharedPg`（全进程 1 池 1 runtime，2026-12-25），但请求路径仍有 `block_on`/`spawn_blocking` 同步桥。
+- **客户端仍不对称**：桌面 `ui/desktop-core` 自持 QUIC 接收泵/outbox 线程；浏览器与 FFI `WxlikeClient` 已走 wire v3；移动端已统一为 `WxlikeClient` 单核单 SQLite 并接实时（`CoreHandle` 与 Dart 链已删除），但桌面密钥链/推送/真机证据未完成。
+- **RTC 双轨**：桌面 `callrtc` 死引擎（300ms HTTP 轮询）已删除；`crates/platform` 仍存在多方与 1v1 两套通话 HTTP API；LiveKit 已选定但未接线。
+- **运维未收口**：无 `/ready`、无全链路 `trace_id`、`FileSecrets` 明文默认、`MqHub::leak()` 关停不排空连接、媒体字节仍节点本地。
+- **文档已收口**：现行事实与路线统一到 `docs/architecture/current-state.md` / `roadmap.md`，旧架构审计 00–11、旧迁移路线、RFC 分轨设计与旧并行规则均已移出现行集。
 
-仓库规模约 3,286 个受跟踪文件（已删 `archive/` 与全部 Dart 链路；`artifacts/agent-reports` 等死重待清）；workspace 共 44 个 crate；当前 87 个 OPEN issue、0 个 OPEN PR。
+仓库规模约 3,191 个受跟踪文件（已删 `archive/`、全部 Dart 链路、`artifacts/agent-reports` 与提交的 zip 归档）；workspace 共 45 个 crate；当前 87 个 OPEN issue、0 个 OPEN PR。
 
 ## 仓库结构（顶层）
 
 | 路径 | 说明 |
 | --- | --- |
 | `server/` | `wxlike-server` 组合根：HTTP/QUIC/MqHub、挂载各域、内嵌回环 admin |
-| `crates/` | 44 个工作区成员：`wire` / `transport-client` / `client-core` / `client-native` / `client-web` / `ffi`、`platform`、`net`/`mq`/`push`、`features/*`、`ledger`/`commerce`/`publishing` 等 |
+| `crates/` | 45 个工作区成员：`wire` / `transport-client` / `client-core` / `client-native` / `client-web` / `ffi`、`platform`、`net`/`mq`/`push`、`features/*`、`ledger`/`commerce`/`publishing`/`pg-runtime` 等 |
 | `ui/` | `src-tauri` 桌面宿主 + `desktop-core`（Tauri 桌面业务层；当前仍是待收敛的直连 QUIC 实现） |
 | `apps/` | `desktop-web`（React 19 + Vite，新桌面壳入口）、`mobile-android`（Kotlin/Compose）、`mobile-ios`（Swift 脚手架）、`admin` |
 | `contracts/` | 跨端契约与生成输入（TS/Rust/Kotlin/Swift 动作、类型、错误码） |
