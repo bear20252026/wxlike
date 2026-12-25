@@ -47,7 +47,8 @@ pub(crate) fn secret_ttl_or_fail_closed<E: std::fmt::Display>(
     }
 }
 pub use model::{
-    allowed_convs, authorize_conv, message_json, message_json_with_seq, MAX_DIRECT_CONV_SCAN,
+    allowed_convs, authorize_conv, authorize_conv_async, message_json, message_json_with_seq,
+    MAX_DIRECT_CONV_SCAN,
 };
 
 /// Shared by the history/search handlers (they need the platform for

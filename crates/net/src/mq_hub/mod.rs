@@ -30,6 +30,7 @@ mod reject;
 mod routing;
 mod session;
 mod state;
+mod store_offload;
 mod tasks;
 
 #[cfg(test)]

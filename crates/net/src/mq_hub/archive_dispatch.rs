@@ -12,6 +12,7 @@ use std::sync::Arc;
 use wxlike_core::Envelope;
 
 use super::state::HubState;
+use super::store_offload::offload_store;
 
 /// 回执归属校验所需的原消息信封。
 ///
@@ -41,7 +42,8 @@ pub(super) async fn receipt_original_env(
             eprintln!("[mq-hub] receipt without archival storage, dropping");
             return Ok(None);
         };
-        match store.message_by_id(&target) {
+        let store = store.clone();
+        match offload_store(store, move |store| store.message_by_id(&target)).await {
             Ok(Some(original)) => Ok(Some(original.envelope)),
             Ok(None) => {
                 eprintln!("[mq-hub] receipt for an unknown message, dropping");
@@ -84,7 +86,14 @@ pub(super) async fn recall_permitted(
             // 无权威存储或无目标 id：无法确认 frame 是 sender 自己写的，fail closed。
             return Ok(false);
         };
-        match store.withdraw(&target, &env.conv_id, &env.sender) {
+        let store = store.clone();
+        let conv_id = env.conv_id.clone();
+        let sender = env.sender.clone();
+        match offload_store(store, move |store| {
+            store.withdraw(&target, &conv_id, &sender)
+        })
+        .await
+        {
             Ok(permitted) => Ok(permitted),
             Err(err) => {
                 state.seen.lock().await.remove(env.msg_id);

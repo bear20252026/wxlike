@@ -15,6 +15,7 @@ use super::guards::check_replay;
 use super::model::{ConnId, DELIVER_ABORT_TIMEOUT_MS, DELIVER_WRITE_TIMEOUT_MS};
 use super::routing::{deliver_via_route, RouteOutcome};
 use super::state::HubState;
+use super::store_offload::offload_store;
 
 /// Parse a parked frame into the ledger key: which conversation, which seq.
 ///
@@ -248,8 +249,16 @@ pub(super) async fn persist_content(
             super::guards::check_replay_port(writer.as_ref(), env).await?;
         }
     } else if let Some(store) = &state.storage {
-        // SQLite legacy 路径：同步 Store 归档（既有行为零回归）。
-        archive_content(store, env)?;
+        // SQLite legacy 路径：同步 Store 归档放到 blocking pool，避免并发发送
+        // 占满 Tokio worker、拖垮同运行时的 MqHub 投递定时器。
+        let store = store.clone();
+        let mut owned = env.clone();
+        owned = offload_store(store, move |store| {
+            archive_content(store, &mut owned)?;
+            Ok(owned)
+        })
+        .await?;
+        *env = owned;
     }
     if let Some(mailbox) = &state.mailbox {
         // `mailbox: &Arc<dyn MessageStorePort>`；显式 `as_ref()` 取 `&dyn`，
@@ -274,7 +283,7 @@ pub(super) fn content_recipients(env: &Envelope, members: Option<&[String]>) -> 
 /// 并发写（每个 peer 有自己的写锁），但每个收件人的结果单独记账——这正是
 /// 旧实现缺的那一半：要么整批成功，要么整批不知道。
 /// 过滤重复收件人后的待投递集合；`None` = 全部已投递，整轮可跳过。
-fn pending_recipients(
+async fn pending_recipients(
     state: &Arc<HubState>,
     unique: Vec<String>,
     msg_key: &str,
@@ -285,7 +294,9 @@ fn pending_recipients(
     if msg_key.is_empty() {
         return Some(unique);
     }
-    match store.pending_deliveries(msg_key) {
+    let store = store.clone();
+    let key = msg_key.to_owned();
+    match offload_store(store, move |store| store.pending_deliveries(&key)).await {
         Ok(list) if list.is_empty() => None,
         Ok(list) => Some(list),
         Err(err) => {
@@ -311,14 +322,19 @@ fn spawn_delivery(
     })
 }
 /// 投递成功后记进任务表；失败只进日志，下一轮 patrol 会重领。
-pub(super) fn mark_content_delivered(state: &Arc<HubState>, msg_key: &str, rcpt: &str) {
+pub(super) async fn mark_content_delivered(state: &Arc<HubState>, msg_key: &str, rcpt: &str) {
     let Some(store) = &state.storage else {
         return;
     };
     if msg_key.is_empty() {
         return;
     }
-    if let Err(err) = store.mark_delivered(msg_key, rcpt) {
+    let store = store.clone();
+    let key = msg_key.to_owned();
+    let rcpt_owned = rcpt.to_owned();
+    if let Err(err) =
+        offload_store(store, move |store| store.mark_delivered(&key, &rcpt_owned)).await
+    {
         eprintln!("[mq-hub] mark delivered {msg_key}/{rcpt} failed: {err:#}");
     }
 }
@@ -338,7 +354,7 @@ pub(super) async fn fanout_content(
         return Ok(());
     }
     // 有归档才有任务表；没有归档（纯路由）就退回"每个人都投一遍"。
-    let Some(pending) = pending_recipients(state, unique, msg_key) else {
+    let Some(pending) = pending_recipients(state, unique, msg_key).await else {
         return Ok(());
     };
 
@@ -356,7 +372,7 @@ pub(super) async fn fanout_content(
             }
         };
         match outcome {
-            Ok(RouteOutcome::Delivered) => mark_content_delivered(state, msg_key, &rcpt),
+            Ok(RouteOutcome::Delivered) => mark_content_delivered(state, msg_key, &rcpt).await,
             // 远端只是入队成功；真正退休要等目标 hub 的 DeliveryReceipt。
             Ok(RouteOutcome::RemoteQueued) => {}
             Err(err) => {

@@ -22,6 +22,7 @@ use super::handshake::{
 use super::model::ConnId;
 use super::routing::{route_envelope, route_or_fanout};
 use super::state::{ConnCloser, HubState, PreauthPermit};
+use super::store_offload::offload_store;
 
 pub(super) async fn serve_conn(
     conn: quinn::Connection,
@@ -731,7 +732,10 @@ async fn handle_content(
         hex::encode(env.msg_id)
     };
     if let (Some(store), false) = (&state.storage, env.msg_id == NO_MSG_ID) {
-        store.ensure_deliveries(&msg_key, &recipients)?;
+        let store = store.clone();
+        let key = msg_key.clone();
+        let rcpts = recipients.clone();
+        offload_store(store, move |store| store.ensure_deliveries(&key, &rcpts)).await?;
     }
     fanout_content(state, env, &recipients, &msg_key).await
 }
@@ -748,8 +752,15 @@ async fn replay_content(
         // storage=None 停用，持久投递由 mailbox 端口负责。
         super::guards::check_replay_port(writer.as_ref(), env).await?;
     } else if let Some(store) = &state.storage {
-        check_replay(store, env)?;
-        store.ensure_deliveries(&msg_key, &recipients)?;
+        let store = store.clone();
+        let replay_env = env.clone();
+        let key = msg_key.clone();
+        let rcpts = recipients.clone();
+        offload_store(store, move |store| {
+            check_replay(store, &replay_env)?;
+            store.ensure_deliveries(&key, &rcpts)
+        })
+        .await?;
     }
     tracing::debug!(
         hub = %state.hub_id,

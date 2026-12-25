@@ -11,7 +11,7 @@ use axum::Json;
 use wxlike_core::{Envelope, MsgBody};
 use wxlike_platform::extract::ApiJson;
 
-use super::model::{authorize_conv, idempotent_msg_id, validate_voice_send, SendBody};
+use super::model::{authorize_conv_async, idempotent_msg_id, validate_voice_send, SendBody};
 use super::{HistoryAuth, HistoryDeps};
 
 use core::{http_send_replay, internal, resolve_quote, send_error, send_ok, SendHttpError};
@@ -161,7 +161,7 @@ pub(crate) async fn send_message(
     Path(conv_id): Path<String>,
     ApiJson(body): ApiJson<SendBody>,
 ) -> Result<Json<serde_json::Value>, SendHttpError> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
     }
     // kind 只接受 text（默认）/ image / voice；其它值 400，不静默当文本发。

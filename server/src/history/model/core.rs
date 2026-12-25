@@ -4,7 +4,9 @@ use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
 use wxlike_core::{MsgBody, MsgId};
 // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
-use wxlike_platform::{ConversationAccess, Platform};
+use std::sync::Arc;
+
+use wxlike_platform::{ConversationAccess, Platform, PlatformState};
 
 use super::super::HistoryArchivePort;
 
@@ -15,6 +17,20 @@ pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool
     // 规则只有一份（`Platform::may_read_conv`）：媒体下载也要用它，
     // 两处各写一遍迟早漂移。
     platform.may_read_conv(user_id, conv_id)
+}
+
+/// Async handler 入口用的授权闸：群成员关系是同步查库，放到 blocking pool，
+/// 不占 Tokio worker；直聊只是 id 形状判断，原地完成。
+pub async fn authorize_conv_async(platform: &PlatformState, user_id: &str, conv_id: &str) -> bool {
+    if conv_id.starts_with("d-") {
+        return authorize_conv(platform.as_ref(), user_id, conv_id);
+    }
+    let platform = Arc::clone(platform);
+    let user_id = user_id.to_owned();
+    let conv_id = conv_id.to_owned();
+    tokio::task::spawn_blocking(move || authorize_conv(platform.as_ref(), &user_id, &conv_id))
+        .await
+        .unwrap_or(false)
 }
 
 /// Every conversation whose messages `user_id` may see: their groups plus the

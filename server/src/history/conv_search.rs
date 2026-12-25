@@ -21,7 +21,7 @@ use serde::Deserialize;
 use wxlike_platform::GovernanceGate;
 
 use super::model::{message_json, secret_ttl_expired};
-use super::{authorize_conv, secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
+use super::{authorize_conv_async, secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
 
 /// 查询串长度上限（字符数）。超长明确 400，不做静默截断——截断会让客户端
 /// 以为搜的是完整词，且不同语言下字符/字节长度不一致。
@@ -170,7 +170,7 @@ pub(crate) async fn search(
     Query(q): Query<ConvSearchQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     // 成员校验：与 /api/history 同口径，非成员 403，不泄露会话是否存在。
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
 

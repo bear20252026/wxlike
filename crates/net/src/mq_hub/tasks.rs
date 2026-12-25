@@ -10,6 +10,7 @@ use super::model::DELIVERY_RETENTION_MS;
 use super::routing::deliver_bytes;
 use super::session::serve_conn;
 use super::state::{HubState, PreauthPermit};
+use super::store_offload::offload_store;
 
 /// QUIC accept loop：每个进来的连接单独起一个 `serve_conn` 任务。
 pub(super) fn spawn_accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) -> JoinHandle<()> {
@@ -142,7 +143,11 @@ async fn prune_deliveries_loop(store: Arc<Store>) {
     let period = DELIVERY_RETENTION_MS / 4;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(period as u64)).await;
-        match store.prune_deliveries(DELIVERY_RETENTION_MS) {
+        match offload_store(store.clone(), |store| {
+            store.prune_deliveries(DELIVERY_RETENTION_MS)
+        })
+        .await
+        {
             Ok(0) => {}
             Ok(n) => tracing::debug!(rows = n, "pruned delivery outbox"),
             Err(err) => eprintln!("[mq-hub] prune delivery outbox failed: {err:#}"),
