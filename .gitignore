@@ -38,3 +38,7 @@ crates/features/messaging/target/
 
 # 本地 e2e 证据（每次运行覆盖，不进仓库）
 /tests/e2e/evidence/local/
+
+# 独立检查 desktop-core 时生成的本地构建产物
+ui/desktop-core/target/
+ui/desktop-core/Cargo.lock
