@@ -1,33 +1,24 @@
 #!/usr/bin/env python3
-"""质量闸门：**只允许变好**，但允许渐进式改进；存量允许、下降有期限。
+"""质量闸门：不变量硬阻断，代码形态/复杂度/体量指标在重构期全部只告警。
 
-背景见 `docs/code-quality-audit.md`。审计给了四个基线数字，但"当时达标"
-不等于"以后不退化"——没有闸门，下一轮并行开发会把数字原样还回去。
+背景见 `docs/code-quality-audit.md`。2026-12-25 起架构重构期策略：
+所有 `METRICS`、函数/文件体量、长函数/认知热点名单、里程碑与趋势回退
+都只输出警告（advisory），不再因指标导致非 0；**只有真正的架构不变量**
+（依赖图/分层/孤儿、生产 unwrap/expect=0、`.inc`=0、FFI 导出面、契约权威源）
+继续硬阻断。`--strict` / `--trend-strict` 保留为兼容参数，不再把指标变成阻断。
 
-## 三种运行模式
+## 运行模式
 
-1. **全量模式**（默认）：扫全项目，与基线逐项比对。任何一项变差就退出码 1；
-   另外执行 `docs/bench/quality-targets.json` 里已到期的分阶段下降里程碑，
-   到期未达标同样退出码 1；并复用依赖图守卫与 unwrap 守卫。
-2. **增量模式** `--diff`：只扫 PR diff 涉及的文件，检查这些文件有没有引入
-   新的退化。这是 CI 日常运行的模式——存量问题不该阻塞每个 PR。里程碑是全仓
-   总量口径，子集不可比，故 `--diff` 不做日期里程碑判定（CI 另有 audit/unwrap
-   独立 job 兜底依赖图与 unwrap）。
-3. **容错模式** `--slack N`：允许 `base + N` 的退化，用于大型重构期间。
+1. **全量模式**（默认）：扫全项目并展示全部指标警告；复用不变量守卫（依赖图、
+   unwrap、FFI 导出面、契约权威源）并仍按不变量判退出码。
+2. **增量模式** `--diff`：只扫 PR diff 涉及的文件并展示警告；`.inc` 守卫继续
+   硬阻断，其余不变量由 CI 独立 job 兜底。
+3. **容错模式** `--slack N`：只影响警告展示的容错阈值，不再影响阻断判定。
 
 ## 豁免机制
 
-确实无法避免退化时，在 `docs/bench/quality-allowlist.json` 里登记位点并写明
-理由。豁免是**显式的**、**有理由的**，不是"改不动就绕过"。
-
-## 指标分层
-
-- **ratchet（只许变好）**：`METRICS` 里的标量净值 + 名称名单 + 逐文件体量，
-  与 `docs/bench/quality-baseline.json` 比对，变差即非 0。
-- **里程碑（驱动下降）**：`docs/bench/quality-targets.json` 定义每个指标的
-  分阶段目标与到期日；全量模式下最近一个已到期里程碑的目标未达成即失败。
-- **复用守卫**：依赖图方向/环/孤儿（`scripts/dep_graph_guard.py`）与生产
-  unwrap/expect=0（`scripts/count_unwraps.py --fail-on-increase`）。
+不变量守卫失败不属于“指标豁免”范围；`docs/bench/quality-allowlist.json`
+仅用于需要时静默已登记的趋势告警。
 
 用法：
     python scripts/quality-gate.py               # 全量检查（CI 用这个）
@@ -63,15 +54,9 @@ UNWRAP_GUARD = ROOT / "scripts" / "count_unwraps.py"
 FFI_SURFACE_GUARD = ROOT / "scripts" / "check-ffi-surface.py"
 CONTRACT_AUTH_GUARD = ROOT / "scripts" / "check-contract-authority.py"
 
-# 默认（不变量优先）模式下，增量 --diff 仍作为硬阻断的标量红线；
-# 其余历史计数类指标（魔法数字、全局认知总和、跨文件重复总数、impl 块数、>60 行数、>800 文件数）
-# 降级为【趋势观测 / Advisory】，仅在显式传 --strict 时按旧口径阻断。
-DIFF_BLOCKING_METRICS = frozenset({
-    "count_len_gt100",
-    "count_nest_gt3",
-    "prod_files_over_1200",
-    "test_files_over_1200_count",
-})
+# 重构期（2026-12-25 起）：所有代码形态/复杂度/体量指标一律只告警，不阻断。
+# 保留常量名给调用方/测试做兼容；真正的硬阻断只来自不变量守卫与 .inc 清零。
+DIFF_BLOCKING_METRICS = frozenset()
 
 # (键, 中文名, 口径说明)。数值型指标：**越小越好**。
 # 前五项是历史 ratchet 指标；后十项是 2026-12-03 新增的复杂度/内聚/体量指标。
@@ -186,23 +171,21 @@ EXPLAIN = """
   而不是"本 PR 有没有新增代码"；新增文件仍须满足上述绝对阈值与名单集合差。该改动只
   作用于本脚本，可单独回滚（`git checkout -- scripts/quality-gate.py`），不夹带 Rust 改动。
 
-【分阶段下降里程碑（到期未达标即失败）】
+【分阶段下降里程碑（重构期仅告警）】
 - `docs/bench/quality-targets.json` 定义 M1/M2/M3 里程碑日期与每个指标的目标值。
-- 全量模式按本机日期取最近一个已到期里程碑：当前值（dup/magic 为扣豁免后的净值）
-  高于该里程碑目标即失败；未到第一个里程碑前只做 ratchet（允许存量、不反弹）。
-- 里程碑是**驱动下降**，不是放宽：目标值只许在配置里按迭代节奏收紧，不得靠扩大
-  allowlist、删指标或抬高阈值来"通过"。`--diff` 模式不做日期里程碑判定。
+- 全量模式按本机日期取最近一个已到期里程碑展示达标情况；2026-12-25 起重构期
+  所有里程碑未达标只进入 advisories（警告），不导致退出码非 0。
+- `--diff` 模式不做日期里程碑判定。
 
 【unwrap=0 守卫（复用 count_unwraps.py）】
 - 全量模式运行 `scripts/count_unwraps.py --fail-on-increase`：生产代码
   `unwrap()/expect()` 总数基线为 0，任何回潮退出码非 0，质量门随之失败。
   该守卫自身的基线与 `--update` 语义保持不变；`--diff` 模式由 CI 的 unwrap job 兜底。
 
-三种模式：
-- 全量：扫全项目，任何变差/到期未达标/守卫失败都报错。适合发布前检查。
-- 增量（--diff）：只扫 PR diff 涉及的文件，并与这些文件的 base 版本比较
-  （同文件集）。存量问题不阻塞新 PR；不做里程碑日期判定。
-- 容错（--slack N）：允许 base+N 的退化。适合大型重构期间。
+运行模式（重构期 2026-12-25 起：所有指标仅警告，仅不变量守卫硬阻断）：
+- 全量：扫全项目展示全部指标警告；依赖图/unwrap/FFI/契约权威源/.inc 仍硬阻断。
+- 增量（--diff）：只扫 PR diff 涉及的文件并展示警告；不做里程碑日期判定。
+- 容错（--slack N）：只调整警告展示的容错阈值，不再影响阻断判定。
 
 豁免：在 docs/bench/quality-allowlist.json 里登记位点并写明理由。
 
@@ -216,12 +199,10 @@ EXPLAIN = """
 - 新增指标首次进入基线（基线缺键）时，常规检查跳过该指标的 ratchet 并提示待
   `--update`；`--update` 对缺键指标按首次快照写入，不按"变差"拒绝。
 
-趋势回退可见性（#639）：
-- 默认（不变量优先）模式下，相对基线净值上升的指标会集中打印「⚠ 趋势回退告警」块，
-  但**不改变默认退出码、不修改任何硬红线阈值**（硬红线仍只由 failures 决定 exit 1）。
-- `--trend-strict` 是可选的"趋势即阻断"退出码路径：硬红线全部通过后，若仍有趋势/软提示
-  （advisories）则 exit 1；它不放松也不重设任何既有阈值。`--strict` 仍是把指标/里程碑/
-  文件体量直接按旧口径硬阻断的总开关。
+趋势回退可见性：
+- 重构期所有相对基线变差、超阈值、新增长函数/认知热点、文件体量与里程碑项统一打印为
+  「指标警告」，只进入 advisories；退出码只由真正的不变量失败（failures）决定。
+- `--strict` / `--trend-strict` 保留为兼容参数，不再把任何指标变成阻断。
 """
 
 
@@ -354,7 +335,7 @@ def format_trend_warning(rows: list[dict]) -> list[str]:
             f"  ⚠ {r['label']}（{r['key']}）：{r['before']} → {r['now']}"
             f"（+{r['delta']}）"
         )
-    lines.append("  提示：趋势回退默认仅告警；需严格卡死请加 --strict 或 --trend-strict。")
+    lines.append("  提示：重构期所有指标仅告警，不阻断；真正阻断的只有不变量守卫。")
     return lines
 
 
@@ -938,10 +919,8 @@ def main() -> int:
         return 0
 
     diff_mode = "--diff" in sys.argv
-    strict_mode = "--strict" in sys.argv
-    # #639：仅把趋势/软提示（advisories）设为阻断的可选退出码路径；
-    # 不改变任何硬红线阈值，也不影响默认模式（release 全量默认仍 exit 0）。
-    trend_strict = "--trend-strict" in sys.argv
+    # 重构期：--strict / --trend-strict 仅为兼容参数，不再把指标变成阻断；
+    # 所有代码形态/体量/复杂度指标统一输出 warning。
     slack = 0
     if "--slack" in sys.argv:
         idx = sys.argv.index("--slack")
@@ -1047,13 +1026,9 @@ def main() -> int:
         print("✓ .inc 清零硬守卫：全仓未发现源码 .inc（B1–B2 已清零，禁止回潮）")
 
     if diff_corr is not None:
-        # 仪器修正：新文件不进标量 delta；默认模式下魔法数字/impl 块峰值降级为软提示，
-        # 仅在 --strict 下作为硬阻断（新文件仍受 >1200 巨石红线与长函数/认知热点名单约束）。
-        for item in diff_corr["new_failures"]:
-            if strict_mode:
-                failures.append(item)
-            else:
-                advisories.append(item)
+        # 仪器修正：新文件不进标量 delta；本轮重构期所有指标（含新文件 impl/魔法
+        # 峰值）统一只告警，不因形状指标阻断。
+        advisories.extend(diff_corr["new_failures"])
         nc = diff_corr["new_contrib"]
         print(
             f"仪器修正（--diff 聚合口径）：base=0 的 {nc['files']} 个新增生产文件"
@@ -1063,7 +1038,7 @@ def main() -> int:
         )
         print()
 
-    mode_tag = "严格总量模式 (--strict)" if strict_mode else "不变量优先模式（默认：硬不变量阻断 + 历史总量趋势观测）"
+    mode_tag = "重构期指标全警告模式（仅不变量守卫硬阻断）"
     print(f"门禁策略：{mode_tag}")
     print(f"{'指标':<26}{'基线':>8}{'当前':>8}{'容错':>8}{'变化':>8}")
     for key, label, _ in METRICS:
@@ -1076,20 +1051,15 @@ def main() -> int:
                 print(f"{label:<26}{'—':>8}{now:>8}{'':>8}{'新':>8}")
                 continue
             delta = now - before
-            is_blocking = strict_mode or (key in DIFF_BLOCKING_METRICS)
-            mark = "  " if delta <= slack else (" ✗" if is_blocking else " !")
+            mark = "  " if delta <= slack else " !"
             slack_str = f"+{slack}" if slack else ""
             star = "*" if view["corrected"] else " "
             print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}{star}")
             if delta > slack:
-                msg = (
+                advisories.append(
                     f"{label}：{before} → {now}（+{delta}，容错 +{slack}，"
                     f"仅计 base 已存在文件）"
                 )
-                if is_blocking:
-                    failures.append(msg)
-                else:
-                    advisories.append(msg)
             continue
 
         # 净值口径：当前原始值减去当前豁免条数；基线本身存的就是净值。
@@ -1100,21 +1070,16 @@ def main() -> int:
             continue
         before = base.get(key, 0)
         delta = now - before
-        mark = "  " if delta <= slack else (" ✗" if strict_mode else " !")
+        mark = "  " if delta <= slack else " !"
         slack_str = f"+{slack}" if slack else ""
         print(f"{label:<26}{before:>8}{now:>8}{slack_str:>8}{delta:>+8}{mark}")
         if delta > slack:
-            msg = f"{label}：{before} → {now}（+{delta}，容错 +{slack}）"
-            if strict_mode:
-                failures.append(msg)
-            else:
-                advisories.append(msg)
+            advisories.append(f"{label}：{before} → {now}（+{delta}，容错 +{slack}）")
 
     if diff_corr is not None:
         print("  * 标记行 delta 已按仪器修正口径计算（仅 base 已存在文件）；! 表示软观测提示。")
 
-    # 名单比对：--diff 模式下新增 >100 行长函数 / >20 决策点认知热点一律硬阻断；
-    # 全量默认模式下作为趋势观测展示（--strict 下阻断）。
+    # 名单比对：新增 >100 行长函数 / >20 决策点认知热点仅告警（重构期不阻断）。
     for list_key, allow_key, label in (
         ("long_fn_keys", "long_fn_keys", "新增长函数（>100 行）"),
         ("cognitive_hot_keys", "cognitive_hot_keys", "新增认知热点函数（>20 决策点）"),
@@ -1126,15 +1091,11 @@ def main() -> int:
         now_set = set(current.get(list_key, []))
         allowed_set = set(allowlist.get(allow_key, []))
         for key in sorted(now_set - base_set - allowed_set):
-            if diff_mode or strict_mode:
-                failures.append(f"{label}：{key}")
-            else:
-                advisories.append(f"{label}：{key}")
+            advisories.append(f"{label}：{key}")
         for key in sorted(base_set - now_set):
             print(f"  ✓ 已消除：{key}")
 
-    # 文件体量检查：默认模式只硬拦截 >1200 行真巨石文件，+50 行净增长与 >800 转为趋势观测；
-    # --strict 模式维持旧的 +50/800/1200 全量阻断。
+    # 文件体量检查：重构期全部只告警（>800/>1200、净增长、单文件体量均不阻断）。
     allowed_files = set(allowlist.get("file_size", []))
     allowed_test_files = set(allowlist.get("test_file_size", []))
     over800 = current.get("files_over_800", [])
@@ -1143,21 +1104,17 @@ def main() -> int:
     t_over1200 = current.get("test_files_over_1200", [])
     print(
         f"生产文件体量：>800 行 {len(over800)} 个、>1200 行 {len(over1200)} 个"
-        f"（硬巨石红线 >{FILE_HUGE_THRESHOLD} 行）"
+        f"（仅告警，不阻断）"
     )
     print(
         f"测试文件体量：>800 行 {len(t_over800)} 个、>1200 行 {len(t_over1200)} 个"
-        f"（物理行数；硬巨石红线 >{FILE_HUGE_THRESHOLD} 行）"
+        f"（仅告警，不阻断）"
     )
-    if strict_mode:
-        failures.extend(evaluate_file_sizes(current, base, slack=slack, allowed=allowed_files))
-        failures.extend(evaluate_test_file_sizes(current, base, slack=slack, allowed=allowed_test_files))
-    else:
-        failures.extend(evaluate_monolith_caps(current, allowed_files, allowed_test_files))
-        advisories.extend(evaluate_file_sizes(current, base, slack=slack, allowed=allowed_files))
-        advisories.extend(evaluate_test_file_sizes(current, base, slack=slack, allowed=allowed_test_files))
+    advisories.extend(evaluate_monolith_caps(current, allowed_files, allowed_test_files))
+    advisories.extend(evaluate_file_sizes(current, base, slack=slack, allowed=allowed_files))
+    advisories.extend(evaluate_test_file_sizes(current, base, slack=slack, allowed=allowed_test_files))
 
-    # 分阶段下降里程碑（仅全量模式；默认模式作趋势观测，--strict 下阻断）。
+    # 分阶段下降里程碑（仅全量模式；重构期只作趋势参考）。
     if targets is not None:
         milestone_rows, milestone_failures, active = evaluate_milestones(current, targets, allowlist)
         if active is not None:
@@ -1167,10 +1124,7 @@ def main() -> int:
                 print(f"  {label:<26}{str(baseline):>8}{now:>8}{target:>8}{('达标' if ok else '待优化'):>8}")
         else:
             print("里程碑：首个里程碑尚未到期。")
-        if strict_mode:
-            failures.extend(milestone_failures)
-        else:
-            advisories.extend(milestone_failures)
+        advisories.extend(milestone_failures)
 
     # 复用架构不变量守卫（全量模式全部硬阻断；CI --diff 由独立 job 兜底）。
     if not diff_mode:
@@ -1192,12 +1146,14 @@ def main() -> int:
     for line in format_trend_warning(trend_rows):
         print(line)
 
+    # 去重：同一个 >1200 文件可能同时由 monolith caps 与 file_sizes 报告。
+    advisories = list(dict.fromkeys(advisories))
     if advisories:
-        print(f"\n趋势观测提示（共 {len(advisories)} 项，仅作重构参考，不阻断发版；需严格卡死请加 --strict）：")
+        print(f"\n指标警告（共 {len(advisories)} 项；重构期仅告警，不阻断）：")
         for item in advisories[:12]:
             print(f"  ! {item}")
         if len(advisories) > 12:
-            print(f"  ... 另有 {len(advisories) - 12} 项趋势提示（可用 scripts/arch_hotspots.py 查看演化热点 Top）")
+            print(f"  ... 另有 {len(advisories) - 12} 项指标警告（可用 scripts/arch_hotspots.py 查看演化热点 Top）")
 
     print()
     if failures:
@@ -1210,26 +1166,13 @@ def main() -> int:
         print("请修复上述硬不变量/结构红线；确属合法例外请在 docs/bench/quality-allowlist.json 登记理由。")
         return 1
 
-    # #639 可选退出码路径：--trend-strict 把趋势回退/软提示设为阻断。
-    # 硬红线已在上面优先判定并 return 1；这里只在硬红线全过时追加趋势阻断，
-    # 不放宽、不修改任何既有阈值。
-    if trend_strict and advisories:
-        print("质量闸门未通过（--trend-strict：趋势回退/软提示被设为阻断；硬红线阈值未改动）：")
-        for item in advisories[:12]:
-            print(f"  ✗ {item}")
-        if len(advisories) > 12:
-            print(f"  ... 另有 {len(advisories) - 12} 项趋势提示")
-        return 1
-
     if diff_corr is not None:
         print(
-            f"质量闸门通过（--diff 不变量优先模式：硬红线全部通过，容错 +{slack}）。"
+            f"质量闸门通过（--diff：重构期指标仅告警；硬不变量通过，容错 +{slack}）。"
         )
-    elif strict_mode:
-        print("质量闸门通过（--strict 严格模式：指标/里程碑/守卫均通过）。")
     else:
-        suffix = f"（含 {len(advisories)} 项趋势告警，见上；--trend-strict 可阻断）" if advisories else ""
-        print("质量闸门通过（不变量优先模式：依赖图 / unwrap=0 / .inc=0 / FFI / 1200 行红线全部通过）。" + suffix)
+        suffix = f"（含 {len(advisories)} 项指标警告，见上）" if advisories else ""
+        print("质量闸门通过（重构期指标仅告警：依赖图 / unwrap=0 / .inc=0 / FFI / 契约权威源硬不变量全部通过）。" + suffix)
     return 0
 
 

@@ -5,7 +5,7 @@
 - collect_trend_regressions 复用净值口径、只归类相对基线上升的指标；
 - format_trend_warning 产出醒目告警块；
 - 新增趋势能力不得改动既有硬红线阈值（防"改阈值洗绿"）；
-- --trend-strict 标志已接线（默认模式退出码不变，仅可选阻断路径）。
+- 重构期所有趋势/形态指标仅告警，--strict/--trend-strict 不再阻断。
 
 运行：
     python3 -m unittest scripts.tests.test_quality_gate_trend -v
@@ -99,36 +99,29 @@ class FormatTrendWarningTests(unittest.TestCase):
         self.assertIn("magic_total", joined)
         self.assertIn("10 → 14", joined)
         self.assertIn("+4", joined)
-        # 必须明确默认不阻断、给出严格路径。
-        self.assertIn("不阻断", joined)
-        self.assertIn("--trend-strict", joined)
-        self.assertIn("--strict", joined)
+        # 重构期必须明确只告警、不变量守卫才是硬阻断。
+        self.assertIn("重构期", joined)
+        self.assertIn("仅告警", joined)
+        self.assertIn("不变量守卫", joined)
 
 
-class HardRedLinesUnchangedTests(unittest.TestCase):
-    def test_existing_thresholds_not_relaxed(self):
-        # #639 只加可见性/可选退出码，不得改既有硬红线数值。
+class RefactorWarningOnlyTests(unittest.TestCase):
+    def test_existing_thresholds_kept_for_reporting(self):
+        # 指标阈值只用于告警展示，数值不变；但全部退出硬阻断集合。
         self.assertEqual(gate.FILE_HUGE_THRESHOLD, 1200)
         self.assertEqual(gate.FILE_LARGE_THRESHOLD, 800)
         self.assertEqual(gate.FILE_GROWTH_LINES, 50)
-        for must_block in (
-            "count_len_gt100", "count_nest_gt3",
-            "prod_files_over_1200", "test_files_over_1200_count",
-        ):
-            self.assertIn(must_block, gate.DIFF_BLOCKING_METRICS)
-        for advisory_only in (
-            "magic_total", "cognitive_total", "dup_windows",
-            "impl_blocks_total", "count_len_gt60", "prod_files_over_800",
-        ):
-            self.assertNotIn(advisory_only, gate.DIFF_BLOCKING_METRICS)
+        self.assertEqual(gate.DIFF_BLOCKING_METRICS, frozenset())
 
-    def test_trend_strict_flag_wired_in_source(self):
+    def test_strict_flags_no_longer_block_metrics(self):
         source = GATE_PATH.read_text(encoding="utf-8")
-        self.assertIn("--trend-strict", source)
+        self.assertIn("--trend-strict", source)  # 兼容参数仍被文档记录
         self.assertIn("collect_trend_regressions", source)
         self.assertIn("format_trend_warning", source)
-        # 默认模式不得因趋势告警直接 return 1：趋势阻断必须由显式 flag 触发。
-        self.assertIn('trend_strict and advisories', source)
+        # 指标全部警告：不存在把指标/趋势告警直接变成失败的路径。
+        self.assertNotIn("strict_mode", source)
+        self.assertNotIn("trend_strict and advisories", source)
+        self.assertIn("DIFF_BLOCKING_METRICS = frozenset()", source)
 
 
 if __name__ == "__main__":

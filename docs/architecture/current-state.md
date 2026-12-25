@@ -89,6 +89,7 @@
 
 - 受跟踪文件 **3,191**，workspace **45** 个 crate（新增 `crates/pg-runtime` 作为唯一 PG 池/runtime 所有者）；2026-12-25 已删 `archive/`（flutter-mobile/sfu/server）、Dart 生成器与产物（`.dart` 0 个）、`artifacts/agent-reports` 90 个文件及 3 个已提交 zip（`design/ui-v2/ui-design-v2-source.zip`、`docs/full-platform-delivery/...handoff-v1/v2.zip`）。
 - 20+ 静态守卫能抓局部回归（生产 unwrap/expect 0、ffi 零 axum、ADR-28 局部范围、native-shell 前向闸），但**抓不到“子系统通过单测/门禁却从未接入生产”**：`QuicEventSource`、`WxlikeClient.start_realtime`、LiveKit sidecar 都是例子；`batch/684-3b5` 只过静态门禁且未编译/未测试，不能按完成计。
+- **质量门禁策略（2026-12-25 重构期）**：`scripts/quality-gate.py` 中所有代码形态/复杂度/体量/里程碑指标统一只输出警告（`!`），不再阻断；硬阻断只保留不变量守卫（依赖图/分层/孤儿、`unwrap/expect=0`、`.inc=0`、FFI 导出面、契约权威源）。`--strict`/`--trend-strict` 保留为兼容参数，不再把任何指标变成退出码 1；指标阈值仍保留用于趋势展示，重构期不再据此机械拆分。
 - **CI 移动门禁现状（校正旧说法）**：`mobile-android` 已在 `required-checks.json` 与 `gate.needs`，当 `select.mobile=true`（`crates/ffi/**`、`apps/mobile-android/**`、`apps/mobile-ios/**`）或 `full_tier=true` 时运行，并硬断言 debug APK 内三 ABI 的 `libwxlike_ffi.so`；`mobile-ios` 只有非阻断契约/静态预检（不在 `gate.needs`，macOS 构建步骤在非 macOS/缺 Xcode 时 skip）。只改 `server/**` 不触发 `mobile=true`，仍可能在 quick PR 中跳过移动端编译验证。
 - **外部阻塞口径**：2026-12-25 已切换到含 `workflow` scope 的账号 token（验证 scopes 包含 `repo`、`workflow` 等），`.github/workflows/**` 可直接推送，不再需要域主代推；真实外部项仍是签名证书、真机/TCC、runner 容量与产品决策。
 - `known-gaps` 8 个 open（`DART-BINDGEN-RETIRED` closed）；当前 87 个 OPEN issue、0 个 OPEN PR；`#683` CLOSED，`#684` OPEN，`#668` OPEN。`docs/parallel-tracks.md` 的“新增 crate 优先”旧规则已于本次文档清理废止（见 [roadmap.md](roadmap.md)）。
