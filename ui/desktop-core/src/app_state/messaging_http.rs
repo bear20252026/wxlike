@@ -63,7 +63,11 @@ impl AppState {
         // 本地回显 seq 取单调递增的 next_seq（与 QUIC 发送路径一致），
         // 不能写 0：否则刚发出的消息在本地页按 seq DESC 排序会沉到旧消息下面。
         let seq = self.next_seq();
-        let mut env = Self::http_echo_envelope(conv_id, &me, to, wire, seq);
+        // 富消息体构造失败（不应发生，服务端已校验并接受）时不伪造空文本回显，
+        // 让 history 同步补齐真实消息。
+        let Some(mut env) = Self::http_echo_envelope(conv_id, &me, to, wire, seq) else {
+            return;
+        };
         let msg_id = reply.get("msg_id").and_then(|v| v.as_str()).unwrap_or("");
         if let Some(id) = decode_msg_id(msg_id) {
             env.msg_id = id;
@@ -73,22 +77,21 @@ impl AppState {
 
     /// 按 wire body 的 kind 构造本地回显 envelope：
     /// image 走 Bytes(media_id)，voice/file/sticker 走 `msgmeta` 富消息体，其余 Text。
-    /// 服务端已 2xx 接受，这里只负责让 UI 立即上屏；构造失败时退回文本占位。
+    /// 富消息构造失败返回 `None`（不伪造空文本消息）。
     fn http_echo_envelope(
         conv_id: &str,
         me: &str,
         to: Vec<String>,
         wire: &serde_json::Value,
         seq: u64,
-    ) -> Envelope {
+    ) -> Option<Envelope> {
         let kind = wire.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
         let body = match kind {
             "image" => {
                 let media_id = wire.get("media_id").and_then(|v| v.as_str()).unwrap_or("");
                 MsgBody::Bytes(media_id.as_bytes().to_vec())
             }
-            "voice" | "file" | "sticker" => crate::app_state::rich_msg_body(kind, wire)
-                .unwrap_or_else(|_| MsgBody::Text(String::new())),
+            "voice" | "file" | "sticker" => crate::app_state::rich_msg_body(kind, wire).ok()?,
             _ => MsgBody::Text(
                 wire.get("text")
                     .and_then(|v| v.as_str())
@@ -96,6 +99,6 @@ impl AppState {
                     .to_string(),
             ),
         };
-        Envelope::with_body(conv_id, me, to, seq, body)
+        Some(Envelope::with_body(conv_id, me, to, seq, body))
     }
 }
