@@ -1,0 +1,67 @@
+# 桌面 OS 钥匙串真实后端与 runner 证据（2026-12-26）
+
+本文记录 `SECRETS-OS-BACKED` 的桌面 legs（macOS Keychain / Windows Credential Manager）如何从「隐性 mock」修为真实平台后端，以及在 GitHub 托管 runner 上跑出的真实往返证据。移动端 legs 仍未收口，见文末。
+
+## 1. 发现的生产缺陷
+
+`crates/client-native/Cargo.toml` 之前声明 `keyring = "3"` 且关闭了 default features（为了不引入 Linux 的同步 dbus 依赖），但没有显式打开平台后端。`keyring` 3 在没有任何平台 feature 时会退化为**内存 mock credential store**：写入返回成功，但新建 `Entry` 后读不回，桌面实际一直走 AEAD `secrets-file.json` 回退，而不是系统钥匙串。
+
+修复后的桌面三平台声明（`crates/client-native/Cargo.toml`）：
+
+```toml
+keyring = { version = "3", default-features = false, features = [
+  "apple-native", "windows-native",
+  "async-secret-service", "async-io", "crypto-rust",
+] }
+```
+
+- macOS → `apple-native`（Keychain）
+- Windows → `windows-native`（Credential Manager）
+- Linux → `async-secret-service` + `async-io` + `crypto-rust`（纯 Rust zbus Secret Service，不依赖 `libdbus-1-dev`；无 Secret Service 的环境仍快速跳过并回退 AEAD 加密文件）
+- 移动端未启用 keyring：Android/iOS 原生壳自行保存会话凭据，未接入 Rust `Secrets` 端口（见第 4 节）。
+
+同时 `crates/client-native/src/secrets/os.rs` 的 `write_durable` 已区分「回读不一致」与「回读失败」并返回真实错误，不再把 keyring 写入失败静默当成成功。
+
+## 2. 真实 runner 测试
+
+测试：`crates/client-native/src/secrets/os.rs::tests::real_os_keyring_roundtrip_persists_and_deletes`（`#[ignore]`，只在有真实桌面钥匙串的 runner 显式运行）。
+
+断言内容：
+
+1. `OsSecrets::write` 返回 `SecretsBackend::OsKeychain`（不是加密文件回退）；
+2. `read` 立即返回 `SecretRead::OsFound`；
+3. 数据目录中不得生成 `secrets-file.json` 或明文 `secrets.tsv`；
+4. 用全新 `OsSecrets::new(service, None)` / 全新 keyring `Entry`（不共享内存态）仍能读回同一值，证明落在真实持久层；
+5. `erase` 成功删除 keyring 条目，随后读取为 `OsMissing`。
+
+CI 接线（由 `ci/jobs/build/job.yml` 生成到 `.github/workflows/ci.yml`）：
+
+- macOS：先创建并解锁专用临时 keychain（`$RUNNER_TEMP/wxlike-os-keyring.keychain-db`），设为默认 keychain；
+- Windows：直接使用 runner 的 Credential Manager；
+- 两个 runner 都执行：
+
+  ```bash
+  cargo test -p wxlike-client-native --lib --locked real_os_keyring_roundtrip -- --ignored --nocapture
+  ```
+
+- Linux native job 明确跳过该步骤（托管 Ubuntu runner 无桌面 Secret Service）。
+
+## 3. Runner 证据
+
+GitHub Actions run `51948407734`（head `51980edb`，`arch/converge-ffi-storage`）：
+
+| Job | Step | 结果 |
+|---|---|---|
+| `native (windows-latest)` | `OS keyring real runner evidence (macOS Keychain / Windows Credential Manager)` | success |
+| `native (macos-latest)` | `Prepare unlocked macOS keychain for OS keyring evidence` | success |
+| `native (macos-latest)` | `OS keyring real runner evidence (macOS Keychain / Windows Credential Manager)` | success |
+| `native (ubuntu-latest)` | build only（keyring 步骤按设计跳过） | success |
+
+同一 run 中 `desktop`、`audit-python`、`audit-rust`、`mobile-android` 均通过；本次 run 尾部另有无关的 clippy / Windows 回退断言 / 并发 flake 修复，随后新 run 复核。
+
+## 4. 仍未收口（gap 保持 open）
+
+- `secrets_os_backed` 是桌面 `core_bridge` 的运行时探针（`platform/part1.rs` 起后台线程探测并回填 `CoreState`），不是硬编码；桌面已在真实 macOS/Windows runner 证明 OS 后端成立。
+- **Android Keystore / iOS Keychain 未接入 Rust `Secrets` 端口**：`apps/mobile-android` 的 `EncryptedSessionStore` + `AndroidKeyStoreSessionCrypto`（AES-256-GCM，主密钥在 AndroidKeyStore 不可导出）与 `apps/mobile-ios` 的 `KeychainStore` 都在各自原生壳里保存 token，Rust FFI 客户端并未持有 `Secrets` 注入。旧注释里提到的 `SecretsCallback` 已在 2026-12-25 删除，本仓库当前不存在该接口。
+- 当前没有 Android Keystore/iOS Keychain 真机或 runner 证据；移动端支持仍按 `mobile-support.json` 标记为 unsupported（见 `MOBILE-DEVICE-EVIDENCE` / `MOBILE-NATIVE-SHELLS`）。
+- 因此 `SECRETS-OS-BACKED` 保持 `open`：桌面 legs 已有真实 runner 证据，移动端仍需把 Keystore/Keychain 接入 seam 并跑出 runner/真机证据。

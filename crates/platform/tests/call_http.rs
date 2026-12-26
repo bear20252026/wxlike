@@ -325,7 +325,7 @@ async fn posted_room_signal_is_also_pushed_over_event_sink() {
     let (alice, ta) = signup(&app, "room-alice").await;
     let (bob, tb) = signup(&app, "room-bob").await;
     let conv = state
-        .create_group(&alice, "信令群", &[bob.clone()])
+        .create_group(&alice, "信令群", std::slice::from_ref(&bob))
         .unwrap();
 
     let (status, _) = call(

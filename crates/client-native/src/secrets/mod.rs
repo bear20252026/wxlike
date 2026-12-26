@@ -16,7 +16,8 @@
 //! #685 起，桌面统一密钥后端（OS keyring 优先 + AEAD `secrets-file.json`
 //! 兜底 + Windows icacls + 启动探针）也迁入本模块：[`OsSecrets`] /
 //! [`SecretVault`] / [`SecretsBackend`]，桌面 ui 只保留 Tauri 命令与状态记账。
-//! 移动端经 FFI `SecretsCallback` 端口接入 Android Keystore / iOS Keychain。
+//! 移动端目前由 Kotlin/Swift 原生壳在 Rust FFI 之外保存会话凭据
+//! （Android Keystore / iOS Keychain），尚未实现 Rust `Secrets` 端口注入。
 
 use std::path::{Path, PathBuf};
 

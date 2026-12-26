@@ -111,8 +111,8 @@ impl NativeCore {
     /// 见 [`NativeError`]。
     pub async fn open(config: NativeConfig) -> Result<Self, NativeError> {
         // 桌面三平台：OS keyring 优先，AEAD 加密文件兜底（`secrets-file.json`），
-        // 不再默认写十六进制明文 `secrets.tsv`。移动端走 FFI SecretsCallback，
-        // wasm 不编译本 crate。
+        // 不再默认写十六进制明文 `secrets.tsv`。移动端原生壳尚未接入 Rust
+        // `Secrets` 端口（会话凭据由 Kotlin/Swift 壳自行保存）；wasm 不编译本 crate。
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
         let secrets: Arc<dyn Secrets> = Arc::new(OsSecrets::new("wxlike", Some(&config.data_dir)));
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
