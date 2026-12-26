@@ -692,6 +692,63 @@ mod tests {
         let err = secrets.write("k", "v").expect_err("无文件兜底时必须硬失败");
         assert!(matches!(err, SecretError::Unavailable(_)), "{err:?}");
     }
+    /// 真实 runner 证据：macOS Keychain / Windows Credential Manager 往返。
+    ///
+    /// 默认忽略（Linux 无 Secret Service 的容器不能冒充 OS 后端）；CI `native`
+    /// 作业在 macOS/Windows 上显式 `--ignored` 运行，证明写入确实落在 OS
+    /// 钥匙串（新 Entry/新 OsSecrets 可回读）、不生成回退文件，并能删除。
+    #[test]
+    #[ignore = "requires real OS keyring runner (macOS Keychain / Windows Credential Manager)"]
+    fn real_os_keyring_roundtrip_persists_and_deletes() {
+        let service = format!("com.wxlike.desktop.ci.{}", std::process::id());
+        let dir = temp_dir("os-backed-real-runner");
+        let secrets = OsSecrets::new(&service, Some(&dir));
+        let key = "wxlike.cache.key";
+        let value = "real-os-keyring-roundtrip-value";
+
+        let backend = secrets.write(key, value).expect("OS keyring write");
+        assert_eq!(
+            backend,
+            SecretsBackend::OsKeychain,
+            "真实 runner 上必须落 OS 钥匙串，而不是加密文件兜底"
+        );
+        assert_eq!(
+            secrets.read(key).expect("read"),
+            SecretRead::OsFound(value.as_bytes().to_vec()),
+            "写入后应立即经 OS 钥匙串读回"
+        );
+        assert_eq!(
+            secrets.vault().expect("vault").get(key).expect("vault get"),
+            None,
+            "OS 钥匙串持久化成功后不得同时写回退加密文件"
+        );
+        assert!(
+            !dir.join(super::SECRETS_DATA_FILE).exists(),
+            "不得生成回退 secrets-file.json"
+        );
+        assert!(
+            !dir.join("secrets.tsv").exists(),
+            "不得生成明文 secrets.tsv"
+        );
+
+        // 全新 OsSecrets/全新 Entry（不共享任何内存态）仍读到同一值：证明真实持久层。
+        let fresh = OsSecrets::new(&service, None);
+        assert_eq!(
+            fresh.read(key).expect("fresh read"),
+            SecretRead::OsFound(value.as_bytes().to_vec()),
+            "新实例必须从 OS 钥匙串读回持久值"
+        );
+
+        let erased = fresh.erase(key).expect("erase");
+        assert!(erased.keyring_deleted, "OS 钥匙串删除应成功: {erased:?}");
+        assert_eq!(erased.keyring_error, None);
+        assert_eq!(
+            fresh.read(key).expect("read after erase"),
+            SecretRead::OsMissing,
+            "删除后应返回 OsMissing"
+        );
+    }
+
     #[tokio::test]
     async fn secrets_port_cache_key_lands_in_os_keyring_not_plaintext_file() {
         let dir = temp_dir("os-backed-cache-key");
