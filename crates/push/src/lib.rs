@@ -12,15 +12,21 @@
 //!    server then falls back to [`NoopProvider`]. Nothing here can "work" with
 //!    baked-in credentials.
 //!
-//! APNs: intentionally not implemented — a real provider needs an Apple
-//! developer account and a signed key, neither of which can be verified
-//! offline. The [`PushProvider`] trait is the integration point; an
-//! `ApnsProvider` slots in behind it without touching callers.
+//! APNs: [`ApnsProvider`] signs the ES256 provider token in-process and
+//! delivers over HTTP/2 through the system `curl` binary (the offline crate
+//! cache has no `h2`). Credentials come only from `WXLIKE_APNS_*`; without
+//! them iOS devices route to [`NoopProvider`] until the deployment supplies a
+//! real Apple key.
 
 pub mod aggregator;
+pub mod apns;
 pub use aggregator::{
     should_notify, AggregatedPush, AggregatingDispatchHook, Aggregator, MuteLevel, MuteRule,
     MuteRuleDirectory, PendingPush, AGGREGATION_WINDOW_MS,
+};
+pub use apns::{
+    ApnsProvider, APNS_CURL_BIN_ENV, APNS_ENDPOINT_ENV, APNS_KEY_ID_ENV, APNS_KEY_P8_ENV,
+    APNS_KEY_PATH_ENV, APNS_TEAM_ID_ENV, APNS_TOPIC_ENV,
 };
 
 use std::future::Future;
@@ -429,12 +435,40 @@ impl FcmProvider {
     }
 }
 
-/// Chooses the provider like the server does: FCM when the environment has
-/// credentials, [`NoopProvider`] otherwise.
+/// Legacy single-provider selector: FCM when the environment has credentials,
+/// [`NoopProvider`] otherwise. Real dispatch uses [`DispatchHook::from_env`],
+/// which routes Android devices to FCM and iOS devices to APNs.
 pub fn provider_from_env() -> std::sync::Arc<dyn PushProvider> {
     match FcmProvider::from_env() {
         Some(fcm) => std::sync::Arc::new(fcm),
         None => std::sync::Arc::new(NoopProvider::new()),
+    }
+}
+
+/// Per-platform providers resolved from the environment. Any missing
+/// credential pair leaves that platform on the default provider (Noop/FCM),
+/// never on a fabricated success.
+pub fn platform_providers_from_env() -> (
+    std::sync::Arc<dyn PushProvider>,
+    std::collections::HashMap<String, std::sync::Arc<dyn PushProvider>>,
+) {
+    let mut by_platform: std::collections::HashMap<String, std::sync::Arc<dyn PushProvider>> =
+        std::collections::HashMap::new();
+    let fcm =
+        FcmProvider::from_env().map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn PushProvider>);
+    let apns = ApnsProvider::from_env()
+        .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn PushProvider>);
+    if let Some(fcm) = fcm {
+        by_platform.insert("android".to_string(), fcm.clone());
+        if let Some(apns) = apns {
+            by_platform.insert("ios".to_string(), apns);
+        }
+        (fcm, by_platform)
+    } else if let Some(apns) = apns {
+        by_platform.insert("ios".to_string(), apns);
+        (std::sync::Arc::new(NoopProvider::new()), by_platform)
+    } else {
+        (std::sync::Arc::new(NoopProvider::new()), by_platform)
     }
 }
 
@@ -457,7 +491,10 @@ pub trait DeviceDirectory: Send + Sync + 'static {
 /// store and push is strictly best-effort.
 pub struct DispatchHook {
     pub directory: std::sync::Arc<dyn DeviceDirectory>,
+    /// Fallback provider for platforms without a dedicated entry.
     pub provider: std::sync::Arc<dyn PushProvider>,
+    /// `android` → FCM, `ios` → APNs when configured.
+    pub platform_providers: std::collections::HashMap<String, std::sync::Arc<dyn PushProvider>>,
 }
 
 impl DispatchHook {
@@ -465,10 +502,32 @@ impl DispatchHook {
         directory: std::sync::Arc<dyn DeviceDirectory>,
         provider: std::sync::Arc<dyn PushProvider>,
     ) -> std::sync::Arc<Self> {
+        Self::routed(directory, provider, std::collections::HashMap::new())
+    }
+
+    /// Build the production hook: FCM for Android, APNs for iOS, default
+    /// otherwise. Missing credentials leave that platform on Noop/FCM.
+    pub fn from_env(directory: std::sync::Arc<dyn DeviceDirectory>) -> std::sync::Arc<Self> {
+        let (default, routes) = platform_providers_from_env();
+        Self::routed(directory, default, routes)
+    }
+
+    pub fn routed(
+        directory: std::sync::Arc<dyn DeviceDirectory>,
+        provider: std::sync::Arc<dyn PushProvider>,
+        platform_providers: std::collections::HashMap<String, std::sync::Arc<dyn PushProvider>>,
+    ) -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self {
             directory,
             provider,
+            platform_providers,
         })
+    }
+
+    fn provider_for(&self, platform: &str) -> &std::sync::Arc<dyn PushProvider> {
+        self.platform_providers
+            .get(&platform.to_ascii_lowercase())
+            .unwrap_or(&self.provider)
     }
 
     /// 向用户全部已注册设备发送一条已决策的通知（聚合摘要与单条实时共用）。
@@ -479,9 +538,9 @@ impl DispatchHook {
     ) -> anyhow::Result<usize> {
         let devices = self.directory.devices_of(user_id).await?;
         let mut sent = 0;
-        for (_platform, token) in devices {
-            if let Err(err) = self.provider.send(&token, payload).await {
-                eprintln!("[push] send to {user_id} failed: {err:#}");
+        for (platform, token) in devices {
+            if let Err(err) = self.provider_for(&platform).send(&token, payload).await {
+                eprintln!("[push] send to {user_id} on {platform} failed: {err:#}");
             } else {
                 sent += 1;
             }
@@ -504,9 +563,9 @@ impl wxlike_net::OfflinePush for DispatchHook {
             return; // nothing registered: no push, no error
         }
         let payload = PushPayload::of(env);
-        for (_platform, token) in devices {
-            if let Err(err) = self.provider.send(&token, &payload).await {
-                eprintln!("[push] send to {user_id} failed: {err:#}");
+        for (platform, token) in devices {
+            if let Err(err) = self.provider_for(&platform).send(&token, &payload).await {
+                eprintln!("[push] send to {user_id} on {platform} failed: {err:#}");
             }
         }
     }
@@ -557,6 +616,42 @@ mod tests {
         // invalid/empty tokens are dropped by the provider side, not crashed on
         provider.send("", &payload).await.unwrap();
         assert_eq!(provider.sends(), 4);
+    }
+
+    struct PlatformDirectory;
+    #[async_trait::async_trait]
+    impl DeviceDirectory for PlatformDirectory {
+        async fn devices_of(&self, _user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
+            Ok(vec![
+                ("android".into(), "tok-a".into()),
+                ("iOS".into(), "tok-i".into()),
+                ("web".into(), "tok-w".into()),
+            ])
+        }
+    }
+    struct RecordingProvider(std::sync::Mutex<Vec<String>>);
+    #[async_trait::async_trait]
+    impl PushProvider for RecordingProvider {
+        async fn send(&self, device_token: &str, _payload: &PushPayload) -> anyhow::Result<()> {
+            self.0.lock().unwrap().push(device_token.to_string());
+            Ok(())
+        }
+    }
+    #[tokio::test]
+    async fn dispatch_routes_android_ios_and_fallback_by_platform() {
+        let android = Arc::new(RecordingProvider(std::sync::Mutex::new(Vec::new())));
+        let ios = Arc::new(RecordingProvider(std::sync::Mutex::new(Vec::new())));
+        let fallback = Arc::new(RecordingProvider(std::sync::Mutex::new(Vec::new())));
+        let mut routes: std::collections::HashMap<String, Arc<dyn PushProvider>> =
+            std::collections::HashMap::new();
+        routes.insert("android".into(), android.clone());
+        routes.insert("ios".into(), ios.clone());
+        let hook = DispatchHook::routed(Arc::new(PlatformDirectory), fallback.clone(), routes);
+        let payload = PushPayload::of(&env_from_alice("hi"));
+        assert_eq!(hook.dispatch_devices("bob", &payload).await.unwrap(), 3);
+        assert_eq!(*android.0.lock().unwrap(), vec!["tok-a"]);
+        assert_eq!(*ios.0.lock().unwrap(), vec!["tok-i"]);
+        assert_eq!(*fallback.0.lock().unwrap(), vec!["tok-w"]);
     }
 
     #[tokio::test]

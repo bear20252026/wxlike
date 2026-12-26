@@ -61,10 +61,7 @@ pub(crate) async fn build_hub(
             cert_dir: Some(sidecar_dir(opts.db_path.as_deref(), "quic")),
             reclaim_idle_ms: Some(wxlike_net::DEFAULT_CLAIM_IDLE_MS),
             push_hook: Some(wxlike_push::AggregatingDispatchHook::spawn(
-                wxlike_push::DispatchHook::new(
-                    Arc::new(PlatformDevices(platform.clone())),
-                    wxlike_push::provider_from_env(),
-                ),
+                wxlike_push::DispatchHook::from_env(Arc::new(PlatformDevices(platform.clone()))),
                 Arc::new(PlatformRules(platform.clone())),
                 std::env::var("WXLIKE_PUSH_WINDOW_MS")
                     .ok()
