@@ -39,6 +39,23 @@ pub(crate) fn recipients_of(conv_id: &str, me: &str) -> Vec<String> {
     }
 }
 
+/// 规整发送幂等键：请求级 `idempotency_key` 优先；为空时用 `conv_id + client_msg_id`
+/// 派生稳定键（同一条逻辑消息重试仍落到同一键）；两者都为空返回 `None`，调用方必须拒绝。
+pub fn messaging_effective_key(
+    conv_id: &str,
+    client_msg_id: &str,
+    idempotency_key: Option<&str>,
+) -> Option<String> {
+    if let Some(key) = messaging_request_idempotency_key(idempotency_key) {
+        return Some(key);
+    }
+    let client = client_msg_id.trim();
+    if client.is_empty() {
+        return None;
+    }
+    Some(format!("messaging.send:{conv_id}:{client}"))
+}
+
 pub(crate) fn message_send<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -46,15 +63,10 @@ pub(crate) fn message_send<R: tauri::Runtime>(
     params: &Value,
     conv_id: &str,
     client_msg_id: &str,
-    idempotency_key: Option<&str>,
+    idempotency_key: &str,
 ) -> Result<Value, BridgeError> {
-    // 去重 key 组合：有 idempotency_key 用 conv_id + idempotency_key；
-    // 没有就用 conv_id + client_msg_id；两者都没有则不进缓存（保持原行为，不凭空造 key）。
-    let dedupe_token = idempotency_key.map(str::to_string).or_else(|| {
-        let c = client_msg_id.trim();
-        (!c.is_empty()).then(|| c.to_string())
-    });
-    let dedupe_key = dedupe_token.map(|token| (conv_id.to_string(), token));
+    // 去重 key 组合：conv_id + 规整后的幂等键。
+    let dedupe_key = Some((conv_id.to_string(), idempotency_key.to_string()));
     // 缓存命中直接返回首次 Value（不二次发送、不二次 emit message.created）；
     // 并发同 key 由 CoreState 的进行中占位合并，错误不缓存。
     core.send_dedupe(dedupe_key.as_ref(), || {
@@ -74,7 +86,7 @@ pub(crate) fn message_send_once<R: tauri::Runtime>(
     params: &Value,
     conv_id: &str,
     client_msg_id: &str,
-    idempotency_key: Option<&str>,
+    idempotency_key: &str,
 ) -> Result<Value, BridgeError> {
     let body = params.get("body").cloned().unwrap_or(Value::Null);
     if conv_id.is_empty() || !body.is_object() {
@@ -359,51 +371,42 @@ pub(crate) fn send_rich_idem_fallback(
     }
 }
 
-/// 按 body.kind 分派到对应的 AppState 发送方法。
+/// 按 body.kind 分派到对应的幂等发送路径。
 ///
-/// text/image/voice/file/sticker 在带请求级 `idempotency_key` 时优先走服务端 HTTP
-/// 幂等发送（`AppState::send_message_http`）：服务端按 `(user, conv, key)` 去重，
-/// 同键重放返回同一 `msg_id`。传输层失败（`Ok(None)`）先同键重放确认，再回退 QUIC
-/// 保投递；服务端明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
-/// 无键保持既有 QUIC 行为不变。
+/// 全部 kind 都必须带非空幂等键（`act_messaging_send` 已用 [`messaging_effective_key`]
+/// 从请求键或 client_msg_id 派生，缺失则拒绝）：先走服务端 HTTP 幂等发送
+/// （`AppState::send_message_http`，服务端按 `(user, conv, key)` 去重）；传输层失败
+/// （`Ok(None)`）先同键重放确认，再以同一键派生 `msg_id` 回退 QUIC 保投递；服务端
+/// 明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
+/// 不再存在"无幂等键直接 QUIC 发送"的分支。
 pub(crate) fn send_body_by_kind(
     state: &AppState,
     conv_id: &str,
     me: &str,
     body: &Value,
-    idempotency_key: Option<&str>,
+    key: &str,
 ) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
-    let key = messaging_request_idempotency_key(idempotency_key);
     match kind {
         "text" => {
             let text = body["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
             }
-            match key.as_deref() {
-                Some(key) => send_text_idem_fallback(state, conv_id, to, text, key),
-                None => Ok(state.send_text_status(conv_id, to, text)?),
-            }
+            send_text_idem_fallback(state, conv_id, to, text, key)
         }
         "image" => {
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
             }
-            match key.as_deref() {
-                Some(key) => send_image_idem_fallback(state, conv_id, to, media_id, key),
-                None => Ok(state.send_image_status(conv_id, to, media_id)?),
-            }
+            send_image_idem_fallback(state, conv_id, to, media_id, key)
         }
         "file" | "voice" | "sticker" => {
             let msg_body =
                 crate::app_state::rich_msg_body(kind, body).map_err(BridgeError::Validation)?;
-            match key.as_deref() {
-                Some(key) => send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key),
-                None => Ok(state.send_body_status(conv_id, to, msg_body)?.1),
-            }
+            send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key)
         }
         other => {
             return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));

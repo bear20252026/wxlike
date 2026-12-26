@@ -37,13 +37,16 @@ pub(crate) fn act_messaging_send<R: tauri::Runtime>(
         .get("client_msg_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // 请求级幂等键（契约 §4.2，形如 messaging.send:${convId}:${clientMsgId}）；
-    // 空白键视为缺失，回退到 client_msg_id 组合去重。
-    let idempotency_key = req
-        .idempotency_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty());
+    // 请求级幂等键（契约 §4.2，形如 messaging.send:${convId}:${clientMsgId}）是
+    // 发送硬前提：缺失时用 conv_id + client_msg_id 派生，仍缺失则拒绝——绝不再走
+    // 无幂等键 QUIC 直发（无键无法在 HTTP 重放 / QUIC 回退 / 服务端间共享消息身份）。
+    let Some(idempotency_key) =
+        messaging_effective_key(conv_id, client_msg_id, req.idempotency_key.as_deref())
+    else {
+        return Err(BridgeError::Validation(
+            "messaging.send 缺少幂等键（idempotency_key 与 client_msg_id 均为空）".into(),
+        ));
+    };
     message_send(
         app,
         state,
@@ -51,7 +54,7 @@ pub(crate) fn act_messaging_send<R: tauri::Runtime>(
         params,
         conv_id,
         client_msg_id,
-        idempotency_key,
+        &idempotency_key,
     )
 }
 

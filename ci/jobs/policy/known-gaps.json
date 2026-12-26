@@ -79,7 +79,7 @@
       "check": "e2e",
       "status": "open",
       "blocks_release": false,
-      "evidence": "2026-12-26 server-side LiveKit wiring landed (EngineGate/Room::through_gate, POST /api/call/{conv}/livekit-token, WXLIKE_RTC_ENGINE=livekit fail-closed env, 2 HTTP integration tests); LiveKit sidecar deployment, client SDK and the CI runner's licensed TURN/SFU endpoint are still missing, so reconnect/jitter/loss evidence cannot be recorded yet.",
+      "evidence": "2026-12-26 server-side LiveKit wiring landed (EngineGate/Room::through_gate, POST /api/call/{conv}/livekit-token, WXLIKE_RTC_ENGINE=livekit fail-closed env, 2 HTTP integration tests) and the optional rtc compose profile now ships LiveKit SFU (deploy/rtc/livekit.yaml) plus coturn with matching static-auth-secret, wired to WXLIKE_LIVEKIT_URL/API_KEY/API_SECRET and WXLIKE_TURN_URL/SECRET (deploy/rtc/README.md); client desktop/Android/iOS media SDK join/reconnect and the CI runner's licensed TURN/SFU endpoint are still missing, so reconnect/jitter/loss evidence cannot be recorded yet.",
       "close_when": "The provider stage records reconnect/jitter/loss evidence against a real TURN/SFU."
     },
     {

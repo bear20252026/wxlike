@@ -677,3 +677,20 @@ fn all_app_state_access_sites_go_through_bridge_state() {
         );
     }
 }
+
+#[test]
+fn messaging_effective_key_derives_and_rejects_missing() {
+    assert_eq!(
+        messaging_effective_key("c1", "m1", Some(" k1 ")).as_deref(),
+        Some("k1")
+    );
+    assert_eq!(
+        messaging_effective_key("c1", "m1", None).as_deref(),
+        Some("messaging.send:c1:m1")
+    );
+    assert_eq!(
+        messaging_effective_key("c1", "  ", Some("   ")),
+        None,
+        "请求键与 client_msg_id 都为空必须拒绝，不能退回无键直发"
+    );
+}

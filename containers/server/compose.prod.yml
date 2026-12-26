@@ -93,6 +93,51 @@ services:
       retries: 12
     restart: unless-stopped
 
+  # 通话媒体面 sidecar（可选 profile `rtc`）：LiveKit SFU + coturn。
+  # 真实生产须把 WXLIKE_LIVEKIT_PUBLIC_URL 指向客户端可达的 wss:// 入口，
+  # 并让 7881/tcp、50000-50100/udp、3478/udp、49160-49200/udp 在防火墙放通；
+  # coturn 的 static-auth-secret 与 server 的 WXLIKE_TURN_SECRET 必须一致。
+  livekit:
+    image: livekit/livekit-server:v1.9.0
+    profiles: ["rtc"]
+    cpus: "1.0"
+    mem_limit: 512m
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${WXLIKE_LIVEKIT_API_KEY:?set WXLIKE_LIVEKIT_API_KEY for rtc profile}: ${WXLIKE_LIVEKIT_API_SECRET:?set WXLIKE_LIVEKIT_API_SECRET for rtc profile}"
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    volumes:
+      - ../../deploy/rtc/livekit.yaml:/etc/livekit.yaml:ro
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    profiles: ["rtc"]
+    cpus: "0.5"
+    mem_limit: 256m
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec turnserver --no-cli --log-file=stdout --fingerprint --lt-cred-mech
+        --realm=wxlike.internal --static-auth-secret="$${WXLIKE_TURN_SECRET}"
+        --min-port=49160 --max-port=49200 --listening-ip=0.0.0.0
+        --external-ip="$${WXLIKE_TURN_EXTERNAL_IP:?set WXLIKE_TURN_EXTERNAL_IP for rtc profile}"
+    environment:
+      WXLIKE_TURN_SECRET: "${WXLIKE_TURN_SECRET:?set WXLIKE_TURN_SECRET for rtc profile}"
+      WXLIKE_TURN_EXTERNAL_IP: "${WXLIKE_TURN_EXTERNAL_IP:-}"
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
   redis:
     image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
     cpus: "1.0"
