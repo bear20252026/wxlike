@@ -431,6 +431,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn send_invokes_curl_http2_with_payload_on_stdin() {
         use std::os::unix::fs::PermissionsExt as _;

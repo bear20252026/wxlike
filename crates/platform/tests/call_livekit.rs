@@ -34,7 +34,7 @@ async fn livekit_room_issues_scoped_token_and_respects_mute() {
     let (bob, tb) = signup(&app, "lk-bob").await;
     let (dave, td) = signup(&app, "lk-dave").await;
     let conv = state
-        .create_group(&alice, "LiveKit 群", &[bob.clone()])
+        .create_group(&alice, "LiveKit 群", std::slice::from_ref(&bob))
         .expect("create group");
 
     let (status, body) = call(
