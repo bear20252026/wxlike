@@ -306,6 +306,7 @@ async fn full_chain_login_send_receive_restart() {
         serde_json::json!({
             "conv_id": conv_id,
             "body": { "kind": "text", "text": "重启后继续发" },
+            "client_msg_id": "c-e2e-2",
         }),
     );
     assert!(
