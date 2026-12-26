@@ -35,7 +35,7 @@ base64 = "0.23"
 # keyring 3 没有 default features；不显式启用平台后端会静默落 mock 凭证库，
 # 导致 macOS/Windows/Linux 全部“写得进但新 Entry 读不回”并降级 AEAD 文件。
 # 这里按平台显式打开真实 Keychain / Credential Manager / Secret Service。
-keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"
