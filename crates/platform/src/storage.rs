@@ -242,9 +242,37 @@ impl PostgresPool {
     /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
     /// / [`Self::require_columns`] 在打开连接时守卫。
     pub fn execute_script(&self, sql: &str) -> Result<()> {
-        self.block_on(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(self.pool()))
-            .map(|_| ())
-            .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
+        // Multi-instance startup runs the same idempotent DDL from every node.
+        // Serialize each script with a transaction-scoped advisory lock on the
+        // same connection and wrap it in one transaction: concurrent
+        // CREATE TABLE/INDEX IF NOT EXISTS on PostgreSQL otherwise deadlock
+        // against each other (observed when a second server starts while the
+        // first is still ensuring its identity schema). The lock releases on
+        // COMMIT or ROLLBACK, so a failed script cannot leak it.
+        let sql = sql.to_owned();
+        self.block_on(async move {
+            let mut conn = self.pool().acquire().await?;
+            sqlx::query("BEGIN").execute(&mut *conn).await?;
+            if let Err(err) =
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('wxlike_startup_ddl')::bigint)")
+                    .execute(&mut *conn)
+                    .await
+            {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(err);
+            }
+            match sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await
+            {
+                Ok(_) => sqlx::query("COMMIT").execute(&mut *conn).await.map(|_| ()),
+                Err(err) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    Err(err)
+                }
+            }
+        })
+        .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
     }
 
     /// 启动期 schema 守卫：`public` 里必须存在快照中的每个表/视图。
