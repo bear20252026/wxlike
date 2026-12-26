@@ -43,6 +43,8 @@ pub mod custom_kind {
     pub const MENTION: &str = "mention";
     /// RTC signaling payload.
     pub const RTC_SIGNAL: &str = "rtc-signal";
+    /// 1v1 通话状态通知（服务端状态机变更后走实时连接直投，不落库）。
+    pub const CALL_SIGNAL: &str = "call.signal";
     /// Wallet transfer.
     pub const WALLET_TRANSFER: &str = "wallet.transfer";
     /// Wallet red packet.
@@ -196,7 +198,11 @@ impl Envelope {
     pub fn is_transient_signal(&self) -> bool {
         matches!(&self.body, MsgBody::Custom { kind, .. } if matches!(
             kind.as_str(),
-            custom_kind::TYPING | custom_kind::RTC_SIGNAL | "live.signal" | "live.danmaku"
+            custom_kind::TYPING
+                | custom_kind::RTC_SIGNAL
+                | custom_kind::CALL_SIGNAL
+                | "live.signal"
+                | "live.danmaku"
         ))
     }
 

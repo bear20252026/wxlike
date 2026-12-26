@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Btn, Modal, useToast } from "../../ui";
 import { getCallClient, useAuth, type CallRoomState } from "../../service";
+import { subscribeCallSignal } from "../../service/call-events";
 import { serviceErrorCode } from "../../shell/conversation-actions";
 import { LiveKitStage } from "./livekit-stage";
 
@@ -23,8 +24,8 @@ function describeError(e: unknown): string {
 
 /**
  * 真实态通话面板：房间状态/参与者/静音/手举/主持人锁定/录制/LiveKit 凭证全部
- * 经 `call.*` 桥。HTTP 信令仍只做队列计数展示；浏览器壳未内嵌 LiveKit 媒体 SDK，
- * 明确标注而不伪造音视频画面。
+ * 经 `call.*` 桥；对面通话状态变更由实时 `call.signal` 事件触发刷新（无轮询）。
+ * 媒体面经 livekit-client Web SDK 真实入房，凭证只在内存。
  */
 export function CallPanelModal({
   open,
@@ -43,7 +44,6 @@ export function CallPanelModal({
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [signals, setSignals] = useState(0);
   const [livekit, setLivekit] = useState<LiveKitView | null>(null);
   const [mediaCreds, setMediaCreds] = useState<{ url: string; token: string } | null>(null);
   const [mediaOn, setMediaOn] = useState(false);
@@ -64,13 +64,9 @@ export function CallPanelModal({
     const load = async (initial: boolean) => {
       if (initial) setLoading(true);
       try {
-        const [state, sig] = await Promise.all([
-          getCallClient().state(chatId),
-          getCallClient().takeSignals(chatId),
-        ]);
+        const state = await getCallClient().state(chatId);
         if (cancelled) return;
         setRoom(state);
-        setSignals(sig.count);
         if (initial) setError(null);
       } catch (e) {
         if (!cancelled && initial) setError(describeError(e));
@@ -79,10 +75,13 @@ export function CallPanelModal({
       }
     };
     void load(true);
-    const timer = window.setInterval(() => void load(false), 4000);
+    // 对面接听/拒绝/挂断由服务端经 MqHub 瞬态 call.signal 直投；只刷新当前会话。
+    const unsubscribe = subscribeCallSignal((event) => {
+      if (event.convId === chatId) void load(false);
+    });
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      unsubscribe();
     };
   }, [open, chatId, reloadKey]);
 
@@ -152,7 +151,7 @@ export function CallPanelModal({
         </div>
         <div style={{ fontSize: 12, color: "var(--wx-text-tertiary)", lineHeight: 1.5 }}>
           控制面与 LiveKit 凭证已接通；媒体面经 livekit-client Web SDK 真实入房（自动重连/远端轨订阅），凭证只在内存。
-          HTTP 信令队列当前 {signals} 条。
+          通话状态变更随实时 call.signal 事件刷新（无轮询）。
         </div>
 
         {error ? <div style={{ color: "var(--wx-danger)", fontSize: 12, wordBreak: "break-word" }}>{error}</div> : null}

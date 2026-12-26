@@ -56,6 +56,7 @@ async fn invite(
         p.call_invite(&me, &callee, conv_id.as_deref(), &kind)
     })
     .await?;
+    emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
 }
 
@@ -83,7 +84,9 @@ async fn accept(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    run_action(&platform, &authed.user_id, &id, Platform::call_accept).await
+    let view = run_action(&platform, &authed.user_id, &id, Platform::call_accept).await?;
+    emit_call_signal(&platform, &authed.user_id, &view).await;
+    Ok(Json(view))
 }
 
 async fn decline(
@@ -91,7 +94,9 @@ async fn decline(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    run_action(&platform, &authed.user_id, &id, Platform::call_decline).await
+    let view = run_action(&platform, &authed.user_id, &id, Platform::call_decline).await?;
+    emit_call_signal(&platform, &authed.user_id, &view).await;
+    Ok(Json(view))
 }
 
 async fn hangup(
@@ -99,7 +104,38 @@ async fn hangup(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    run_action(&platform, &authed.user_id, &id, Platform::call_hangup).await
+    let view = run_action(&platform, &authed.user_id, &id, Platform::call_hangup).await?;
+    emit_call_signal(&platform, &authed.user_id, &view).await;
+    Ok(Json(view))
+}
+
+/// 把一次 1v1 通话状态变更经现有实时连接（MqHub 瞬态 `call.signal` 帧）
+/// 直投给对端，替代客户端轮询 `/api/call/session/{id}`。
+///
+/// 只投在线端：离线用户由推送通道负责；发布失败只记日志，不回滚已提交状态。
+async fn emit_call_signal(platform: &PlatformState, actor: &str, view: &CallSessionView) {
+    let peer = if view.caller_id == actor {
+        &view.callee_id
+    } else {
+        &view.caller_id
+    };
+    let env = wxlike_core::Envelope {
+        version: wxlike_core::PROTOCOL_VERSION,
+        conv_id: view.conv_id.clone(),
+        sender: actor.to_string(),
+        to: vec![peer.clone()],
+        seq: 0,
+        kind: wxlike_core::types::MsgKind::System,
+        body: wxlike_core::types::MsgBody::Custom {
+            kind: wxlike_core::custom_kind::CALL_SIGNAL.to_string(),
+            payload: serde_json::to_value(view).unwrap_or_else(|_| json!({})),
+        },
+        sent_at_ms: wxlike_core::types::now_ms(),
+        msg_id: wxlike_core::Envelope::new_msg_id(),
+        quote_of: None,
+        receipt: None,
+    };
+    platform.emit(env).await;
 }
 
 /// 统一跑一个会话动作并把域错误映射成 HTTP：
@@ -111,7 +147,7 @@ async fn run_action<F>(
     me: &str,
     id: &str,
     f: F,
-) -> Result<Json<CallSessionView>, ApiError>
+) -> Result<CallSessionView, ApiError>
 where
     F: FnOnce(&Platform, &str, &str) -> crate::error::Result<CallSessionView> + Send + 'static,
 {
@@ -119,7 +155,7 @@ where
     let id = id.to_string();
     let result = offload(platform, move |p| f(p, &me, &id)).await;
     match result {
-        Ok(view) => Ok(Json(view)),
+        Ok(view) => Ok(view),
         Err(PlatformError::Blocked(marker)) if marker == ILLEGAL_TRANSITION_MARKER => Err(
             ApiError::new(StatusCode::BAD_REQUEST, "ILLEGAL_CALL_TRANSITION"),
         ),

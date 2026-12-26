@@ -135,7 +135,13 @@ fn registry_covers_all_p1_p2_business_kinds() {
             "{t} must be normal"
         );
     }
-    for t in ["typing", "rtc-signal", "live.signal", "live.danmaku"] {
+    for t in [
+        "typing",
+        "rtc-signal",
+        "call.signal",
+        "live.signal",
+        "live.danmaku",
+    ] {
         assert_eq!(
             channel_class_of(t),
             Some(ChannelClass::HighPriority),

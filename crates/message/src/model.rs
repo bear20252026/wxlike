@@ -64,7 +64,7 @@ pub fn channel_class_of(type_id: &str) -> Option<ChannelClass> {
         | "ad.card"
         | "wallet.redpacket" => Some(ChannelClass::Normal),
         // high_priority: 网关直投，不落库
-        "typing" | "rtc-signal" | "live.signal" | "live.danmaku" => {
+        "typing" | "rtc-signal" | "call.signal" | "live.signal" | "live.danmaku" => {
             Some(ChannelClass::HighPriority)
         }
         // ephemeral: 卡片状态回写
