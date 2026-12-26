@@ -98,7 +98,7 @@ fn realtime_callback(
                             message: &message,
                         })
                     }
-                    // 瞬态 typing 不落缓存、不产生渲染行；回调层直接忽略。
+                    // 瞬态 high_priority 帧不落缓存、不产生渲染行；回调层直接忽略。
                     None => return,
                 }
             }

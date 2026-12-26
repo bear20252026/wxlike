@@ -570,11 +570,13 @@ pub(super) async fn handle_inbound(
     // HTTP `HubHandle::submit` 据此回 429/403，而不是静默 `Ok(())` 假成功。
     let mut env = gate_content(state, env.clone(), &members).await?;
 
-    // Transient signals (typing indicators) are the transitional form of the
-    // P3 `high_priority` channel: routed to whoever is online right now,
-    // never persisted, never parked — a user who connects later must not see
-    // "对方正在输入" from an hour ago (contract §3.5).
-    if env.is_typing() {
+    // Transient high-priority signals (typing / rtc-signal / live.*): routed
+    // to whoever is online right now, never persisted, never parked, never
+    // assigned a conversation seq — a user who connects later must not see
+    // "对方正在输入" or stale call offers from an hour ago (contract §3.5 /
+    // ADR-17). rtc-signal previously fell through to handle_content and was
+    // archived; keep every transient kind on this single branch.
+    if env.is_transient_signal() {
         return route_or_fanout(state, &env, members, false).await;
     }
     // Control frames (receipts, recalls) are never conversation content.

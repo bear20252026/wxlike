@@ -189,6 +189,17 @@ impl Envelope {
         matches!(&self.body, MsgBody::Custom { kind, .. } if kind == custom_kind::TYPING)
     }
 
+    /// `high_priority` 通道的瞬态帧（ADR-17：`typing` / `rtc-signal` /
+    /// `live.signal` / `live.danmaku`）：网关直投在线端，绝不落库/不占会话
+    /// seq/不写离线队列。`rtc-signal` 过去漏在内容分支里被归档，这里统一收口。
+    #[must_use]
+    pub fn is_transient_signal(&self) -> bool {
+        matches!(&self.body, MsgBody::Custom { kind, .. } if matches!(
+            kind.as_str(),
+            custom_kind::TYPING | custom_kind::RTC_SIGNAL | "live.signal" | "live.danmaku"
+        ))
+    }
+
     /// The message this envelope refers to: recall target, quote, or the
     /// message a receipt acknowledges.
     #[must_use]
