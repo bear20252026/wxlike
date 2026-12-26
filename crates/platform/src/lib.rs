@@ -23,7 +23,6 @@ mod account;
 mod audit_mw;
 pub mod auth;
 mod call;
-mod call_signaling;
 mod communities;
 mod conversations;
 pub mod db;
@@ -675,7 +674,6 @@ impl Platform {
             .merge(report::routes())
             .merge(live::routes())
             .merge(call::routes())
-            .merge(call_signaling::routes())
             .merge(perms::routes())
             .merge(video_refs::routes())
             .merge(inbox::routes())

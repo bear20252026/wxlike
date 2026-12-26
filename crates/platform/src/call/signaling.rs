@@ -24,7 +24,7 @@ use crate::domain::call_signaling::{CallSessionView, ILLEGAL_TRANSITION_MARKER};
 use crate::error::{ApiError, PlatformError};
 use crate::{Platform, PlatformState};
 
-pub fn routes() -> Router<PlatformState> {
+pub(super) fn routes() -> Router<PlatformState> {
     Router::new()
         .route("/api/call/invite", post(invite))
         .route("/api/call/session/{id}", get(get_session))

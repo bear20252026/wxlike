@@ -15,7 +15,7 @@ use wxlike_rtc::room::{EgressPlan, Track};
 
 use crate::domain::call::{require_body_target, TargetBody, DEFAULT_CAPACITY};
 
-pub fn routes() -> Router<PlatformState> {
+pub(super) fn routes() -> Router<PlatformState> {
     Router::new()
         .route("/api/call/{conv}", get(state))
         .route("/api/call/{conv}/start", post(start))
