@@ -79,7 +79,7 @@
       "check": "e2e",
       "status": "open",
       "blocks_release": false,
-      "evidence": "The CI runner has no licensed TURN/SFU endpoint; weak-network RTC needs the external provider stage.",
+      "evidence": "2026-12-26 server-side LiveKit wiring landed (EngineGate/Room::through_gate, POST /api/call/{conv}/livekit-token, WXLIKE_RTC_ENGINE=livekit fail-closed env, 2 HTTP integration tests); LiveKit sidecar deployment, client SDK and the CI runner's licensed TURN/SFU endpoint are still missing, so reconnect/jitter/loss evidence cannot be recorded yet.",
       "close_when": "The provider stage records reconnect/jitter/loss evidence against a real TURN/SFU."
     },
     {

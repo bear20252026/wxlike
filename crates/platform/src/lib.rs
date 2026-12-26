@@ -282,6 +282,10 @@ pub struct Platform {
     moderation: std::sync::Mutex<wxlike_moderation::Pipeline>,
     /// P4/P5 通话房间注册表（进程内，重启即散）。
     calls: CallRegistry,
+    /// ADR-25 单一在线媒体引擎闸；房间创建与 LiveKit 凭证签发共用。
+    rtc_gate: wxlike_rtc::room::EngineGate,
+    /// LiveKit 签发配置（仅 `WXLIKE_RTC_ENGINE=livekit` 或测试装配时存在）。
+    livekit: Option<crate::domain::call::LiveKitAccess>,
     // #684 3B-2f：建群提交前故障注入开关随关系域迁入 server
     // `relations_mount::RelationsService::fault_inject_group_create`。
     /// 账户注销资金闸（#684 三账本合一）：由 server 组合根用 `Arc<Commerce>`
@@ -328,6 +332,7 @@ impl Platform {
                     None,
                 )?))
             };
+        let (rtc_gate, livekit) = crate::domain::call::rtc_runtime_from_env()?;
         Ok(Self {
             db,
             options,
@@ -338,6 +343,8 @@ impl Platform {
             media_asset: std::sync::Mutex::new(None),
             message_store,
             calls: CallRegistry::default(),
+            rtc_gate,
+            livekit,
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
                 moderation_mode,
@@ -425,6 +432,7 @@ impl Platform {
                     path,
                 )?))
             };
+        let (rtc_gate, livekit) = crate::domain::call::rtc_runtime_from_env()?;
         Ok(Self {
             db,
             options,
@@ -435,6 +443,8 @@ impl Platform {
             media_asset: std::sync::Mutex::new(None),
             message_store,
             calls: CallRegistry::default(),
+            rtc_gate,
+            livekit,
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
                 moderation_mode,

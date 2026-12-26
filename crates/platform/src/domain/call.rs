@@ -17,7 +17,11 @@ use crate::Platform;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
-use wxlike_rtc::room::{EgressPlan, Participant, Room, RoomError, Track};
+use wxlike_rtc::room::{
+    CreateError, EgressPlan, EngineGate, MediaEngine, MemberAction, MemberCommand, MemberError,
+    Participant, Room, RoomError, Track,
+};
+use wxlike_rtc::token::{AccessRequest, ApiKeyPair, LiveKitIssuer};
 
 /// 默认房间容量（合同只要求"房间制"，容量取产品常见值）。
 pub const DEFAULT_CAPACITY: usize = 50;
@@ -78,6 +82,106 @@ pub struct CallView {
     pub locked: bool,
     pub recording: bool,
     pub participants: Vec<ParticipantView>,
+}
+
+/// 流程内 LiveKit 配置：签发器只留在服务端，客户端永远拿不到 apiSecret。
+pub(crate) struct LiveKitAccess {
+    url: String,
+    issuer: LiveKitIssuer,
+}
+
+impl LiveKitAccess {
+    pub(crate) fn from_parts(url: &str, api_key: &str, api_secret: &str) -> Result<Self> {
+        let url = url.trim();
+        if !(url.starts_with("ws://") || url.starts_with("wss://")) {
+            return Err(PlatformError::Storage(
+                "WXLIKE_LIVEKIT_URL must start with ws:// or wss://".into(),
+            ));
+        }
+        let pair = ApiKeyPair::new(api_key.trim(), api_secret.as_bytes()).map_err(|_| {
+            PlatformError::Storage(
+                "WXLIKE_LIVEKIT_API_KEY/API_SECRET rejected (empty key or short secret)".into(),
+            )
+        })?;
+        Ok(Self {
+            url: url.trim_end_matches('/').to_string(),
+            issuer: LiveKitIssuer::new(pair),
+        })
+    }
+}
+
+/// 从部署环境读 RTC 引擎：未设置时维持 str0m 兼容画像；显式
+/// `WXLIKE_RTC_ENGINE=livekit` 时缺任何一项 LiveKit 配置都拒绝启动（fail-closed）。
+pub(crate) fn rtc_runtime_from_env() -> Result<(EngineGate, Option<LiveKitAccess>)> {
+    let raw = std::env::var("WXLIKE_RTC_ENGINE").unwrap_or_default();
+    let engine = if raw.trim().is_empty() {
+        MediaEngine::Str0m
+    } else {
+        MediaEngine::parse(&raw).ok_or_else(|| {
+            PlatformError::Storage("WXLIKE_RTC_ENGINE must be `livekit` or `str0m`".into())
+        })?
+    };
+    if engine == MediaEngine::Str0m {
+        return Ok((EngineGate::cold_drill(), None));
+    }
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    let access = LiveKitAccess::from_parts(
+        &env("WXLIKE_LIVEKIT_URL"),
+        &env("WXLIKE_LIVEKIT_API_KEY"),
+        &env("WXLIKE_LIVEKIT_API_SECRET"),
+    )
+    .map_err(|_| {
+        PlatformError::Storage(
+            "WXLIKE_RTC_ENGINE=livekit requires WXLIKE_LIVEKIT_URL, WXLIKE_LIVEKIT_API_KEY and WXLIKE_LIVEKIT_API_SECRET"
+                .into(),
+        )
+    })?;
+    Ok((EngineGate::production(), Some(access)))
+}
+
+fn map_member_error(e: MemberError) -> PlatformError {
+    match e {
+        MemberError::NotMember | MemberError::Banned | MemberError::Forbidden => {
+            PlatformError::Forbidden
+        }
+        MemberError::Full(_) | MemberError::Locked | MemberError::WrongEngine(..) => {
+            PlatformError::Conflict("call room state does not allow livekit token".into())
+        }
+        MemberError::RoomClosed(_) | MemberError::IllegalState { .. } => {
+            PlatformError::Blocked("call room is not accepting token requests")
+        }
+        MemberError::NoSuchDevice(_) | MemberError::BadInput(_) => {
+            PlatformError::BadInput("malformed device")
+        }
+        MemberError::StaleRevision { .. } | MemberError::OutOfOrderSidecarState { .. } => {
+            PlatformError::Conflict("call room revision moved".into())
+        }
+    }
+}
+
+fn validate_device(raw: &str) -> Result<&str> {
+    let raw = raw.trim();
+    if raw.is_empty()
+        || raw.len() > 64
+        || !raw
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+    {
+        return Err(PlatformError::BadInput("malformed device identifier"));
+    }
+    Ok(raw)
+}
+
+/// 客户端入房凭证视图。token 只签发一次，服务端不落盘。
+#[derive(Serialize, Clone)]
+pub struct LiveKitTokenView {
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    pub identity: String,
+    pub device: String,
+    pub expires_at_ms: u64,
+    pub engine: &'static str,
 }
 
 fn map_room_error(e: RoomError) -> PlatformError {
@@ -164,8 +268,20 @@ impl Platform {
             return Err(PlatformError::Conflict("call already in progress".into()));
         }
         let id = crate::auth::random_hex(8);
-        let room = Room::new(&id, &conv, user, capacity, wxlike_core::types::now_ms())
-            .map_err(map_room_error)?;
+        let want = self.rtc_gate.active();
+        let room = Room::through_gate(
+            &self.rtc_gate,
+            &id,
+            &conv,
+            user,
+            capacity,
+            wxlike_core::types::now_ms(),
+            want,
+        )
+        .map_err(|e| match e {
+            CreateError::Room(re) => map_room_error(re),
+            CreateError::Engine(err) => PlatformError::Internal(format!("rtc engine: {err}")),
+        })?;
         guard.insert(conv.clone(), room);
         drop(guard);
         self.audit(user, "call.start", &conv, "");
@@ -289,6 +405,72 @@ impl Platform {
         user: &str,
     ) -> Result<Vec<wxlike_rtc::signal::Signal>> {
         self.with_room(conv, |room| room.take_signals(user).map_err(map_room_error))
+    }
+
+    /// 签发 LiveKit 入房凭证：先校验会话成员，再让房间状态机落设备席位并
+    /// 通过 `prepare_access` 的六道裁决，最后才由服务端签发器出 JWT。
+    /// str0m 房间或未配置 LiveKit 时明确拒绝，不混用两套引擎。
+    pub(crate) fn issue_livekit_token(
+        &self,
+        conv: &str,
+        user: &str,
+        raw_device: &str,
+    ) -> Result<LiveKitTokenView> {
+        self.require_call_member(conv, user)?;
+        let device = validate_device(raw_device)?;
+        if self.rtc_gate.active() != MediaEngine::LiveKit {
+            return Err(PlatformError::Blocked("rtc engine is str0m"));
+        }
+        let access = self
+            .livekit
+            .as_ref()
+            .ok_or(PlatformError::Unavailable("livekit not configured"))?;
+        let conv = validate::conv(conv)?.to_string();
+        let now = wxlike_core::types::now_ms();
+        let request: AccessRequest = self.with_room(&conv, |room| {
+            let has_seat = room
+                .participant(user)
+                .is_some_and(|p| p.devices.contains_key(device));
+            if !has_seat {
+                let outcome = room
+                    .member_command(&MemberCommand {
+                        actor: user.to_string(),
+                        action: MemberAction::Join {
+                            device: device.to_string(),
+                        },
+                        expected_revision: None,
+                        at_ms: now,
+                    })
+                    .map_err(map_member_error)?;
+                if outcome.state != wxlike_rtc::room::MemberState::Joining {
+                    return Err(PlatformError::Conflict(
+                        "device seat did not enter joining".into(),
+                    ));
+                }
+            }
+            room.prepare_access(user, device, &conv, now)
+                .map_err(map_member_error)
+        })?;
+        let issued = access
+            .issuer
+            .issue(&request, now)
+            .map_err(|e| PlatformError::Internal(format!("livekit token issue: {e}")))?;
+        Ok(LiveKitTokenView {
+            url: access.url.clone(),
+            token: issued.token,
+            room: issued.room,
+            identity: issued.identity,
+            device: issued.device,
+            expires_at_ms: issued.expires_at_ms,
+            engine: MediaEngine::LiveKit.name(),
+        })
+    }
+
+    /// 显式启用 LiveKit 引擎（测试/嵌入装配用；生产用 `WXLIKE_RTC_ENGINE=livekit`）。
+    pub fn with_rtc_livekit(mut self, url: &str, api_key: &str, api_secret: &str) -> Result<Self> {
+        self.livekit = Some(LiveKitAccess::from_parts(url, api_key, api_secret)?);
+        self.rtc_gate = EngineGate::production();
+        Ok(self)
     }
 }
 

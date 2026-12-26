@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<PlatformState> {
         .route("/api/call/{conv}/egress", get(egress))
         .route("/api/call/{conv}/signal", post(post_signal))
         .route("/api/call/{conv}/signal", get(take_signals))
+        .route("/api/call/{conv}/livekit-token", post(livekit_token))
 }
 
 #[derive(serde::Deserialize)]
@@ -54,10 +55,38 @@ pub struct ToggleBody {
     pub value: bool,
 }
 
+#[derive(serde::Deserialize)]
+pub struct LiveKitTokenBody {
+    pub device_id: String,
+}
+
 #[derive(serde::Deserialize, Default)]
 pub struct EgressQuery {
     #[serde(default)]
     pub estimate_bps: Option<u64>,
+}
+
+async fn livekit_token(
+    State(platform): State<PlatformState>,
+    authed: Authed,
+    Path(conv): Path<String>,
+    ApiJson(body): ApiJson<LiveKitTokenBody>,
+) -> std::result::Result<Json<serde_json::Value>, ApiError> {
+    let me = authed.user_id.clone();
+    let device = body.device_id;
+    let issued = offload(&platform, move |p| {
+        p.issue_livekit_token(&conv, &me, &device)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({
+        "url": issued.url,
+        "token": issued.token,
+        "room": issued.room,
+        "identity": issued.identity,
+        "device": issued.device,
+        "expires_at_ms": issued.expires_at_ms,
+        "engine": issued.engine,
+    })))
 }
 
 async fn state(
