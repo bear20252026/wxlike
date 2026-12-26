@@ -311,3 +311,65 @@ async fn signaling_over_http() {
     .await;
     assert_eq!(status, 404);
 }
+
+#[tokio::test]
+async fn posted_room_signal_is_also_pushed_over_event_sink() {
+    use common::Recorder;
+    use std::sync::Arc;
+    use wxlike_core::{custom_kind, MsgBody};
+
+    let state = platform();
+    let recorder = Recorder::new();
+    state.set_event_sink(Arc::new(recorder.clone()));
+    let app = app(state.clone());
+    let (alice, ta) = signup(&app, "room-alice").await;
+    let (bob, tb) = signup(&app, "room-bob").await;
+    let conv = state
+        .create_group(&alice, "信令群", &[bob.clone()])
+        .unwrap();
+
+    let (status, _) = call(
+        &app,
+        req("POST", &format!("/api/call/{conv}/start"), None, Some(&ta)),
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, _) = call(
+        &app,
+        req("POST", &format!("/api/call/{conv}/join"), None, Some(&tb)),
+    )
+    .await;
+    assert_eq!(status, 204);
+
+    let (status, body) = call(
+        &app,
+        req(
+            "POST",
+            &format!("/api/call/{conv}/signal"),
+            Some(json!({
+                "v": 1, "call_id": "call-push", "from": "forged",
+                "to": bob, "content": {"type": "hangup"}
+            })),
+            Some(&ta),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+
+    let events = recorder.take();
+    assert_eq!(events.len(), 1, "房间信令同时经 EventSink 实时推送一次");
+    let env = &events[0];
+    assert_eq!(env.sender, alice);
+    assert_eq!(env.to, vec![bob.clone()]);
+    assert_eq!(env.conv_id, conv);
+    assert_eq!(env.seq, 0);
+    match &env.body {
+        MsgBody::Custom { kind, payload } => {
+            assert_eq!(kind, custom_kind::RTC_SIGNAL);
+            assert_eq!(payload["call_id"], json!("call-push"));
+            assert_eq!(payload["from"], json!(alice), "from 必须改写为登录身份");
+            assert_eq!(payload["to"], json!(bob));
+        }
+        other => panic!("房间信令必须是 Custom rtc-signal: {other:?}"),
+    }
+}

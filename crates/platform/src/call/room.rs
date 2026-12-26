@@ -262,11 +262,47 @@ async fn post_signal(
     State(platform): State<PlatformState>,
     authed: Authed,
     Path(conv): Path<String>,
-    ApiJson(signal): ApiJson<wxlike_rtc::signal::Signal>,
+    ApiJson(mut signal): ApiJson<wxlike_rtc::signal::Signal>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let me = authed.user_id.clone();
-    let dropped = offload(&platform, move |p| p.post_call_signal(&conv, &me, signal)).await?;
+    // `from` 一律由服务端按登录身份改写，推送与队列一致，绝不透传伪造发送者。
+    signal.from = me.clone();
+    let pushed = signal.clone();
+    let (conv_key, actor_key) = (conv.clone(), me.clone());
+    let dropped = offload(&platform, move |p| {
+        p.post_call_signal(&conv_key, &actor_key, signal)
+    })
+    .await?;
+    emit_room_signal(&platform, &conv, &me, &pushed).await;
     Ok(Json(serde_json::json!({ "dropped": dropped })))
+}
+
+/// 房间信令除保留兼容 HTTP 队列（老客户端轮询）外，也经 MqHub 瞬态
+/// `rtc-signal` 帧直投在线收件人：跨实例部署时轮询会打到别的实例，实时
+/// 连接才是跨节点可达的单一路径；不落库、不占 seq、离线不补。
+async fn emit_room_signal(
+    platform: &PlatformState,
+    conv: &str,
+    actor: &str,
+    signal: &wxlike_rtc::signal::Signal,
+) {
+    let env = wxlike_core::Envelope {
+        version: wxlike_core::PROTOCOL_VERSION,
+        conv_id: conv.to_string(),
+        sender: actor.to_string(),
+        to: vec![signal.to.clone()],
+        seq: 0,
+        kind: wxlike_core::types::MsgKind::System,
+        body: wxlike_core::types::MsgBody::Custom {
+            kind: wxlike_rtc::signal::SIGNAL_KIND.to_string(),
+            payload: serde_json::to_value(signal).unwrap_or_else(|_| serde_json::json!({})),
+        },
+        sent_at_ms: wxlike_core::types::now_ms(),
+        msg_id: wxlike_core::Envelope::new_msg_id(),
+        quote_of: None,
+        receipt: None,
+    };
+    platform.emit(env).await;
 }
 
 async fn take_signals(
