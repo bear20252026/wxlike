@@ -1998,10 +1998,13 @@ class OldUiRetirementTest(unittest.TestCase):
     def test_gap_is_registered_and_not_release_blocking(self):
         data = json.loads((JOBS / "policy" / "known-gaps.json").read_text(encoding="utf-8"))
         gap = next(g for g in data["gaps"] if g["id"] == "OLD-UI-RETIREMENT")
-        self.assertEqual(gap["status"], "open")
+        # Closed 2026-12-26 after desktop-web reached parity; stays registered with evidence.
+        self.assertEqual(gap["status"], "closed")
         self.assertFalse(gap["blocks_release"])
         self.assertTrue(gap["owner"])
         self.assertTrue(gap["close_when"])
+        for surface in ("SecretChatModal", "CallPanelModal", "HistoryModal", "ChannelsPanel", "SessionManagerModal", "livekit-client"):
+            self.assertIn(surface, gap["evidence"])
 
     def test_old_ui_gap_evidence_matches_desktop_dependency_lock(self):
         """旧 UI 台账不能继续引用已不存在的 Tauri 2.12.7 / glib 0.18.5 告警。"""

@@ -34,7 +34,7 @@
 | [postgres-test-isolation.md](postgres-test-isolation.md) | 本地 PG 测试隔离 helper |
 | [architecture/13-ffi-binding-pitfalls.md](architecture/13-ffi-binding-pitfalls.md) | UniFFI 生成/绑定踩坑记录 |
 | [architecture/17-native-shell-boundary.md](architecture/17-native-shell-boundary.md) | 原生壳与 Rust 权责边界（`scripts/check-native-shell.py` 依据） |
-| [old-ui-retirement.md](old-ui-retirement.md) | 旧 UI 退役台账（`OLD-UI-RETIREMENT` 仍 open；历史行号以标注为准） |
+| [old-ui-retirement.md](old-ui-retirement.md) | 旧 UI 退役台账（`OLD-UI-RETIREMENT` 2026-12-26 关闭；历史行号以标注为准） |
 
 **流程与 CI（现行）**
 
