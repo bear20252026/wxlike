@@ -22,6 +22,12 @@ keyring = { version = "3", default-features = false, features = [
 
 同时 `crates/client-native/src/secrets/os.rs` 的 `write_durable` 已区分「回读不一致」与「回读失败」并返回真实错误，不再把 keyring 写入失败静默当成成功。
 
+### 锁链防护（2026-12-26 二次修复）
+
+macOS 默认 keychain 在无 UI 会话/未解锁时，Security framework 的 `SecItem*` 调用不会立即返回错误，而是**阻塞等待解锁**：CI `test (macos-latest, shard 0)` 的 `secrets_injection::default_open_never_writes_plaintext_secrets_tsv` 因此挂起超过 60 秒并拖到 job 45 分钟超时。
+
+修复：`RealKeyring` 的 read/write_durable/delete 以及 `probe_keyring_os_backed` 统一经 `run_keyring_op` 在独立线程执行，**3 秒超时**即返回「钥匙串不可用/超时」，由 `OsSecrets` 降级到 AEAD 加密文件（不写明文、不阻塞启动/测试）。超时线程被分离，不会卡住调用方。单测 `keyring_timeout_wrapper_falls_back_without_blocking` / `keyring_timeout_wrapper_returns_quick_value` 覆盖超时与快速返回两条路径。
+
 ## 2. 真实 runner 测试
 
 测试：`crates/client-native/src/secrets/os.rs::tests::real_os_keyring_roundtrip_persists_and_deletes`（`#[ignore]`，只在有真实桌面钥匙串的 runner 显式运行）。
