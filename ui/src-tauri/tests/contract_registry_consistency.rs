@@ -365,8 +365,14 @@ fn promoted_secret_session_actions_are_real() {
         let entry = by_id
             .get(id)
             .unwrap_or_else(|| panic!("{id} 必须登记在 registry.yaml"));
-        assert_eq!(entry.status, "implemented", "{id} 已真实接线，status 必须为 implemented");
-        assert!(live_impl.contains(id), "{id} 必须出现在 IMPLEMENTED_ACTIONS");
+        assert_eq!(
+            entry.status, "implemented",
+            "{id} 已真实接线，status 必须为 implemented"
+        );
+        assert!(
+            live_impl.contains(id),
+            "{id} 必须出现在 IMPLEMENTED_ACTIONS"
+        );
         assert!(!live_stub.contains(id), "{id} 不许同时留在 STUBBED_ACTIONS");
     }
 }
