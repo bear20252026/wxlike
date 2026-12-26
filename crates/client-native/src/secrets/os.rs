@@ -456,7 +456,7 @@ impl wxlike_client_core::ports::Secrets for OsSecrets {
 /// Linux 无 D-Bus/Secret Service 时 `Entry::new` 可能仍成功，但 `set_password`
 /// 会阻塞/返回 Err；先做无 D-Bus 预检快速失败，再在后台线程真探测。据此如实报
 /// false，宿主 `platform.secrets.*` 走应用数据目录 AEAD 文件兜底。
-/// 探测与生产 keyring 调用共用 [`KEYRING_CALL_TIMEOUT`]：macOS 默认 keychain
+/// 探测与生产 keyring 调用共用 `KEYRING_CALL_TIMEOUT`：macOS 默认 keychain
 /// 被锁住时 Security framework 可能不返回，超时按不可用处理而不是卡死启动/测试。
 #[must_use]
 pub fn probe_keyring_os_backed(service: &str) -> bool {
