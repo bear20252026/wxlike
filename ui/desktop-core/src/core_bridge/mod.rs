@@ -97,6 +97,7 @@ pub use messaging::{
     HttpIdemReplayDecision,
 };
 pub use platform::ensure_platform_caps;
+pub use platform::window_save;
 
 #[cfg(test)]
 mod tests;

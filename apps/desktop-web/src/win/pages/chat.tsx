@@ -204,15 +204,15 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
                 {!demo && (
                   <IconButton icon="search" label="聊天记录" title="搜索聊天记录 / 本地历史" onClick={() => setHistoryOpen(true)} />
                 )}
-                {/* 语音/视频通话：真实态打开房间控制面板（call.* 桥 +
-                    LiveKit 凭证签发）；演示态保留原 toast 行为。 */}
+                {/* 群聊语音通话服务端未接入（call.livekit_token 仅支持单聊），
+                    真实态保持禁用并提示；演示态保留原 toast 行为。 */}
                 <IconButton
                   icon="phoneCall"
                   label="语音通话"
-                  title={demo ? "语音通话" : "语音 / 视频通话"}
+                  title={demo ? "语音通话" : "当前版本未接入"}
+                  disabled={!demo}
                   onClick={() => {
                     if (demo) toast("语音通话（演示态）");
-                    else setCallOpen(true);
                   }}
                 />
                 {/* 群设置入口：演示态保留“更多”基线；真实态显式命名“聊天设置”，

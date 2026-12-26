@@ -32,6 +32,9 @@ compose 中的 `livekit` 读取 `deploy/rtc/livekit.yaml`（凭据由
 - 真实公网 NAT 部署需设置 `rtc.use_external_ip: true`、映射
   7881/tcp、50000-50100/udp、3478/udp、49160-49200/udp，并让
   `WXLIKE_LIVEKIT_URL` 是客户端可达的 wss:// 地址；
-- 客户端媒体 SDK（桌面/Android/iOS）订阅与重连尚未接入，弱网
-  reconnect/jitter/loss 证据需在带许可的 TURN/SFU 环境采集，因此
-  `RTC-WEAK-NET` 仍保持 open。
+- desktop-web 已接入 `livekit-client@2.26.3` 媒体 SDK（`livekit-stage.tsx`，入房/订阅/
+  自动重连/断开）；2026-12-26 在真实 `livekit-server 1.14.1` + 浏览器 SDK 上完成弱网与
+  30s 断网重连演练（见 `docs/ops/rtc-weaknet-drill.md`），`RTC-WEAK-NET` 已按证据关闭；
+  Android/iOS 原生媒体订阅仍随移动壳缺口跟踪；
+- 生产公网仍需按上面的端口/NAT/证书要求做一次部署签收（本地演练不覆盖公网 LB 的
+  `turns:443 -> 5349` 映射）。
