@@ -18,6 +18,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 13+ 通知权限：FCM 高优先级 data 消息在壳内展示本地通知前动态申请。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- 语音消息：录音（运行时动态申请）与扬声器/听筒音频路由切换。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -39,6 +41,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WxlikeMobile"
         android:usesCleartextTraffic="true">
+
+        <!-- FCM：token 刷新与新消息到达统一交给 AppContainer 注册/展示。 -->
+        <service
+            android:name=".push.WxlikeFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".MainActivity"

@@ -1,5 +1,8 @@
 package com.wxlike.mobile
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -22,6 +25,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestNotificationPermissionOnce()
         setContent {
             Surface(
                 modifier = Modifier.fillMaxSize(),
@@ -30,5 +34,15 @@ class MainActivity : ComponentActivity() {
                 WxV2Root()
             }
         }
+    }
+
+    /** Android 13+ 通知权限：只请求一次，拒绝后不反复打扰；推送仍可注册但静默不展示。 */
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences("push", MODE_PRIVATE)
+        if (prefs.getBoolean("notification_asked", false)) return
+        prefs.edit().putBoolean("notification_asked", true).apply()
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
     }
 }

@@ -40,6 +40,12 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         return try await runBlocking { try client.register(name: name, password: password) }
     }
 
+    /// 注册推送设备 token（APNs alert 用 `ios`，PushKit VoIP 用 `ios_voip`）。
+    public func registerPushToken(platform: String = "ios", token: String) async throws {
+        let client = self.client
+        try await runBlocking { try client.registerPushToken(platform: platform, token: token) }
+    }
+
     public func logout() async throws {
         let client = self.client
         try await runBlocking { try client.logout() }

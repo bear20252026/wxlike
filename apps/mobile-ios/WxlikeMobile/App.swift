@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct WxlikeMobileApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
 
     var body: some Scene {
@@ -73,6 +74,7 @@ final class AppState: ObservableObject {
             isSignedIn = client.session().signedIn
             bootstrap = .ready
             if isSignedIn {
+                PushCallManager.shared.attach(client: client)
                 await connection.startRealtime()
             }
             connection.startPeriodicProbe()
@@ -86,11 +88,15 @@ final class AppState: ObservableObject {
         guard let client else { return }
         isSignedIn = client.session().signedIn
         if isSignedIn {
+            PushCallManager.shared.attach(client: client)
             Task { await connection.startRealtime() }
+        } else {
+            PushCallManager.shared.detach()
         }
     }
 
     func signOut() async {
+        PushCallManager.shared.detach()
         await client?.stopRealtime()
         try? await client?.logout()
         isSignedIn = false

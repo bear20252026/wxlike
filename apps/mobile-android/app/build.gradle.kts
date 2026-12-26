@@ -80,6 +80,13 @@ android {
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://175.178.227.196:8099\"")
         buildConfigField("String", "DEFAULT_DEVICE_ID", "\"android-native-dev\"")
         buildConfigField("String", "FFI_LIBRARY_NAME", "\"wxlike_ffi\"")
+        // FCM：凭据只从构建环境注入，不入库；四项缺省时壳不初始化 Firebase（推送关闭，不伪造）。
+        fun fcmField(name: String): String =
+            "\"${System.getenv(name)?.trim().orEmpty().replace("\\", "").replace("\"", "")}\""
+        buildConfigField("String", "FCM_APPLICATION_ID", fcmField("WXLIKE_FCM_APP_ID"))
+        buildConfigField("String", "FCM_API_KEY", fcmField("WXLIKE_FCM_API_KEY"))
+        buildConfigField("String", "FCM_PROJECT_ID", fcmField("WXLIKE_FCM_PROJECT_ID"))
+        buildConfigField("String", "FCM_SENDER_ID", fcmField("WXLIKE_FCM_SENDER_ID"))
     }
 
     signingConfigs {
@@ -249,6 +256,11 @@ dependencies {
     // 的 testDebugUnitTest + assembleDebug 实测为准（云主机不编译，不在此宣称已验证）。
     // 必须用 @aar 取 Android 原生库。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+
+    // FCM：仅用于获取/刷新设备 token 与接收高优先级 data 消息；FirebaseApp 由
+    // WxlikeApp 用 BuildConfig 环境注入项代码初始化，不依赖 google-services.json 插件。
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

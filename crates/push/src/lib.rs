@@ -376,6 +376,7 @@ impl FcmProvider {
         serde_json::json!({
             "message": {
                 "token": device_token,
+                "android": { "priority": "high" },
                 "data": {
                     "from_user": payload.from_user,
                     "conv_id": payload.conv_id,
@@ -458,17 +459,20 @@ pub fn platform_providers_from_env() -> (
         FcmProvider::from_env().map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn PushProvider>);
     let apns = ApnsProvider::from_env()
         .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn PushProvider>);
-    if let Some(fcm) = fcm {
-        by_platform.insert("android".to_string(), fcm.clone());
-        if let Some(apns) = apns {
-            by_platform.insert("ios".to_string(), apns);
-        }
-        (fcm, by_platform)
-    } else if let Some(apns) = apns {
+    let apns_voip = ApnsProvider::voip_from_env()
+        .map(|p| std::sync::Arc::new(p) as std::sync::Arc<dyn PushProvider>);
+    if let Some(apns) = apns {
         by_platform.insert("ios".to_string(), apns);
-        (std::sync::Arc::new(NoopProvider::new()), by_platform)
-    } else {
-        (std::sync::Arc::new(NoopProvider::new()), by_platform)
+    }
+    if let Some(apns_voip) = apns_voip {
+        by_platform.insert("ios_voip".to_string(), apns_voip);
+    }
+    match fcm {
+        Some(fcm) => {
+            by_platform.insert("android".to_string(), fcm.clone());
+            (fcm, by_platform)
+        }
+        None => (std::sync::Arc::new(NoopProvider::new()), by_platform),
     }
 }
 

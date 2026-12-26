@@ -42,8 +42,15 @@ const APNS_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 /// Apple rejects provider tokens older than one hour; refresh well before that.
 const JWT_MAX_AGE_SECS: u64 = 40 * 60;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PushKind {
+    Alert,
+    Voip,
+}
+
 /// APNs HTTP/2 provider over curl + in-process ES256 provider token.
 pub struct ApnsProvider {
+    kind: PushKind,
     key_id: String,
     team_id: String,
     topic: String,
@@ -60,13 +67,30 @@ impl ApnsProvider {
         Self::from_env_with(&|name| std::env::var(name).ok())
     }
 
+    /// VoIP pushes (CallKit) share the Apple key/team/key id but target
+    /// `<bundle>.voip` with `apns-push-type: voip`.
+    pub fn voip_from_env() -> Option<Self> {
+        Self::from_env_with_kind(&|name| std::env::var(name).ok(), PushKind::Voip)
+    }
+
     fn from_env_with<F>(lookup: &F) -> Option<Self>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        Self::from_env_with_kind(lookup, PushKind::Alert)
+    }
+
+    fn from_env_with_kind<F>(lookup: &F, kind: PushKind) -> Option<Self>
     where
         F: Fn(&str) -> Option<String>,
     {
         let key_id = non_empty(lookup(APNS_KEY_ID_ENV))?;
         let team_id = non_empty(lookup(APNS_TEAM_ID_ENV))?;
-        let topic = non_empty(lookup(APNS_TOPIC_ENV))?;
+        let base_topic = non_empty(lookup(APNS_TOPIC_ENV))?;
+        let topic = match kind {
+            PushKind::Alert => base_topic,
+            PushKind::Voip => format!("{base_topic}.voip"),
+        };
         let pem = match non_empty(lookup(APNS_KEY_P8_ENV)) {
             Some(pem) => pem.replace("\\n", "\n"),
             None => {
@@ -88,6 +112,7 @@ impl ApnsProvider {
             .unwrap_or_else(|| DEFAULT_APNS_ENDPOINT.to_string());
         let curl_bin = non_empty(lookup(APNS_CURL_BIN_ENV)).unwrap_or_else(|| "curl".to_string());
         Some(Self {
+            kind,
             key_id,
             team_id,
             topic,
@@ -101,6 +126,7 @@ impl ApnsProvider {
     #[cfg(test)]
     fn for_test(key_pkcs8: Vec<u8>, endpoint: &str, curl_bin: &str) -> Self {
         Self {
+            kind: PushKind::Alert,
             key_id: "TESTKEY123".into(),
             team_id: "TESTTEAM12".into(),
             topic: "com.wxlike.mobile".into(),
@@ -174,6 +200,15 @@ impl ApnsProvider {
         })
     }
 
+    fn voip_payload_json(payload: &PushPayload) -> serde_json::Value {
+        serde_json::json!({
+            "aps": { "content-available": 1 },
+            "type": "call.invite",
+            "from_user": payload.from_user,
+            "conv_id": payload.conv_id,
+        })
+    }
+
     fn command_args(&self, device_token: &str, jwt: &str) -> Vec<String> {
         vec![
             "--silent".into(),
@@ -187,7 +222,10 @@ impl ApnsProvider {
             "--header".into(),
             format!("apns-topic: {}", self.topic),
             "--header".into(),
-            "apns-push-type: alert".into(),
+            match self.kind {
+                PushKind::Alert => "apns-push-type: alert".into(),
+                PushKind::Voip => "apns-push-type: voip".into(),
+            },
             "--header".into(),
             "apns-priority: 10".into(),
             "--header".into(),
@@ -208,7 +246,11 @@ impl ApnsProvider {
             anyhow::bail!("apns device token must be non-empty hex");
         }
         let jwt = self.provider_jwt()?;
-        let body = serde_json::to_vec(&Self::payload_json(payload))?;
+        let json = match self.kind {
+            PushKind::Alert => Self::payload_json(payload),
+            PushKind::Voip => Self::voip_payload_json(payload),
+        };
+        let body = serde_json::to_vec(&json)?;
         let mut child: Child = Command::new(&self.curl_bin)
             .args(self.command_args(token, &jwt))
             .stdin(std::process::Stdio::piped())
@@ -435,6 +477,39 @@ mod tests {
         assert!(body.contains("d-a~b"));
         assert!(body.contains("2 条消息"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn voip_provider_uses_voip_topic_and_payload() {
+        let key = test_key();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            base64::engine::general_purpose::STANDARD.encode(&key)
+        );
+        let lookup = |name: &str| -> Option<String> {
+            match name {
+                APNS_KEY_P8_ENV => Some(pem.clone()),
+                APNS_KEY_ID_ENV => Some("KEY123".into()),
+                APNS_TEAM_ID_ENV => Some("TEAM123".into()),
+                APNS_TOPIC_ENV => Some("com.wxlike.mobile".into()),
+                _ => None,
+            }
+        };
+        let p = ApnsProvider::from_env_with_kind(&lookup, PushKind::Voip).unwrap();
+        let args = p.command_args("abcd", "jwt");
+        assert!(args
+            .iter()
+            .any(|a| a == "apns-topic: com.wxlike.mobile.voip"));
+        assert!(args.iter().any(|a| a == "apns-push-type: voip"));
+        let json = serde_json::to_string(&ApnsProvider::voip_payload_json(&PushPayload {
+            from_user: "alice".into(),
+            conv_id: "d-a~b".into(),
+            count: None,
+        }))
+        .unwrap();
+        assert!(json.contains("call.invite"));
+        assert!(json.contains("content-available"));
+        assert!(json.contains("d-a~b"));
     }
 
     #[test]
