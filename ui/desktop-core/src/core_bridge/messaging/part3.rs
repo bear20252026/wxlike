@@ -9,19 +9,52 @@ pub(crate) fn act_secret_session_status<R: tauri::Runtime>(
     let _ = (app, core);
     let conv_id = opt_str(&req.params, "conv_id").unwrap_or_default();
     let mut enabled = false;
+    let mut ttl_ms = 0u64;
+    let mut source = "idle";
+    let mut reason: Option<String> = None;
     if !conv_id.is_empty() {
         let key = format!("chat:secret_policy:{conv_id}");
-        if let Some(raw) = with_local(state, |s| Ok(s.kv_get(&key)))? {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        match state.secret_state(&conv_id) {
+            Ok(server_state) => {
+                enabled = server_state
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                ttl_ms = server_state
+                    .get("ttl_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                source = "server";
+                let _ = with_local(state, |s| {
+                    s.kv_put(
+                        &key,
+                        &json!({ "enabled": enabled, "ttl_ms": ttl_ms }).to_string(),
+                    )
+                });
+            }
+            Err(err) => {
+                // 离线时回退到最近一次服务端确认的本地策略标记（不猜启用态）。
+                if let Some(v) = with_local(state, |s| Ok(s.kv_get(&key)))?
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                {
+                    enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                    ttl_ms = v.get("ttl_ms").and_then(Value::as_u64).unwrap_or(0);
+                    source = "local_cache";
+                } else {
+                    source = "unavailable";
+                }
+                reason = Some(err);
             }
         }
     }
     Ok(json!({
         "conv_id": conv_id,
         "enabled": enabled,
-        "agreement": "unavailable",
-        "reason": "桌面桥尚未接入真实 E2EE 会话密钥协商通道；当前仅提供阅后即焚计时与策略标记",
+        "ttl_ms": ttl_ms,
+        "agreement": "prekey_bundle",
+        "identity_ready": state.secret_enabled(),
+        "source": source,
+        "reason": reason,
         "policy": secret_policy_json(),
     }))
 }
@@ -34,7 +67,10 @@ pub(crate) fn act_secret_session_disable<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = core;
     let conv_id = param_str(&req.params, "conv_id")?;
-    // 清该会话的内存计时器（不持久化）。
+    // 先让服务端关闭并严格校验响应；失败直接返回，不清本地缓存（避免假装已关）。
+    state
+        .secret_configure(&conv_id, false, 0)
+        .map_err(BridgeError::Other)?;
     let mut burns = chat_burns()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -43,21 +79,17 @@ pub(crate) fn act_secret_session_disable<R: tauri::Runtime>(
     burns.retain(|k, _| !k.starts_with(&prefix));
     let cleared_burns = before - burns.len();
     drop(burns);
-    // 清本机策略 kv（仅策略标记，不含密钥/明文）。
     let key = format!("chat:secret_policy:{conv_id}");
-    let _ = with_local(state, |s| s.kv_delete(&key));
-    emit_core(
-        app,
-        "secret.session.disabled",
-        &conv_id,
-        json!({ "conv_id": conv_id, "local_only": true, "cleared_burns": cleared_burns }),
-    );
-    Ok(json!({
+    with_local(state, |s| s.kv_delete(&key))?;
+    let out = json!({
         "disabled": true,
-        "local_only": true,
         "conv_id": conv_id,
         "cleared_burns": cleared_burns,
-    }))
+        "server_configured": true,
+        "enabled": false,
+    });
+    emit_core(app, "secret.session.disabled", &conv_id, out.clone());
+    Ok(out)
 }
 
 pub(crate) fn act_secret_session_exit_clear<R: tauri::Runtime>(

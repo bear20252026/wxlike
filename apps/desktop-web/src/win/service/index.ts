@@ -30,6 +30,31 @@ export {
   type CommerceClient,
 } from "@service/commerce";
 export {
+  createCallClient,
+  type CallClient,
+  type CallParticipant,
+  type CallRoomState,
+  type CallSignalPage,
+  type LiveKitTokenInfo,
+} from "@service/call";
+export {
+  createHistoryClient,
+  type HistoryClient,
+  type HistoryHit,
+  type HistoryJumpWindow,
+  type HistorySearchPage,
+  type LocalHistoryMessage,
+  type LocalHistoryPage,
+  type RetentionPolicy,
+} from "@service/history";
+export {
+  createSecretClient,
+  DEFAULT_POLICY as DEFAULT_SECRET_POLICY,
+  type SecretClient,
+  type SecretPolicy,
+  type SecretSessionStatus,
+} from "@service/secret";
+export {
   readFileChunked,
   openFile,
   readFileChunk,
@@ -77,6 +102,9 @@ export {
   getWinCoreClient,
   getWinBridgeApi,
   getCommerceClient,
+  getSecretClient,
+  getCallClient,
+  getHistoryClient,
   __resetDesktopAppServiceForTests,
 } from "./singleton";
 export { WinBridgeApi, createWinBridgeApi } from "./win-bridge";

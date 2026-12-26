@@ -14,11 +14,17 @@ import { createCoreClient, type CoreClient } from "./core-client";
 import { createAppService, type DesktopAppService } from "./app-service";
 import { createWinBridgeApi, type WinBridgeApi } from "./win-bridge";
 import { createCommerceClient, type CommerceClient } from "@service/commerce";
+import { createSecretClient, type SecretClient } from "@service/secret";
+import { createCallClient, type CallClient } from "@service/call";
+import { createHistoryClient, type HistoryClient } from "@service/history";
 
 let clientSingleton: CoreClient | null = null;
 let serviceSingleton: DesktopAppService | null = null;
 let bridgeSingleton: WinBridgeApi | null = null;
 let commerceSingleton: CommerceClient | null = null;
+let secretSingleton: SecretClient | null = null;
+let callSingleton: CallClient | null = null;
+let historySingleton: HistoryClient | null = null;
 
 /** 懒加载 typed CoreClient：首次 call/subscribe 时经 shell selectCore 选适配器。 */
 export function getWinCoreClient(): CoreClient {
@@ -52,10 +58,37 @@ export function getCommerceClient(): CommerceClient {
   return commerceSingleton;
 }
 
+/** 懒加载 SecretClient 单例：秘密聊天状态/开关/计时/策略的唯一出口。 */
+export function getSecretClient(): SecretClient {
+  if (!secretSingleton) {
+    secretSingleton = createSecretClient(getWinCoreClient());
+  }
+  return secretSingleton;
+}
+
+/** 懒加载 CallClient 单例：通话房间控制面与 LiveKit 签发的唯一出口。 */
+export function getCallClient(): CallClient {
+  if (!callSingleton) {
+    callSingleton = createCallClient(getWinCoreClient());
+  }
+  return callSingleton;
+}
+
+/** 懒加载 HistoryClient 单例：会话内搜索/本地历史/保留策略的唯一出口。 */
+export function getHistoryClient(): HistoryClient {
+  if (!historySingleton) {
+    historySingleton = createHistoryClient(getWinCoreClient());
+  }
+  return historySingleton;
+}
+
 /** 测试/热重置：清空单例，下一次 get 重新构造。 */
 export function __resetDesktopAppServiceForTests(): void {
   serviceSingleton = null;
   clientSingleton = null;
   bridgeSingleton = null;
   commerceSingleton = null;
+  secretSingleton = null;
+  callSingleton = null;
+  historySingleton = null;
 }

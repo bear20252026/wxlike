@@ -388,6 +388,24 @@ pub(crate) fn send_body_by_kind(
 ) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
+    // 秘密会话只走加密发送：在 HTTP 幂等文本路径之前拦截，绝不让明文
+    // 误走 `/api/conv/{conv}/send`；密钥协商失败时 fail-closed 取消发送。
+    if state.conv_is_secret(conv_id).map_err(BridgeError::Other)? {
+        return match kind {
+            "text" => {
+                let text = body["text"].as_str().unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err(BridgeError::Validation("不能发送空消息".into()));
+                }
+                state
+                    .send_secret_text_status(conv_id, to, text, Some(key))
+                    .map_err(BridgeError::Other)
+            }
+            _ => Err(BridgeError::Validation(
+                "这是秘密聊天会话：当前仅支持端到端加密文本消息，未发送明文".into(),
+            )),
+        };
+    }
     match kind {
         "text" => {
             let text = body["text"].as_str().unwrap_or_default();
@@ -651,14 +669,22 @@ pub(crate) fn act_messaging_history_search<R: tauri::Runtime>(
     let limit = field_i64(params, "limit")
         .unwrap_or(HISTORY_PAGE_DEFAULT_LIMIT)
         .clamp(1, 200);
-    // 在线搜索走既有服务端路由 GET /api/search/messages（server/src/history/mod.rs）。
+    // 带 conv_id = 会话内搜索：必须走 `/api/conv/{conv}/search`（成员校验 +
+    // keyset 分页）。全局 `/api/search/messages` 不识别 conv_id 参数，拿它
+    // 冒充会话内搜索会把别会话命中泄漏进当前会话结果。
+    let path = if conv_id.trim().is_empty() {
+        format!(
+            "/api/search/messages?q={}&limit={limit}",
+            chat_url_encode(&query)
+        )
+    } else {
+        let before_seq = field_i64(params, "before_seq").unwrap_or(0).max(0);
+        format!(
+            "/api/conv/{}/search?q={}&limit={limit}&before_seq={before_seq}",
+            chat_url_encode(conv_id.trim()),
+            chat_url_encode(&query)
+        )
+    };
     // 离线时 authed_json 传输层失败如实折成 OFFLINE，不返回假结果。
-    let mut path = format!(
-        "/api/search/messages?q={}&limit={limit}",
-        chat_url_encode(&query)
-    );
-    if !conv_id.trim().is_empty() {
-        path.push_str(&format!("&conv_id={}", chat_url_encode(&conv_id)));
-    }
     authed_json(state, "GET", &path, None, None)
 }
