@@ -2074,19 +2074,10 @@ class OldUiRetirementTest(unittest.TestCase):
         self.assertFalse((ROOT / "ui" / "dist-web").exists(), "ui/dist-web 必须删除")
         self.assertFalse((ROOT / "scripts" / "build-web.sh").exists(), "旧网页构建脚本必须删除")
 
-    # 显式、有界的宿主层原生平台命令例外：这些命令由 Tauri 注入 WebviewWindow /
-    # 平台 State 句柄并直接调用原生窗口/系统 API（见 ui/src-tauri/src/win.rs、mac.rs），
-    # 无法在不改窗口句柄注入与 capabilities 最小面设计的前提下收进 core_dispatch 的
-    # 纯 action 面。除此之外新增任何 raw IPC 命令都会让本测试失败；新增条目必须同步
-    # ui/README.md「命令面」与 OLD-UI-RETIREMENT 台账，并经 owner 签字。
-    NATIVE_PLATFORM_COMMANDS = {
-        "win_control",  # 自定义标题栏：置顶/最小化/最大化/关闭/全屏（需 WebviewWindow）
-        "win_state",    # 窗口状态查询（需 WebviewWindow）
-        "mac_prefs",            # macOS 偏好（仅 target_os=macos 编译，需 MacState）
-        "mac_set_appearance",   # macOS 外观
-        "mac_set_badge",        # macOS Dock 角标
-        "mac_focus_window",     # macOS 聚焦窗口
-    }
+    # 零 raw IPC：窗口控制与 mac_* 偏好已全部收进 core_dispatch 的 platform.* action
+    # （platform.window.control / platform.mac.*），宿主壳只注册 core bridge 三个命令。
+    # 此后新增任何 raw IPC 都会让本测试失败，必须改走 core_dispatch 的契约 action。
+    NATIVE_PLATFORM_COMMANDS = set()
 
     def test_only_core_bridge_is_registered(self):
         registered = self._registered()

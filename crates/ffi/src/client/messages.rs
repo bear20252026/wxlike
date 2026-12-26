@@ -23,13 +23,12 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let task_id = self
-                .outbox
-                .enqueue(&conv, "text", &params)
+            let task_id = new_task_id();
+            let _session = self.begin_send();
+            let flight = self.send_flight(&task_id);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
+            self.outbox
+                .enqueue_with_id(&task_id, &conv, "text", &params, Self::now_ms())
                 .map_err(|e| WxlikeError::unexpected(format!("enqueue: {e}")))?;
             let task = OutboxTask {
                 task_id,
@@ -85,10 +84,9 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _session = self.begin_send();
+            let flight = self.send_flight(&key);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             self.outbox
                 .enqueue_with_id(&key, &conv, "text", &params, Self::now_ms())
                 .map_err(|e| WxlikeError::unexpected(format!("enqueue reply: {e}")))?;

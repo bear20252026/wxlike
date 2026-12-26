@@ -208,6 +208,21 @@ pub struct FfiCallSession {
     pub ended_at: i64,
 }
 
+/// LiveKit 入房凭证（服务端 `POST /api/call/{conv}/livekit-token` 响应）。
+///
+/// `token` 是短期 HS256 JWT，只回给已认证客户端用于连接 LiveKit sidecar；
+/// 不在本地落盘、不打印到日志。`url` 是部署配置的 `wss://` 地址。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiLiveKitToken {
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    pub identity: String,
+    pub device: String,
+    pub expires_at_ms: i64,
+    pub engine: String,
+}
+
 /// ICE/TURN 探测结果（对齐 Android `CallIceInfo`）。
 ///
 /// 服务端未配置 TURN 时 `enabled=false` 且带 `reason`（如 `turn_not_configured`）；

@@ -199,6 +199,14 @@ actions:
   unavailable_reason:
     message_key: unavailable.call.archived
     user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
+- id: call.livekit_token
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: call.lock
   domain: call
   status: implemented
@@ -3772,6 +3780,38 @@ actions:
     additionalProperties: true
   contract_ref: null
   unavailable_reason: null
+- id: platform.mac.focus_window
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.prefs
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_appearance
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_badge
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: platform.notification.permission
   domain: platform
   status: implemented
@@ -3845,6 +3885,14 @@ actions:
   contract_ref: null
   unavailable_reason: null
 - id: platform.window.close
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.control
   domain: platform
   status: implemented
   params_schema:

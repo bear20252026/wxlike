@@ -55,13 +55,14 @@ pub use events::EventSink;
 pub use types::{
     ChatMessage, ConversationList, ConversationRow, FfiCallIceInfo, FfiCallSession,
     FfiFavoriteRecord, FfiFavoriteResult, FfiForwardResult, FfiFriend, FfiFriendRequest,
-    FfiFriendTarget, FfiGroupCreated, FfiGroupInfo, FfiMediaBlob, FfiMediaUploadResult,
-    FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision, FfiQrExchangeResult,
-    FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiRedPacket, FfiRedPacketClaim,
-    FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge, FfiStatementEntry,
-    FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiUploadPartAck, FfiUploadProgress,
-    FfiWalletBalance, FlushReport, LiveInfo, LiveState, MessagePage, OutboxEntry, OutboxState,
-    OutboxSummary, RealtimeInfo, SendOutcome, SessionInfo, SessionRefreshResult, UnreadState,
+    FfiFriendTarget, FfiGroupCreated, FfiGroupInfo, FfiLiveKitToken, FfiMediaBlob,
+    FfiMediaUploadResult, FfiMediaUploadSession, FfiMediaUploadStatus, FfiProfile, FfiQrDecision,
+    FfiQrExchangeResult, FfiQrPoll, FfiQrScanResult, FfiQrTicket, FfiRecallResult, FfiRedPacket,
+    FfiRedPacketClaim, FfiRedPacketClaimView, FfiRedPacketDetail, FfiSmsChallenge,
+    FfiStatementEntry, FfiStatementPage, FfiTransfer, FfiTransferDraft, FfiUploadPartAck,
+    FfiUploadProgress, FfiWalletBalance, FlushReport, LiveInfo, LiveState, MessagePage,
+    OutboxEntry, OutboxState, OutboxSummary, RealtimeInfo, SendOutcome, SessionInfo,
+    SessionRefreshResult, UnreadState,
 };
 
 uniffi::setup_scaffolding!();

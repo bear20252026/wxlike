@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { invokeHost, isHost, isMac } from "./platform";
+import { isHost, isMac } from "./platform";
+import { callPlatformAction } from "./bridge";
 import { isDemoMode } from "./demo";
 import { getDesktopAppService, type DesktopAppService } from "./service";
 
@@ -72,7 +73,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // localStorage.wx.theme 三态仍由 setMode 持久化，这里只负责宿主同步。
   useEffect(() => {
     if (!isMac || !isHost) return;
-    void invokeHost("mac_set_appearance", { mode });
+    void callPlatformAction("platform.mac.set_appearance", { mode });
   }, [mode]);
 
   useEffect(() => {

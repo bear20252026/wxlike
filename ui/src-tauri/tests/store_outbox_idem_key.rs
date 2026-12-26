@@ -81,7 +81,10 @@ fn quic_fallback_msg_id_is_stable_and_matches_server_derivation() {
     let first = messaging_quic_fallback_msg_id(KEY, USER, CONV);
     let second = messaging_quic_fallback_msg_id(KEY, USER, CONV);
     assert_eq!(hex16(&first), EXPECTED_QUIC_MSG_ID_HEX);
-    assert_eq!(first, second, "同一逻辑消息重试/回退必须复用同一 QUIC msg_id");
+    assert_eq!(
+        first, second,
+        "同一逻辑消息重试/回退必须复用同一 QUIC msg_id"
+    );
 
     // key / user / conv 任一变化都必须得到不同身份，避免把两条消息误并。
     assert_ne!(
@@ -127,7 +130,8 @@ fn replay_decision_table_matches_confirm_then_fallback() {
 #[test]
 fn outbox_ambiguous_response_lost_retry_keeps_single_task_and_same_key() {
     let path = temp_db("lost-response");
-    let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("open");
+    let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
+        .expect("open");
     let msg_id = hex16(&messaging_quic_fallback_msg_id(KEY, USER, CONV));
     let payload = serde_json::json!({
         "idempotency_key": KEY,
@@ -149,7 +153,10 @@ fn outbox_ambiguous_response_lost_retry_keeps_single_task_and_same_key() {
     let due = outbox.due(now + 1, 10).expect("due");
     assert_eq!(due.len(), 1, "响应丢失重发后 outbox 必须只有一条任务");
     let task = &due[0];
-    assert_eq!(task.task_id, msg_id, "重发必须复用同一 task_id（=派生 msg_id）");
+    assert_eq!(
+        task.task_id, msg_id,
+        "重发必须复用同一 task_id（=派生 msg_id）"
+    );
     assert_eq!(
         task.payload["idempotency_key"].as_str(),
         Some(KEY),
@@ -174,7 +181,8 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     let now = 1_900_000_000_000_i64;
 
     {
-        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("open");
+        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
+            .expect("open");
         outbox
             .enqueue_with_id(&msg_id, CONV, "text", &payload, now)
             .expect("enqueue");
@@ -182,7 +190,8 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     } // drop：模拟进程退出，连接关闭、数据落盘。
 
     // 「新进程」重新打开同一 outbox 文件。
-    let reopened = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("reopen");
+    let reopened = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
+        .expect("reopen");
     let due = reopened.due(now + 1, 10).expect("due after restart");
     assert_eq!(due.len(), 1, "重启恢复后不得重复入队");
     assert_eq!(due[0].task_id, msg_id, "重启后 task_id 必须与重启前一致");
@@ -195,7 +204,8 @@ fn outbox_restart_recovery_reuses_same_task_id_and_key() {
     // 恢复后发送成功并标记，再重启也不会重发。
     reopened.mark_sent(&msg_id).expect("mark sent");
     drop(reopened);
-    let again = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy())).expect("reopen 2");
+    let again = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
+        .expect("reopen 2");
     assert_eq!(again.pending_count().expect("count after sent"), 0);
     assert!(again.due(now + 1, 10).expect("due empty").is_empty());
 }
@@ -235,7 +245,9 @@ fn call_with_key(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ci_same_key_retry_produces_single_message_and_same_msg_id() {
-    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (http, quic, _platform) = support::stack().await;
     let data_dir = std::env::temp_dir().join(format!(
         "wxlike-store-idem-e2e-{}-{}",
@@ -254,8 +266,12 @@ async fn ci_same_key_retry_produces_single_message_and_same_msg_id() {
         .as_str()
         .expect("bob id")
         .to_string();
-    bob.connect_hub(&quic.to_string(), &bob.auth_token().expect("bob token"), &support::pins())
-        .expect("bob hub");
+    bob.connect_hub(
+        &quic.to_string(),
+        &bob.auth_token().expect("bob token"),
+        &support::pins(),
+    )
+    .expect("bob hub");
 
     let app = tauri::test::mock_app();
     app.manage(wxlike_ui_lib::AppState::new(&http));
@@ -324,7 +340,8 @@ async fn ci_same_key_retry_produces_single_message_and_same_msg_id() {
     let mut received = 0u32;
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
     while tokio::time::Instant::now() < deadline {
-        let ev = tokio::time::timeout(std::time::Duration::from_millis(400), bob.next_event()).await;
+        let ev =
+            tokio::time::timeout(std::time::Duration::from_millis(400), bob.next_event()).await;
         if let Ok(Ok(Some(v))) = ev {
             if v["conv_id"].as_str() == Some(conv_id.as_str())
                 && v["text"].as_str().is_some_and(|t| t.contains("幂等重试"))

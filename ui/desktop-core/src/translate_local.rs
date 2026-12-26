@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use wxlike_translation::{
-    DirectClientConfig, DirectTranslationClient, DirectTranslationError, DirectErrorCode,
+    DirectClientConfig, DirectErrorCode, DirectTranslationClient, DirectTranslationError,
     TranslationMode, UreqTransport,
 };
 
@@ -110,10 +110,8 @@ mod tests {
 
     #[test]
     fn state_constructs_offline_with_default_local_direct() {
-        let state = TranslationState::new_with(
-            TranslationMode::LocalDirect,
-            DirectClientConfig::default(),
-        );
+        let state =
+            TranslationState::new_with(TranslationMode::LocalDirect, DirectClientConfig::default());
         assert_eq!(state.client.mode(), TranslationMode::LocalDirect);
     }
 
@@ -129,12 +127,18 @@ mod tests {
         let dto: TranslateLocalErrorDto = error.into();
         assert_eq!(dto.code, "TRANSLATION_NO_NETWORK");
         assert!(dto.message.contains("网络"));
-        assert!(!dto.message.contains("connect failed"), "用户文案不得回显内部细节");
+        assert!(
+            !dto.message.contains("connect failed"),
+            "用户文案不得回显内部细节"
+        );
     }
 
     #[test]
     fn mode_parse_unknown_is_invalid() {
         assert!(TranslationMode::parse("nope").is_none());
-        assert_eq!(TranslationMode::parse("server"), Some(TranslationMode::ServerProxy));
+        assert_eq!(
+            TranslationMode::parse("server"),
+            Some(TranslationMode::ServerProxy)
+        );
     }
 }

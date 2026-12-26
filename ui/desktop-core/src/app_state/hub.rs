@@ -119,9 +119,9 @@ fn flush_outbox_task(
             persist_local_echo(&env, echo.as_deref(), secret, local);
             Ok(())
         }
-        Err(e) => Err(wxlike_client_core::outbox_kernel::SendFailure::retryable(format!(
-            "{e:#}"
-        ))),
+        Err(e) => Err(wxlike_client_core::outbox_kernel::SendFailure::retryable(
+            format!("{e:#}"),
+        )),
     }
 }
 

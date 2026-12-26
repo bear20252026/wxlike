@@ -136,6 +136,26 @@ pub(crate) fn act_call_mute_all<R: tauri::Runtime>(
     )
 }
 
+/// LiveKit 入房凭证：`POST /api/call/{conv}/livekit-token`，body `{device_id}`。
+/// token 只在响应里回给已认证的桌面端，不落任何本地存储（ADR-25）。
+pub(crate) fn act_call_livekit_token<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    state: &AppState,
+    _core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let conv = call_conv(req)?;
+    let device = param_str(&req.params, "device_id")?;
+    let body = json!({ "device_id": device });
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/call/{conv}/livekit-token"),
+        Some(&body),
+        None,
+    )
+}
+
 /// lock/record/hand 同形：{value: bool}，204 → {}。
 pub(crate) fn call_toggle_body(req: &CoreRequest) -> Result<Value, BridgeError> {
     let value = req

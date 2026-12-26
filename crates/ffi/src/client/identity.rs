@@ -57,7 +57,7 @@ impl WxlikeClient {
                     }
                     self.set_my_id(&user_id)?;
                     self.set_online(true);
-                    // 补发走 HTTP + send_lock，必须在释放 gate 后进行，避免持 gate 跨网络。
+                    // 补发走 HTTP + 会话读屏障/任务发送闸，必须在释放 gate 后进行，避免持 gate 跨网络。
                     drop(_gate);
                     // 离线期间攒下的先补一轮，不等 30 秒的空闲节拍
                     self.flush_outbox()?;

@@ -278,6 +278,32 @@ impl WxlikeClient {
     ///
     /// 队列状态写不进去时不咽下去，把它拼进 `error`：那条消息**已经**在服务端了，
     /// UI 必须同时知道"发出去了"和"本地状态没落上"。
+    /// 跑一轮补发：整轮持会话读锁（防止跨登出清空），每条任务只拿自己的
+    /// 发送闸。任务正被用户发送/另一轮补发占用时按本地限流返回，结束本轮
+    /// 且不记失败次数——下一轮再试，绝不基于过期 `due()` 快照重复发送。
+    pub(super) fn flush_session(
+        &self,
+    ) -> anyhow::Result<wxlike_client_core::outbox_kernel::FlushReport> {
+        let _session = self.begin_send();
+        self.outbox
+            .flush_with_limiter(Self::now_ms(), FLUSH_BATCH, &self.avalanche, |task| {
+                let flight = self.send_flight(&task.task_id);
+                let Ok(_flight) = flight.try_lock() else {
+                    return Err(SendFailure::throttled("task already in flight"));
+                };
+                match self.try_send(task) {
+                    Ok(msg_id) => {
+                        // flush_with 在 Ok 后会自行 mark_sent；这里必须补本地渲染
+                        // 缓存占位行（complete_sent 内 mark_sent 幂等），否则补发
+                        // 成功的消息只改了队列状态、缓存里没有，UI 看不到已发送。
+                        self.complete_sent(task, msg_id);
+                        Ok(())
+                    }
+                    Err(failure) => Err(failure),
+                }
+            })
+    }
+
     pub(super) fn send_now(&self, task: &OutboxTask) -> SendOutcome {
         match self.try_send(task) {
             Ok(msg_id) => self.complete_sent(task, msg_id),

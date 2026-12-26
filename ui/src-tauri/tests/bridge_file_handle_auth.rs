@@ -57,7 +57,11 @@ fn ok_data<'a>(reply: &'a Value, what: &str) -> &'a Value {
 }
 
 fn error_code(reply: &Value, what: &str) -> String {
-    assert_eq!(reply["ok"], json!(false), "{what} 必须失败，不许伪造成功：{reply}");
+    assert_eq!(
+        reply["ok"],
+        json!(false),
+        "{what} 必须失败，不许伪造成功：{reply}"
+    );
     reply["error"]["code"]
         .as_str()
         .unwrap_or_else(|| panic!("{what} 失败信封必须带 error.code：{reply}"))
@@ -83,7 +87,11 @@ fn arbitrary_absolute_path_is_denied() {
     let (_app, handle) = boot();
     #[cfg(unix)]
     {
-        let reply = call(&handle, "platform.file.open", json!({"path": "/etc/passwd"}));
+        let reply = call(
+            &handle,
+            "platform.file.open",
+            json!({"path": "/etc/passwd"}),
+        );
         let code = error_code(&reply, "open /etc/passwd");
         assert_eq!(code, "FORBIDDEN", "任意绝对路径必须被 Rust 侧拒绝：{reply}");
         assert_ne!(code, "NOT_IMPLEMENTED");
@@ -222,7 +230,10 @@ fn open_read_close_roundtrip_inside_allowed_root() {
     )
     .clone();
     assert_eq!(chunk2["eof"], json!(true));
-    assert_eq!(base64_decode(chunk2["base64"].as_str().unwrap()), b" bridge file");
+    assert_eq!(
+        base64_decode(chunk2["base64"].as_str().unwrap()),
+        b" bridge file"
+    );
 
     // offset 越界 → VALIDATION（不是 NotImpl）。
     let over = call(

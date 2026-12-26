@@ -41,11 +41,11 @@ use support::*;
 use types::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
+pub(crate) use support::persist_scope_key;
 pub use support::{
     emit_core, forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
-pub(crate) use support::persist_scope_key;
 pub use support::{install_send_dedupe_store, BridgeStateExt};
 pub use types::BridgeError;
 pub use types::{CoreError, CoreReply, CoreRequest};

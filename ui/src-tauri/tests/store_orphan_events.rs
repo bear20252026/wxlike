@@ -71,7 +71,9 @@ fn extract_listeners(content: &str) -> HashSet<String> {
 
 /// 递归收集目录下指定扩展名的源文件（跳过 target/node_modules）。
 fn collect_files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -96,8 +98,7 @@ fn read_utf8(path: &Path) -> String {
 
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = <root>/ui/src-tauri
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn backend_src() -> Vec<PathBuf> {
@@ -150,7 +151,11 @@ fn no_orphan_emit_in_frozen_call_namespace() {
         collect_files(dir, &["rs"], &mut rs_files);
     }
     let mut frontend_files = Vec::new();
-    collect_files(&root.join("apps/desktop-web/src"), &["ts", "tsx", "js", "jsx", "vue"], &mut frontend_files);
+    collect_files(
+        &root.join("apps/desktop-web/src"),
+        &["ts", "tsx", "js", "jsx", "vue"],
+        &mut frontend_files,
+    );
 
     let mut listeners = HashSet::new();
     for f in &rs_files {

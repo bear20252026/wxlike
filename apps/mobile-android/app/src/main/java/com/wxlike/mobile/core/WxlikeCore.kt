@@ -13,6 +13,7 @@ import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiFriendTarget
 import uniffi.wxlike_ffi.FfiGroupCreated
 import uniffi.wxlike_ffi.FfiGroupInfo
+import uniffi.wxlike_ffi.FfiLiveKitToken
 import uniffi.wxlike_ffi.FfiMediaBlob
 import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.FfiRedPacket
@@ -433,6 +434,10 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
 
     /** ICE/TURN 探测：GET /api/call/ice（幂等读）。 */
     suspend fun callIce(): FfiCallIceInfo = run { client.callIce() }
+
+    /** LiveKit 入房凭证：POST /api/call/{conv}/livekit-token；token 不落盘。 */
+    suspend fun callLivekitToken(convId: String, deviceId: String): FfiLiveKitToken =
+        run { client.callLivekitToken(convId, deviceId) }
 
     /** 收藏列表：POST /api/v1/favorites/actions/favorite.list。 */
     suspend fun favoriteList(limit: Long): List<FfiFavoriteRecord> =

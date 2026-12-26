@@ -372,11 +372,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "wxlike-cursors-{}-{}",
-            std::process::id(),
-            uniq
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wxlike-cursors-{}-{}", std::process::id(), uniq));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("local.db");
         let state = AppState::new("http://127.0.0.1:1");

@@ -1,5 +1,6 @@
-//! macOS 平台层（M1 宿主/壳）：原生菜单栏、`mac_*` 宿主命令、Dock badge /
-//! 窗口外观 / 聚焦。
+//! macOS 平台层（M1 宿主/壳）：原生菜单栏与菜单生命周期。
+//! 偏好/Dock badge/外观/聚焦已收进 core_dispatch 的 `platform.mac.*` action，
+//! 本文件不再注册 raw Tauri 命令。
 //!
 //! 契约：`docs/ui-v5-macos-spec.md` §2。
 //!
@@ -12,44 +13,11 @@
 //! 窗口级动作（隐藏/最小化/全屏/缩放/退出）在 Rust 侧直接执行，保证前端未就绪时
 //! 菜单仍可用。
 
-use std::sync::Mutex;
-
-use serde::Serialize;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, State, Theme, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-/// macOS 宿主侧可变偏好（外观模式 / 未读数 / Dock badge 开关）。
-#[derive(Default)]
-pub struct MacState {
-    prefs: Mutex<MacPrefs>,
-}
-
-/// `mac_prefs` 返回体；字段名按前端契约用 camelCase。
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MacPrefs {
-    /// `system` | `light` | `dark`
-    pub appearance: String,
-    /// 最近一次设置的 Dock badge 计数（0 表示清除）。
-    pub unread: i64,
-    /// macOS 支持 Dock badge，恒为 true（保留字段供前端统一渲染）。
-    pub dock_badge: bool,
-}
-
-impl Default for MacPrefs {
-    fn default() -> Self {
-        Self {
-            appearance: "system".to_string(),
-            unread: 0,
-            dock_badge: true,
-        }
-    }
-}
-
-/// setup 阶段调用：托管状态、activation policy、原生菜单与菜单事件。
+/// setup 阶段调用：activation policy、原生菜单与菜单事件。
 pub fn setup(app: &mut tauri::App) -> tauri::Result<()> {
-    app.manage(MacState::default());
-
     // Regular：Dock 图标 + 菜单栏常驻（不用 Accessory，否则没有菜单栏）。
     app.handle()
         .set_activation_policy(tauri::ActivationPolicy::Regular)?;
@@ -208,64 +176,4 @@ fn toggle_zoom(win: &WebviewWindow) {
     } else {
         let _ = win.maximize();
     }
-}
-
-/// 宿主偏好读取：`{appearance, unread, dockBadge}`。
-#[tauri::command]
-pub fn mac_prefs(state: State<MacState>) -> MacPrefs {
-    state.prefs.lock().map(|g| g.clone()).unwrap_or_default()
-}
-
-/// 设置窗口外观：`system` 清除覆盖跟随系统；`light`/`dark` 显式指定。
-#[tauri::command]
-pub fn mac_set_appearance(
-    app: AppHandle,
-    state: State<MacState>,
-    mode: String,
-) -> Result<serde_json::Value, String> {
-    let mode = match mode.as_str() {
-        "system" | "light" | "dark" => mode,
-        other => return Err(format!("invalid appearance mode: {other}")),
-    };
-    if let Ok(mut prefs) = state.prefs.lock() {
-        prefs.appearance = mode.clone();
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        let theme = match mode.as_str() {
-            "light" => Some(Theme::Light),
-            "dark" => Some(Theme::Dark),
-            // system：None 表示清除窗口主题覆盖，跟随系统 appearance。
-            _ => None,
-        };
-        win.set_theme(theme).map_err(|e| e.to_string())?;
-    }
-    Ok(serde_json::json!({ "ok": true }))
-}
-
-/// 设置 Dock badge 计数；`count <= 0` 清除 badge。
-#[tauri::command]
-pub fn mac_set_badge(
-    app: AppHandle,
-    state: State<MacState>,
-    count: i64,
-) -> Result<serde_json::Value, String> {
-    let count = count.max(0);
-    if let Ok(mut prefs) = state.prefs.lock() {
-        prefs.unread = count;
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        let badge = if count > 0 { Some(count) } else { None };
-        win.set_badge_count(badge).map_err(|e| e.to_string())?;
-    }
-    Ok(serde_json::json!({ "ok": true }))
-}
-
-/// 通知点击 / Dock 重开后聚焦主窗：先 show（可能处于隐藏态）再 set_focus。
-#[tauri::command]
-pub fn mac_focus_window(app: AppHandle) -> Result<serde_json::Value, String> {
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.show();
-        let _ = win.set_focus();
-    }
-    Ok(serde_json::json!({ "ok": true }))
 }

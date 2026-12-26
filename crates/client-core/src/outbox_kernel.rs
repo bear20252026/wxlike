@@ -305,9 +305,22 @@ pub fn backoff_ms(attempts: u32) -> u64 {
     Backoff::DEFAULT.delay_ms_1based(attempts)
 }
 
+/// 为一条新的 outbox 任务生成稳定 128-bit 十六进制 id。
+///
+/// FFI 侧需要先拿到 id 再按任务加发送闸（避免同一任务被补发线程和用户发送
+/// 并发送出），因此把生成器开放为 `sqlite` 特性下的公共函数；`Outbox::enqueue`
+/// 与 FFI 的显式入队路径共用同一份实现，不再各写一套随机 id。
+#[cfg(feature = "sqlite")]
+pub fn new_task_id() -> String {
+    use rand::RngCore as _;
+    let mut id = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut id);
+    hex::encode(id)
+}
+
 #[cfg(feature = "sqlite")]
 mod sqlite_outbox {
-    use super::{backoff_ms, FlushReport, OutboxTask, SendFailure, MAX_ATTEMPTS};
+    use super::{backoff_ms, new_task_id, FlushReport, OutboxTask, SendFailure, MAX_ATTEMPTS};
     use crate::avalanche::{Avalanche, Verdict};
     use anyhow::Context as _;
     use rusqlite::{params, Connection, OptionalExtension};
@@ -641,13 +654,6 @@ mod sqlite_outbox {
             next_retry_at: r.get(5)?,
             last_error: r.get(6)?,
         })
-    }
-
-    fn new_task_id() -> String {
-        use rand::RngCore as _;
-        let mut id = [0u8; 16];
-        rand::thread_rng().fill_bytes(&mut id);
-        hex::encode(id)
     }
 
     /// 队列内部时间戳：sqlite 实现只在原生侧编译，直接用系统时钟；

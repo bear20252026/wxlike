@@ -97,7 +97,8 @@ impl WxlikeClient {
                 online: AtomicBool::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
                 wake: Mutex::new(wake_tx),
-                send_lock: Mutex::new(()),
+                send_sessions: RwLock::new(()),
+                send_flights: Mutex::new(HashMap::new()),
                 pump_error: Mutex::new(String::new()),
                 // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
                 // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。

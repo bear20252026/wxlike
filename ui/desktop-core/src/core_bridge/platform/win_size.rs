@@ -99,9 +99,7 @@ pub enum StartupRestore {
 }
 
 pub fn startup_restore_plan(w: Option<u32>, h: Option<u32>) -> StartupRestore {
-    let main_like = w
-        .zip(h)
-        .is_some_and(|(w, h)| saved_is_main_like(w, h));
+    let main_like = w.zip(h).is_some_and(|(w, h)| saved_is_main_like(w, h));
     [StartupRestore::DefaultMain, StartupRestore::SavedBounds][main_like as usize]
 }
 
@@ -123,7 +121,11 @@ pub fn apply_startup_restore<R: Runtime>(win: &WebviewWindow<R>, w: u32, h: u32,
 /// 再 `set_size`，回读实际逻辑 / 物理尺寸与是否发生变化。
 ///
 /// 泛型 `R: Runtime` 同 [`apply_startup_restore`]，便于 mock runtime 单测。
-pub fn apply_resize<R: Runtime>(window: &WebviewWindow<R>, width: f64, height: f64) -> Result<Value, String> {
+pub fn apply_resize<R: Runtime>(
+    window: &WebviewWindow<R>,
+    width: f64,
+    height: f64,
+) -> Result<Value, String> {
     let scale = window.scale_factor().unwrap_or(1.0);
     let pinned = window.is_always_on_top().unwrap_or(false);
     let maximized = window.is_maximized().unwrap_or(false);
@@ -181,7 +183,10 @@ mod tests {
     fn clamp_logical_floors_to_min_and_passes_standard() {
         // 0 / 负值 / NaN 都被 f64::max 夹到最小尺寸。
         assert_eq!(clamp_logical(0.0, -5.0), (MIN_LOGICAL_W, MIN_LOGICAL_H));
-        assert_eq!(clamp_logical(f64::NAN, f64::NAN), (MIN_LOGICAL_W, MIN_LOGICAL_H));
+        assert_eq!(
+            clamp_logical(f64::NAN, f64::NAN),
+            (MIN_LOGICAL_W, MIN_LOGICAL_H)
+        );
         assert_eq!(clamp_logical(100.0, 100.0), (MIN_LOGICAL_W, MIN_LOGICAL_H));
         // 两档标准尺寸原样通过。
         assert_eq!(clamp_logical(440.0, 620.0), (440.0, 620.0));
@@ -214,15 +219,24 @@ mod tests {
         // 最大化 / 全屏先还原。
         assert_eq!(
             resize_policy(false, true, false),
-            Ok(ResizePlan { unmaximize: true, exit_fullscreen: false })
+            Ok(ResizePlan {
+                unmaximize: true,
+                exit_fullscreen: false
+            })
         );
         assert_eq!(
             resize_policy(false, false, true),
-            Ok(ResizePlan { unmaximize: false, exit_fullscreen: true })
+            Ok(ResizePlan {
+                unmaximize: false,
+                exit_fullscreen: true
+            })
         );
         assert_eq!(
             resize_policy(false, false, false),
-            Ok(ResizePlan { unmaximize: false, exit_fullscreen: false })
+            Ok(ResizePlan {
+                unmaximize: false,
+                exit_fullscreen: false
+            })
         );
     }
 
@@ -241,6 +255,9 @@ mod tests {
             startup_restore_plan(Some(440), Some(620)),
             StartupRestore::DefaultMain
         );
-        assert_eq!(startup_restore_plan(None, None), StartupRestore::DefaultMain);
+        assert_eq!(
+            startup_restore_plan(None, None),
+            StartupRestore::DefaultMain
+        );
     }
 }

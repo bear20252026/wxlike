@@ -230,8 +230,8 @@ const TEST_BACKUP_VERSION: i64 = 2;
 const TEST_BACKUP_KEY_FILE: &str = "backup-device.key";
 
 fn read_backup_key(dir: &std::path::Path) -> [u8; 32] {
-    let bytes = std::fs::read(dir.join(TEST_BACKUP_KEY_FILE))
-        .expect("backup.create 应已生成本机备份密钥");
+    let bytes =
+        std::fs::read(dir.join(TEST_BACKUP_KEY_FILE)).expect("backup.create 应已生成本机备份密钥");
     assert_eq!(bytes.len(), 32, "备份密钥长度应为 32 字节");
     let mut key = [0u8; 32];
     key.copy_from_slice(&bytes);
@@ -251,7 +251,13 @@ fn decrypt_envelope(env: &Value, key: &[u8; 32]) -> Vec<u8> {
     let nonce = decode_b64(env["nonce"].as_str().unwrap());
     let ct = decode_b64(env["ciphertext"].as_str().unwrap());
     cipher
-        .decrypt(Nonce::from_slice(&nonce), Payload { msg: &ct, aad: aad.as_bytes() })
+        .decrypt(
+            Nonce::from_slice(&nonce),
+            Payload {
+                msg: &ct,
+                aad: aad.as_bytes(),
+            },
+        )
         .expect("用本机密钥应能解密当前备份")
 }
 
@@ -269,7 +275,10 @@ fn rewrap_envelope(env: &Value, plaintext: &[u8], schema_version: i64, key: &[u8
     let ct = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
-            Payload { msg: plaintext, aad: aad.as_bytes() },
+            Payload {
+                msg: plaintext,
+                aad: aad.as_bytes(),
+            },
         )
         .expect("重加密备份");
     let mut out = env.clone();
@@ -377,7 +386,11 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     // ① 当前版本备份 round-trip：verify valid，且回显 schema_version=3。
     let current_verify = call(&handle, "backup.verify", json!({"base64": outer}));
     let current_data = ok_data(&current_verify, "当前备份校验");
-    assert_eq!(current_data["valid"], json!(true), "当前版本备份必须 valid: {current_data}");
+    assert_eq!(
+        current_data["valid"],
+        json!(true),
+        "当前版本备份必须 valid: {current_data}"
+    );
     assert_eq!(current_data["schema_version"], json!(3));
 
     // ③ 未来版本 4：合法重加密后仍被明确拒绝（reason 可识别），import 走 VALIDATION。
@@ -396,13 +409,25 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
         "backup.import",
         json!({"base64": future_b64, "confirmation": "IMPORT"}),
     );
-    assert_eq!(error_code(&future_import), "VALIDATION", "未来版本导入必须被拒绝");
+    assert_eq!(
+        error_code(&future_import),
+        "VALIDATION",
+        "未来版本导入必须被拒绝"
+    );
 
     // ②a 信封头改成旧版 1（同一密钥合法重加密）：verify 仍 valid（落在 [1,3] 区间）。
     let legacy_header_b64 = rewrap_envelope(&outer_env, &plaintext_current, 1, &key);
-    let legacy_verify = call(&handle, "backup.verify", json!({"base64": legacy_header_b64}));
+    let legacy_verify = call(
+        &handle,
+        "backup.verify",
+        json!({"base64": legacy_header_b64}),
+    );
     let legacy_data = ok_data(&legacy_verify, "旧版头校验");
-    assert_eq!(legacy_data["valid"], json!(true), "信封头 1 属于可接受区间: {legacy_data}");
+    assert_eq!(
+        legacy_data["valid"],
+        json!(true),
+        "信封头 1 属于可接受区间: {legacy_data}"
+    );
 
     // ②b 真正的 v1 旧库备份（user_version=1 + 同 msg_id 重复行）导入后必须跑迁移：
     // user_version=3（统一 schema）、部分唯一索引建成、历史重复行被确定性归并为胜者。
@@ -420,7 +445,10 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(user_version, 3, "v1 备份导入后必须迁移到统一 user_version=3");
+    assert_eq!(
+        user_version, 3,
+        "v1 备份导入后必须迁移到统一 user_version=3"
+    );
     let index_sql: String = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_local_messages_conv_msg_uniq'",
@@ -447,5 +475,8 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(winner, "winner-b", "保留规则：sent_at_ms 最大→seq 最大，胜者为 winner-b");
+    assert_eq!(
+        winner, "winner-b",
+        "保留规则：sent_at_ms 最大→seq 最大，胜者为 winner-b"
+    );
 }

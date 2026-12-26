@@ -373,10 +373,9 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _session = self.begin_send();
+            let flight = self.send_flight(&idempotency_key);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             // 调用方幂等键作为 outbox task_id：入队即持久化，重试（含重启恢复）复用同一 id。
             // ON CONFLICT DO NOTHING：同一幂等键重复入队不会产生第二条队列行。
             self.outbox
@@ -451,10 +450,9 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _session = self.begin_send();
+            let flight = self.send_flight(&idempotency_key);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             // 复用现有 outbox：不新造发送队列。
             self.outbox
                 .enqueue_with_id(&idempotency_key, &conv, "voice", &params, Self::now_ms())

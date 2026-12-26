@@ -6,7 +6,7 @@
  * 职责：
  *  - 挂载 macOS 右键菜单层；
  *  - 安装两指滑动返回、sheet 键盘兜底；
- *  - Dock badge（mac_set_badge，命令缺失静默跳过）；
+ *  - Dock badge（platform.mac.set_badge，宿主不可用时静默跳过）；
  *  - 拖拽附件（tauri://drag-drop）→ dnd store；
  *  - 通知点击 → 聚焦主窗并跳到对应会话；
  *  - 原生菜单 mac:menu → 路由动作；
@@ -64,7 +64,7 @@ export function extractNotificationConvId(payload: unknown): string | null {
  * `svc.conversation.ensure(peerUserId)` 建/取会话再跳 `/chats/:convId`；
  * 桥里没有“空白会话”概念，因此不能直接建会话，也不允许静默跳 `/chats` 列表。
  * 原生菜单由 ui/src-tauri/src/mac.rs 构建，前端没有动态禁用菜单项的桥
- * （mac_* 命令仅有 mac_prefs / mac_set_appearance / mac_set_badge / mac_focus_window），
+ * （platform.mac.* 仅有 prefs / set_appearance / set_badge / focus_window），
  * 故在前端把动作落到真实可用的联系人选择页；若后续提供菜单禁用桥，应在宿主侧禁用该项。
  */
 export const NEW_CHAT_ROUTE = "/contacts";

@@ -37,4 +37,3 @@ pub fn local_kv(path: &std::path::Path, key: &str) -> Option<String> {
 pub(crate) use render::*;
 pub(crate) use store::*;
 pub(crate) use util::*;
-

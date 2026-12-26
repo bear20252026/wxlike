@@ -372,7 +372,10 @@ mod favorite_add_action_tests {
             "note.create"
         );
         // 仅 content 也可成笔记。
-        assert_eq!(action_of(json!({ "content": "正文" })).unwrap(), "note.create");
+        assert_eq!(
+            action_of(json!({ "content": "正文" })).unwrap(),
+            "note.create"
+        );
     }
 
     #[test]
@@ -397,7 +400,10 @@ mod favorite_add_action_tests {
             action_of(json!({ "foo": "bar" })),
             Err(BridgeError::Validation(_))
         ));
-        assert!(matches!(action_of(json!({})), Err(BridgeError::Validation(_))));
+        assert!(matches!(
+            action_of(json!({})),
+            Err(BridgeError::Validation(_))
+        ));
         assert!(matches!(
             action_of(json!({ "title": "", "content": "" })),
             Err(BridgeError::Validation(_))

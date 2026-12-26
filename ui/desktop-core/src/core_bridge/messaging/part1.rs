@@ -123,11 +123,7 @@ pub fn messaging_send_wire_body(
 /// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
 /// 富消息（voice/file/sticker）的 `POST /api/conv/{conv}/send` JSON body。
 /// 字段与服务端 `SendBody` 对齐；键同样只放在 body 里，空白键不写入。
-pub fn messaging_send_rich_wire_body(
-    kind: &str,
-    body: &Value,
-    key: Option<&str>,
-) -> Option<Value> {
+pub fn messaging_send_rich_wire_body(kind: &str, body: &Value, key: Option<&str>) -> Option<Value> {
     let mut wire = serde_json::Map::new();
     wire.insert("kind".to_string(), json!(kind));
     match kind {
@@ -246,13 +242,8 @@ impl AppState {
     ) -> Result<bool, String> {
         ensure_plaintext_allowed(self, conv_id)?;
         let me = self.user_id()?;
-        let mut env = wxlike_core::Envelope::with_body(
-            conv_id,
-            me.clone(),
-            to,
-            self.next_seq(),
-            body,
-        );
+        let mut env =
+            wxlike_core::Envelope::with_body(conv_id, me.clone(), to, self.next_seq(), body);
         env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
         match crate::wait(self.client()?.send(&env)) {
             Ok(()) => {
@@ -407,12 +398,10 @@ pub(crate) fn send_body_by_kind(
             }
         }
         "file" | "voice" | "sticker" => {
-            let msg_body = crate::app_state::rich_msg_body(kind, body)
-                .map_err(BridgeError::Validation)?;
+            let msg_body =
+                crate::app_state::rich_msg_body(kind, body).map_err(BridgeError::Validation)?;
             match key.as_deref() {
-                Some(key) => {
-                    send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key)
-                }
+                Some(key) => send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key),
                 None => Ok(state.send_body_status(conv_id, to, msg_body)?.1),
             }
         }

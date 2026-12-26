@@ -48,7 +48,10 @@ pub(crate) fn rich_msg_body(kind: &str, body: &serde_json::Value) -> Result<MsgB
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default()
                     .to_string(),
-                size: body.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                size: body
+                    .get("size")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
                 sha256: body
                     .get("sha256")
                     .and_then(serde_json::Value::as_str)
@@ -212,7 +215,9 @@ impl AppState {
             // 本机设备标识会进入外层 payload 的 sender_device（AEAD 之外），
             // 发送前同样严格校验；非法即取消发送，不把畸形标识发给对端。
             if let Err(err) = wxlike_core::e2ee::validate_device_id(&my_device) {
-                return Err(format!("本机设备标识非法，已取消发送（fail-closed）：{err}"));
+                return Err(format!(
+                    "本机设备标识非法，已取消发送（fail-closed）：{err}"
+                ));
             }
             let sealed = if let Some(session_key) = store.crypto.dm_session_key_for_user(&peer) {
                 store
@@ -234,7 +239,9 @@ impl AppState {
                 // 不拼出畸形复合键、不静默落到旧裸 key。
                 let peer_device = bundle.identity.clone();
                 if let Err(err) = wxlike_core::e2ee::validate_device_id(&peer_device) {
-                    return Err(format!("对方设备标识非法，已取消发送（fail-closed）：{err}"));
+                    return Err(format!(
+                        "对方设备标识非法，已取消发送（fail-closed）：{err}"
+                    ));
                 }
                 let session_key = wxlike_core::e2ee::device_session_key(&peer, &peer_device);
                 store

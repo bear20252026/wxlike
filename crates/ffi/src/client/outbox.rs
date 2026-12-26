@@ -10,24 +10,8 @@ impl WxlikeClient {
     /// 跑一轮补发（到点的任务逐条发；限流 Deny 或可重试失败即停，见 `Outbox::flush_with_limiter`）。
     pub fn flush_outbox(&self) -> Result<FlushReport, WxlikeError> {
         catch_result(|| {
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
             let report = self
-                .outbox
-                .flush_with_limiter(Self::now_ms(), FLUSH_BATCH, &self.avalanche, |task| {
-                    match self.try_send(task) {
-                        Ok(msg_id) => {
-                            // flush_with 在 Ok 后会自行 mark_sent；这里必须补本地渲染
-                            // 缓存占位行（complete_sent 内 mark_sent 幂等），否则补发
-                            // 成功的消息只改了队列状态、缓存里没有，UI 看不到已发送。
-                            self.complete_sent(task, msg_id);
-                            Ok(())
-                        }
-                        Err(failure) => Err(failure),
-                    }
-                })
+                .flush_session()
                 .map_err(|e| WxlikeError::unexpected(format!("flush: {e}")))?;
             Ok(FlushReport {
                 sent: i64::from(report.sent),
@@ -65,12 +49,11 @@ impl WxlikeClient {
     /// 用户点"重试"：清零退避计数，立刻再发这一条。
     pub fn retry_outbox(&self, task_id: String) -> Result<OutboxSummary, WxlikeError> {
         catch_result(|| {
-            // 持锁再 requeue：否则补发线程可能在 requeue 之后、send_now 之前
-            // 抢到这条任务，于是同一条消息发两次。
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            // 先占该任务的发送闸再 requeue：补发线程若已抢到同任务会 try_lock
+            // 失败并跳过本轮，不会在 requeue 之后、send_now 之前重复发送。
+            let _session = self.begin_send();
+            let flight = self.send_flight(&task_id);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             self.outbox
                 .requeue(&task_id, Self::now_ms())
                 .map_err(|e| WxlikeError::unexpected(format!("requeue: {e}")))?;

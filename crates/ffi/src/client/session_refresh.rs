@@ -413,8 +413,9 @@ impl WxlikeClient {
     /// std::sync::Mutex 不可重入导致的同线程二次加锁自死锁。
     ///
     /// 锁序（单向，无反向加锁环）：gate → token/refresh/expires/my_id/wake 字段锁、
-    /// gate → send_lock（outbox 清理）、gate → cache/outbox 内部连接锁。发送路径持有
-    /// send_lock 时不获取 gate，故 gate→send_lock 不会与发送路径形成死锁环。
+    /// gate → send_sessions 写屏障（outbox 清理）、gate → cache/outbox 内部连接锁。
+    /// 发送路径先持 send_sessions 读屏障、再拿按任务发送闸，全程不获取 gate；
+    /// 故 gate→写屏障不会与发送路径形成死锁环。
     fn commit_session_change_locked(&self, change: &SessionMutation) -> Result<(), WxlikeError> {
         // 1) 内核状态转换：会话代数 +1，并按变更类型中止在途续期、唤醒 follower
         //    （begin_session_change_locked 内部 notify_all）。旧 leader 写回前会复核 epoch/所有权。
@@ -467,10 +468,11 @@ impl WxlikeClient {
                 // 3b) 本地 DB 与发件箱清理收敛进同一临界区：与 Login 的 set_meta 被 gate 串行，
                 // 不会出现"wipe 之后 Login 才提交内存"或"Login 写 meta 后被 wipe 删掉"的交错。
                 self.cache.wipe()?;
-                // 持发送锁全量清空：与补发/用户发送互斥，避免 clear_all 与发送并发。
+                // 持会话写屏障全量清空：等待在飞发送/补发结束并挡住新发送，
+                // 避免 clear_all 与发送并发；不同会话的正常发送只持读屏障可并发。
                 let _sending = self
-                    .send_lock
-                    .lock()
+                    .send_sessions
+                    .write()
                     .unwrap_or_else(PoisonError::into_inner);
                 self.outbox
                     .clear_all()
