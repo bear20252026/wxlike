@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Btn, Modal, useToast } from "../../ui";
 import { getCallClient, useAuth, type CallRoomState } from "../../service";
 import { serviceErrorCode } from "../../shell/conversation-actions";
+import { LiveKitStage } from "./livekit-stage";
 
 interface LiveKitView {
   url: string;
@@ -44,7 +45,18 @@ export function CallPanelModal({
   const [error, setError] = useState<string | null>(null);
   const [signals, setSignals] = useState(0);
   const [livekit, setLivekit] = useState<LiveKitView | null>(null);
+  const [mediaCreds, setMediaCreds] = useState<{ url: string; token: string } | null>(null);
+  const [mediaOn, setMediaOn] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    if (!open) {
+      // 关闭面板即丢弃内存中的原始入房凭证并断开媒体舞台。
+      setMediaOn(false);
+      setMediaCreds(null);
+      setLivekit(null);
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,7 +119,9 @@ export function CallPanelModal({
     setError(null);
     try {
       const info = await getCallClient().livekitToken(chatId, deviceId);
-      // 不把原始 token 留在 React state / 日志里，只展示脱敏元数据与长度。
+      // 原始 token 只保留在组件内存（连接 LiveKit SDK 用），不写 localStorage/日志。
+      setMediaCreds({ url: info.url, token: info.token });
+      setMediaOn(false);
       setLivekit({
         url: info.url,
         room: info.room,
@@ -137,7 +151,7 @@ export function CallPanelModal({
           {room ? ` · 参与者 ${room.participants.length} 人` : ""}
         </div>
         <div style={{ fontSize: 12, color: "var(--wx-text-tertiary)", lineHeight: 1.5 }}>
-          控制面与 LiveKit 凭证已接通；浏览器/桌面 Web 壳尚未内嵌 LiveKit 媒体 SDK，不会在此伪造音视频画面。
+          控制面与 LiveKit 凭证已接通；媒体面经 livekit-client Web SDK 真实入房（自动重连/远端轨订阅），凭证只在内存。
           HTTP 信令队列当前 {signals} 条。
         </div>
 
@@ -153,7 +167,17 @@ export function CallPanelModal({
               加入通话
             </Btn>
           ) : (
-            <Btn variant="danger" disabled={busy || loading} onClick={() => void run("离开通话", () => getCallClient().leave(chatId))}>
+            <Btn
+              variant="danger"
+              disabled={busy || loading}
+              onClick={() =>
+                void run("离开通话", async () => {
+                  setMediaOn(false);
+                  setMediaCreds(null);
+                  await getCallClient().leave(chatId);
+                })
+              }
+            >
               离开通话
             </Btn>
           )}
@@ -173,7 +197,22 @@ export function CallPanelModal({
             <div>
               过期时间：{livekit.expiresAtMs ? new Date(livekit.expiresAtMs).toLocaleString() : "—"} · 凭证长度 {livekit.tokenLength}
             </div>
+            {mediaCreds ? (
+              <div style={{ marginTop: 8 }}>
+                <Btn size="sm" variant={mediaOn ? "danger" : "primary"} onClick={() => setMediaOn((v) => !v)}>
+                  {mediaOn ? "关闭媒体舞台" : "连接 LiveKit 媒体房间"}
+                </Btn>
+              </div>
+            ) : null}
           </div>
+        ) : null}
+
+        {mediaOn && mediaCreds ? (
+          <LiveKitStage
+            url={mediaCreds.url}
+            token={mediaCreds.token}
+            onDisconnected={() => setMediaOn(false)}
+          />
         ) : null}
 
         {room && room.live ? (
