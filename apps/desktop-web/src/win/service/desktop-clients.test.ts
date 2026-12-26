@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { createCoreClient } from "./core-client";
-import { createFakeCore, ok } from "./test-utils";
+import { createFakeCore, fail, domainError, ok } from "./test-utils";
 import { createSecretClient } from "@service/secret";
 import { createCallClient } from "@service/call";
 import { createHistoryClient } from "@service/history";
 import { createChannelClient } from "@service/channel";
+import { createSecurityClient } from "@service/security";
 
 function setup(route: (req: { action_id: string; params: Record<string, unknown>; idempotency_key?: string }) => unknown) {
   const fake = createFakeCore((req) => ok(route(req as never)));
@@ -174,5 +175,67 @@ describe("ChannelClient", () => {
     expect(created.text).toBe("new");
     expect(fake.calls.find((c) => c.action_id === "channel.comment")?.params).toEqual({ video_id: "v1", text: "new" });
     expect(fake.calls.find((c) => c.action_id === "channel.follow")).toBeUndefined();
+  });
+});
+
+describe("SecurityClient", () => {
+  it("sessions 只取脱敏会话并忽略 push_devices 推送令牌；devices 解析数组", async () => {
+    const { fake, client } = setup((req) => {
+      if (req.action_id === "identity.session.list") {
+        return {
+          sessions: [{ sid: "s1", device_id: "d1", device_name: "Mac", ip: "1.2.3.4", created_at: 10, last_seen: 20, current: true }],
+          push_devices: [{ platform: "ios", device_token: "must-not-enter-ui", last_seen: 30 }],
+        };
+      }
+      return [{ device_id: "d1", platform: "macos", last_seen: 20, push_enabled: true, current: true }];
+    });
+    const sc = createSecurityClient(client);
+    const page = await sc.sessions();
+    expect(page.sessions).toEqual([
+      { sid: "s1", deviceId: "d1", deviceName: "Mac", ip: "1.2.3.4", createdAt: 10, lastSeen: 20, current: true },
+    ]);
+    expect(JSON.stringify(page)).not.toContain("must-not-enter-ui");
+    const devs = await sc.devices();
+    expect(devs).toEqual([{ deviceId: "d1", platform: "macos", lastSeen: 20, pushEnabled: true, current: true }]);
+    expect(fake.calls[0].action_id).toBe("identity.session.list");
+    expect(fake.calls[1].action_id).toBe("identity.device.list");
+  });
+
+  it("revokeSession/revokeDevice 固定 step_up_purpose 并带幂等键", async () => {
+    const { fake, client } = setup(() => ({}));
+    const sc = createSecurityClient(client);
+    await sc.revokeSession("s2");
+    await sc.revokeDevice("d2");
+    expect(fake.calls[0].action_id).toBe("identity.session.revoke");
+    expect(fake.calls[0].params).toEqual({ sid: "s2", step_up_purpose: "device.revoke" });
+    expect(fake.calls[0].idempotency_key).toBe("identity.session.revoke:s2");
+    expect(fake.calls[1].action_id).toBe("identity.device.revoke");
+    expect(fake.calls[1].params).toEqual({ device_id: "d2", step_up_purpose: "device.revoke" });
+    expect(fake.calls[1].idempotency_key).toBe("identity.device.revoke:d2");
+  });
+
+  it("revokeOtherSessions 跳过当前会话并如实汇总失败", async () => {
+    const fake = createFakeCore((req) => {
+      if (req.action_id === "identity.session.list") {
+        return ok({
+          sessions: [
+            { sid: "cur", device_id: "d0", current: true },
+            { sid: "s2", device_id: "d2", current: false },
+            { sid: "s3", device_id: "d3", current: false },
+          ],
+        });
+      }
+      if ((req.params as Record<string, unknown>).sid === "s3") return fail(domainError("FORBIDDEN", "step-up required"));
+      return ok({});
+    });
+    const sc = createSecurityClient(createCoreClient({ core: fake.handle }));
+    const res = await sc.revokeOtherSessions();
+    expect(res.revoked).toBe(1);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]).toMatchObject({ sid: "s3", message: "step-up required" });
+    const revoked = fake.calls
+      .filter((c) => c.action_id === "identity.session.revoke")
+      .map((c) => (c.params as Record<string, unknown>).sid);
+    expect(revoked).toEqual(["s2", "s3"]);
   });
 });

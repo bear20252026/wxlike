@@ -57,6 +57,14 @@ export {
   type RetentionPolicy,
 } from "@service/history";
 export {
+  createSecurityClient,
+  type SecurityClient,
+  type SessionInfo,
+  type DeviceInfo,
+  type SessionList,
+  type RevokeOthersResult,
+} from "@service/security";
+export {
   createSecretClient,
   DEFAULT_POLICY as DEFAULT_SECRET_POLICY,
   type SecretClient,
@@ -115,6 +123,7 @@ export {
   getCallClient,
   getHistoryClient,
   getChannelClient,
+  getSecurityClient,
   __resetDesktopAppServiceForTests,
 } from "./singleton";
 export { WinBridgeApi, createWinBridgeApi } from "./win-bridge";

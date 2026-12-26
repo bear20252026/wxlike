@@ -35,6 +35,7 @@ import {
 } from "./settings-shared";
 import { usePreferences } from "./use-preferences";
 import { TranslateDirectSettings } from "./translate-direct-settings";
+import { SessionManagerModal } from "./session-manager-modal";
 import { AsyncView } from "../../components/AsyncView";
 
 /** 字节数人性化展示（存储状态真实占用，不做 mock 四舍五入）。 */
@@ -671,6 +672,7 @@ export function AccountPaneReal() {
   const toast = useToast();
   const account = auth.account;
   const [signingOut, setSigningOut] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
 
   const signOut = async () => {
     if (signingOut) return;
@@ -700,6 +702,16 @@ export function AccountPaneReal() {
         <UnavailableButton label="编辑资料" reason="资料编辑（relations.profile / note.set）未在桌面 service 暴露" />
       </div>
 
+      <SettingRow
+        name="登录设备与会话"
+        desc="查看已登录会话与设备，下线其他设备或撤销指定会话（需服务端 step-up 校验）"
+        control={
+          <Btn size="sm" disabled={!account} onClick={() => setSecurityOpen(true)}>
+            管理设备
+          </Btn>
+        }
+      />
+
       {/* 退出登录：唯一真实入口（TitleBar 不放按钮，避免改动既定视觉）。
           仅登录态可点；失败时如实报错，不做"已退出"的假反馈。 */}
       <div className="wx-logout-row">
@@ -724,6 +736,7 @@ export function AccountPaneReal() {
 
       <StorageSection />
       <AutostartSection />
+      <SessionManagerModal open={securityOpen} onClose={() => setSecurityOpen(false)} />
     </div>
   );
 }
