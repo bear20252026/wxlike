@@ -57,13 +57,10 @@ class LockInventoryTest(unittest.TestCase):
         )
         self.assertNotIn("target/package-lock.json", inventory.discover_locks(self.repo.root))
 
-    def test_retired_flutter_lock_is_registered_at_archive_path(self) -> None:
-        """ADR-29 退役后 pubspec.lock 随 Flutter 壳归档到 archive/flutter-mobile；
-        扫描面必须登记实际路径，旧 apps/mobile 路径不得残留（不豁免、不跳过）。"""
+    def test_no_dart_lock_is_registered(self) -> None:
+        """Dart/Flutter 已彻底删除：扫描面不再登记任何 pubspec.lock。"""
         registered = inventory.registered_locks()
-        self.assertIn("archive/flutter-mobile/pubspec.lock", registered)
-        self.assertNotIn("apps/mobile/pubspec.lock", registered)
-        # 夹具已按清单播种归档锁：登记存在且与发现一致，validate 必须通过。
+        self.assertFalse(any(path.endswith("pubspec.lock") for path in registered))
         inventory.validate(self.repo.root)
 
 

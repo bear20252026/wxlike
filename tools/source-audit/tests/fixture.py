@@ -12,7 +12,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from sourceaudit.inventory import CARGO_LOCKS, NPM_LOCKS, PUBSPEC_LOCKS
+from sourceaudit.inventory import CARGO_LOCKS, NPM_LOCKS
 
 SRC_FILE = "console.log('vendored');\n"
 
@@ -90,10 +90,6 @@ class FakeRepo:
             path.write_text("version = 3\n", encoding="utf-8")
         for rel, _surface in NPM_LOCKS:
             self.write_json(rel, {"lockfileVersion": 3, "packages": {}})
-        for rel, _surface in PUBSPEC_LOCKS:
-            path = self.root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text("packages: {}\n", encoding="utf-8")
 
     def write_json(self, rel: str, data: object) -> Path:
         path = self.root / rel

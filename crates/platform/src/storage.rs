@@ -36,7 +36,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rusqlite::Connection;
 use sqlx::pool::PoolConnection;
-use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Postgres};
 
 use crate::error::{PlatformError, Result};
@@ -182,93 +181,41 @@ fn mask_pg_url(url: &str) -> String {
     url.to_string()
 }
 
-/// PostgreSQL 连接句柄（G00-04 S2 的第二段）。
+/// PostgreSQL 连接句柄：委托给进程级共享池 [`wxlike_pg_runtime::SharedPg`]。
 ///
-/// 现有 `Db` 与仍在迁移中的 repo 批次还只认 `&rusqlite::Connection`，所以这里**不是**
-/// `Db` 的替代，而是给新端口（`PostgresUsersRepo` / `PostgresSessionsRepo`）
-/// 用的连接池。等 repo 全量改造时，再让 `Db` 持有它并统一 `acquire()` 的返回类型。
-///
-/// 端口方法目前是同步 trait；sqlx 是异步 API，所以这里在专属 runtime 上
-/// `block_on`。生产调用点经 `Db::offload_port` / `Db::blocking` 的 `spawn_blocking`
-/// 线程进入（普通线程，走零额外线程的直连路径）；[`PostgresPool::block_on`] 也兼容
-/// 在 tokio multi-thread runtime 内被直接调用（`block_in_place` 路径）与
-/// current-thread runtime（scoped 线程兜底，见 `block_on_dedicated`）。async 任务里
-/// 直接调同步 repo 仍会占用 worker，生产路径应优先走 `Db::offload_port`。
-///
-/// `Clone` 是廉价的：`PgPool` 与 `Arc<Runtime>` 都只增引用计数，共享同一连接池
-/// 与同一专属 runtime。admin commerce 的 PG 仓储（#669 P0）据此复用平台池，
-/// 不再为每个仓储实例新建多线程 runtime。
+/// 服务端所有 PG 仓储共用同一个 `PgPool` 与同一套同步桥 runtime，不再各自
+/// 建池/建 runtime。`Clone` 只是引用计数增加。
 #[derive(Clone)]
 pub struct PostgresPool {
-    pool: PgPool,
-    runtime: Arc<tokio::runtime::Runtime>,
-}
-
-/// 同步阻塞桥：把一个 future 驱动到**专属** [`tokio::runtime::Runtime`] 上，
-/// 兼容普通线程、tokio multi-thread 与 current-thread runtime 三种调用上下文。
-///
-/// # 分流策略（fail-safe，不 panic、不嵌套 runtime、不每次起线程）
-///
-/// * 无当前 runtime（`Handle::try_current` 为 `Err`，即生产 `spawn_blocking`
-///   线程或同步 `#[test]`）：直接 `runtime.block_on(future)`，零额外线程。
-/// * 当前在 **multi-thread** runtime 的 worker 上：用
-///   [`tokio::task::block_in_place`] 把当前 worker 临时切到阻塞区，再在专属
-///   runtime 上 `block_on`。`block_in_place` 会先 `exit_runtime` 退出调用方
-///   runtime 的进入上下文，因此在**另一个**专属 runtime 上 `block_on` 不会触发
-///   "Cannot start a runtime from within a runtime"；也不再像旧实现那样每条 SQL
-///   都 `std::thread::scope` 新起一个 OS 线程（#652 HIGH 5 线程风暴）。
-/// * 当前在 **current-thread** runtime（`runtime_flavor() == CurrentThread`，
-///   典型为默认 `#[tokio::test]`）：`block_in_place` 在此 flavor 会 panic，
-///   只能走必要的 fail-safe 线程桥——在 [`std::thread::scope`] 里起一条临时
-///   线程驱动专属 runtime，调用线程 `join` 等待。这是测试 / current-thread
-///   兜底；生产 multi-thread 路径不经过这里。scoped 线程允许借用调用栈上的非
-///   `'static` 数据（如 `&PgPool`、`&mut PgConnection`），无需把 future 克隆成
-///   `'static`；调用方线程阻塞在 std `join` 上、不轮询调用方 runtime，因此
-///   current-thread 下也不会与被冻结的 executor 死锁。
-fn block_on_dedicated<F>(runtime: &tokio::runtime::Runtime, future: F) -> F::Output
-where
-    F: Future + Send,
-    F::Output: Send,
-{
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
-        // 无 runtime：spawn_blocking 线程 / 同步测试线程，直接驱动专属 runtime。
-        return runtime.block_on(future);
-    };
-    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
-        // multi-thread worker：block_in_place 退出调用方 runtime 上下文后，
-        // 在专属 runtime 上阻塞驱动；不嵌套 runtime、不新建 OS 线程。
-        return tokio::task::block_in_place(|| runtime.block_on(future));
-    }
-    // current-thread 兜底：block_in_place 不可用，scoped 线程桥驱动专属 runtime。
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| runtime.block_on(future))
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    inner: wxlike_pg_runtime::SharedPg,
 }
 
 impl PostgresPool {
-    /// 打开连接池并跑一次 `SELECT 1`。`url` 是 sqlx 风格 DSN。
+    /// 建立该 DSN 的独立共享池并跑一次 `SELECT 1`（测试/独立工具入口）。
+    ///
+    /// 服务端组合根应先建立 `SharedPg` 再经 [`Self::from_shared`] 注入，
+    /// 避免同一进程反复建池。
     pub fn open(url: &str) -> Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| PlatformError::Storage(format!("postgres runtime: {e}")))?;
-        let pool = runtime
-            .block_on(async { PgPoolOptions::new().max_connections(8).connect(url).await })
+        let inner = wxlike_pg_runtime::SharedPg::open(url)
             .map_err(|e| PlatformError::Storage(format!("postgres connect: {e}")))?;
-        let this = Self {
-            pool,
-            runtime: Arc::new(runtime),
-        };
-        this.health()?;
-        Ok(this)
+        Ok(Self { inner })
+    }
+
+    /// 从组合根已建立的 [`wxlike_pg_runtime::SharedPg`] 构造，不建新池/runtime。
+    #[must_use]
+    pub fn from_shared(inner: wxlike_pg_runtime::SharedPg) -> Self {
+        Self { inner }
+    }
+
+    /// 取底层显式共享句柄（供需要继续注入下一代适配器的组合根复用）。
+    #[must_use]
+    pub fn shared(&self) -> &wxlike_pg_runtime::SharedPg {
+        &self.inner
     }
 
     #[must_use]
     pub fn pool(&self) -> &PgPool {
-        &self.pool
+        self.inner.pool()
     }
 
     /// 在专属 runtime 上执行一个 sqlx future。
@@ -281,12 +228,12 @@ impl PostgresPool {
         F: Future + Send,
         F::Output: Send,
     {
-        block_on_dedicated(&self.runtime, future)
+        self.inner.block_on(future)
     }
 
     pub fn health(&self) -> Result<()> {
-        self.block_on(async { sqlx::query("SELECT 1").execute(&self.pool).await })
-            .map(|_| ())
+        self.inner
+            .health()
             .map_err(|e| PlatformError::Storage(format!("postgres health: {e}")))
     }
 
@@ -295,9 +242,37 @@ impl PostgresPool {
     /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
     /// / [`Self::require_columns`] 在打开连接时守卫。
     pub fn execute_script(&self, sql: &str) -> Result<()> {
-        self.block_on(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&self.pool))
-            .map(|_| ())
-            .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
+        // Multi-instance startup runs the same idempotent DDL from every node.
+        // Serialize each script with a transaction-scoped advisory lock on the
+        // same connection and wrap it in one transaction: concurrent
+        // CREATE TABLE/INDEX IF NOT EXISTS on PostgreSQL otherwise deadlock
+        // against each other (observed when a second server starts while the
+        // first is still ensuring its identity schema). The lock releases on
+        // COMMIT or ROLLBACK, so a failed script cannot leak it.
+        let sql = sql.to_owned();
+        self.block_on(async move {
+            let mut conn = self.pool().acquire().await?;
+            sqlx::query("BEGIN").execute(&mut *conn).await?;
+            if let Err(err) =
+                sqlx::query("SELECT pg_advisory_xact_lock(hashtext('wxlike_startup_ddl')::bigint)")
+                    .execute(&mut *conn)
+                    .await
+            {
+                let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                return Err(err);
+            }
+            match sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                .execute(&mut *conn)
+                .await
+            {
+                Ok(_) => sqlx::query("COMMIT").execute(&mut *conn).await.map(|_| ()),
+                Err(err) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+                    Err(err)
+                }
+            }
+        })
+        .map_err(|e| PlatformError::Storage(format!("postgres script: {e}")))
     }
 
     /// 启动期 schema 守卫：`public` 里必须存在快照中的每个表/视图。
@@ -311,7 +286,7 @@ impl PostgresPool {
                     "SELECT COALESCE(json_agg(name ORDER BY name), '[]')::text FROM unnest($1::text[]) AS name WHERE to_regclass('public.' || name) IS NULL",
                 )
                 .bind(names.to_vec())
-                .fetch_one(&self.pool),
+                .fetch_one(self.pool()),
             )
             .map_err(|e| PlatformError::Storage(format!("postgres schema probe: {e}")))?;
         let missing: Vec<String> = serde_json::from_str(&missing)
@@ -338,7 +313,7 @@ impl PostgresPool {
                     "SELECT COALESCE(json_agg(pair ORDER BY pair), '[]')::text FROM unnest($1::text[]) AS pair WHERE NOT EXISTS ( SELECT 1 FROM information_schema.columns c WHERE c.table_schema = 'public' AND (c.table_name || '.' || c.column_name) = pair )",
                 )
                 .bind(required.to_vec())
-                .fetch_one(&self.pool),
+                .fetch_one(self.pool()),
             )
             .map_err(|e| PlatformError::Storage(format!("postgres column probe: {e}")))?;
         let missing: Vec<String> = serde_json::from_str(&missing)
@@ -371,7 +346,7 @@ impl PostgresPool {
         body: impl for<'b> FnOnce(&StorageConnection<'b>) -> Result<T>,
     ) -> Result<T> {
         let mut conn = self
-            .block_on(async { self.pool.acquire().await })
+            .block_on(async { self.pool().acquire().await })
             .map_err(pg_bridge_error)?;
         if let Err(begin_err) = self.block_on(sqlx::query("BEGIN").execute(&mut *conn)) {
             // BEGIN 失败也要在 Tokio 上下文归还连接，避免裸 drop 触发 sqlx panic（#635 P2）。
@@ -835,6 +810,23 @@ impl PgStorage {
             )));
         };
         let pool = PostgresPool::open(url)?;
+        Self::with_pool(profile, pool)
+    }
+
+    /// 从组合根显式注入的共享池构造，复用同一 `PgPool` 与同步桥 runtime。
+    pub fn with_shared(
+        profile: StorageProfile,
+        shared: wxlike_pg_runtime::SharedPg,
+    ) -> Result<Self> {
+        if !matches!(profile, StorageProfile::Postgres { .. }) {
+            return Err(PlatformError::Storage(format!(
+                "PgStorage 只接受 postgres profile：{profile}"
+            )));
+        }
+        Self::with_pool(profile, PostgresPool::from_shared(shared))
+    }
+
+    fn with_pool(profile: StorageProfile, pool: PostgresPool) -> Result<Self> {
         pool.require_objects(&required_pg_objects())?;
         pool.require_columns(&required_pg_columns())?;
         Ok(Self {
@@ -1146,87 +1138,5 @@ mod tests {
         let s = p.to_string();
         assert!(!s.contains("s3cret"), "DSN 密码不能进日志：{s}");
         assert!(s.contains("alice"), "{s}");
-    }
-
-    // ---- #636 P2：PostgresPool::block_on 去 block_in_place 后的上下文桥接 ----
-
-    #[test]
-    fn block_on_dedicated_on_plain_thread_uses_runtime_directly() {
-        // 同步 #[test] 线程没有 tokio 上下文，等价生产 spawn_blocking 线程：
-        // 走 Err 分支，直接在专属 runtime 上驱动，不额外起线程。
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        assert_eq!(block_on_dedicated(&rt, async { 1 + 1 }), 2);
-    }
-
-    #[test]
-    fn block_on_dedicated_from_spawned_plain_thread() {
-        // 显式普通线程（无 runtime），与 Db::blocking 的 spawn_blocking 路径同构。
-        let rt = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
-        let rt2 = rt.clone();
-        let handle = std::thread::spawn(move || block_on_dedicated(&rt2, async { "from-thread" }));
-        assert_eq!(handle.join().unwrap(), "from-thread");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn block_on_dedicated_inside_multi_thread_runtime() {
-        // 调用线程已在 tokio multi-thread runtime 内：走 block_in_place 路径，
-        // 在专属 runtime 上驱动 future，不新建 OS 线程、不嵌套 runtime。
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let out = block_on_dedicated(&rt, async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            7
-        });
-        // Runtime 必须在普通线程上 drop：在 tokio 上下文内 drop 多线程 runtime
-        // 会触发 "Cannot drop a runtime in a context where blocking is not allowed"。
-        std::thread::spawn(move || drop(rt))
-            .join()
-            .expect("drop rt");
-        assert_eq!(out, 7);
-    }
-
-    #[tokio::test]
-    async fn block_on_dedicated_inside_current_thread_runtime_does_not_panic() {
-        // 默认 #[tokio::test] 是 current-thread：block_in_place 在此 flavor 会
-        // panic，必须走 scoped 线程兜底在专属 runtime 驱动并正常返回（无嵌套死锁）。
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let out = block_on_dedicated(&rt, async {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            "ok"
-        });
-        std::thread::spawn(move || drop(rt))
-            .join()
-            .expect("drop rt");
-        assert_eq!(out, "ok");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn block_on_dedicated_multi_thread_path_propagates_panic() {
-        // multi-thread 路径（block_in_place）必须保留 panic 传播语义：future panic
-        // 应原样冒泡到调用方，而不是被线程桥吞掉。
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            block_on_dedicated(&rt, async { panic!("dedicated boom") });
-        }));
-        std::thread::spawn(move || drop(rt))
-            .join()
-            .expect("drop rt");
-        assert!(caught.is_err(), "future panic 必须传播");
     }
 }

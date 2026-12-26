@@ -16,38 +16,22 @@
 | 与 Rust 接口 | `core_dispatch` / `core_subscribe` / `core_capabilities` | 原 70 个 Tauri 命令中的 67 个已从 `generate_handler!` 移除（其中 62 个旧 UI 独占） |
 | 守卫 | `scripts/check-tauri-host.mjs` 要求默认指向新 UI，且要求旧配置不存在 | 同左 |
 
-## 命令面（应用层唯一入口 + 显式宿主层例外）
+## 命令面（唯一入口：core bridge，零 raw IPC）
 
-`ui/src-tauri/src/lib.rs` 的 `generate_handler!` 注册的命令分两类。
-
-**应用层唯一入口（core bridge）**：
+`ui/src-tauri/src/lib.rs` 的 generate_handler! 只注册 core bridge 三个命令：
 
 - `core_dispatch`
 - `core_subscribe`
 - `core_capabilities`
 
-前端业务动作必须走 `core_dispatch` 的 action 面，不能直接加 raw IPC。
+前端业务与宿主控制动作全部走 core_dispatch 的 action 面，不再注册任何 raw IPC：
 
-桌面本地直连翻译的 7 个能力（translate.local.text、translate.local.consent.status、
-translate.local.consent.grant、translate.local.consent.revoke、translate.local.mode.get、
-translate.local.mode.set、translate.local.cancel）已收进 core_dispatch 的
-translate.local.* 命名空间，不再注册 raw IPC；新增业务动作同样走 action 面。
+- 桌面本地直连翻译：translate.local.* 系列 action；
+- 窗口控制（原 win_control / win_state）：platform.window.control（params: action / on? / width? / height?，支持 state/pin/minimize/maximize/zoom/close/fullscreen/resize/show/restore/center；锁定态只在 action 内部放行 state/show/resize/center）；
+- macOS 宿主偏好（原 mac_prefs / mac_set_appearance / mac_set_badge / mac_focus_window）：platform.mac.prefs、platform.mac.set_appearance、platform.mac.set_badge、platform.mac.focus_window。
 
-**宿主层原生平台命令（显式、有界例外，需 owner 签字）**：
-
-以下命令需要 Tauri 注入的 WebviewWindow / 平台 State 句柄并直接调用原生窗口或系统
-API，无法在不改变窗口句柄注入与 capabilities 最小面设计的前提下收进 `core_dispatch`，
-因此作为唯一允许的 raw IPC 例外保留；新增条目必须同步本文件、
-`ci/jobs/tests/test_ci.py` 的 `NATIVE_PLATFORM_COMMANDS` 与 OLD-UI-RETIREMENT 台账：
-
-- `win_control`：自定义标题栏（decorations:false）的置顶/最小化/最大化/关闭/全屏，需 WebviewWindow。
-- `win_state`：窗口置顶/最大化/全屏与尺寸状态查询，需 WebviewWindow。
-- `mac_prefs`：macOS 平台偏好（仅 macOS 目标编译）。
-- `mac_set_appearance`：macOS 外观切换。
-- `mac_set_badge`：macOS Dock 角标。
-- `mac_focus_window`：macOS 窗口聚焦。
-
-其余旧 raw IPC 命令函数已在 R-21 清理中物理删除（它们从未注册、前端不可达）；应用层业务动作统一走 core_dispatch 的 action 面，新增 raw IPC 必须经 owner 签字并同步本清单与 CI 守卫。
+窗口状态存档与两档尺寸策略（win_size）只有 ui/desktop-core/src/core_bridge/platform/ 一份实现；ui/src-tauri/src/win.rs、win/gate.rs、mac.rs 的命令注册已物理删除。
+ci/jobs/tests/test_ci.py 的 NATIVE_PLATFORM_COMMANDS 为空集合，用于钉死"零 raw IPC"。
 
 ## 发布门禁
 

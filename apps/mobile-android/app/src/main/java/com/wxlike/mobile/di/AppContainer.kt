@@ -94,6 +94,9 @@ class AppContainer(
     /** 进程内会话副本（与加密密文配对，退出时一起清）。 */
     val sessionHolder: SessionTokenHolder = SessionTokenHolder()
 
+    /** FCM/后续推送 provider 交来的设备 token；登录后补注册，成功才移除。 */
+    private val pendingPushTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** 加密会话存储；Keystore 不可用时降级为 [UnavailableSessionStore]（不崩溃）。 */
     val sessionStore: SessionStore = buildSessionStore()
 
@@ -215,6 +218,28 @@ class AppContainer(
             is SessionRestoreOutcome.Rejected -> SessionRestoreState.Rejected(outcome.reason)
             is SessionRestoreOutcome.TemporarilyUnavailable ->
                 SessionRestoreState.Unavailable(outcome.reason)
+        }
+        registerPendingPushTokensIfSignedIn()
+    }
+
+    /**
+     * 推送 provider（FCM/APNs）拿到新 token 时调用：先记住，登录态恢复/登录成功后
+     * 经 Rust `registerPushToken` 写 `POST /api/devices`；网络失败保留待下次触发。
+     */
+    fun submitPushToken(platform: String, token: String) {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return
+        pendingPushTokens[platform] = trimmed
+        appScope.launch { registerPendingPushTokensIfSignedIn() }
+    }
+
+    private suspend fun registerPendingPushTokensIfSignedIn() {
+        if (_sessionRestoreState.value !is SessionRestoreState.Restored) return
+        val repo = repository ?: return
+        if (pendingPushTokens.isEmpty()) return
+        for ((platform, token) in pendingPushTokens.toMap()) {
+            val ok = runCatchingCancellable { repo.registerPushToken(platform, token) }.isSuccess
+            if (ok) pendingPushTokens.remove(platform, token)
         }
     }
 
@@ -380,7 +405,11 @@ class AppContainer(
             savedAtMs = System.currentTimeMillis(),
             expiresAtMs = expiresAtMs,
         )
-        return coordinator.saveAfterLogin(credential)
+        val saved = coordinator.saveAfterLogin(credential)
+        if (saved is SessionSaveResult.Saved) {
+            registerPendingPushTokensIfSignedIn()
+        }
+        return saved
     }
 
     /**

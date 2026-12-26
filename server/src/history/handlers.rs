@@ -11,7 +11,7 @@ use axum::Json;
 use wxlike_core::{Envelope, MsgBody};
 use wxlike_platform::extract::ApiJson;
 
-use super::model::{authorize_conv, idempotent_msg_id, validate_voice_send, SendBody};
+use super::model::{authorize_conv_async, idempotent_msg_id, validate_voice_send, SendBody};
 use super::{HistoryAuth, HistoryDeps};
 
 use core::{http_send_replay, internal, resolve_quote, send_error, send_ok, SendHttpError};
@@ -133,6 +133,126 @@ fn build_voice_envelope(
     ))
 }
 
+/// 文件 ingress：媒体归当前用户且已就绪；展示名/大小/digest 必须与媒体对象一致
+/// （缺省 size/digest 从对象元数据补齐），落库为 `MsgBody::Custom{kind:"msg.file"}`。
+fn build_file_envelope(
+    deps: &HistoryDeps,
+    body: &SendBody,
+    conv_id: &str,
+    user_id: &str,
+    to: Vec<String>,
+) -> Result<Envelope, (StatusCode, String)> {
+    let media_id = required_media_id(body)?;
+    let record = load_owned_media(deps, user_id, media_id)?;
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "FILE_NAME_REQUIRED".to_string()))?;
+    let size = body.size.unwrap_or(record.size);
+    if size == 0 || size != record.size {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "FILE_SIZE_MISMATCH: 声明 {size} 字节，媒体对象为 {} 字节",
+                record.size
+            ),
+        ));
+    }
+    let declared_sha = body
+        .sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(sha) = declared_sha {
+        if !record.digest.is_empty() && sha != record.digest {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "FILE_DIGEST_MISMATCH: sha256 与媒体对象不一致".to_string(),
+            ));
+        }
+    }
+    let payload = wxlike_core::msgmeta::FilePayload {
+        media_id: media_id.to_string(),
+        name: name.to_string(),
+        size,
+        sha256: declared_sha
+            .map(str::to_string)
+            .unwrap_or_else(|| record.digest.clone()),
+    };
+    payload
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("FILE_INVALID: {e}")))?;
+    let payload = serde_json::to_value(&payload).map_err(internal)?;
+    Ok(Envelope::with_body(
+        conv_id,
+        user_id.to_string(),
+        to,
+        0,
+        MsgBody::Custom {
+            kind: wxlike_core::msgmeta::rich_kind::FILE.to_string(),
+            payload,
+        },
+    ))
+}
+
+/// 表情 ingress：媒体归当前用户且为 image/* 或 purpose=sticker；落库为
+/// `MsgBody::Custom{kind:"msg.sticker"}`。
+fn build_sticker_envelope(
+    deps: &HistoryDeps,
+    body: &SendBody,
+    conv_id: &str,
+    user_id: &str,
+    to: Vec<String>,
+) -> Result<Envelope, (StatusCode, String)> {
+    let media_id = required_media_id(body)?;
+    let record = load_owned_media(deps, user_id, media_id)?;
+    let sticker_purpose = matches!(
+        deps.media
+            .as_ref()
+            .and_then(|m| m.object_purpose(media_id).ok()),
+        Some(Some(wxlike_media::Purpose::Sticker))
+    );
+    if !record.mime.starts_with("image/") && !sticker_purpose {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "MEDIA_NOT_STICKER: 表情消息只能引用 image/* 或 purpose=sticker 的媒体".to_string(),
+        ));
+    }
+    let id = body
+        .sticker
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or((StatusCode::BAD_REQUEST, "STICKER_ID_REQUIRED".to_string()))?;
+    let pack = body
+        .pack
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let payload = wxlike_core::msgmeta::StickerPayload {
+        media_id: media_id.to_string(),
+        pack: pack.to_string(),
+        id: id.to_string(),
+    };
+    payload
+        .validate()
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("STICKER_INVALID: {e}")))?;
+    let payload = serde_json::to_value(&payload).map_err(internal)?;
+    Ok(Envelope::with_body(
+        conv_id,
+        user_id.to_string(),
+        to,
+        0,
+        MsgBody::Custom {
+            kind: wxlike_core::msgmeta::rich_kind::STICKER.to_string(),
+            payload,
+        },
+    ))
+}
+
 fn build_text_envelope(
     conv_id: &str,
     user_id: &str,
@@ -161,12 +281,12 @@ pub(crate) async fn send_message(
     Path(conv_id): Path<String>,
     ApiJson(body): ApiJson<SendBody>,
 ) -> Result<Json<serde_json::Value>, SendHttpError> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
     }
-    // kind 只接受 text（默认）/ image / voice；其它值 400，不静默当文本发。
+    // kind 只接受 text（默认）/ image / voice / file / sticker；其它值 400，不静默当文本发。
     let kind = body.kind.as_deref().unwrap_or("text").trim();
-    if !matches!(kind, "text" | "image" | "voice") {
+    if !matches!(kind, "text" | "image" | "voice" | "file" | "sticker") {
         return Err((StatusCode::BAD_REQUEST, "unsupported message kind".into()).into());
     }
     // 引用先校验再发送：非法引用在这里就 4xx，绝不落到 hub。
@@ -177,6 +297,8 @@ pub(crate) async fn send_message(
     let built = match kind {
         "image" => build_image_envelope(&deps, &body, &conv_id, &authed.user_id, to),
         "voice" => build_voice_envelope(&deps, &body, &conv_id, &authed.user_id, to),
+        "file" => build_file_envelope(&deps, &body, &conv_id, &authed.user_id, to),
+        "sticker" => build_sticker_envelope(&deps, &body, &conv_id, &authed.user_id, to),
         _ => build_text_envelope(&conv_id, &authed.user_id, to, body.text.trim()),
     };
     let mut env = built?;

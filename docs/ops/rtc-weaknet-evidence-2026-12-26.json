@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "generated_at": "2026-12-26T19:15:00+08:00",
+  "gap": "RTC-WEAK-NET",
+  "environment": {
+    "sfu": "livekit-server 1.14.1 linux_amd64 (unmodified official GitHub release binary)",
+    "client": "livekit-client 2.26.3 UMD in headless Chrome 146, fake camera/canvas 320x240@~20fps track, two participants in one room",
+    "signaling": "ws://127.0.0.2:7880 via user-space TCP proxy -> LiveKit backend 127.0.0.3:7880",
+    "media": "udp 52000 via user-space UDP proxy -> LiveKit backend; proxy injects delay/jitter/loss and timed blackout",
+    "turn": "LiveKit embedded TURN enabled (UDP 3478 + TLS 5349 self-signed); join-issued per-participant credentials produced relay candidate 127.0.0.2:30000 typ relay via turns TLS"
+  },
+  "weak_network_scenario": {
+    "profile": "120ms base delay +/- 60ms jitter (uniform), 8% random UDP packet loss, 16s duration, then 6s recovery",
+    "baseline_jitter_s_max": 0.005,
+    "weaknet_jitter_s_max": 0.051,
+    "baseline_fps_observed": 20,
+    "weaknet_fps_min": 7,
+    "weaknet_fps_observed_range": [7, 14],
+    "recovery_fps_observed": 20,
+    "inbound_packets_lost_before": 0,
+    "inbound_packets_lost_after_weaknet": 19,
+    "proxy_udp_dropped_during_experiment": 73,
+    "quality_events": [
+      ["excellent", "baseline"],
+      ["lost", "during_9s_blackout_phase_after_weaknet"],
+      ["poor", "blackout"],
+      ["good", "recovery"]
+    ]
+  },
+  "reconnect_scenario": {
+    "profile": "30s full blackout of UDP 52000 and TCP 7880 (all media and signaling dropped), then restore, 20s observation",
+    "events": [
+      ["a:reconnecting", "22.7s since connect (~16.7s into blackout)"],
+      ["b:reconnecting", "22.8s since connect"],
+      ["b:reconnected", "52.2s since connect (~16.2s after restore)"],
+      ["b:trackSubscribed", "53.5s (remote video track reattached)"],
+      ["a:reconnected", "53.5s since connect"],
+      ["a:trackSubscribed", "53.5s (remote video track reattached)"]
+    ],
+    "final_state": {"a": "connected", "b": "connected", "video_fps": 20, "raf_frames_delivered": 3459},
+    "proxy_counters": {"udp_dropped": 605, "tcp_dropped_bytes": 3817, "tcp_reconnect_attempts": 7}
+  },
+  "turn_path_verification": {
+    "issued_ice_urls": ["turn:127.0.0.2:3478?transport=udp", "turns:127.0.0.2:443?transport=tcp"],
+    "local_mapping": "turns:127.0.0.2:443 remapped to tls port 5349 for local drill (raw :443 bind is blocked inside the sandbox; production compose maps TLS 443 -> 5349)",
+    "result": "relay-only RTCPeerConnection with join-issued credentials gathered candidate: ... 127.0.0.2 30000 typ relay ... and TURN relay allocation succeeded",
+    "caveat": "relay-only full SFU media over loopback alias 127.0.0.2:30000 did not complete in-sandbox (STUN checks to relay port unanswered); real public coturn path remains part of production deploy verification, not this local drill"
+  }
+}

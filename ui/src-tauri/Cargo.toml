@@ -27,8 +27,6 @@ wxlike-client-native = { path = "../../crates/client-native" }
 wxlike-translation = { path = "../../crates/translation" }
 wxlike-types = { path = "../../crates/types" }
 async-trait = "0.1"
-# 通话引擎：CallHost + str0m 媒体（纯 Rust，无 libwebrtc）
-wxlike-rtc = { path = "../../crates/rtc" }
 # WP-11: all backend interaction goes through these Rust commands (the
 # frontend never speaks HTTP/QUIC itself). ureq = small sync client on rustls.
 ureq = { version = "3", features = ["json"] }
@@ -51,12 +49,6 @@ tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 # OS 钥匙串（keyring）由 wxlike-client-native::secrets 在桌面目标统一引入，
 # ui 侧只做薄委托，不再直接依赖 keyring（#685）。
-
-[features]
-# 真实声卡（cpal + libopus，需要 cmake 构建 vendored opus）。
-# 关掉时引擎照常跑，只是听不见声音——CI 与无头环境用默认值。
-default = []
-audio = ["wxlike-rtc/audio"]
 
 [dev-dependencies]
 # tauri 的 mock runtime（core 桥 e2e 用：不起真窗口也要有 AppHandle 发事件）

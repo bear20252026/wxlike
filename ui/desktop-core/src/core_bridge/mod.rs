@@ -41,11 +41,11 @@ use support::*;
 use types::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
+pub(crate) use support::persist_scope_key;
 pub use support::{
     emit_core, forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
-pub(crate) use support::persist_scope_key;
 pub use support::{install_send_dedupe_store, BridgeStateExt};
 pub use types::BridgeError;
 pub use types::{CoreError, CoreReply, CoreRequest};
@@ -92,10 +92,12 @@ use video::*;
 // 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
 pub use dispatch::{capabilities, dispatch};
 pub use messaging::{
-    decide_http_idem_replay, messaging_quic_fallback_msg_id, messaging_request_idempotency_key,
-    messaging_send_wire_body, HttpIdemReplayDecision,
+    decide_http_idem_replay, messaging_effective_key, messaging_quic_fallback_msg_id,
+    messaging_request_idempotency_key, messaging_send_rich_wire_body, messaging_send_wire_body,
+    HttpIdemReplayDecision,
 };
 pub use platform::ensure_platform_caps;
+pub use platform::window_save;
 
 #[cfg(test)]
 mod tests;

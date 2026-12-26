@@ -4,7 +4,7 @@
 本文件只描述 `crates/ffi` 导出面与原生壳集成方式；`CoreHandle.open` 的
 `config_json` 字段见同目录 [`core-config.md`](./core-config.md)。
 
-> 范围：ADR-29 D1 已退役 Dart（`apps/mobile` 一行不改，`--dart` 仅显式实验）。
+> 范围：只保留官方 Kotlin/Swift 绑定；Dart/Flutter 链路已于 2026-12-25 彻底删除。
 > 本文只覆盖 **Kotlin（Android）** 与 **Swift（iOS）** 两个官方后端。
 > `crates/ffi/generated/` 整个目录被 `.gitignore` 第 25 行忽略，**绑定产物不入库**；
 > 仓库只提交生成脚本 `crates/ffi/regenerate.sh`、`crates/ffi/uniffi.toml` 与本契约。
@@ -62,7 +62,7 @@ cargo run -q -p wxlike-ffi --features bindgen --bin uniffi-bindgen -- \
 | Windows | `wxlike_ffi.dll` | `wxlike_ffi.lib` |
 
 - **library_name = `wxlike_ffi`**（crate 名，uniffi 符号前缀 `ffi_wxlike_ffi_*`）。
-  `crates/ffi/uniffi.toml` 里 `[bindings.dart] library_name/module_name` 仅 Dart 后端
+  原 `crates/ffi/uniffi.toml` 已随 Dart 后端删除；Kotlin/Swift 不需要该配置
   读取；Kotlin/Swift 后端使用 crate 名默认值，无需额外配置。
 - Kotlin 包名：`uniffi.wxlike_ffi`（默认 `uniffi.<crate>`）。
 - Swift C 模块名：`wxlike_ffiFFI`（modulemap）；Swift 绑定文件本身的模块名由
@@ -458,8 +458,8 @@ Swift `enum WxlikeError: Swift.Error, Equatable, Hashable, LocalizedError`（7 �
 
 ## 7. 已知缺口（不假成功）
 
-1. **Dart 已退役**：`regenerate.sh` 默认不产 Dart；`--dart` 仅显式实验，且第三方
-   `uniffi-bindgen-dart 0.2.0` 对 `EventSink` 回调生成非法 Dart（ADR-29 D1）。
+1. **Dart 链路已彻底删除**：`regenerate.sh` 只产 Kotlin/Swift；`uniffi-bindgen-dart` 依赖与
+   emitter/归档全部移除，仓库不再包含 `.dart` 文件（ADR-29 D1）。
 2. **token 注入已补齐（Round2）**：`CoreHandle.set_token/clear_token` 已导出（§2.1、
    `core-config.md` §4），内存共享槽、不持久化；进程重启需重新注入。token 不进
    `config_json`。

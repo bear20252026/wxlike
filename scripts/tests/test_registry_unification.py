@@ -32,9 +32,9 @@ GENERATED_RS = ROOT / "crates" / "cmd" / "src" / "catalog" / "generated.rs"
 BASELINE_RS = ROOT / "crates" / "cmd" / "tests" / "contract_v1_baseline.rs"
 
 # 合并前两套源的冻结规模（issue #685 验收：51 ∪ 437，交集 4）。
-EXPECTED_TOTAL = 484
+EXPECTED_TOTAL = 490
 EXPECTED_CMD = 51
-EXPECTED_BRIDGE = 437
+EXPECTED_BRIDGE = 443
 EXPECTED_OVERLAP = {
     "media.upload.part",
     "media.upload.complete",
@@ -144,7 +144,7 @@ class RegistryUnificationTest(unittest.TestCase):
     def test_no_duplicate_ids_and_total_union(self):
         self.assertEqual(len(self.ids), EXPECTED_TOTAL)
         self.assertEqual(len(set(self.ids)), EXPECTED_TOTAL, "registry.yaml 存在重复 action id")
-        # 51 ∪ 437 - 4 交集 = 484。
+        # 51 ∪ 443 - 4 交集 = 490。
         self.assertEqual(
             EXPECTED_CMD + EXPECTED_BRIDGE - len(EXPECTED_OVERLAP), EXPECTED_TOTAL
         )
@@ -155,7 +155,7 @@ class RegistryUnificationTest(unittest.TestCase):
         self.assertEqual(len(cmd_set), EXPECTED_CMD)
         self.assertEqual(len(bridge_set), EXPECTED_BRIDGE)
         self.assertEqual(cmd_set & bridge_set, EXPECTED_OVERLAP)
-        # 47 条 cmd-only（原 CATALOG 独有），440 条无 surfaces 的旧 bridge 条目。
+        # 47 条 cmd-only（原 CATALOG 独有），446 条无 surfaces 的旧 bridge 条目。
         cmd_only = cmd_set - bridge_set
         self.assertEqual(len(cmd_only), EXPECTED_CMD - len(EXPECTED_OVERLAP))
         default_bridge = [e for e in self.entries if not e.get("surfaces")]

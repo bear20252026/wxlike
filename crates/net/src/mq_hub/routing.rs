@@ -92,7 +92,7 @@ pub(super) async fn deliver_bytes(state: &Arc<HubState>, bytes: &[u8]) -> anyhow
         }) => deliver_routed(state, &source_hub, &envelope).await,
         Ok(WireFrame::DeliveryReceipt { msg_key, recipient }) => {
             // 源 hub：目标 hub 已经写成功或落盘，才退休 outbox 里的这个收件人。
-            mark_content_delivered(state, &msg_key, &recipient);
+            mark_content_delivered(state, &msg_key, &recipient).await;
             Ok(())
         }
         Ok(_) => Ok(()),

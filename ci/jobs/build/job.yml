@@ -217,6 +217,20 @@ jobs:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-native-${{ env.RUSTUP_TOOLCHAIN }}
       - run: cargo build --workspace --all-targets --locked
+      - name: Prepare unlocked macOS keychain for OS keyring evidence
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/wxlike-os-keyring.keychain-db"
+          security create-keychain -p wxlike-ci "$KEYCHAIN"
+          security set-keychain-settings -lut 900 "$KEYCHAIN"
+          security unlock-keychain -p wxlike-ci "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+      - name: OS keyring real runner evidence (macOS Keychain / Windows Credential Manager)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: cargo test -p wxlike-client-native --lib --locked real_os_keyring_roundtrip -- --ignored --nocapture
 
   doc:
     name: doc

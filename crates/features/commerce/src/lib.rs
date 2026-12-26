@@ -107,6 +107,34 @@ impl Commerce {
         })
     }
 
+    /// 从组合根显式注入的 PostgreSQL 共享句柄打开（不新建池/runtime）。
+    ///
+    /// 组合根应只调用一次 `SharedPg::connect`，再把 clone 注入 commerce 与其它
+    /// PG 域，保证全进程共用一个连接池与同步桥 runtime。
+    ///
+    /// # Errors
+    /// 配置非法或供应商模式不匹配。
+    pub fn open_pg_shared(
+        shared: wxlike_pg_runtime::SharedPg,
+        config: CommerceConfig,
+        ports: Ports,
+    ) -> Result<Self> {
+        config.validate()?;
+        if ports.provider.mode() != config.credentials.mode {
+            return Err(Error::BadInput(
+                "provider implementation does not match configured mode".into(),
+            ));
+        }
+        let pg = PgBackend::from_shared(shared);
+        Ok(Self {
+            conn: None,
+            pg: Some(pg),
+            order_payment_locks: Mutex::new(HashMap::new()),
+            config,
+            ports,
+        })
+    }
+
     /// 内存库（测试/演示）。
     ///
     /// # Errors

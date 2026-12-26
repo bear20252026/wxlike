@@ -24,7 +24,7 @@
 //! 本模块**不接 server mount**（PR 2.2 边界）；PR 2.2 可直接 `PgFavoritesStore::from_pool`
 //! 注入 `server/src/favorites_mount.rs`。
 
-use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::Row;
 
 use crate::error::ContentError;
@@ -79,22 +79,26 @@ pub type PgResult<T> = std::result::Result<T, PgFavoritesError>;
 #[derive(Clone)]
 pub struct PgFavoritesStore {
     pub(crate) pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgFavoritesStore {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
-        Ok(Self { pool })
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
+        Ok(Self {
+            pool,
+            _shared: Some(shared),
+        })
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试断言与清理。

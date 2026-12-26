@@ -61,8 +61,24 @@ pub(crate) fn build_app(
 ) -> Router {
     let admin_platform = platform.clone();
     let endpoints_platform = platform.clone();
+    let ready_hub = handle.clone();
     Router::new()
         .route("/health", get(health))
+        // 就绪探针：只报“这个实例现在能不能接业务流量”。与 /health 的区别：
+        // /health 证明进程活着；/ready 会真实探测数据库（SQLite SELECT 1 /
+        // PG 共享池探活），失败返回 503，供负载均衡器摘流。
+        .route(
+            "/ready",
+            get({
+                let ready_platform = platform.clone();
+                let ready_hub = ready_hub.clone();
+                move || {
+                    let platform = ready_platform.clone();
+                    let hub = ready_hub.clone();
+                    async move { readiness_handler(&platform, &hub).await }
+                }
+            }),
+        )
         // /metrics 是运维面：没配 admin token 就当"这个路径不存在"（404），
         // 配了也要 `x-admin-token` 对上——暴露实例的连接数/积压/延迟分布
         // 等于把容量与攻击面清单送给匿名来访者。
@@ -124,6 +140,9 @@ pub(crate) fn build_app(
         // 覆盖媒体/对象/视频/错误响应/静态页；已有更强 CSP（如 media 的 sandbox）
         // 由中间件内 `or_insert` 保留，不覆盖。
         .layer(axum::middleware::from_fn(wxlike_api::security_headers))
+        // 请求级 trace_id 在最外层：日志 span、错误信封 trace_id 与响应头
+        // x-request-id 共用同一个值，覆盖全部业务路由与静态响应。
+        .layer(axum::middleware::from_fn(wxlike_api::trace_context))
 }
 
 async fn metrics_handler(
@@ -162,6 +181,40 @@ async fn endpoints_handler(
         "alpn": "wxlike/1",
     }))
     .into_response()
+}
+
+async fn readiness_handler(platform: &PlatformState, hub: &HubHandle) -> axum::response::Response {
+    let db_ok = match platform.db().health() {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(error = %err, "readiness check failed: database");
+            false
+        }
+    };
+    let mq_ok = hub.is_ready();
+    if !mq_ok {
+        tracing::warn!("readiness check failed: mq hub shutting down");
+    }
+    let ready = db_ok && mq_ok;
+    let body = Json(serde_json::json!({
+        "service": "wxlike-server",
+        "ready": ready,
+        "checks": {
+            "database": if db_ok { "ok" } else { "error" },
+            "mq": if mq_ok { "ok" } else { "draining" },
+        },
+    }));
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let mut response = (status, body).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response
 }
 
 async fn health() -> Json<serde_json::Value> {

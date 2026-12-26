@@ -652,11 +652,27 @@ pub async fn assemble_with_pg_and_publishing(
     pg_url: Option<&str>,
     publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
 ) -> anyhow::Result<Router> {
-    let state = match pg_url {
-        Some(url) => {
-            let pg = crate::mini_pg::MiniPgStore::open(url)
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::connect(url)
                 .await
-                .map_err(|err| anyhow::anyhow!("mini PG 仓储连接失败: {err}"))?;
+                .map_err(|err| anyhow::anyhow!("mini PG 连接失败: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_shared_pg_and_publishing(platform, db_path, shared.as_ref(), publishing).await
+}
+
+/// 组合根显式注入共享 PG 句柄的装配（不按 DSN 另建池）。
+pub async fn assemble_with_shared_pg_and_publishing(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+    publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
+) -> anyhow::Result<Router> {
+    let state = match pg {
+        Some(shared) => {
+            let pg = crate::mini_pg::MiniPgStore::from_shared(shared.clone());
             Arc::new(AppState::pg(pg, platform.clone()).with_publishing(publishing))
         }
         None => {

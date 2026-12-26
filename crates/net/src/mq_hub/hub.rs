@@ -33,8 +33,7 @@ impl MqHub {
 }
 /// 丢弃句柄 = 停止（中止任务 + 关 endpoint），但**不注销路由表**——
 /// Drop 无法 await。模拟崩溃（ops_recovery 靠它释放端口重绑）、短命测试
-/// 进程都依赖这个语义；要注销必须走 [`MqHub::shutdown`] 或 `leak` 的
-/// [`HubLease`]。
+/// 进程都依赖这个语义；要注销必须走 [`MqHub::shutdown`]。
 impl Drop for MqHub {
     fn drop(&mut self) {
         for t in &self.tasks {
@@ -45,9 +44,17 @@ impl Drop for MqHub {
 }
 impl MqHub {
     /// 完整优雅停机：路由表注销（多节点下其他 hub 立刻停止向它投递）→
-    /// 中止任务 → 关 endpoint。`Drop` 只能做后两步（无法 await），
-    /// 所以注销必须走这里或 [`MqHub::leak`] 的钩子。
+    /// 停止接受新连接并通知现有连接泵退出 → 在 `grace` 内等待连接任务完成
+    /// 注销 → 中止并回收 hub 后台任务（消费/续租/清理循环）。不再泄漏
+    /// `MqHub`，也不再依赖 `mem::forget` 常驻到进程退出。
     pub async fn shutdown(self) {
+        self.shutdown_with_grace(std::time::Duration::from_secs(5))
+            .await;
+    }
+
+    /// 带停机宽限期的 [`Self::shutdown`]；server 组合根把剩余停机预算传进来。
+    pub async fn shutdown_with_grace(mut self, grace: std::time::Duration) {
+        let started = std::time::Instant::now();
         if let Err(err) = self
             .handle
             .state
@@ -56,25 +63,37 @@ impl MqHub {
             .unregister_hub(&self.hub_id)
             .await
         {
-            eprintln!("[mq-hub] unregister_hub on shutdown failed: {err:#}");
+            tracing::warn!(hub = %self.hub_id, error = %err, "unregister_hub on shutdown failed");
         }
-        for t in &self.tasks {
-            t.abort();
-        }
+        // 先阻断新连接/新任务，再关 endpoint 唤醒停在读上的 QUIC 连接；
+        // 已认证连接的入站泵在 select 里看到取消令牌后走正常释放路径。
+        self.handle.state.shutdown.cancel();
+        // 先关任务跟踪器：TaskTracker::wait 只有在 close 之后才会返回，
+        // 否则即使 0 条连接也会一直等到超时。
+        self.handle.state.conn_tasks.close();
         self.endpoint.close(0u32.into(), b"hub shutdown");
-    }
-
-    /// M-11（第四轮审计 #32 补批）：常驻到进程退出（server 原先裸调
-    /// `mem::forget` 语义的显式化）。返回的 [`HubLease`] 是泄漏之后唯一
-    /// 能做的善后——路由表注销：优雅停机时让多节点拓扑立刻忘记本 hub，
-    /// 而不是把死地址留到租约过期。
-    pub fn leak(self) -> HubLease {
-        let lease = HubLease {
-            routes: self.handle.state.router.routes.clone(),
-            hub_id: self.hub_id.clone(),
-        };
-        std::mem::forget(self);
-        lease
+        if tokio::time::timeout(grace, self.handle.state.conn_tasks.wait())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                hub = %self.hub_id,
+                grace_ms = grace.as_millis() as u64,
+                "hub 连接未在宽限期内全部退出，继续回收后台任务"
+            );
+        }
+        for task in &self.tasks {
+            task.abort();
+        }
+        let remaining = grace
+            .saturating_sub(started.elapsed())
+            .max(std::time::Duration::from_millis(1));
+        let _ = tokio::time::timeout(remaining, async {
+            for task in self.tasks.drain(..) {
+                let _ = task.await;
+            }
+        })
+        .await;
     }
 }
 /// Bind a QUIC hub that routes via `router` (memory or redis backend).
@@ -145,16 +164,4 @@ pub async fn run_mq_hub_with(
         handle: HubHandle { state },
         tasks,
     })
-}
-/// [`MqHub::leak`] 的停机钩子：泄漏后 hub 本体不可达，唯一善后是路由表
-/// 注销。进程意外崩溃时没有它，残留条目由 MQ 后端的租约回收兜底。
-pub struct HubLease {
-    routes: std::sync::Arc<dyn wxlike_mq::RouteTable>,
-    hub_id: String,
-}
-impl HubLease {
-    /// 从路由表注销本 hub（幂等；失败不 panic，由调用方记日志）。
-    pub async fn unregister(&self) -> anyhow::Result<()> {
-        self.routes.unregister_hub(&self.hub_id).await
-    }
 }

@@ -4389,6 +4389,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -5218,6 +5219,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tracing",
  "wxlike-types",
 ]
 
@@ -5267,6 +5269,7 @@ dependencies = [
  "wxlike-ledger",
  "wxlike-limits",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5296,6 +5299,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5336,6 +5340,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5377,6 +5382,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
  "wxlike-types",
 ]
 
@@ -5418,6 +5424,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-core",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5479,10 +5486,12 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tracing",
  "wxlike-core",
  "wxlike-message",
  "wxlike-mq",
+ "wxlike-pg-runtime",
  "wxlike-wire",
 ]
 
@@ -5491,6 +5500,14 @@ name = "wxlike-persistence"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "wxlike-pg-runtime"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -5521,6 +5538,7 @@ dependencies = [
  "wxlike-message",
  "wxlike-moderation",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
  "wxlike-relations",
  "wxlike-report",
  "wxlike-risk",
@@ -5545,10 +5563,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",
@@ -5702,6 +5722,7 @@ dependencies = [
  "wxlike-mq",
  "wxlike-net",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
  "wxlike-platform",
  "wxlike-publishing",
  "wxlike-push",
@@ -5733,6 +5754,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-api",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5790,6 +5812,7 @@ dependencies = [
  "wxlike-api",
  "wxlike-client-core",
  "wxlike-core",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]

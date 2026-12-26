@@ -95,6 +95,46 @@ pub(crate) trait KeyringPort: Send + Sync {
     fn delete(&self, key: &str) -> KeyringDelete;
 }
 
+/// 单次 OS 钥匙串调用的上限。macOS 默认 keychain 被锁定或无 UI 会话时，
+/// Security framework 的 `SecItem*` 调用可能一直等解锁/弹窗而不返回；桌面
+/// 启动/CI 测试不能因此无限挂起，超时按「钥匙串暂不可用」降级到 AEAD 文件。
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+const KEYRING_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 在独立线程里跑一次 keyring 调用，`timeout` 内没回来就返回 `fallback`。
+///
+/// 设计取舍：
+/// - 每次操作一个短命线程，不把可能阻塞的 Security/DBus 调用放在 tokio
+///   worker 或启动主线上；超时线程被分离，由操作系统在进程退出时回收。
+/// - 生产者-消费者用同步 channel；调用方超时后 drop receiver，晚到的结果被丢弃。
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_keyring_op_with_timeout<T, F>(timeout: std::time::Duration, fallback: T, op: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("wxlike-keyring".to_string())
+        .spawn(move || {
+            let _ = tx.send(op());
+        });
+    if spawned.is_err() {
+        return fallback;
+    }
+    rx.recv_timeout(timeout).unwrap_or(fallback)
+}
+
+/// 生产 keyring 调用统一入口（带超时降级）。
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_keyring_op<T, F>(fallback: T, op: F) -> T
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    run_keyring_op_with_timeout(KEYRING_CALL_TIMEOUT, fallback, op)
+}
+
 /// 生产 keyring 后端（keyring crate，桌面三平台）。
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 struct RealKeyring {
@@ -111,43 +151,84 @@ impl RealKeyring {
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl KeyringPort for RealKeyring {
     fn read(&self, key: &str) -> KeyringRead {
-        let Ok(entry) = keyring::Entry::new(&self.service, key) else {
-            return KeyringRead::Unavailable("keyring::Entry::new 失败".to_string());
-        };
-        match entry.get_password() {
-            Ok(value) => KeyringRead::Found(value.into_bytes()),
-            Err(keyring::Error::NoEntry) => KeyringRead::Missing,
-            Err(err) => KeyringRead::Unavailable(err.to_string()),
-        }
+        let service = self.service.clone();
+        let key = key.to_string();
+        run_keyring_op(
+            KeyringRead::Unavailable("OS 钥匙串调用超时（钥匙串可能被锁定或等待解锁）".to_string()),
+            move || {
+                let Ok(entry) = keyring::Entry::new(&service, &key) else {
+                    return KeyringRead::Unavailable("keyring::Entry::new 失败".to_string());
+                };
+                match entry.get_password() {
+                    Ok(value) => KeyringRead::Found(value.into_bytes()),
+                    Err(keyring::Error::NoEntry) => KeyringRead::Missing,
+                    Err(err) => KeyringRead::Unavailable(err.to_string()),
+                }
+            },
+        )
     }
 
     fn write_durable(&self, key: &str, value: &str) -> KeyringWrite {
-        let Ok(entry) = keyring::Entry::new(&self.service, key) else {
-            return KeyringWrite::Failed("keyring::Entry::new 失败".to_string());
-        };
-        if let Err(err) = entry.set_password(value) {
-            return KeyringWrite::Failed(err.to_string());
-        }
-        // 回读必须用**新的 Entry**：同 Entry 能读回可能只是进程内 mock。
-        let durable = keyring::Entry::new(&self.service, key)
-            .and_then(|fresh| fresh.get_password())
-            .is_ok_and(|stored| stored == value);
-        if durable {
-            KeyringWrite::Durable
-        } else {
-            KeyringWrite::NotDurable
-        }
+        let service = self.service.clone();
+        let key = key.to_string();
+        let value = value.to_string();
+        run_keyring_op(
+            KeyringWrite::Failed("OS 钥匙串写入超时（钥匙串可能被锁定或等待解锁）".to_string()),
+            move || {
+                let Ok(entry) = keyring::Entry::new(&service, &key) else {
+                    return KeyringWrite::Failed("keyring::Entry::new 失败".to_string());
+                };
+                if let Err(err) = entry.set_password(&value) {
+                    return KeyringWrite::Failed(err.to_string());
+                }
+                // 回读必须用**新的 Entry**：同 Entry 能读回可能只是进程内 mock。
+                // 区分“回读值不一致”与“回读本身失败（锁链/权限）”，后者把真实错误
+                // 报到日志与探针，避免 macOS 锁链只留下一句笼统的 NotDurable。
+                match keyring::Entry::new(&service, &key).and_then(|fresh| fresh.get_password()) {
+                    Ok(stored) if stored == value => KeyringWrite::Durable,
+                    Ok(_) => KeyringWrite::NotDurable,
+                    Err(err) => KeyringWrite::Failed(format!("keyring 回读校验失败: {err}")),
+                }
+            },
+        )
     }
 
     fn delete(&self, key: &str) -> KeyringDelete {
-        let Ok(entry) = keyring::Entry::new(&self.service, key) else {
-            return KeyringDelete::Failed("keyring::Entry::new 失败".to_string());
-        };
-        match entry.delete_credential() {
-            Ok(()) => KeyringDelete::Deleted,
-            Err(keyring::Error::NoEntry) => KeyringDelete::NoEntry,
-            Err(err) => KeyringDelete::Failed(err.to_string()),
-        }
+        let service = self.service.clone();
+        let key = key.to_string();
+        run_keyring_op(
+            KeyringDelete::Failed("OS 钥匙串删除超时（钥匙串可能被锁定或等待解锁）".to_string()),
+            move || {
+                let Ok(entry) = keyring::Entry::new(&service, &key) else {
+                    return KeyringDelete::Failed("keyring::Entry::new 失败".to_string());
+                };
+                match entry.delete_credential() {
+                    Ok(()) => KeyringDelete::Deleted,
+                    Err(keyring::Error::NoEntry) => KeyringDelete::NoEntry,
+                    Err(err) => KeyringDelete::Failed(err.to_string()),
+                }
+            },
+        )
+    }
+}
+
+/// 平台明确没有可用 keyring（例如无 D-Bus 的 Linux）时的快速失败端口：
+/// 不再尝试 `Entry::new`/`set_password`，直接让编排层降级 AEAD 文件。
+struct UnavailableKeyring {
+    reason: String,
+}
+
+impl KeyringPort for UnavailableKeyring {
+    fn read(&self, _key: &str) -> KeyringRead {
+        KeyringRead::Unavailable(self.reason.clone())
+    }
+
+    fn write_durable(&self, _key: &str, _value: &str) -> KeyringWrite {
+        KeyringWrite::Failed(self.reason.clone())
+    }
+
+    fn delete(&self, _key: &str) -> KeyringDelete {
+        KeyringDelete::Failed(self.reason.clone())
     }
 }
 
@@ -169,10 +250,14 @@ impl OsSecrets {
                 dir.join("keys").join(SECRETS_KEY_FILE),
             )
         });
-        Self {
-            vault,
-            keyring: Arc::new(RealKeyring::new(service)),
-        }
+        let keyring: Arc<dyn KeyringPort> = if keyring_dbus_precheck() {
+            Arc::new(RealKeyring::new(service))
+        } else {
+            Arc::new(UnavailableKeyring {
+                reason: "当前会话没有可用的系统钥匙串（Linux 无 D-Bus/Secret Service）".to_string(),
+            })
+        };
+        Self { vault, keyring }
     }
 
     /// 测试/装配注入自定义 keyring 端口（生产走 [`OsSecrets::new`]）。
@@ -314,30 +399,87 @@ impl OsSecrets {
     }
 }
 
+/// 把任意字节编码成 keyring/vault 能保存的文本：`hex:` 前缀 + 十六进制。
+/// 缓存密钥是随机 32 字节，不是合法 UTF-8；不编码会在 keyring 写入时丢失字节。
+fn encode_secret_bytes(bytes: &[u8]) -> String {
+    format!(
+        "hex:{}",
+        wxlike_client_core::cache_cipher::hex::encode(bytes)
+    )
+}
+
+/// 兼容历史桌面写入的纯文本 token（无 `hex:` 前缀按原字节读取）。
+fn decode_secret_bytes(value: &[u8]) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(value) else {
+        return value.to_vec();
+    };
+    let Some(hex_text) = text.strip_prefix("hex:") else {
+        return value.to_vec();
+    };
+    wxlike_client_core::cache_cipher::hex::decode(hex_text).unwrap_or_else(|| value.to_vec())
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+impl wxlike_client_core::ports::Secrets for OsSecrets {
+    async fn get(
+        &self,
+        key: &str,
+    ) -> Result<Option<wxlike_client_core::ports::Secret>, SecretError> {
+        match self.read(key)? {
+            SecretRead::OsFound(value) | SecretRead::FileFound(value) => Ok(Some(
+                wxlike_client_core::ports::Secret::new(decode_secret_bytes(&value)),
+            )),
+            SecretRead::OsMissing | SecretRead::Unavailable => Ok(None),
+        }
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        value: wxlike_client_core::ports::Secret,
+    ) -> Result<(), SecretError> {
+        self.write(key, &encode_secret_bytes(value.expose()))?;
+        Ok(())
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), SecretError> {
+        let outcome = self.erase(key)?;
+        if let Some(err) = outcome.keyring_error {
+            return Err(SecretError::Unavailable(err));
+        }
+        Ok(())
+    }
+}
+
 /// 启动期 keyring 可达性探针：对固定探针键 set→全新 Entry get→delete。
 ///
 /// Linux 无 D-Bus/Secret Service 时 `Entry::new` 可能仍成功，但 `set_password`
 /// 会阻塞/返回 Err；先做无 D-Bus 预检快速失败，再在后台线程真探测。据此如实报
 /// false，宿主 `platform.secrets.*` 走应用数据目录 AEAD 文件兜底。
+/// 探测与生产 keyring 调用共用 `KEYRING_CALL_TIMEOUT`：macOS 默认 keychain
+/// 被锁住时 Security framework 可能不返回，超时按不可用处理而不是卡死启动/测试。
 #[must_use]
 pub fn probe_keyring_os_backed(service: &str) -> bool {
     if !keyring_dbus_precheck() {
         return false;
     }
-    const PROBE_KEY: &str = "__capability_probe__";
-    let Ok(entry) = keyring::Entry::new(service, PROBE_KEY) else {
-        return false;
-    };
-    if entry.set_password("probe").is_err() {
-        return false;
-    }
-    // 用全新 Entry 回读：仅同 Entry 可读说明是进程内 mock 后端，不算真实持久化钥匙串。
-    let readable = keyring::Entry::new(service, PROBE_KEY)
-        .and_then(|fresh| fresh.get_password())
-        .is_ok_and(|value| value == "probe");
-    // 清理探针键；删除失败不影响探测结论（键名固定且非用户数据）。
-    let _ = entry.delete_credential();
-    readable
+    let service = service.to_string();
+    run_keyring_op(false, move || {
+        const PROBE_KEY: &str = "__capability_probe__";
+        let Ok(entry) = keyring::Entry::new(&service, PROBE_KEY) else {
+            return false;
+        };
+        if entry.set_password("probe").is_err() {
+            return false;
+        }
+        // 用全新 Entry 回读：仅同 Entry 可读说明是进程内 mock 后端，不算真实持久化钥匙串。
+        let readable = keyring::Entry::new(&service, PROBE_KEY)
+            .and_then(|fresh| fresh.get_password())
+            .is_ok_and(|value| value == "probe");
+        // 清理探针键；删除失败不影响探测结论（键名固定且非用户数据）。
+        let _ = entry.delete_credential();
+        readable
+    })
 }
 
 /// Linux 会话总线预检：既无 `DBUS_SESSION_BUS_ADDRESS` 也无系统总线套接字时，
@@ -615,5 +757,126 @@ mod tests {
         let secrets = OsSecrets::with_port(None, mock);
         let err = secrets.write("k", "v").expect_err("无文件兜底时必须硬失败");
         assert!(matches!(err, SecretError::Unavailable(_)), "{err:?}");
+    }
+    /// 真实 runner 证据：macOS Keychain / Windows Credential Manager 往返。
+    ///
+    /// 默认忽略（Linux 无 Secret Service 的容器不能冒充 OS 后端）；CI `native`
+    /// 作业在 macOS/Windows 上显式 `--ignored` 运行，证明写入确实落在 OS
+    /// 钥匙串（新 Entry/新 OsSecrets 可回读）、不生成回退文件，并能删除。
+    #[test]
+    #[ignore = "requires real OS keyring runner (macOS Keychain / Windows Credential Manager)"]
+    fn real_os_keyring_roundtrip_persists_and_deletes() {
+        let service = format!("com.wxlike.desktop.ci.{}", std::process::id());
+        let dir = temp_dir("os-backed-real-runner");
+        let secrets = OsSecrets::new(&service, Some(&dir));
+        let key = "wxlike.cache.key";
+        let value = "real-os-keyring-roundtrip-value";
+
+        let backend = secrets.write(key, value).expect("OS keyring write");
+        assert_eq!(
+            backend,
+            SecretsBackend::OsKeychain,
+            "真实 runner 上必须落 OS 钥匙串，而不是加密文件兜底"
+        );
+        assert_eq!(
+            secrets.read(key).expect("read"),
+            SecretRead::OsFound(value.as_bytes().to_vec()),
+            "写入后应立即经 OS 钥匙串读回"
+        );
+        assert_eq!(
+            secrets.vault().expect("vault").get(key).expect("vault get"),
+            None,
+            "OS 钥匙串持久化成功后不得同时写回退加密文件"
+        );
+        assert!(
+            !dir.join(super::SECRETS_DATA_FILE).exists(),
+            "不得生成回退 secrets-file.json"
+        );
+        assert!(
+            !dir.join("secrets.tsv").exists(),
+            "不得生成明文 secrets.tsv"
+        );
+
+        // 全新 OsSecrets/全新 Entry（不共享任何内存态）仍读到同一值：证明真实持久层。
+        let fresh = OsSecrets::new(&service, None);
+        assert_eq!(
+            fresh.read(key).expect("fresh read"),
+            SecretRead::OsFound(value.as_bytes().to_vec()),
+            "新实例必须从 OS 钥匙串读回持久值"
+        );
+
+        let erased = fresh.erase(key).expect("erase");
+        assert!(erased.keyring_deleted, "OS 钥匙串删除应成功: {erased:?}");
+        assert_eq!(erased.keyring_error, None);
+        assert_eq!(
+            fresh.read(key).expect("read after erase"),
+            SecretRead::OsMissing,
+            "删除后应返回 OsMissing"
+        );
+    }
+
+    #[tokio::test]
+    async fn secrets_port_cache_key_lands_in_os_keyring_not_plaintext_file() {
+        let dir = temp_dir("os-backed-cache-key");
+        let store = Arc::new(MockKeyring::default().with_write(KeyringWrite::Durable));
+        let os = OsSecrets::with_port(Some(&dir), store.clone());
+        // 通过统一 Secrets 端口生成并写入缓存密钥：keyring 持久化成功时不能
+        // 同时落一个明文/回退文件。
+        let cipher = crate::secrets::CacheCipher::load_or_create(&os)
+            .await
+            .expect("load_or_create cache key");
+        let sealed = cipher.seal(b"payload").expect("seal");
+        assert_eq!(cipher.open(&sealed).expect("open"), b"payload");
+
+        let stored = store
+            .store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert!(
+            stored.contains_key("wxlike.cache.key") || stored.keys().any(|k| k.contains("cache")),
+            "缓存密钥应写入 OS keyring，实际键：{:?}",
+            stored.keys().collect::<Vec<_>>()
+        );
+        assert!(
+            !dir.join("secrets.tsv").exists(),
+            "OS 后端路径不得生成明文 secrets.tsv"
+        );
+        assert!(
+            os.vault()
+                .expect("vault")
+                .get("wxlike.cache.key")
+                .expect("vault get")
+                .is_none(),
+            "keyring 持久化成功后不得同时保留回退文件同名值"
+        );
+    }
+
+    #[test]
+    fn keyring_timeout_wrapper_falls_back_without_blocking() {
+        let started = std::time::Instant::now();
+        let value = super::run_keyring_op_with_timeout(
+            std::time::Duration::from_millis(40),
+            "fallback",
+            || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                "late"
+            },
+        );
+        assert_eq!(value, "fallback");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "超时必须及时返回 fallback，不能等待阻塞线程结束"
+        );
+    }
+
+    #[test]
+    fn keyring_timeout_wrapper_returns_quick_value() {
+        let value = super::run_keyring_op_with_timeout(
+            std::time::Duration::from_secs(2),
+            "fallback",
+            || "fast",
+        );
+        assert_eq!(value, "fast");
     }
 }

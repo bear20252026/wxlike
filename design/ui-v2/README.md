@@ -1,6 +1,6 @@
 # 最新UI设计 v2
 
-`ui-design-v2-source.zip`为用户原始设计包；`prototype/`为可读源码镜像。10个桌面页、27个手机页。此目录是产品设计基线，不是已接服务端的生产客户端。
+`ui-design-v2-source.zip`（用户原始设计包）已于 2026-12-25 删除；`prototype/` 为可读源码镜像。10个桌面页、27个手机页。此目录是产品设计基线，不是已接服务端的生产客户端。
 
 > **NOT-RELEASE-EVIDENCE（M-52）**：`prototype/` 是纯前端、local-state-only 的设计原型，不是生产实现，也不得作为发布、安全、E2EE、支付或“双端实时同步”的验收证据。原型里的 toast、角标和功能标签只表达设计意图；真实行为以 `crates/`、`apps/desktop-web/`、`server/` 的代码与测试为准。
 

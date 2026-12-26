@@ -4,7 +4,9 @@ use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
 use wxlike_core::{MsgBody, MsgId};
 // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
-use wxlike_platform::{ConversationAccess, Platform};
+use std::sync::Arc;
+
+use wxlike_platform::{ConversationAccess, Platform, PlatformState};
 
 use super::super::HistoryArchivePort;
 
@@ -15,6 +17,20 @@ pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool
     // 规则只有一份（`Platform::may_read_conv`）：媒体下载也要用它，
     // 两处各写一遍迟早漂移。
     platform.may_read_conv(user_id, conv_id)
+}
+
+/// Async handler 入口用的授权闸：群成员关系是同步查库，放到 blocking pool，
+/// 不占 Tokio worker；直聊只是 id 形状判断，原地完成。
+pub async fn authorize_conv_async(platform: &PlatformState, user_id: &str, conv_id: &str) -> bool {
+    if conv_id.starts_with("d-") {
+        return authorize_conv(platform.as_ref(), user_id, conv_id);
+    }
+    let platform = Arc::clone(platform);
+    let user_id = user_id.to_owned();
+    let conv_id = conv_id.to_owned();
+    tokio::task::spawn_blocking(move || authorize_conv(platform.as_ref(), &user_id, &conv_id))
+        .await
+        .unwrap_or(false)
 }
 
 /// Every conversation whose messages `user_id` may see: their groups plus the
@@ -225,7 +241,7 @@ pub(crate) struct SendBody {
     /// 文本正文。`kind=="image"` 时可为空（图片走 `media_id`）。
     #[serde(default)]
     pub(crate) text: String,
-    /// 消息种类：`text`（默认）或 `image`。其它值在 handler 层 400。
+    /// 消息种类：`text`（默认）/ `image` / `voice` / `file` / `sticker`。其它值在 handler 层 400。
     #[serde(default)]
     pub(crate) kind: Option<String>,
     /// 图片消息引用的媒体对象 id（`kind=="image"` 时必填）。
@@ -242,6 +258,21 @@ pub(crate) struct SendBody {
     /// 与 `duration_ms` 一起进 voice payload，读回时原样平铺，客户端不得当文本渲染。
     #[serde(default)]
     pub(crate) waveform: Option<Vec<u8>>,
+    /// 文件消息展示名。`kind=="file"` 时必填，不含路径分隔符。
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    /// 文件字节数。`kind=="file"` 时可选：缺省取媒体对象实际大小，给出则必须一致。
+    #[serde(default)]
+    pub(crate) size: Option<u64>,
+    /// 文件 SHA-256。`kind=="file"` 时可选：缺省取媒体对象 digest，给出则必须一致。
+    #[serde(default)]
+    pub(crate) sha256: Option<String>,
+    /// 表情包名。`kind=="sticker"` 时可选，缺省 `default`。
+    #[serde(default)]
+    pub(crate) pack: Option<String>,
+    /// 表情 id。`kind=="sticker"` 时必填。
+    #[serde(default)]
+    pub(crate) sticker: Option<String>,
     /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
     #[serde(default)]
     pub(crate) idempotency_key: Option<String>,

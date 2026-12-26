@@ -317,13 +317,14 @@ mod tests {
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
             .unwrap();
-        let roster = || {
-            p.message_store()
+        let roster = || async {
+            p.message_port()
                 .unwrap()
                 .members((wxlike_message::OwnerType::Channel, &channel))
+                .await
                 .unwrap()
         };
-        let mut got = roster();
+        let mut got = roster().await;
         got.sort();
         let mut want = vec![owner.clone(), bob.clone()];
         want.sort();
@@ -331,18 +332,23 @@ mod tests {
 
         let carol = p.register("carol", "pw").unwrap();
         p.join_community(&community, &carol).unwrap();
-        assert_eq!(roster().len(), 3, "入社区要刷新该社区下所有频道的快照");
+        assert_eq!(
+            roster().await.len(),
+            3,
+            "入社区要刷新该社区下所有频道的快照"
+        );
 
         // 频道不存在时报错，不静默过去（静默降级是本项目明令禁止的）
         let other = p
             .create_channel(&community, &owner, "招聘", "text")
             .unwrap();
         assert!(p.sync_channel_members("deadbeef").is_err());
-        assert_eq!(roster().len(), 3, "另一个频道不受影响");
+        assert_eq!(roster().await.len(), 3, "另一个频道不受影响");
         assert_eq!(
-            p.message_store()
+            p.message_port()
                 .unwrap()
                 .members((wxlike_message::OwnerType::Channel, &other))
+                .await
                 .unwrap()
                 .len(),
             3

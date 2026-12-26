@@ -15,7 +15,9 @@ serde_json = { workspace = true }
 serde_path_to_error = "0.1"
 # Bearer 头解析全服务端唯一实现（wxlike_types::Bearer），不新增外部 crate
 wxlike-types = { path = "../types" }
+tracing = "0.1"
 
 [dev-dependencies]
 # 只为 `#[tokio::test]` 跑 `into_response()` 的异步断言（不进生产依赖）
 tokio = { workspace = true }
+tower = { version = "0.5", features = ["util"] }

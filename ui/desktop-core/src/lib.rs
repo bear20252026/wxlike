@@ -1,6 +1,6 @@
 //! wxlike 桌面宿主核心：从 `ui/src-tauri` 迁出的客户端业务与 core bridge。
 //!
-//! `ui/src-tauri` 只保留窗口/托盘/菜单、`callrtc` 设备桥与薄 Tauri IPC；
+//! `ui/src-tauri` 只保留窗口/托盘/菜单与薄 Tauri IPC 转发；
 //! `app_state`、`core_bridge`、本地存储与翻译状态统一在本 crate，由薄壳依赖。
 //! 该 crate 位于 ui 独立 workspace 侧（根 workspace `exclude = ["ui"]`），避免
 //! 把 Tauri 宿主依赖/既有桌面 lint 基线混入客户端原生 workspace。
@@ -37,4 +37,3 @@ pub fn local_kv(path: &std::path::Path, key: &str) -> Option<String> {
 pub(crate) use render::*;
 pub(crate) use store::*;
 pub(crate) use util::*;
-

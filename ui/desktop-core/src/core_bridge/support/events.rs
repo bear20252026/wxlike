@@ -78,6 +78,29 @@ pub fn forward_inbound<R: tauri::Runtime>(
         .get("conv_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    // high_priority 瞬态帧（typing / rtc-signal / call.signal / live.*）不进
+    // 消息状态机，绝不生成气泡或会话未读。通话信令转成独立 `call.signal`
+    // 事件供 UI 刷新通话面板（服务端状态机变更经 MqHub 直投）。
+    if env.is_transient_signal() {
+        if let wxlike_core::MsgBody::Custom { kind, payload } = &env.body {
+            if kind == wxlike_core::custom_kind::CALL_SIGNAL
+                || kind == wxlike_core::custom_kind::RTC_SIGNAL
+            {
+                emit_core(
+                    app,
+                    "call.signal",
+                    &env.conv_id,
+                    json!({
+                        "conv_id": env.conv_id,
+                        "sender": env.sender,
+                        "kind": kind,
+                        "call": payload,
+                    }),
+                );
+            }
+        }
+        return;
+    }
     if conv_id.is_empty() || payload.get("kind").and_then(Value::as_str) == Some("typing") {
         return; // 控制帧与坏事件不进新 UI 的状态机
     }
@@ -110,6 +133,7 @@ pub fn ui_event_type(env: &wxlike_core::Envelope) -> &'static str {
     use wxlike_types::EventKind;
     match envelope_to_event(env).kind {
         EventKind::MessageRecalled => "message.updated",
+        EventKind::CallSignal => "call.signal",
         _ => "message.created",
     }
 }

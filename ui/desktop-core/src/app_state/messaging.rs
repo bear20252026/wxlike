@@ -2,6 +2,107 @@
 
 use super::*;
 
+/// 与 `messaging_quic_fallback_msg_id` 同算法的稳定 id：同一条秘密消息的
+/// 重试/回退复用同一个 msg_id，服务端按 msg_id 去重，避免重试变两条。
+fn secret_quic_msg_id(key: &str, user_id: &str, conv_id: &str) -> [u8; 16] {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    for part in [key, user_id, conv_id] {
+        hasher.update(part.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&digest[..16]);
+    id
+}
+
+/// 由 HTTP/QUIC 共用的 JSON body 构造富消息 `MsgBody`（voice/file/sticker），
+/// 与 [`AppState::send_*_status`] 使用同一套 `msgmeta` 校验。
+pub(crate) fn rich_msg_body(kind: &str, body: &serde_json::Value) -> Result<MsgBody, String> {
+    let media_id = body
+        .get("media_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    match kind {
+        "voice" => {
+            let duration_ms = body
+                .get("duration_ms")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0);
+            let waveform = match body.get("waveform") {
+                Some(serde_json::Value::Array(items)) => items
+                    .iter()
+                    .map(|item| {
+                        item.as_u64()
+                            .and_then(|n| u8::try_from(n).ok())
+                            .ok_or_else(|| "waveform 必须是 0..=255 整数数组".to_string())
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                Some(serde_json::Value::Null) | None => Vec::new(),
+                Some(_) => return Err("waveform 必须是 0..=255 整数数组".to_string()),
+            };
+            let payload = wxlike_core::msgmeta::VoicePayload {
+                media_id: media_id.to_string(),
+                duration_ms,
+                waveform,
+                asr: None,
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::VOICE.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        "file" => {
+            let payload = wxlike_core::msgmeta::FilePayload {
+                media_id: media_id.to_string(),
+                name: body
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                size: body
+                    .get("size")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                sha256: body
+                    .get("sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::FILE.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        "sticker" => {
+            let payload = wxlike_core::msgmeta::StickerPayload {
+                media_id: media_id.to_string(),
+                pack: body
+                    .get("pack")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or("default")
+                    .to_string(),
+                id: body
+                    .get("sticker")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            };
+            payload.validate()?;
+            Ok(MsgBody::Custom {
+                kind: wxlike_core::msgmeta::rich_kind::STICKER.to_string(),
+                payload: serde_json::to_value(&payload).map_err(|e| e.to_string())?,
+            })
+        }
+        other => Err(format!("不支持的富消息类型：{other}")),
+    }
+}
+
 impl AppState {
     pub fn send_text(&self, conv_id: &str, to: Vec<String>, text: &str) -> Result<(), String> {
         self.send_text_status(conv_id, to, text).map(|_| ())
@@ -106,29 +207,32 @@ impl AppState {
         to: Vec<String>,
         text: &str,
     ) -> Result<(), String> {
+        let _ = self.send_secret_text_status(conv_id, to, text, None)?;
+        Ok(())
+    }
+
+    /// Encrypt one secret-chat text into a keyed E2EE_DM custom payload.
+    ///
+    /// Fail closed: any crypto-side failure (no peer bundle, drained pre-keys,
+    /// no local identity, malformed device id) cancels the send — a secret chat
+    /// must never degrade to cleartext (issue #4). The ratchet state is persisted
+    /// before the payload leaves this function.
+    fn seal_secret_payload(&self, to: &[String], text: &str) -> Result<serde_json::Value, String> {
         let peer = to
             .first()
             .filter(|p| !p.is_empty())
             .ok_or_else(|| "秘密聊天需要明确的接收方".to_string())?
             .clone();
-        // 复合键 `(user_id, device_id)` 收敛（issue #634 P1-5）：
-        // * 本机 device 维用稳定的 Olm Curve25519 身份钥指纹（`Device` 随快照
-        //   落盘，重启不变，`secret_enable` 返回的也是它），不是占位字符串；
-        // * 对端 device 维在首条建链时取服务端目录下发 bundle 的 `identity`
-        //   （现有协议里唯一可靠的对端设备身份），后续消息由 core 按 peer user
-        //   解析已建会话键，不再重复取 bundle。
-        // 两条路分开：有会话就 `encrypt_dm_existing_keyed`（不需要 bundle），
-        // 没会话才取 bundle 建会话。取不到就报错，不猜、不退化成明文。
         let (sealed, my_device) = {
             let mut guard = self.secret.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(store) = guard.as_mut() else {
                 return Err("secret chat not enabled".into());
             };
             let my_device = store.crypto.device().identity_fingerprint();
-            // 本机设备标识会进入外层 payload 的 sender_device（AEAD 之外），
-            // 发送前同样严格校验；非法即取消发送，不把畸形标识发给对端。
             if let Err(err) = wxlike_core::e2ee::validate_device_id(&my_device) {
-                return Err(format!("本机设备标识非法，已取消发送（fail-closed）：{err}"));
+                return Err(format!(
+                    "本机设备标识非法，已取消发送（fail-closed）：{err}"
+                ));
             }
             let sealed = if let Some(session_key) = store.crypto.dm_session_key_for_user(&peer) {
                 store
@@ -144,13 +248,11 @@ impl AppState {
                     .ok_or_else(|| {
                         format!("对方（{peer}）没有可用的预密钥：秘密聊天不能发送明文，已取消发送")
                     })?;
-                // 对端设备身份 = bundle 内的 Curve25519 身份钥；复合键把同一用户
-                // 的不同设备会话隔开，避免共用一条 Olm 会话互相破坏。
-                // 建键前严格校验：空/超长/含分隔符或控制字符一律 fail-closed，
-                // 不拼出畸形复合键、不静默落到旧裸 key。
                 let peer_device = bundle.identity.clone();
                 if let Err(err) = wxlike_core::e2ee::validate_device_id(&peer_device) {
-                    return Err(format!("对方设备标识非法，已取消发送（fail-closed）：{err}"));
+                    return Err(format!(
+                        "对方设备标识非法，已取消发送（fail-closed）：{err}"
+                    ));
                 }
                 let session_key = wxlike_core::e2ee::device_session_key(&peer, &peer_device);
                 store
@@ -159,33 +261,55 @@ impl AppState {
             };
             let sealed = sealed
                 .map_err(|err| format!("秘密聊天加密失败，已取消发送（不会退化成明文）：{err}"))?;
-            // 棘轮已经前进：**发出去之前**先把新状态落盘，否则进程此刻被杀，
+            // 棘轮已经前进：发出去之前先把新状态落盘，否则进程此刻被杀，
             // 下一条消息会用同一个索引重发，对方直接解不开。
             store.persist()?;
             (sealed, my_device)
         };
-
-        // `sender_device` 让接收方在 AEAD 之外拿到发送方设备标识，据此拼出
-        // `(sender, sender_device)` 复合会话键（与 `EncryptedEnvelope.sender_device`
-        // 同构）；旧载荷缺该字段时接收方回退到本地会话解析，仍无会话则 fail-closed。
-        let payload = serde_json::json!({
+        Ok(serde_json::json!({
             "peer": peer,
             "sender_device": my_device,
             "pre_key": sealed.pre_key,
             "body": sealed.body,
-        });
-        // 本地回显用**自己已知的明文**：拿自己的密文走接收路径必然失败
-        // （对端是自己，没有会话），以前的结果是卡片上写"无法解密"。
-        self.send_body_with_echo(
+        }))
+    }
+
+    /// Keyed secret-chat send: encrypts at rest in the E2EE_DM envelope, derives
+    /// a stable msg_id from the request idempotency key, and uses the shared
+    /// outbox retry path when the live connection is unavailable.
+    pub fn send_secret_text_status(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        text: &str,
+        key: Option<&str>,
+    ) -> Result<bool, String> {
+        let me = self.user_id()?;
+        let payload = self.seal_secret_payload(&to, text)?;
+        let mut env = Envelope::with_body(
             conv_id,
+            me.clone(),
             to,
+            self.next_seq(),
             MsgBody::Custom {
                 kind: custom_kind::E2EE_DM.into(),
                 payload,
             },
-            Some(text),
-        )?;
-        Ok(())
+        );
+        if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
+            env.msg_id = secret_quic_msg_id(key, &me, conv_id);
+        }
+        // 本地回显用自己已知的明文：拿自己的密文走接收路径必然失败（对端是自己，没有会话）。
+        match wait(self.client()?.send(&env)) {
+            Ok(()) => {
+                self.append_own_echo(&env, Some(text));
+                Ok(true)
+            }
+            Err(err) => {
+                self.queue_for_retry(&env, &err, Some(text))?;
+                Ok(false)
+            }
+        }
     }
 
     pub(crate) fn send_text_status(

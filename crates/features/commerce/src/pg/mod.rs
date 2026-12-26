@@ -22,13 +22,12 @@ pub(crate) use cards_entitlements::{CardIssueCtx, EntitlementIssueCtx};
 pub(crate) use transfers_redpackets::RedPacketCreate;
 
 use std::future::Future;
-use std::sync::Arc;
 
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::PgConnection;
-use tokio::runtime::{Handle, Runtime, RuntimeFlavor};
 use wxlike_ledger::{Currency, Entry, LedgerError, PostingLine, PostingRequest, StatementPage};
 use wxlike_persistence::{LedgerPostingInput, LedgerPostingLine};
+use wxlike_pg_runtime::SharedPg;
 
 use crate::accounts::WalletBalance;
 use crate::error::{CommerceError, Result};
@@ -37,60 +36,20 @@ use crate::FundClass;
 
 pub(crate) struct PgBackend {
     pub(crate) pool: PgPool,
-    runtime: Arc<Runtime>,
-}
-
-fn block_on_dedicated<F>(runtime: &Runtime, future: F) -> F::Output
-where
-    F: Future + Send,
-    F::Output: Send,
-{
-    let Ok(handle) = Handle::try_current() else {
-        return runtime.block_on(future);
-    };
-    if handle.runtime_flavor() == RuntimeFlavor::MultiThread {
-        return tokio::task::block_in_place(|| runtime.block_on(future));
-    }
-    std::thread::scope(|scope| {
-        scope
-            .spawn(|| runtime.block_on(future))
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
+    shared: SharedPg,
 }
 
 impl PgBackend {
-    /// 打开连接池并跑 `SELECT 1`；在 tokio 上下文中会先切到独立线程构建
-    /// 专属 runtime，避免 "Cannot start a runtime from within a runtime"。
+    /// 独立打开连接池（测试/工具入口）。
     pub(crate) fn open(url: &str) -> Result<Self> {
-        if Handle::try_current().is_ok() {
-            return std::thread::scope(|scope| {
-                scope
-                    .spawn(|| Self::open_fresh(url))
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            });
-        }
-        Self::open_fresh(url)
+        let shared = SharedPg::open(url).map_err(CommerceError::PgStorage)?;
+        Ok(Self::from_shared(shared))
     }
 
-    fn open_fresh(url: &str) -> Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| CommerceError::PgStorage(sqlx::Error::Io(error)))?;
-        let pool = runtime
-            .block_on(async { PgPoolOptions::new().max_connections(8).connect(url).await })
-            .map_err(CommerceError::PgStorage)?;
-        let this = Self {
-            pool,
-            runtime: Arc::new(runtime),
-        };
-        this.block_on(async {
-            sqlx::query("SELECT 1").execute(&this.pool).await?;
-            Ok(())
-        })?;
-        Ok(this)
+    /// 从组合根显式注入的共享句柄构造（共用 `PgPool` 与同步桥 runtime）。
+    pub(crate) fn from_shared(shared: SharedPg) -> Self {
+        let pool = shared.pool().clone();
+        Self { pool, shared }
     }
 
     /// 在专属 runtime 上驱动一个 commerce 结果 future。
@@ -103,7 +62,7 @@ impl PgBackend {
         F: Future<Output = Result<T>> + Send,
         T: Send,
     {
-        block_on_dedicated(&self.runtime, future)
+        self.shared.block_on(future)
     }
 
     pub(crate) fn verify_books(&self) -> Result<()> {

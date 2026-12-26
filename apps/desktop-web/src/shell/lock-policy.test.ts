@@ -16,9 +16,9 @@ describe("lock-policy 消费 generated/lock-policy 生成物", () => {
     setLockStateSource(null);
   });
 
-  it("生成物版本为 1，且 allow=23 / deny=9 / deny_prefixes=2（冻结条数）", () => {
+  it("生成物版本为 1，且 allow=28 / deny=9 / deny_prefixes=2（冻结条数）", () => {
     expect(LOCK_POLICY_VERSION).toBe(1);
-    expect(LOCK_ALLOW).toHaveLength(23);
+    expect(LOCK_ALLOW).toHaveLength(28);
     expect(LOCK_DENY).toHaveLength(9);
     expect(LOCK_DENY_PREFIXES).toHaveLength(2);
     for (const actionId of LOCK_ALLOW) expect(typeof actionId).toBe("string");

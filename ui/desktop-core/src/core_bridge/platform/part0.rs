@@ -76,9 +76,12 @@ pub(crate) fn autostart_mechanism_info() -> (&'static str, String) {
 pub(crate) fn platform_router<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
-    _core: &CoreState,
+    core: &CoreState,
     req: &CoreRequest,
 ) -> Result<serde_json::Value, BridgeError> {
+    if let Some(out) = platform_window_mac_router(app, core, req)? {
+        return Ok(out);
+    }
     if let Some(out) = platform_group_0_router(app, state, req)? {
         return Ok(out);
     }
@@ -95,6 +98,108 @@ pub(crate) fn platform_router<R: tauri::Runtime>(
     Err(BridgeError::NotImpl(format!(
         "platform 域未实现 action：{other}"
     )))
+}
+
+/// 窗口控制与 macOS 宿主动作：原 `win_control`/`win_state`/`mac_*` raw IPC 的
+/// 唯一 core_dispatch 入口。`platform.window.control` 内部再做锁定态白名单
+/// （只放行锁屏所需的 state/show/resize/center），不在 lock-policy 里一刀切。
+fn platform_window_mac_router<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Option<Value>, BridgeError> {
+    let outcome: Result<Value, BridgeError> = match req.action_id.as_str() {
+        "platform.window.control" => {
+            let action = required_str(&req.params, "action")?;
+            let on = req.params.get("on").and_then(Value::as_bool);
+            let width = req.params.get("width").and_then(Value::as_f64);
+            let height = req.params.get("height").and_then(Value::as_f64);
+            window_control(app, core, &action, on, width, height)
+        }
+        "platform.mac.prefs" => Ok(mac_prefs_value(core)),
+        "platform.mac.set_appearance" => {
+            let mode = required_str(&req.params, "mode")?;
+            platform_mac_set_appearance(app, core, &mode)
+        }
+        "platform.mac.set_badge" => {
+            let count = req
+                .params
+                .get("count")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| BridgeError::Validation("缺少 count（整数）".into()))?;
+            platform_mac_set_badge(app, core, count)
+        }
+        "platform.mac.focus_window" => platform_mac_focus_window(app),
+        _ => return Ok(None),
+    };
+    Ok(Some(outcome?))
+}
+
+fn mac_prefs_value(core: &CoreState) -> Value {
+    let prefs = core
+        .mac_prefs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    serde_json::to_value(prefs).unwrap_or_else(|_| serde_json::json!({}))
+}
+
+fn platform_mac_set_appearance<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    core: &CoreState,
+    mode: &str,
+) -> Result<Value, BridgeError> {
+    if !matches!(mode, "system" | "light" | "dark") {
+        return Err(BridgeError::Validation(format!(
+            "invalid appearance mode: {mode}"
+        )));
+    }
+    core.mac_prefs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .appearance = mode.to_string();
+    #[cfg(target_os = "macos")]
+    if let Ok(win) = platform_main_window(app) {
+        let theme = match mode {
+            "light" => Some(tauri::Theme::Light),
+            "dark" => Some(tauri::Theme::Dark),
+            _ => None,
+        };
+        win.set_theme(theme).map_err(platform_window_err)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(serde_json::json!({"ok": true}))
+}
+
+fn platform_mac_set_badge<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    core: &CoreState,
+    count: i64,
+) -> Result<Value, BridgeError> {
+    let count = count.max(0);
+    core.mac_prefs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .unread = count;
+    #[cfg(target_os = "macos")]
+    if let Ok(win) = platform_main_window(app) {
+        let badge = if count > 0 { Some(count) } else { None };
+        win.set_badge_count(badge).map_err(platform_window_err)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    Ok(serde_json::json!({"ok": true}))
+}
+
+fn platform_mac_focus_window<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Value, BridgeError> {
+    if let Ok(win) = platform_main_window(app) {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    Ok(serde_json::json!({"ok": true}))
 }
 
 fn platform_group_0_router<R: tauri::Runtime>(

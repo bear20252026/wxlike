@@ -277,7 +277,7 @@
         "0.20.0"
       ],
       "url": "https://rustsec.org/advisories/RUSTSEC-2024-0429",
-      "note": "VariantStrIter 的 Iterator/DoubleEndedIterator 实现 unsound（受影响函数仅限该迭代器的 next/next_back/nth/nth_back/last）。桌面图锁内 0.18.5 在受影响区间；本仓桌面应用代码未使用 VariantStrIter（ui/src-tauri、ui/src 已 grep 核对），glib 内部路径风险靠桌面栈升级 glib >=0.20 根除，另行跟踪；按 medium 候选告警处理，不构成冻结阻断（阻断级为 critical/high）。"
+      "note": "VariantStrIter 的 Iterator/DoubleEndedIterator 实现 unsound（受影响函数仅限该迭代器的 next/next_back/nth/nth_back/last）。历史登记：桌面图曾锁 glib 0.18.5 处于受影响区间；2026-12-25 复核 ui/src-tauri 已升级到 tauri 2.13.1 / gtk 0.19.0 / glib 0.22.11（Cargo.lock），高于 0.20.0 修复线，当前依赖图不再受该公告影响，保留条目仅作历史记录。"
     },
     {
       "id": "RUSTSEC-2026-0459",

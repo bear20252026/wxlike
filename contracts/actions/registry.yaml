@@ -199,6 +199,14 @@ actions:
   unavailable_reason:
     message_key: unavailable.call.archived
     user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
+- id: call.livekit_token
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: call.lock
   domain: call
   status: implemented
@@ -3772,6 +3780,38 @@ actions:
     additionalProperties: true
   contract_ref: null
   unavailable_reason: null
+- id: platform.mac.focus_window
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.prefs
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_appearance
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_badge
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: platform.notification.permission
   domain: platform
   status: implemented
@@ -3845,6 +3885,14 @@ actions:
   contract_ref: null
   unavailable_reason: null
 - id: platform.window.close
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.control
   domain: platform
   status: implemented
   params_schema:
@@ -4232,14 +4280,12 @@ actions:
   unavailable_reason: null
 - id: secret.session.agree
   domain: secret
-  status: stubbed
+  status: implemented
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason:
-    message_key: unavailable.secret.session_agree
-    user_message: 秘密聊天的会话密钥协商通道（真实 E2EE 传输适配器）尚未接入，当前版本无法发起秘密会话协商，也不返回伪造的 proposal_id 或密钥；阅后即焚计时与策略标记仍可使用。
+  unavailable_reason: null
 - id: secret.session.disable
   domain: secret
   status: implemented
@@ -4250,14 +4296,12 @@ actions:
   unavailable_reason: null
 - id: secret.session.enable
   domain: secret
-  status: stubbed
+  status: implemented
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason:
-    message_key: unavailable.secret.session_enable
-    user_message: 秘密聊天启用需先接通会话密钥协商与 E2EE 传输，当前版本未接入，不会返回 enabled=true；可使用 secret.session.status 查看本机策略。
+  unavailable_reason: null
 - id: secret.session.exit_clear
   domain: secret
   status: implemented

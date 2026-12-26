@@ -5,25 +5,22 @@
 ## 结论
 
 - 当前没有受支持的 Android/iOS 生产构建，也不产出 APK/AAB/IPA 发布物。
-- 已退役的 Flutter 参考壳现归档于 **`archive/flutter-mobile/`**（原 `apps/mobile/`，已整体 `git mv`），
-  它不是 native parity 证据，也不是可交付的移动客户端；现行 Android 原生壳为 **`apps/mobile-android`**
-  （Kotlin/Gradle，经 `uniffi.wxlike_ffi.*` 消费 UniFFI 绑定，`.github/workflows/mobile-apk.yml` 构建 debug APK）。
+- Dart/Flutter 客户端、生成器与归档（原 `archive/flutter-mobile/`）已于 2026-12-25 **彻底删除**，
+  仓库不再包含 `.dart` 文件；现行 Android 原生壳为 **`apps/mobile-android`**
+  （Kotlin/Gradle，经 `uniffi.wxlike_ffi.*` 消费 UniFFI 绑定，唯一入口 `WxlikeClient`，`.github/workflows/mobile-apk.yml` 构建 debug APK）。
 - 原生 iOS 壳 **`apps/mobile-ios`** 目前仅有 Swift 源码 + `project.yml` 脚手架（**无 `.xcodeproj`、从未编译/签名/出 IPA**，
   见 `apps/mobile-ios/NOT_BUILT.md`）；Android 壳虽已存在并能出 debug 包，但按本文件政策仍**未达 supported 生产发布标准**
   （无真机推送/重连/升级证据与签名证书指纹闭环），不构成受支持的 APK/AAB/IPA 发布物。
-- `flutter`、`android`、`ios`、`android-release`、`ios-release` 均登记在
-  `ci/jobs/policy/disabled-jobs.json`，release manifest 不会把它们算作已发布目标。
+- 原 `flutter`、`android`、`ios`、`android-release`、`ios-release` 作业已删除（不在 release manifest 中）。
 
 机器可读状态见 `ci/jobs/policy/mobile-support.json`；缺口登记见
-`ci/jobs/policy/known-gaps.json` 的 `MOBILE-NATIVE-SHELLS` 与
-`DART-BINDGEN-RETIRED`。
+`ci/jobs/policy/known-gaps.json` 的 `MOBILE-NATIVE-SHELLS`（`DART-BINDGEN-RETIRED` 已关闭）。
 
 ## 为什么退役
 
 第三方 `uniffi-bindgen-dart 0.2.0` 无法为 EventSink 回调接口生成可编译的 Dart
-绑定（把回调对象当 int）。ADR-29 D1「−Dart」因此暂停 Flutter 构建，改走官方
-Kotlin/Swift 后端；在原生壳、真机推送/重连证据和签名证书指纹齐备之前，移动端
-不会回到 supported 列表。
+绑定（把回调对象当 int），因此改走官方 Kotlin/Swift 后端并已彻底删除 Dart 链路；
+在原生壳、真机推送/重连证据和签名证书指纹齐备之前，移动端不会回到 supported 列表。
 
 ## 重新支持的条件
 

@@ -1998,10 +1998,37 @@ class OldUiRetirementTest(unittest.TestCase):
     def test_gap_is_registered_and_not_release_blocking(self):
         data = json.loads((JOBS / "policy" / "known-gaps.json").read_text(encoding="utf-8"))
         gap = next(g for g in data["gaps"] if g["id"] == "OLD-UI-RETIREMENT")
-        self.assertEqual(gap["status"], "open")
+        # Closed 2026-12-26 after desktop-web reached parity; stays registered with evidence.
+        self.assertEqual(gap["status"], "closed")
         self.assertFalse(gap["blocks_release"])
         self.assertTrue(gap["owner"])
         self.assertTrue(gap["close_when"])
+        for surface in ("SecretChatModal", "CallPanelModal", "HistoryModal", "ChannelsPanel", "SessionManagerModal", "livekit-client"):
+            self.assertIn(surface, gap["evidence"])
+
+    def test_old_ui_gap_evidence_matches_desktop_dependency_lock(self):
+        """旧 UI 台账不能继续引用已不存在的 Tauri 2.12.7 / glib 0.18.5 告警。"""
+        data = json.loads((JOBS / "policy" / "known-gaps.json").read_text(encoding="utf-8"))
+        gap = next(g for g in data["gaps"] if g["id"] == "OLD-UI-RETIREMENT")
+        evidence = gap["evidence"]
+        self.assertIn("tauri 2.13.1", evidence)
+        self.assertIn("glib 0.22.11", evidence)
+        self.assertNotIn("tauri 2.12.7 pins", evidence)
+        self.assertNotIn("glib 0.18.5 VariantStrIter", evidence)
+        manifest = (ROOT / "ui" / "src-tauri" / "Cargo.toml").read_text(encoding="utf-8")
+        lock = (ROOT / "ui" / "src-tauri" / "Cargo.lock").read_text(encoding="utf-8")
+        self.assertIn('tauri = { version = "2.13.1"', manifest)
+        for pkg, version in (("tauri", "2.13.1"), ("gtk", "0.19.0"), ("glib", "0.22.11")):
+            self.assertRegex(
+                lock,
+                rf'\[\[package\]\]\nname = "{re.escape(pkg)}"\nversion = "{re.escape(version)}"',
+            )
+        advisories = json.loads(
+            (ROOT / "security" / "advisory-policy" / "advisories.json").read_text(encoding="utf-8")
+        )
+        advisory = next(a for a in advisories["advisories"] if a["id"] == "RUSTSEC-2024-0429")
+        self.assertIn("glib 0.22.11", advisory["note"])
+        self.assertNotIn("0.18.5 在受影响区间", advisory["note"])
 
     def _readme_listed(self) -> set[str]:
         """README「命令面盘点」两条清单 bullet 里列出的命令名。
@@ -2050,19 +2077,10 @@ class OldUiRetirementTest(unittest.TestCase):
         self.assertFalse((ROOT / "ui" / "dist-web").exists(), "ui/dist-web 必须删除")
         self.assertFalse((ROOT / "scripts" / "build-web.sh").exists(), "旧网页构建脚本必须删除")
 
-    # 显式、有界的宿主层原生平台命令例外：这些命令由 Tauri 注入 WebviewWindow /
-    # 平台 State 句柄并直接调用原生窗口/系统 API（见 ui/src-tauri/src/win.rs、mac.rs），
-    # 无法在不改窗口句柄注入与 capabilities 最小面设计的前提下收进 core_dispatch 的
-    # 纯 action 面。除此之外新增任何 raw IPC 命令都会让本测试失败；新增条目必须同步
-    # ui/README.md「命令面」与 OLD-UI-RETIREMENT 台账，并经 owner 签字。
-    NATIVE_PLATFORM_COMMANDS = {
-        "win_control",  # 自定义标题栏：置顶/最小化/最大化/关闭/全屏（需 WebviewWindow）
-        "win_state",    # 窗口状态查询（需 WebviewWindow）
-        "mac_prefs",            # macOS 偏好（仅 target_os=macos 编译，需 MacState）
-        "mac_set_appearance",   # macOS 外观
-        "mac_set_badge",        # macOS Dock 角标
-        "mac_focus_window",     # macOS 聚焦窗口
-    }
+    # 零 raw IPC：窗口控制与 mac_* 偏好已全部收进 core_dispatch 的 platform.* action
+    # （platform.window.control / platform.mac.*），宿主壳只注册 core bridge 三个命令。
+    # 此后新增任何 raw IPC 都会让本测试失败，必须改走 core_dispatch 的契约 action。
+    NATIVE_PLATFORM_COMMANDS = set()
 
     def test_only_core_bridge_is_registered(self):
         registered = self._registered()

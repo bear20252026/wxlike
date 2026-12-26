@@ -19,6 +19,7 @@ impl AppState {
             sock,
             "localhost",
             token,
+            "desktop-tauri",
             pins_path,
         )) {
             Ok(client) => client,
@@ -28,6 +29,25 @@ impl AppState {
                 return Err(msg);
             }
         };
+        // v3 控制面：建连即声明订阅范围（与 Web/移动端一致），否则连接不进入
+        // 任何 scope；随后按本地已见游标逐会话 Resume，补回断线期间的缺口。
+        if let Err(e) = wait(client.subscribe(vec!["conv:*".to_string()])) {
+            let msg = format!("subscribe: {e:#}");
+            self.record_hub_disconnected(&msg);
+            return Err(msg);
+        }
+        let cursors: Vec<(String, u64)> = {
+            let guard = self.local.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_ref()
+                .and_then(|store| store.conversation_cursors().ok())
+                .unwrap_or_default()
+        };
+        for (conv_id, cursor) in cursors {
+            if let Err(e) = wait(client.resume(&conv_id, cursor)) {
+                eprintln!("[desktop] resume {conv_id}@{cursor} failed: {e:#}");
+            }
+        }
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
         *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr.to_string());
         self.record_hub_connected();
@@ -59,9 +79,9 @@ impl AppState {
 
     /// 后台重发泵：每秒看一次队列。
     ///
-    /// 用**独立 OS 线程**而不是 async 任务：`wait()` 在 async 上下文里要走
-    /// `block_in_place`，而这里本来就是阻塞式的发送调用，放线程里更直白，
-    /// 也不会和收包泵抢同一个 runtime 的工作线程。
+    /// 使用 Tauri 的共享 async runtime 定时唤醒；每轮实际发送仍把同步
+    /// `outbox.flush_with_limiter` + `wait(client.send(...))` 投到 blocking pool，
+    /// 避免阻塞 async worker，也不再为泵常驻一个独立 OS 线程。
     pub fn start_outbox_pump(&self) {
         let Some(outbox) = self.outbox() else {
             return;
@@ -76,8 +96,8 @@ impl AppState {
         let local = self.local.clone();
         let secret = self.secret.clone();
         let avalanche = self.avalanche.clone();
-        std::thread::spawn(move || {
-            run_outbox_pump(outbox, client_slot, local, secret, avalanche);
+        tauri::async_runtime::spawn(async move {
+            run_outbox_pump(outbox, client_slot, local, secret, avalanche).await;
         });
     }
 }
@@ -99,9 +119,9 @@ fn flush_outbox_task(
             persist_local_echo(&env, echo.as_deref(), secret, local);
             Ok(())
         }
-        Err(e) => Err(wxlike_client_core::outbox_kernel::SendFailure::retryable(format!(
-            "{e:#}"
-        ))),
+        Err(e) => Err(wxlike_client_core::outbox_kernel::SendFailure::retryable(
+            format!("{e:#}"),
+        )),
     }
 }
 
@@ -133,8 +153,8 @@ pub(super) fn append_local_event(
     }
 }
 
-/// 重发泵线程主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
-fn run_outbox_pump(
+/// 重发泵任务主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
+async fn run_outbox_pump(
     outbox: Arc<wxlike_client_core::outbox_kernel::Outbox>,
     client_slot: Arc<Mutex<Option<Client>>>,
     local: Arc<Mutex<Option<LocalStore>>>,
@@ -143,7 +163,7 @@ fn run_outbox_pump(
 ) {
     let mut next_sample = std::time::Instant::now();
     loop {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let client = client_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -164,11 +184,18 @@ fn run_outbox_pump(
         // 发送统计不再经无订阅的原始事件外发。
         // 单轮批量与移动端共用 `outbox_kernel::FLUSH_BATCH`，避免两端各自维护魔数。
         // 限流在队列侧统一执行：Deny 计 throttled、不烧 attempts、本轮停止。
-        let _ = outbox.flush_with_limiter(
-            now,
-            wxlike_client_core::outbox_kernel::FLUSH_BATCH,
-            &avalanche,
-            |task| flush_outbox_task(&client, &secret, &local, task),
-        );
+        let outbox_cycle = outbox.clone();
+        let secret_cycle = secret.clone();
+        let local_cycle = local.clone();
+        let avalanche_cycle = avalanche.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = outbox_cycle.flush_with_limiter(
+                now,
+                wxlike_client_core::outbox_kernel::FLUSH_BATCH,
+                &avalanche_cycle,
+                |task| flush_outbox_task(&client, &secret_cycle, &local_cycle, task),
+            );
+        })
+        .await;
     }
 }

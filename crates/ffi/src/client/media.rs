@@ -87,7 +87,7 @@ impl WxlikeClient {
     /// 早期假设的 `/parts`（part_no/total）。因此这里按真实形状实现，无需服务端再补路由。
     ///
     /// 404（会话不存在/过期）、409（offset 错位/字节冲突）、413（分片超 chunk_size）、
-    /// 400（分片摘要不符）都会经 `classify` 上抛为明确错误，Dart 网关进入失败态并可重试，
+    /// 400（分片摘要不符）都会经 `classify` 上抛为明确错误，移动端网壳进入失败态并可重试，
     /// **绝不返回假分片回执**。`content_type` 不再需要：分片端点固定 `application/octet-stream`，
     /// 会话 MIME 在 `media_upload_begin` 时已声明。
     pub fn media_upload_part(
@@ -135,7 +135,7 @@ impl WxlikeClient {
 
     /// `media.upload.complete`：完成上传会话（底层走 `media.upload.complete`）。
     ///
-    /// 成功回包若不带 `media_id`，返回空串——Dart 侧必须据此拒绝发送，
+    /// 成功回包若不带 `media_id`，返回空串——Kotlin/Swift 侧必须据此拒绝发送，
     /// 不能拿 `upload_id` 冒充 `media_id`。
     pub fn media_upload_complete(
         &self,
@@ -287,7 +287,7 @@ impl WxlikeClient {
     /// 服务端 `UploadSession`（`crates/features/media/src/uploads.rs`）字段：
     /// `upload_id/declared_size/offset/chunk_size/status/object_id`。`complete` 由
     /// `status=="completed"` 或已带 `object_id` 判定；**不伪造进度**——查询失败（404/网络）
-    /// 经 `classify` 上抛，由 Dart 网关决定回退重新 begin 还是显式失败。
+    /// 经 `classify` 上抛，由 移动端网壳决定回退重新 begin 还是显式失败。
     pub fn media_upload_status(
         &self,
         upload_id: String,
@@ -373,10 +373,9 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _session = self.begin_send();
+            let flight = self.send_flight(&idempotency_key);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             // 调用方幂等键作为 outbox task_id：入队即持久化，重试（含重启恢复）复用同一 id。
             // ON CONFLICT DO NOTHING：同一幂等键重复入队不会产生第二条队列行。
             self.outbox
@@ -451,10 +450,9 @@ impl WxlikeClient {
             self.policy
                 .authorize("msg.send", &params)
                 .map_err(|deny| classify(&deny.to_string()))?;
-            let _sending = self
-                .send_lock
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let _session = self.begin_send();
+            let flight = self.send_flight(&idempotency_key);
+            let _flight = flight.lock().unwrap_or_else(PoisonError::into_inner);
             // 复用现有 outbox：不新造发送队列。
             self.outbox
                 .enqueue_with_id(&idempotency_key, &conv, "voice", &params, Self::now_ms())

@@ -23,7 +23,12 @@
     "app.server.config.get",
     "app.connection.status",
     "app.connection.reconnect",
-    "app.connection.watermark.clear"
+    "app.connection.watermark.clear",
+    "platform.window.control",
+    "platform.mac.prefs",
+    "platform.mac.set_appearance",
+    "platform.mac.set_badge",
+    "platform.mac.focus_window"
   ],
   "deny": [
     {

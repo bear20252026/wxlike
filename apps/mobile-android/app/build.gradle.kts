@@ -4,9 +4,9 @@ import java.util.Properties
 
 // WxLike 原生 Android 壳（ADR-29 D1）。
 //
-// 唯一 Rust 核心：crates/ffi 的 CoreHandle（UniFFI 生成 Kotlin 绑定 +
-// cargo-ndk 产出 libwxlike_ffi.so）。本模块不包含 Dart/Flutter，也不自带
-// 第二套发送队列：消息/outbox 真相在 Rust core（client-native Session）。
+// 唯一 Rust 核心：crates/ffi 的 WxlikeClient（UniFFI 生成 Kotlin 绑定 +
+// cargo-ndk 产出 libwxlike_ffi.so）。CoreHandle 第二内核已删除；本模块不包含
+// Dart/Flutter，也不自带第二套发送队列：消息/outbox/实时事件真相都在 Rust core。
 plugins {
     id("com.android.application")
     // AGP 9 内置 Kotlin：不再 apply org.jetbrains.kotlin.android（KGP 由 AGP 内置提供）。
@@ -80,6 +80,13 @@ android {
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://175.178.227.196:8099\"")
         buildConfigField("String", "DEFAULT_DEVICE_ID", "\"android-native-dev\"")
         buildConfigField("String", "FFI_LIBRARY_NAME", "\"wxlike_ffi\"")
+        // FCM：凭据只从构建环境注入，不入库；四项缺省时壳不初始化 Firebase（推送关闭，不伪造）。
+        fun fcmField(name: String): String =
+            "\"${System.getenv(name)?.trim().orEmpty().replace("\\", "").replace("\"", "")}\""
+        buildConfigField("String", "FCM_APPLICATION_ID", fcmField("WXLIKE_FCM_APP_ID"))
+        buildConfigField("String", "FCM_API_KEY", fcmField("WXLIKE_FCM_API_KEY"))
+        buildConfigField("String", "FCM_PROJECT_ID", fcmField("WXLIKE_FCM_PROJECT_ID"))
+        buildConfigField("String", "FCM_SENDER_ID", fcmField("WXLIKE_FCM_SENDER_ID"))
     }
 
     signingConfigs {
@@ -195,8 +202,33 @@ val checkFfiBindings by tasks.registering {
     }
 }
 
+// .so 缺失时快速失败：jniLibs 被 .gitignore 忽略，单跑 ./gradlew assembleDebug
+// 会产出能安装但运行时 UnsatisfiedLinkError 的 APK。必须在打包前确认三 ABI
+// 的 libwxlike_ffi.so 已由 build-rust.sh 产出且非空。
+val checkNativeLibs by tasks.registering {
+    group = "ffi"
+    description = "确认三 ABI 的 libwxlike_ffi.so 已由 build-rust.sh 生成且非空"
+    doLast {
+        val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val jniRoot = rootProject.projectDir.resolve("app/src/main/jniLibs")
+        val missing = abis.filter { abi ->
+            val lib = File(jniRoot, "$abi/libwxlike_ffi.so")
+            !lib.isFile || lib.length() == 0L
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "缺少原生库 libwxlike_ffi.so（ABI：${missing.joinToString("、")}），" +
+                    "拒绝产出运行时必然 UnsatisfiedLinkError 的 APK。\n" +
+                    "请先在仓库根执行：\n" +
+                    "  bash scripts/mobile/build-android-so.sh debug\n" +
+                    "（或 cd apps/mobile-android && bash scripts/build-rust.sh debug）",
+            )
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn(checkFfiBindings)
+    dependsOn(checkFfiBindings, checkNativeLibs)
 }
 
 dependencies {
@@ -224,6 +256,11 @@ dependencies {
     // 的 testDebugUnitTest + assembleDebug 实测为准（云主机不编译，不在此宣称已验证）。
     // 必须用 @aar 取 Android 原生库。
     implementation("net.java.dev.jna:jna:5.19.1@aar")
+
+    // FCM：仅用于获取/刷新设备 token 与接收高优先级 data 消息；FirebaseApp 由
+    // WxlikeApp 用 BuildConfig 环境注入项代码初始化，不依赖 google-services.json 插件。
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 

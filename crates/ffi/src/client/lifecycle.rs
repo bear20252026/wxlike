@@ -65,8 +65,7 @@ impl WxlikeClient {
     /// 建一个客户端：`base` 是服务端 HTTP 地址，`db_path` 是应用私有目录里的一个文件。
     ///
     /// 构造器是**可失败**的：库打不开必须让调用方看见。（用 constructor 而不是
-    /// 顶层工厂函数，还有一层现实原因：`uniffi-bindgen-dart` 0.2.0 生成的
-    /// "返回对象的顶层函数"少了 handle→对象的提升，Dart 侧编不过。）
+    /// 顶层工厂函数；Kotlin/Swift 官方绑定对顶层对象的提升行为一致。）
     #[uniffi::constructor]
     pub fn new(base: String, db_path: String) -> Result<Arc<Self>, WxlikeError> {
         catch_result(|| {
@@ -98,7 +97,8 @@ impl WxlikeClient {
                 online: AtomicBool::new(false),
                 stop: Arc::new(AtomicBool::new(false)),
                 wake: Mutex::new(wake_tx),
-                send_lock: Mutex::new(()),
+                send_sessions: RwLock::new(()),
+                send_flights: Mutex::new(HashMap::new()),
                 pump_error: Mutex::new(String::new()),
                 // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
                 // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
@@ -106,7 +106,7 @@ impl WxlikeClient {
                 outbox,
                 avalanche: Avalanche::new(AvalancheConfig::messages()),
                 cache,
-                sinks: Arc::new(crate::core_handle::Sinks::default()),
+                sinks: Arc::new(crate::events::Sinks::default()),
                 realtime: Mutex::new(None),
                 refresh: session_refresh::RefreshFlight::new(),
             });

@@ -74,6 +74,7 @@ const COMMERCE_ACTIONS = [
 const CALL_ACTIONS = [
   ACTIONS.callState,
   ACTIONS.callStart,
+  ACTIONS.callLivekitToken,
   ACTIONS.callJoin,
   ACTIONS.callLeave,
   ACTIONS.callMute,

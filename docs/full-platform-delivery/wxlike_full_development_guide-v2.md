@@ -42,7 +42,7 @@
 
 冻结时 UI v2 有 10 个桌面页、27 个手机页；新增/扩展任务详见[UI变更](03_ui_v2_changes.md)。[GitHub任务总索引](issues/index.md)包含冻结时的 18 组、100 张任务卡与真实 Issue 链接（当前台账 101 张）；任务以 Issue 状态为准，不从原型演示推定完成。
 
-原版总册和 ZIP 在 `archives/`；本冻结包的总册为 `wxlike_full_development_guide-v2.md`，打包为 `wxlike_team_handoff-v2.zip`。它们是历史交付物，不是当前实现说明。
+原版总册保留在 `archives/wxlike_full_development_guide-v1.md`；原 ZIP（`archives/wxlike_team_handoff-v1.zip` 与根目录 `wxlike_team_handoff-v2.zip`）已于 2026-12-25 删除，不再随库分发。本冻结包的总册为 `wxlike_full_development_guide-v2.md`。以上均为历史交付物，不是当前实现说明。
 
 
 ---
@@ -551,7 +551,7 @@ AI：tools/list仅返回该actor可见描述；tools/call校验typed params→Ru
 
 # UI v2变化与任务调整（2026-10-24）
 
-新设计包：`design/ui-v2/ui-design-v2-source.zip`，SHA256=`1d141fbf0241223201380ad91f590d45ca17fa7582b9d0b5ba7805e32f3be276`。
+新设计包原始 ZIP `design/ui-v2/ui-design-v2-source.zip`（SHA256=`1d141fbf0241223201380ad91f590d45ca17fa7582b9d0b5ba7805e32f3be276`）已于 2026-12-25 删除，不再随库分发；可读源码镜像保留在 `design/ui-v2/prototype/`。
 
 | 项目 | v1归档 | v2当前 |
 |---|---:|---:|

@@ -25,14 +25,58 @@ use serde::{Deserialize, Serialize};
 
 use super::repo::read::{owner_kind, set_owner_kind as set_owner_kind_row};
 
-/// 信箱错误 → 平台错误（`Mail` 变体已有，别再 leak 字符串）。
-fn mail<T>(r: wxlike_message::Result<T>) -> Result<T> {
+/// W1c：端口错误 → 平台错误，与 [`mail`] 保持同一 `Mail` 映射语义。
+pub(crate) fn mail_port<T>(
+    r: std::result::Result<T, wxlike_message::MessageStorePortError>,
+) -> Result<T> {
     r.map_err(|e| PlatformError::Mail(e.to_string()))
 }
 
-/// W1c：端口错误 → 平台错误，与 [`mail`] 保持同一 `Mail` 映射语义。
-fn mail_port<T>(r: std::result::Result<T, wxlike_message::MessageStorePortError>) -> Result<T> {
-    r.map_err(|e| PlatformError::Mail(e.to_string()))
+/// 同步领域入口等待异步信箱端口的受控桥。
+///
+/// 仅用于仍为同步签名、且生产调用方已位于 `spawn_blocking` 的历史领域方法
+/// （成员快照刷新等）；async 路径应直接 `.await` 端口。多线程 runtime 下在
+/// 作用域线程经同一 runtime 的 `Handle::block_on` 驱动（不新建长期 runtime），
+/// current-thread/无 runtime 的测试上下文使用临时 current-thread runtime。
+pub fn block_on_message_port<F, T>(future: F) -> Result<T>
+where
+    F: std::future::Future<Output = std::result::Result<T, wxlike_message::MessageStorePortError>>
+        + Send,
+    T: Send,
+{
+    fn map<T>(r: std::result::Result<T, wxlike_message::MessageStorePortError>) -> Result<T> {
+        mail_port(r)
+    }
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            let out = std::thread::scope(|scope| {
+                scope
+                    .spawn(|| handle.block_on(future))
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            });
+            map(out)
+        }
+        Ok(_) => std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| {
+                            PlatformError::Internal(format!("mailbox helper runtime: {e}"))
+                        })
+                        .and_then(|rt| map(rt.block_on(future)))
+                })
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        }),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| PlatformError::Internal(format!("mailbox helper runtime: {e}")))
+            .and_then(|rt| map(rt.block_on(future))),
+    }
 }
 
 /// 直聊 id 的两半；不是恰好 `d-a~b` 形状就返回 `None`。
@@ -195,7 +239,7 @@ impl Platform {
         self.conv_unread(user_id, conv).await
     }
 
-    pub(crate) fn conv_sync(
+    pub(crate) async fn conv_sync(
         &self,
         user_id: &str,
         conv: &str,
@@ -204,9 +248,9 @@ impl Platform {
         self.assert_conv_participant(user_id, conv)?;
         let owner = self.owner_kind_of(conv)?;
         let store = self
-            .message_store()
+            .message_port()
             .ok_or(PlatformError::Mail("mailbox unavailable".into()))?;
-        let plan = mail(store.sync_plan((owner, conv), client_version))?;
+        let plan = mail_port(store.sync_plan((owner, conv), client_version).await)?;
         Ok(match plan {
             wxlike_message::SyncDirective::UpToDate => SyncView::UpToDate,
             wxlike_message::SyncDirective::Delta { since_version } => {

@@ -364,6 +364,81 @@
       ]
     },
     {
+      "name": "FfiGroupCreated",
+      "fields": [
+        {
+          "name": "group_id",
+          "type": "String"
+        },
+        {
+          "name": "members",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "FfiGroupInfo",
+      "fields": [
+        {
+          "name": "id",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "owner_uid",
+          "type": "String"
+        },
+        {
+          "name": "my_role",
+          "type": "String"
+        },
+        {
+          "name": "visibility",
+          "type": "String"
+        },
+        {
+          "name": "dissolved",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "FfiLiveKitToken",
+      "fields": [
+        {
+          "name": "url",
+          "type": "String"
+        },
+        {
+          "name": "token",
+          "type": "String"
+        },
+        {
+          "name": "room",
+          "type": "String"
+        },
+        {
+          "name": "identity",
+          "type": "String"
+        },
+        {
+          "name": "device",
+          "type": "String"
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "i64"
+        },
+        {
+          "name": "engine",
+          "type": "String"
+        }
+      ]
+    },
+    {
       "name": "FfiMediaBlob",
       "fields": [
         {
@@ -1377,234 +1452,6 @@
   ],
   "methods": [
     {
-      "id": "CoreHandle.cancel",
-      "owner": "CoreHandle",
-      "name": "cancel",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "request_id",
-          "type": "String"
-        }
-      ],
-      "return_type": "",
-      "error_type": null
-    },
-    {
-      "id": "CoreHandle.clear_token",
-      "owner": "CoreHandle",
-      "name": "clear_token",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [],
-      "return_type": "()",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.dispatch",
-      "owner": "CoreHandle",
-      "name": "dispatch",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "request_json",
-          "type": "String"
-        }
-      ],
-      "return_type": "String",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.dispose",
-      "owner": "CoreHandle",
-      "name": "dispose",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [],
-      "return_type": "",
-      "error_type": null
-    },
-    {
-      "id": "CoreHandle.open",
-      "owner": "CoreHandle",
-      "name": "open",
-      "kind": "method",
-      "async": false,
-      "constructor": true,
-      "params": [
-        {
-          "name": "config_json",
-          "type": "String"
-        }
-      ],
-      "return_type": "Arc<Self>",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.open_with_secrets",
-      "owner": "CoreHandle",
-      "name": "open_with_secrets",
-      "kind": "method",
-      "async": false,
-      "constructor": true,
-      "params": [
-        {
-          "name": "config_json",
-          "type": "String"
-        },
-        {
-          "name": "secrets_json",
-          "type": "String"
-        }
-      ],
-      "return_type": "Arc<Self>",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.open_with_secrets_callback",
-      "owner": "CoreHandle",
-      "name": "open_with_secrets_callback",
-      "kind": "method",
-      "async": false,
-      "constructor": true,
-      "params": [
-        {
-          "name": "config_json",
-          "type": "String"
-        },
-        {
-          "name": "secrets",
-          "type": "Box<dyn SecretsCallback>"
-        }
-      ],
-      "return_type": "Arc<Self>",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.outbox_drop",
-      "owner": "CoreHandle",
-      "name": "outbox_drop",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "task_id",
-          "type": "String"
-        }
-      ],
-      "return_type": "bool",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.outbox_flush",
-      "owner": "CoreHandle",
-      "name": "outbox_flush",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "limit",
-          "type": "u32"
-        }
-      ],
-      "return_type": "String",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.outbox_retry",
-      "owner": "CoreHandle",
-      "name": "outbox_retry",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "task_id",
-          "type": "String"
-        }
-      ],
-      "return_type": "bool",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.outbox_status",
-      "owner": "CoreHandle",
-      "name": "outbox_status",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [],
-      "return_type": "String",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.pending",
-      "owner": "CoreHandle",
-      "name": "pending",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [],
-      "return_type": "u32",
-      "error_type": null
-    },
-    {
-      "id": "CoreHandle.poll",
-      "owner": "CoreHandle",
-      "name": "poll",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "timeout_ms",
-          "type": "u64"
-        }
-      ],
-      "return_type": "String",
-      "error_type": null
-    },
-    {
-      "id": "CoreHandle.set_token",
-      "owner": "CoreHandle",
-      "name": "set_token",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "token",
-          "type": "String"
-        }
-      ],
-      "return_type": "()",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "CoreHandle.subscribe",
-      "owner": "CoreHandle",
-      "name": "subscribe",
-      "kind": "method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "sink",
-          "type": "Box<dyn EventSink>"
-        }
-      ],
-      "return_type": "()",
-      "error_type": "WxlikeError"
-    },
-    {
       "id": "EventSink.on_event",
       "owner": "EventSink",
       "name": "on_event",
@@ -1768,58 +1615,6 @@
       "error_type": "FfiTranslationError"
     },
     {
-      "id": "SecretsCallback.delete",
-      "owner": "SecretsCallback",
-      "name": "delete",
-      "kind": "callback-method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "key",
-          "type": "String"
-        }
-      ],
-      "return_type": "()",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "SecretsCallback.get",
-      "owner": "SecretsCallback",
-      "name": "get",
-      "kind": "callback-method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "key",
-          "type": "String"
-        }
-      ],
-      "return_type": "Option<Vec<u8>>",
-      "error_type": "WxlikeError"
-    },
-    {
-      "id": "SecretsCallback.put",
-      "owner": "SecretsCallback",
-      "name": "put",
-      "kind": "callback-method",
-      "async": false,
-      "constructor": false,
-      "params": [
-        {
-          "name": "key",
-          "type": "String"
-        },
-        {
-          "name": "value",
-          "type": "Vec<u8>"
-        }
-      ],
-      "return_type": "()",
-      "error_type": "WxlikeError"
-    },
-    {
       "id": "WxlikeClient.call_accept",
       "owner": "WxlikeClient",
       "name": "call_accept",
@@ -1900,6 +1695,26 @@
         }
       ],
       "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_livekit_token",
+      "owner": "WxlikeClient",
+      "name": "call_livekit_token",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv_id",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiLiveKitToken",
       "error_type": "WxlikeError"
     },
     {
@@ -2152,6 +1967,66 @@
       "constructor": false,
       "params": [],
       "return_type": "Vec<FfiFriend>",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.group_create",
+      "owner": "WxlikeClient",
+      "name": "group_create",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "name",
+          "type": "String"
+        },
+        {
+          "name": "member_ids",
+          "type": "Vec<String>"
+        },
+        {
+          "name": "idempotency_key",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiGroupCreated",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.group_info",
+      "owner": "WxlikeClient",
+      "name": "group_info",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "group_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiGroupInfo",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.group_rename",
+      "owner": "WxlikeClient",
+      "name": "group_rename",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "group_id",
+          "type": "String"
+        },
+        {
+          "name": "name",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiGroupInfo",
       "error_type": "WxlikeError"
     },
     {

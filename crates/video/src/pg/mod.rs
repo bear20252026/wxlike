@@ -28,18 +28,26 @@ use sqlx::PgPool;
 #[derive(Clone)]
 pub struct PgVideo {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgVideo {
     /// 用已建好的连接池构造（server 组合根复用 `message_backend` 的 PG 池）。
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 直接按连接串建池（懒连接：首次查询才真正建连，与 commerce PG 装配一致）。
     pub async fn connect(url: &str) -> anyhow::Result<Self> {
-        let pool = PgPool::connect(url).await?;
-        Ok(Self { pool })
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
+        Ok(Self {
+            pool,
+            _shared: Some(shared),
+        })
     }
 
     /// 底层连接池（需要事务/批量时复用）。

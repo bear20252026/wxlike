@@ -4,7 +4,7 @@
 检查项：
 1. Kotlin 中出现的点分 action id（"domain.verb"）逐一与统一权威源
    contracts/actions/registry.yaml（#685 起合并 cmd + bridge 两面）核对；
-   并标注是否在 client-core router 中可路由（CoreHandle.dispatch 通道）。
+   并标注是否在 client-core router 中可路由。实时事件 kind（realtime.*）不是命令，排除。
 2. WxlikeCore 调用的 client.<method> 是否都存在于生成的 Kotlin 绑定（绑定缺失时跳过并提示）。
 3. 每个 .kt 文件的 ()/[]{}/ 括号平衡（剥离字符串与注释后）。
 4. import 行格式基本校验。
@@ -96,13 +96,17 @@ def check_action_ids() -> tuple[list[tuple[str, str, str]], list[str]]:
         no_comments = re.sub(r"/\*.*?\*/", "", raw, flags=re.S)
         no_comments = re.sub(r"//[^\n]*", "", no_comments)
         for aid in ACTION_RE.findall(no_comments):
+            # realtime.connected/message/disconnected/... 是 EventSink 事件 kind，
+            # 不是可派发命令，不进 action registry 核对。
+            if aid.startswith("realtime."):
+                continue
             used.setdefault(aid, str(kt.relative_to(ANDROID_ROOT)))
 
     rows: list[tuple[str, str, str]] = []
     errors: list[str] = []
     for aid in sorted(used):
         if aid in catalog:
-            routable = "router" if f'"{aid}"' in router_text else "registry 已登记（CoreHandle 通道未显式路由）"
+            routable = "router" if f'"{aid}"' in router_text else "registry 已登记（router 未显式路由）"
             rows.append((aid, "OK", routable))
         else:
             rows.append((aid, "MISSING", "不在 contracts/actions/registry.yaml"))
@@ -183,17 +187,17 @@ def main() -> int:
     bracket_errors = check_brackets_and_imports()
 
     lines: list[str] = ["# 静态自检结果（scripts/check-static.py 生成）", ""]
-    lines.append("## 1. CoreHandle.dispatch 通道 action id 核对（事实源 contracts/actions/registry.yaml）")
+    lines.append("## 1. Kotlin 中的 action id 核对（事实源 contracts/actions/registry.yaml）")
     lines.append("")
-    lines.append("| action id | 结果 | CoreHandle/client-core 路由 |")
+    lines.append("| action id | 结果 | client-core 路由 |")
     lines.append("|---|---|---|")
     for aid, status, note in action_rows:
         lines.append(f"| `{aid}` | {status} | {note} |")
     if not action_rows:
         lines.append("| （Kotlin 中未出现点分 action 字符串） | - | - |")
     lines.append("")
-    lines.append("> 说明：MVP 动作（登录/会话/消息/媒体/outbox）走 WxlikeClient 类型化方法；"
-                 "上表仅核对 CoreHandle 通用 JSON 通道保留的 action 常量。")
+    lines.append("> 说明：业务动作（登录/会话/消息/媒体/outbox/群管理）走 WxlikeClient 类型化方法；"
+                 "CoreHandle 通用 JSON 通道已删除，realtime.* 事件 kind 不属于 action。")
     lines.append("")
     lines.append("## 2. WxlikeCore -> 生成绑定方法核对")
     lines.append("")

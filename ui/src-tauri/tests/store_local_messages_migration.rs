@@ -105,14 +105,20 @@ fn fresh_db_has_partial_unique_index_and_rejects_duplicate() {
     let _state = open_state(&db);
 
     let conn = raw_conn(&db);
-    let sql = index_sql(&conn, "idx_local_messages_conv_msg_uniq")
-        .expect("新建库必须建唯一索引");
-    assert!(sql.to_uppercase().contains("UNIQUE"), "索引必须是 UNIQUE: {sql}");
+    let sql = index_sql(&conn, "idx_local_messages_conv_msg_uniq").expect("新建库必须建唯一索引");
+    assert!(
+        sql.to_uppercase().contains("UNIQUE"),
+        "索引必须是 UNIQUE: {sql}"
+    );
     assert!(
         sql.contains("WHERE msg_id <> ''"),
         "必须是部分索引（空 msg_id 豁免）: {sql}"
     );
-    assert_eq!(user_version(&conn), 3, "新库迁移后 user_version=3（统一 schema）");
+    assert_eq!(
+        user_version(&conn),
+        3,
+        "新库迁移后 user_version=3（统一 schema）"
+    );
 
     insert_raw(&conn, "c1", 1, "m1", 100, "first");
     let dup = conn.execute(
@@ -194,8 +200,7 @@ fn legacy_db_dedups_history_and_builds_unique_index() {
         index_sql(&conn, "idx_local_messages_conv_msg").is_none(),
         "旧非唯一索引应被 DROP"
     );
-    let sql = index_sql(&conn, "idx_local_messages_conv_msg_uniq")
-        .expect("迁移后必须建唯一索引");
+    let sql = index_sql(&conn, "idx_local_messages_conv_msg_uniq").expect("迁移后必须建唯一索引");
     assert!(sql.to_uppercase().contains("UNIQUE"));
 
     // g1 只剩一条且保留规则选出的 B。
@@ -218,11 +223,18 @@ fn legacy_db_dedups_history_and_builds_unique_index() {
     let total: i64 = conn
         .query_row("SELECT COUNT(*) FROM local_messages", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(total, 5, "3 条 g1 合并为 1、2 条 g2 合并为 1，其余 3 条保留：共 5 行");
+    assert_eq!(
+        total, 5,
+        "3 条 g1 合并为 1、2 条 g2 合并为 1，其余 3 条保留：共 5 行"
+    );
 
     // 迁移前备份文件已生成（升级前安全网）。
     let backup = PathBuf::from(format!("{}.bak-pre-v2", db.display()));
-    assert!(backup.exists(), "v1→v2 迁移前应生成备份: {}", backup.display());
+    assert!(
+        backup.exists(),
+        "v1→v2 迁移前应生成备份: {}",
+        backup.display()
+    );
 
     // 迁移后再插同 msg_id 仍被约束拒绝。
     let err = conn
@@ -283,7 +295,9 @@ fn migration_is_idempotent_on_second_open() {
     assert_eq!(user_version(&conn), 3);
     drop(conn);
 
-    let backup_after = std::fs::metadata(&backup).expect("backup still exists").len();
+    let backup_after = std::fs::metadata(&backup)
+        .expect("backup still exists")
+        .len();
     assert_eq!(backup_before, backup_after, "已有备份不得被覆盖");
 
     let _ = std::fs::remove_dir_all(&dir);

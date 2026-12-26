@@ -67,6 +67,7 @@ mod local_store;
 mod media;
 mod messaging;
 mod messaging_http;
+pub(crate) use messaging::rich_msg_body;
 mod secret;
 mod sessions;
 mod social;
@@ -361,6 +362,40 @@ mod tests {
             "翻页必须能拿到更旧的 seq 1，不能被静默丢弃"
         );
 
+        let _ = std::fs::remove_file(&db);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_conversation_cursors_take_max_positive_seq_per_conv() {
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("wxlike-cursors-{}-{}", std::process::id(), uniq));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("local.db");
+        let state = AppState::new("http://127.0.0.1:1");
+        state.local_open(&db).unwrap();
+        let a = format!("d-a-{uniq}");
+        let b = format!("d-b-{uniq}");
+        for (conv, seq, mid) in [
+            (a.as_str(), 1, "a1"),
+            (a.as_str(), 3, "a3"),
+            (b.as_str(), 7, "b7"),
+        ] {
+            state.local_append(&serde_json::json!({
+                "kind": "msg.text", "conv_id": conv, "seq": seq,
+                "msg_id": mid, "sender": "a", "text": "hi", "sent_at_ms": 1,
+            }));
+        }
+        let mut cursors = {
+            let guard = state.local.lock().unwrap();
+            guard.as_ref().unwrap().conversation_cursors().unwrap()
+        };
+        cursors.sort();
+        assert_eq!(cursors, vec![(a, 3), (b, 7)]);
         let _ = std::fs::remove_file(&db);
         let _ = std::fs::remove_dir_all(&dir);
     }

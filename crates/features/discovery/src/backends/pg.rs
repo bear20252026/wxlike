@@ -6,7 +6,7 @@
 //! 不在此实现，走 Redis。
 
 use async_trait::async_trait;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 
 use crate::contact_qr::{ContactCardRecord, ContactCardStore};
@@ -17,25 +17,42 @@ use crate::geo::{DiscoveryFactStore, ReportRecord};
 #[derive(Clone)]
 pub struct PgDiscoveryFactStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgDiscoveryFactStore {
     /// 连接 PG 并幂等建表（与 M038 迁移同构；CI 已由 pg_apply_migrations.sh 应用，
     /// 这里的 `CREATE TABLE IF NOT EXISTS` 让 env-gated 集成测试与本地 dev 可自举）。
     pub async fn open(url: &str) -> Result<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(8)
-            .connect(url)
+        let shared = wxlike_pg_runtime::SharedPg::connect(url)
             .await
             .map_err(|_| DiscoveryError::DependencyUnavailable)?;
-        let store = Self { pool };
+        let pool = shared.pool().clone();
+        let store = Self {
+            pool,
+            _shared: Some(shared),
+        };
         store.ensure_schema().await?;
         Ok(store)
     }
 
     /// 复用既有连接池（server 组合根共享 `PgPool`，避免重复连接）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
+    }
+
+    /// 组合根显式注入共享池，并幂等校验/补齐 discovery 表（与 [`Self::open`] 同语义）。
+    pub async fn from_shared(shared: wxlike_pg_runtime::SharedPg) -> Result<Self> {
+        let pool = shared.pool().clone();
+        let store = Self {
+            pool,
+            _shared: Some(shared),
+        };
+        store.ensure_schema().await?;
+        Ok(store)
     }
 
     pub fn pool(&self) -> &PgPool {

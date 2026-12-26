@@ -2,23 +2,9 @@ import Foundation
 
 // MARK: - WxlikeClient（UniFFI 类型化对象）的 Swift concurrency 包装
 //
-// 同一生成模块 wxlike_ffi 里除 CoreHandle 外还导出了 WxlikeClient
-// （crates/ffi/src/client/mod.rs，#[uniffi::export]）。它覆盖 CoreHandle JSON
-// 通道当前未导出的能力：
-//   - 短信验证码登录：identityLoginChallenge / Verify / Resend
-//   - 二维码登录（发起端）：qrLoginCreate / Bind / Poll / Exchange
-//   - 二进制分片上传：mediaUploadBegin / Part / Complete / Status
-//   - 媒体字节读取：mediaBlobGet（图片渲染走真实字节，不占位）
-//   - 文本/图片发送与持久化 outbox：sendText / sendImage / outboxStatus /
-//     flushOutbox / retryOutbox / dropOutbox
-//   - 连接状态：connect / liveInfo / disconnect / session / logout
-//
-// 重要架构事实（务必在 README/NOT_BUILT 中保留）：
-// CoreHandle 走 client-core 的 NativeCore/Session（JSON dispatch + EventSink），
-// WxlikeClient 走 crates/client 的 executor + 自带 Outbox/Cache；二者是同一
-// 生成模块里的两套本地栈。本壳按“各取其真实已导出能力”组合使用，不伪造统一
-// 抽象。收敛为单一 CoreHandle 需要在 crates/ffi 新增导出（见汇报“待补 FFI”），
-// 本轮按约束不修改 crates/**。
+// 全 App 唯一的 Rust 内核与唯一 SQLite（`Application Support/wxlike-client/wxlike.db`）：
+// 登录/会话/消息/媒体/outbox/群管理/实时事件全部走这个类型化对象，不再有 CoreHandle
+// 第二内核或第二份数据库。
 
 public final class WxlikeClientGateway: @unchecked Sendable {
     private let client: WxlikeClient
@@ -27,7 +13,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         self.client = client
     }
 
-    /// 打开类型化客户端。dbPath 为 App 私有目录下的 SQLite 文件（Rust 侧 Outbox/Cache）。
+    /// 打开类型化客户端。dbPath 为 App 私有目录下的 SQLite 文件（Rust 侧 Outbox 与本地缓存）。
     public static func open(baseURL: String, dbPath: String) async throws -> WxlikeClientGateway {
         let client = try await runBlocking {
             try WxlikeClient(base: baseURL, dbPath: dbPath)
@@ -52,6 +38,12 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     public func register(name: String, password: String) async throws -> SessionInfo {
         let client = self.client
         return try await runBlocking { try client.register(name: name, password: password) }
+    }
+
+    /// 注册推送设备 token（APNs alert 用 `ios`，PushKit VoIP 用 `ios_voip`）。
+    public func registerPushToken(platform: String = "ios", token: String) async throws {
+        let client = self.client
+        try await runBlocking { try client.registerPushToken(platform: platform, token: token) }
     }
 
     public func logout() async throws {
@@ -350,5 +342,87 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     public func dropOutbox(taskId: String) async throws -> Bool {
         let client = self.client
         return try await runBlocking { try client.dropOutbox(taskId: taskId) }
+    }
+
+    // MARK: 实时事件（WxlikeClient.start_realtime + subscribe_events，protocol v3）
+
+    private var realtimeSink: WxlikeRealtimeSink?
+
+    /// 注册 EventSink（Rust 专用分发线程回调）；回调线程不直接碰 UI。
+    public func subscribeEvents(_ handler: @escaping @Sendable (String) -> Void) async throws {
+        let client = self.client
+        let sink = WxlikeRealtimeSink(onEvent: handler)
+        try await runBlocking { try client.subscribeEvents(sink: sink) }
+        self.realtimeSink = sink
+    }
+
+    /// 启动 WS 实时长连接（幂等；要求已登录，断线自动退避重连）。
+    public func startRealtime() async throws {
+        let client = self.client
+        try await runBlocking { try client.startRealtime() }
+    }
+
+    /// 停止实时长连接（幂等，不清凭据/缓存）。
+    public func stopRealtime() async {
+        let client = self.client
+        await runBlocking { client.stopRealtime() }
+    }
+
+    /// 实时连接状态快照（不联网）。
+    public func realtimeStatus() -> RealtimeInfo {
+        client.realtimeStatus()
+    }
+
+    // MARK: 群管理（与 Android 共用同一组 WxlikeClient 类型化导出）
+
+    @discardableResult
+    public func groupCreate(
+        name: String,
+        memberIds: [String],
+        idempotencyKey: String
+    ) async throws -> FfiGroupCreated {
+        let client = self.client
+        return try await runBlocking {
+            try client.groupCreate(name: name, memberIds: memberIds, idempotencyKey: idempotencyKey)
+        }
+    }
+
+    @discardableResult
+    public func groupRename(groupId: String, name: String) async throws -> FfiGroupInfo {
+        let client = self.client
+        return try await runBlocking { try client.groupRename(groupId: groupId, name: name) }
+    }
+
+    @discardableResult
+    public func groupInfo(groupId: String) async throws -> FfiGroupInfo {
+        let client = self.client
+        return try await runBlocking { try client.groupInfo(groupId: groupId) }
+    }
+}
+
+/// 把同步阻塞的 UniFFI 调用放到 detached task，避免阻塞 actor 执行器/主线程。
+func runBlocking<T>(_ work: @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+        Task.detached {
+            do {
+                continuation.resume(returning: try work())
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+}
+
+/// 实现生成的 `EventSink` 回调接口。Rust 在专用分发线程调用 onEvent，
+/// 这里只做线程安全的闭包转发（闭包内 hop 回 MainActor）。
+final class WxlikeRealtimeSink: NSObject, EventSink, @unchecked Sendable {
+    private let onEvent: (String) -> Void
+
+    init(onEvent: @escaping @Sendable (String) -> Void) {
+        self.onEvent = onEvent
+    }
+
+    func onEvent(eventJson: String) {
+        onEvent(eventJson)
     }
 }

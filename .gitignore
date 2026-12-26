@@ -27,9 +27,6 @@ packages/wasm-client/
 crates/ffi/generated/
 apps/mobile/android/app/src/main/jniLibs/*/libwxlike_ffi.so
 
-# UniFFI 生成的 Dart 绑定：`bash crates/ffi/regenerate.sh` 重建（同 packages/wasm-client 的口径，生成物不进 git）
-apps/mobile/lib/src/rust/
-
 # 本地生成物（代表性快照、导入对账现场等，不进仓库）
 /var/
 
@@ -41,3 +38,7 @@ crates/features/messaging/target/
 
 # 本地 e2e 证据（每次运行覆盖，不进仓库）
 /tests/e2e/evidence/local/
+
+# 独立检查 desktop-core 时生成的本地构建产物
+ui/desktop-core/target/
+ui/desktop-core/Cargo.lock

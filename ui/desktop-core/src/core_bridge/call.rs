@@ -136,6 +136,26 @@ pub(crate) fn act_call_mute_all<R: tauri::Runtime>(
     )
 }
 
+/// LiveKit 入房凭证：`POST /api/call/{conv}/livekit-token`，body `{device_id}`。
+/// token 只在响应里回给已认证的桌面端，不落任何本地存储（ADR-25）。
+pub(crate) fn act_call_livekit_token<R: tauri::Runtime>(
+    _app: &tauri::AppHandle<R>,
+    state: &AppState,
+    _core: &CoreState,
+    req: &CoreRequest,
+) -> Result<Value, BridgeError> {
+    let conv = call_conv(req)?;
+    let device = param_str(&req.params, "device_id")?;
+    let body = json!({ "device_id": device });
+    authed_json(
+        state,
+        "POST",
+        &format!("/api/call/{conv}/livekit-token"),
+        Some(&body),
+        None,
+    )
+}
+
 /// lock/record/hand 同形：{value: bool}，204 → {}。
 pub(crate) fn call_toggle_body(req: &CoreRequest) -> Result<Value, BridgeError> {
     let value = req
@@ -215,7 +235,7 @@ pub(crate) fn act_call_kick<R: tauri::Runtime>(
     )
 }
 
-/// 投递一条信令（offer/answer/ICE/bye）。信封是不透明的 wxlike_rtc::signal::Signal，
+/// 投递一条信令（offer/answer/ICE/bye）。信封是不透明的 JSON 对象，
 /// 桥原样转发，绝不改写内容；`from` 由服务端改写，别信客户端。
 pub(crate) fn act_call_signal_post<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,

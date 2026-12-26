@@ -571,14 +571,18 @@ pub(crate) fn act_secret_session_agree<R: tauri::Runtime>(
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, state, core, req);
-    // 无真实 E2EE 会话密钥协商通道：adapter 缺省实现即 NOT_IMPLEMENTED。
-    // 绝不返回伪造 proposal_id/密钥或 active 状态。
-    Err(BridgeError::NotImpl(
-        "秘密聊天会话密钥协商通道尚未接入（无真实 E2EE 传输适配器）；\
-         不会伪造密钥或加密成功。阅后即焚计时与策略标记当前可用。"
-            .into(),
-    ))
+    let _ = (app, core);
+    let conv_id = opt_str(&req.params, "conv_id").unwrap_or_default();
+    // 初始化本机 Olm 身份并发布预密钥包（幂等）。真正的会话密钥在首条
+    // 消息按对端 bundle 建立（send_secret_text_status），不伪造协商密钥。
+    let fingerprint = state.secret_enable().map_err(BridgeError::Other)?;
+    Ok(json!({
+        "agreement": "prekey_bundle",
+        "conv_id": conv_id,
+        "fingerprint": fingerprint,
+        "identity_ready": true,
+        "note": "本机 Curve25519 身份与预密钥包已发布；首条秘密消息按对端预密钥建链（失败 fail-closed）",
+    }))
 }
 
 pub(crate) fn act_secret_session_enable<R: tauri::Runtime>(
@@ -587,13 +591,45 @@ pub(crate) fn act_secret_session_enable<R: tauri::Runtime>(
     core: &CoreState,
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
-    let _ = (app, state, core, req);
-    // fail-closed：协商未接通前不允许"启用成功"。
-    Err(BridgeError::NotImpl(
-        "秘密聊天启用需要先接通会话密钥协商与 E2EE 传输；当前未接入，\
-         不返回 enabled=true。可使用 secret.session.status 查看本机策略。"
-            .into(),
-    ))
+    let _ = core;
+    let conv_id = param_str(&req.params, "conv_id")?;
+    let ttl_ms = field_i64(&req.params, "ttl_ms").unwrap_or(CHAT_SECRET_DEFAULT_TTL_MS as i64);
+    if !(1_000..=CHAT_SECRET_MAX_TTL_MS as i64).contains(&ttl_ms) {
+        return Err(BridgeError::Validation(
+            "ttl_ms 必须在 1000~604800000 之间".into(),
+        ));
+    }
+    // 真实路径：secret_enable 初始化/持久化本机密钥并发布 bundle，再 PUT
+    // /api/secret/{conv} 打开服务端开关；严格解析成功后 AppState 才写缓存。
+    let server_state = state
+        .secret_configure(&conv_id, true, ttl_ms as u64)
+        .map_err(BridgeError::Other)?;
+    let enabled = server_state
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| BridgeError::Other("服务端秘密会话响应缺少 enabled".into()))?;
+    let confirmed_ttl = server_state
+        .get("ttl_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(ttl_ms as u64);
+    let key = format!("chat:secret_policy:{conv_id}");
+    with_local(state, |s| {
+        s.kv_put(
+            &key,
+            &json!({ "enabled": enabled, "ttl_ms": confirmed_ttl }).to_string(),
+        )
+    })?;
+    let out = json!({
+        "conv_id": conv_id,
+        "enabled": enabled,
+        "ttl_ms": confirmed_ttl,
+        "agreement": "prekey_bundle",
+        "identity_ready": state.secret_enabled(),
+        "server_state": server_state,
+        "policy": secret_policy_json(),
+    });
+    emit_core(app, "secret.session.enabled", &conv_id, out.clone());
+    Ok(out)
 }
 
 pub(crate) fn secret_policy_json() -> Value {
@@ -603,6 +639,7 @@ pub(crate) fn secret_policy_json() -> Value {
         "copy_disabled": true,
         "exit_clear": true,
         "burn_after_read": true,
-        "enforcement": "ui_only_until_native_channel",
+        "content_e2ee": "olm_dm_prekey_bundle",
+        "enforcement": "e2ee_dm_for_content_ui_only_for_screenshot",
     })
 }

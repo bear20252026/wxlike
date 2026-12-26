@@ -1,4 +1,4 @@
-"""SBOM 用例：可复现、四类来源、漂移检测、重复生成的幂等。"""
+"""SBOM 用例：可复现、多类来源、漂移检测、重复生成的幂等。"""
 
 from __future__ import annotations
 
@@ -22,12 +22,11 @@ class SbomTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.repo.cleanup()
 
-    def test_components_cover_all_four_lock_sources(self) -> None:
+    def test_components_cover_all_lock_sources(self) -> None:
         self._add_npm()
-        self._add_dart()
         self._add_docker()
         sources = {c.source.split(":")[0] for c in sbom.collect(self.repo.root)}
-        self.assertEqual(sources, {"cargo-lock", "npm-lock", "pubspec-lock", "dockerfile", "docker-compose"})
+        self.assertEqual(sources, {"cargo-lock", "npm-lock", "dockerfile", "docker-compose"})
 
     def test_desktop_lock_versions_are_not_hidden_by_root(self) -> None:
         lock = self.repo.root / "ui/src-tauri/Cargo.lock"
@@ -184,20 +183,6 @@ class SbomTest(unittest.TestCase):
                     "node_modules/@vitejs/plugin-rsc": {"version": "0.4.0", "license": "MIT"},
                 },
             },
-        )
-
-    def _add_dart(self) -> None:
-        path = self.repo.root / "archive/flutter-mobile/pubspec.lock"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "packages:\n"
-            "  args:\n"
-            "    dependency: transitive\n"
-            '    version: "2.5.0"\n'
-            "  root:\n"
-            "    dependency: root\n"
-            '    version: "1.0.0"\n',
-            encoding="utf-8",
         )
 
     def _add_docker(self) -> None:

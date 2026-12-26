@@ -22,6 +22,7 @@ use super::handshake::{
 use super::model::ConnId;
 use super::routing::{route_envelope, route_or_fanout};
 use super::state::{ConnCloser, HubState, PreauthPermit};
+use super::store_offload::offload_store;
 
 pub(super) async fn serve_conn(
     conn: quinn::Connection,
@@ -275,18 +276,9 @@ async fn next_incoming(state: &Arc<HubState>, conn: &PeerConn) -> anyhow::Result
     }
     Ok(Incoming::Frame(frame))
 }
-/// 解码并做 v3 控制帧的世代校验；坏帧返回 `None`（静默跳过）。
-fn decode_wire(session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<WireFrame>> {
-    let Ok(wire) = WireFrame::from_bytes(frame) else {
-        return Ok(None);
-    };
-    // v3 控制帧只属于已经协商出 v3 的连接；v2 对端发来它们说明实现有 bug，
-    // 静默忽略会把协议错误变成长期兼容层——直接断。
-    if session.negotiated.version < crate::proto::PROTOCOL_V3 && crate::proto::is_v3_control(&wire)
-    {
-        anyhow::bail!("v3 control frame on a v2 connection; closing");
-    }
-    Ok(Some(wire))
+/// 解码；坏帧返回 `None`（静默跳过）。所有连接都是 v3，不再有 v2 世代回退。
+fn decode_wire(_session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<WireFrame>> {
+    Ok(WireFrame::from_bytes(frame).ok())
 }
 /// 心跳与每条入站帧都复查凭据：HTTP 那边退出登录/远程下线之后，
 /// 这条 QUIC/WS 连接最多只能再活一帧的时间（原来是一个心跳周期）。
@@ -309,7 +301,12 @@ async fn pump_frames(
     conn_id: ConnId,
 ) -> anyhow::Result<()> {
     loop {
-        let frame = match next_incoming(state, conn).await? {
+        let incoming = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => break Ok(()),
+            incoming = next_incoming(state, conn) => incoming?,
+        };
+        let frame = match incoming {
             Incoming::Frame(frame) => frame,
             Incoming::End => break Ok(()),
         };
@@ -573,11 +570,13 @@ pub(super) async fn handle_inbound(
     // HTTP `HubHandle::submit` 据此回 429/403，而不是静默 `Ok(())` 假成功。
     let mut env = gate_content(state, env.clone(), &members).await?;
 
-    // Transient signals (typing indicators) are the transitional form of the
-    // P3 `high_priority` channel: routed to whoever is online right now,
-    // never persisted, never parked — a user who connects later must not see
-    // "对方正在输入" from an hour ago (contract §3.5).
-    if env.is_typing() {
+    // Transient high-priority signals (typing / rtc-signal / live.*): routed
+    // to whoever is online right now, never persisted, never parked, never
+    // assigned a conversation seq — a user who connects later must not see
+    // "对方正在输入" or stale call offers from an hour ago (contract §3.5 /
+    // ADR-17). rtc-signal previously fell through to handle_content and was
+    // archived; keep every transient kind on this single branch.
+    if env.is_transient_signal() {
         return route_or_fanout(state, &env, members, false).await;
     }
     // Control frames (receipts, recalls) are never conversation content.
@@ -730,11 +729,57 @@ async fn handle_content(
     } else {
         hex::encode(env.msg_id)
     };
-    if let (Some(store), false) = (&state.storage, env.msg_id == NO_MSG_ID) {
-        store.ensure_deliveries(&msg_key, &recipients)?;
+    if env.msg_id != NO_MSG_ID {
+        if let Some(outbox) = &state.delivery_outbox {
+            outbox.ensure_deliveries(&msg_key, &recipients).await?;
+        } else if let Some(store) = &state.storage {
+            let store = store.clone();
+            let key = msg_key.clone();
+            let rcpts = recipients.clone();
+            offload_store(store, move |store| store.ensure_deliveries(&key, &rcpts)).await?;
+        }
     }
     fanout_content(state, env, &recipients, &msg_key).await
 }
+/// 等待并发首个请求把 message 落进本地 Store（最多约 1 秒）。
+async fn wait_store_visible(
+    store: &Arc<wxlike_core::Store>,
+    msg_id: &[u8; 16],
+) -> anyhow::Result<()> {
+    for attempt in 0..100u32 {
+        let found = {
+            let store = store.clone();
+            let id = *msg_id;
+            offload_store(store, move |store| store.message_by_id(&id))
+                .await?
+                .is_some()
+        };
+        if found {
+            return Ok(());
+        }
+        if attempt + 1 < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    anyhow::bail!("persisted message missing during replay check")
+}
+
+/// 等待并发首个请求把 message 归档到 PG 端口（最多约 1 秒）。
+async fn wait_archive_visible(
+    writer: &dyn super::archive_port::ArchiveWritePort,
+    msg_id: &[u8; 16],
+) -> anyhow::Result<()> {
+    for attempt in 0..100u32 {
+        if writer.archive_message_by_id(msg_id).await?.is_some() {
+            return Ok(());
+        }
+        if attempt + 1 < 100 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    anyhow::bail!("persisted message missing during replay check")
+}
+
 /// 已落库的重放：跳过 append/mirror，只补投上次失败的收件人。
 async fn replay_content(
     state: &Arc<HubState>,
@@ -744,12 +789,28 @@ async fn replay_content(
     let msg_key = hex::encode(env.msg_id);
     let recipients = content_recipients(env, members);
     if let Some(writer) = &state.archive_writer {
-        // PG 端口后端：重放冲突校验走 M037；节点本地 delivery_outbox 随
-        // storage=None 停用，持久投递由 mailbox 端口负责。
+        // PG 端口后端：重放冲突校验走 M037。并发同 msg_id 的第二个请求可能在
+        // 第一个请求还没完成归档时就看到 seen 占位，因此先短暂等待首次落库，
+        // 避免把"仍在写"误报成"已落库但内容不一致"。
+        wait_archive_visible(writer.as_ref(), &env.msg_id).await?;
         super::guards::check_replay_port(writer.as_ref(), env).await?;
+        if let Some(outbox) = &state.delivery_outbox {
+            outbox.ensure_deliveries(&msg_key, &recipients).await?;
+        }
     } else if let Some(store) = &state.storage {
-        check_replay(store, env)?;
-        store.ensure_deliveries(&msg_key, &recipients)?;
+        // 与 PG 分支同一竞态：seen 占位先于 Store::append 完成；等待首个请求
+        // 的持久化结果可见后再做重放冲突比较（正常情况下第一次查询就命中，
+        // 不引入额外延迟）。
+        wait_store_visible(store, &env.msg_id).await?;
+        let store = store.clone();
+        let replay_env = env.clone();
+        let key = msg_key.clone();
+        let rcpts = recipients.clone();
+        offload_store(store, move |store| {
+            check_replay(store, &replay_env)?;
+            store.ensure_deliveries(&key, &rcpts)
+        })
+        .await?;
     }
     tracing::debug!(
         hub = %state.hub_id,

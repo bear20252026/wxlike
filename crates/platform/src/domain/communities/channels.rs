@@ -8,6 +8,7 @@ use crate::storage::StorageConnection;
 use crate::validate;
 use crate::Platform;
 
+use crate::domain::read::{block_on_message_port, mail_port};
 use crate::domain::repo::communities::{
     channel_community as repo_channel_community, channel_ids as repo_channel_ids,
     channel_kind as repo_channel_kind, channel_role_raw as repo_channel_role,
@@ -190,7 +191,7 @@ impl Platform {
     /// 撤别人的必须先过 `DeleteAnyMessage`，再走 `withdraw_as`——**权限判断在
     /// 平台层，信箱只多一个"actor 不必是作者"的入口**，且变更事件里记的是
     /// 管理员本人，谁撤的可查（不变式 7）。
-    pub(crate) fn recall_channel_message(
+    pub(crate) async fn recall_channel_message(
         &self,
         channel: &str,
         actor: &str,
@@ -199,21 +200,17 @@ impl Platform {
         let channel = validate::id(channel)?;
         let actor = validate::id(actor)?;
         let msg_id = validate::id(msg_id)?;
-        // W1c：withdraw_as 已接入 MessageStorePort/PgMessageStore；sender_of 尚未进入
-        // 端口，管理员撤回的发送者解析暂走具体 SQLite 句柄（见 lib.rs `sqlite_mailbox`
-        // 过渡桥与报告缺方法清单）。
         let store = self
-            .message_store()
-            .ok_or_else(|| PlatformError::Mail("message store unavailable".into()))?;
+            .message_port()
+            .ok_or(PlatformError::Mail("message store unavailable".into()))?;
         let owner = (wxlike_message::OwnerType::Channel, channel);
-        let sender = store
-            .sender_of(owner, msg_id)?
-            .ok_or(PlatformError::NotFound)?;
+        let sender =
+            mail_port(store.sender_of(owner, msg_id).await)?.ok_or(PlatformError::NotFound)?;
         if sender == actor {
-            store.withdraw(owner, msg_id, actor)?;
+            mail_port(store.withdraw(owner, msg_id, actor).await)?;
         } else {
             self.require_in_channel(channel, actor, crate::domain::perms::Perm::DeleteAnyMessage)?;
-            store.withdraw_as(owner, msg_id, actor)?;
+            mail_port(store.withdraw_as(owner, msg_id, actor).await)?;
         }
         self.audit(actor, "channel.recall", channel, msg_id);
         Ok(())
@@ -349,12 +346,12 @@ impl Platform {
         let Some(community) = self.channel_community(channel)? else {
             return Err(PlatformError::NotFound);
         };
-        let Some(store) = self.message_store() else {
+        let Some(store) = self.message_port().cloned() else {
             return Ok(());
         };
         let ids = self.community_member_ids(&community)?;
-        store.reset_member_snapshot((wxlike_message::OwnerType::Channel, channel), &ids)?;
-        Ok(())
+        let owner = (wxlike_message::OwnerType::Channel, channel);
+        block_on_message_port(store.reset_member_snapshot(owner, &ids))
     }
 
     /// 社区成员变了 → 该社区下**每个**频道的快照都要重写。

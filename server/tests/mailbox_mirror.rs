@@ -118,18 +118,15 @@ fn unread(base: &str, conv: &str, token: &str) -> Value {
 
 /// Seed the mailbox first, leaving archive timing under the test's control.
 fn mailbox_only(stack: &wxlike_server::Stack, env: &Envelope) {
-    stack
-        .platform
-        .message_store()
-        .unwrap()
-        .append(
-            (wxlike_message::OwnerType::Direct, &env.conv_id),
-            &env.sender,
-            "text",
-            &hex::encode(env.msg_id),
-            "{}",
-        )
-        .unwrap();
+    let port = stack.platform.message_port().expect("mailbox");
+    let future = port.append(
+        (wxlike_message::OwnerType::Direct, &env.conv_id),
+        &env.sender,
+        "text",
+        &hex::encode(env.msg_id),
+        "{}",
+    );
+    wxlike_platform::block_on_message_port(future).unwrap();
 }
 
 fn history_response(base: &str, conv: &str, token: &str) -> axum::http::Response<ureq::Body> {
@@ -414,9 +411,10 @@ async fn group_fans_out_from_mailbox_members() {
     // 成员快照已经写进信箱——步骤 5 的前提
     let snap = stack
         .platform
-        .message_store()
+        .message_port()
         .expect("mailbox")
         .members((wxlike_message::OwnerType::Group, &group))
+        .await
         .expect("members");
     assert!(snap.contains(&alice) && snap.contains(&bob), "{snap:?}");
 

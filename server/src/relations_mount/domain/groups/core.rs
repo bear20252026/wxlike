@@ -142,17 +142,15 @@ impl crate::relations_mount::RelationsService {
     ///
     /// 没有信箱（纯控制面测试/演示）时静默跳过——那些场景没有投递。
     pub(crate) fn sync_mailbox_members(&self, group_id: &str) {
-        // W1c：reset_member_snapshot 尚未进入 MessageStorePort，群成员快照暂走
-        // 具体 SQLite 句柄（见 lib.rs `sqlite_mailbox` 过渡桥与报告缺方法清单）。
-        let Some(store) = self.message_store() else {
+        let Some(store) = self.message_port().cloned() else {
             return;
         };
         let Ok(ids) = self.group_member_ids(group_id) else {
             return;
         };
-        if let Err(err) =
-            store.reset_member_snapshot((wxlike_message::OwnerType::Group, group_id), &ids)
-        {
+        if let Err(err) = wxlike_platform::block_on_message_port(
+            store.reset_member_snapshot((wxlike_message::OwnerType::Group, group_id), &ids),
+        ) {
             // 同步失败不该让建群/拉人失败：下次成员变更会再重置一次
             eprintln!("[platform] 信箱成员快照同步失败（{group_id}）: {err}");
         }

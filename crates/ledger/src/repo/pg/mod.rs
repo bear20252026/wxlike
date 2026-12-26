@@ -28,12 +28,13 @@ mod schema;
 use std::future::Future;
 use std::sync::Arc;
 
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 use wxlike_persistence::{
     LedgerAccountRow, LedgerClosingBalance, LedgerClosingReport, LedgerHoldRow, LedgerPostReport,
     LedgerPostingInput, LedgerRepo, LedgerStatementPage, LedgerTransactionRow,
 };
+use wxlike_pg_runtime::SharedPg;
 
 use crate::model::AccountType;
 use crate::{LedgerError, Result};
@@ -48,7 +49,7 @@ use schema::PG_LEDGER_SCHEMA_SQL;
 #[derive(Clone)]
 pub struct PgLedgerRepo {
     pool: PgPool,
-    runtime: Arc<tokio::runtime::Runtime>,
+    shared: SharedPg,
 }
 
 impl PgLedgerRepo {
@@ -65,23 +66,15 @@ impl PgLedgerRepo {
                     .into(),
             )));
         }
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| LedgerError::PgStorage(sqlx::Error::Io(e)))?;
-        let pool = runtime
-            .block_on(PgPoolOptions::new().max_connections(8).connect(url))
-            .map_err(LedgerError::from)?;
-        runtime.block_on(sqlx::query("SELECT 1").execute(&pool))?;
-        Ok(Self {
-            pool,
-            runtime: Arc::new(runtime),
-        })
+        let shared = SharedPg::open(url).map_err(LedgerError::PgStorage)?;
+        let pool = shared.pool().clone();
+        Ok(Self { pool, shared })
     }
 
     /// 从已存在的池/runtime 构造（测试共享池时用）。
     pub fn from_pool(pool: PgPool, runtime: Arc<tokio::runtime::Runtime>) -> Self {
-        Self { pool, runtime }
+        let shared = SharedPg::from_parts(pool.clone(), runtime);
+        Self { pool, shared }
     }
 
     pub fn pool(&self) -> &PgPool {
@@ -92,8 +85,11 @@ impl PgLedgerRepo {
     ///
     /// 这是底层逃逸口，**不做**运行时上下文守卫；生产 trait 方法统一走
     /// 私有 `run` 守卫。
-    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
-        self.runtime.block_on(future)
+    pub fn block_on<F: Future + Send>(&self, future: F) -> F::Output
+    where
+        F::Output: Send,
+    {
+        self.shared.block_on(future)
     }
 
     /// 同步 `LedgerRepo` trait 方法的安全驱动：仅在非 Tokio 上下文用专属
@@ -101,7 +97,8 @@ impl PgLedgerRepo {
     /// [`LedgerError::PgStorage`] 而不是让 `block_on` panic。
     fn run<F, T>(&self, future: F) -> Result<T>
     where
-        F: Future<Output = Result<T>>,
+        F: Future<Output = Result<T>> + Send,
+        T: Send,
     {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(LedgerError::PgStorage(sqlx::Error::Configuration(
@@ -109,7 +106,7 @@ impl PgLedgerRepo {
                     .into(),
             )));
         }
-        self.runtime.block_on(future)
+        self.shared.block_on(future)
     }
 
     /// 在当前连接的 search_path 下执行账本 DDL（测试建表用）。
@@ -426,6 +423,7 @@ impl LedgerRepo for PgLedgerRepo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::postgres::PgPoolOptions;
     use wxlike_persistence::LedgerRepo;
 
     #[test]
@@ -452,10 +450,7 @@ mod tests {
                 .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
                 .expect("lazy pool")
         };
-        let repo = PgLedgerRepo {
-            pool,
-            runtime: Arc::new(runtime),
-        };
+        let repo = PgLedgerRepo::from_pool(pool, Arc::new(runtime));
         match repo.closing_balances("2026-01-01", "NOT_A_CURRENCY") {
             Err(LedgerError::BadCurrency(raw)) => assert_eq!(raw, "NOT_A_CURRENCY"),
             Ok(_) => panic!("invalid currency must be rejected"),
@@ -475,10 +470,7 @@ mod tests {
                 .connect_lazy("postgresql://postgres:postgres@127.0.0.1:1/wxlike")
                 .expect("lazy pool")
         };
-        let repo = PgLedgerRepo {
-            pool,
-            runtime: Arc::new(runtime),
-        };
+        let repo = PgLedgerRepo::from_pool(pool, Arc::new(runtime));
         let rt = tokio::runtime::Runtime::new().expect("outer runtime");
         rt.block_on(async {
             match repo.load_account("alice") {

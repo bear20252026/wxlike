@@ -30,6 +30,23 @@ impl WxlikeClient {
             .clone()
     }
 
+    /// 稳定设备 id：首次启动生成并写入本地 meta，跨重启复用；仅用于 v3 连接认领，
+    /// 不是身份凭据（身份仍只由 token 解析）。
+    pub(super) fn device_id(&self) -> String {
+        if let Ok(Some(existing)) = self.cache.meta("device_id") {
+            if !existing.trim().is_empty() {
+                return existing;
+            }
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let generated = format!("ffi-{}-{nanos:x}", std::process::id());
+        let _ = self.cache.set_meta("device_id", &generated);
+        generated
+    }
+
     /// 仅更新进程内 access token 槽（**不写盘**）。导出面的 `set_token`/`clear_token`
     /// 与登录/登出流程都走这里；issue #514 P0-1/P0-2：token 只留内存。
     pub(super) fn set_token_memory(&self, token: Option<String>) {
@@ -100,7 +117,7 @@ impl WxlikeClient {
     }
 
     /// `register` / `login` 的同一条路。它们不在命令 catalog 里：那是 agent 能力表，
-    /// 而建立凭据是客户端自己的动作。仍然由 Rust 发——Dart 全程碰不到 token。
+    /// 而建立凭据是客户端自己的动作。仍然由 Rust 发——Kotlin/Swift 壳全程碰不到 token。
     pub(super) fn credentials(
         &self,
         name: &str,
@@ -261,6 +278,32 @@ impl WxlikeClient {
     ///
     /// 队列状态写不进去时不咽下去，把它拼进 `error`：那条消息**已经**在服务端了，
     /// UI 必须同时知道"发出去了"和"本地状态没落上"。
+    /// 跑一轮补发：整轮持会话读锁（防止跨登出清空），每条任务只拿自己的
+    /// 发送闸。任务正被用户发送/另一轮补发占用时按本地限流返回，结束本轮
+    /// 且不记失败次数——下一轮再试，绝不基于过期 `due()` 快照重复发送。
+    pub(super) fn flush_session(
+        &self,
+    ) -> anyhow::Result<wxlike_client_core::outbox_kernel::FlushReport> {
+        let _session = self.begin_send();
+        self.outbox
+            .flush_with_limiter(Self::now_ms(), FLUSH_BATCH, &self.avalanche, |task| {
+                let flight = self.send_flight(&task.task_id);
+                let Ok(_flight) = flight.try_lock() else {
+                    return Err(SendFailure::throttled("task already in flight"));
+                };
+                match self.try_send(task) {
+                    Ok(msg_id) => {
+                        // flush_with 在 Ok 后会自行 mark_sent；这里必须补本地渲染
+                        // 缓存占位行（complete_sent 内 mark_sent 幂等），否则补发
+                        // 成功的消息只改了队列状态、缓存里没有，UI 看不到已发送。
+                        self.complete_sent(task, msg_id);
+                        Ok(())
+                    }
+                    Err(failure) => Err(failure),
+                }
+            })
+    }
+
     pub(super) fn send_now(&self, task: &OutboxTask) -> SendOutcome {
         match self.try_send(task) {
             Ok(msg_id) => self.complete_sent(task, msg_id),

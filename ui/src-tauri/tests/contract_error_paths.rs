@@ -57,7 +57,10 @@ fn assert_error_envelope(reply: &Value, want_code: &str) -> Value {
         "错误码应为 {want_code}：{reply}"
     );
     let message = reply["error"]["message"].as_str().unwrap_or_default();
-    assert!(!message.trim().is_empty(), "错误必须带用户可见 message：{reply}");
+    assert!(
+        !message.trim().is_empty(),
+        "错误必须带用户可见 message：{reply}"
+    );
     reply["error"].clone()
 }
 
@@ -103,7 +106,11 @@ fn unavailable_mini_capability_is_explicit_not_implemented_with_reason() {
         message.contains("未接入") || message.contains("不可用"),
         "unavailable 错误必须带用户可见原因：{reply}"
     );
-    assert_eq!(err["retryable"], json!(false), "未实现能力不应标记可重试：{reply}");
+    assert_eq!(
+        err["retryable"],
+        json!(false),
+        "未实现能力不应标记可重试：{reply}"
+    );
 }
 
 #[test]
@@ -115,7 +122,10 @@ fn invalid_params_return_validation_before_any_work() {
     let reply = call(&handle, "mini.host.status", json!({}));
     let err = assert_error_envelope(&reply, "VALIDATION");
     assert!(
-        err["message"].as_str().unwrap_or_default().contains("app_id"),
+        err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("app_id"),
         "参数非法要指名缺失字段：{reply}"
     );
 }

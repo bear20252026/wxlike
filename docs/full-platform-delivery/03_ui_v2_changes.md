@@ -1,6 +1,6 @@
 # UI v2变化与任务调整（2026-10-24）
 
-新设计包：`design/ui-v2/ui-design-v2-source.zip`，SHA256=`1d141fbf0241223201380ad91f590d45ca17fa7582b9d0b5ba7805e32f3be276`。
+新设计包原始 ZIP `design/ui-v2/ui-design-v2-source.zip`（SHA256=`1d141fbf0241223201380ad91f590d45ca17fa7582b9d0b5ba7805e32f3be276`）已于 2026-12-25 删除，不再随库分发；可读源码镜像保留在 `design/ui-v2/prototype/`。
 
 | 项目 | v1归档 | v2当前 |
 |---|---:|---:|

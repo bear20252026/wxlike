@@ -23,7 +23,6 @@ wxlike-client-native = { path = "../../crates/client-native" }
 wxlike-translation = { path = "../../crates/translation" }
 wxlike-types = { path = "../../crates/types" }
 async-trait = "0.1"
-wxlike-rtc = { path = "../../crates/rtc" }
 ureq = { version = "3", features = ["json"] }
 http = "1"
 base64 = "0.23"
@@ -39,9 +38,6 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 
-[features]
-default = []
-audio = ["wxlike-rtc/audio"]
 
 [dev-dependencies]
 tauri = { version = "2.13.1", features = ["test"] }

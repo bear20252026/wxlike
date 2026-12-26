@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "updated_at": "2026-12-01",
+  "updated_at": "2026-12-25",
   "supported": false,
-  "shell": "flutter-retired",
-  "native_shells": "not-built",
+  "shell": "native-kotlin-swift",
+  "native_shells": "static-guards-only",
   "release_targets": [],
   "docs": "docs/mobile-support.md",
   "gap": "MOBILE-NATIVE-SHELLS",
-  "reason": "uniffi-bindgen-dart 0.2.0 cannot generate EventSink callback bindings; Flutter CI/release jobs are retired and no native iOS/Android shell exists.",
-  "close_when": "Native iOS and Android shells consume the shared core, build on real runners, record device push/reconnect evidence, and their release jobs are removed from disabled-jobs.json."
+  "reason": "原生 Android(Kotlin) 与 iOS(Swift) 壳已接入唯一 WxlikeClient 单核（单 SQLite + protocol v3 实时 EventSink + 群管理）；Dart/Flutter 链路已彻底删除。发布仍不受支持：缺签名证书、真机推送/重连/升级证据。",
+  "close_when": "Native shells build on real macOS/Android runners with signed release artifacts and real-device push/reconnect evidence."
 }

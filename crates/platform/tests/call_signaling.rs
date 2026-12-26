@@ -60,7 +60,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
     for token in [&ta, &tb] {
         let (status, body) = call(
             &app,
-            req("GET", &format!("/api/call/{id}"), None, Some(token)),
+            req("GET", &format!("/api/call/session/{id}"), None, Some(token)),
         )
         .await;
         assert_eq!(status, 200, "{body}");
@@ -70,7 +70,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
     // 第三方读详情 → 404（不是 403）。
     let (status, _) = call(
         &app,
-        req("GET", &format!("/api/call/{id}"), None, Some(&tc)),
+        req("GET", &format!("/api/call/session/{id}"), None, Some(&tc)),
     )
     .await;
     assert_eq!(status, 404, "第三方不得读到会话");
@@ -80,7 +80,7 @@ async fn invite_ringing_participants_can_read_third_party_404() {
         &app,
         req(
             "GET",
-            "/api/call/cs_doesnotexist0000000000",
+            "/api/call/session/cs_doesnotexist0000000000",
             None,
             Some(&ta),
         ),
@@ -149,7 +149,7 @@ async fn accept_hangup_happy_path_and_illegal_transition_400() {
     // 终态后详情仍可被双方读取，状态为 ended。
     let (status, body) = call(
         &app,
-        req("GET", &format!("/api/call/{id}"), None, Some(&ta)),
+        req("GET", &format!("/api/call/session/{id}"), None, Some(&ta)),
     )
     .await;
     assert_eq!(status, 200);
@@ -238,4 +238,82 @@ async fn ice_requires_authentication() {
     let (app, _alice, _ta, _bob, _tb, _carol, _tc) = setup().await;
     let (status, _) = call(&app, req("GET", "/api/call/ice", None, None)).await;
     assert_eq!(status, 401);
+}
+
+#[tokio::test]
+async fn state_changes_emit_transient_call_signal_to_peer() {
+    use common::Recorder;
+    use std::sync::Arc;
+    use wxlike_core::{custom_kind, MsgBody};
+
+    let state = platform();
+    let recorder = Recorder::new();
+    state.set_event_sink(Arc::new(recorder.clone()));
+    let app = app(state);
+    let (alice, ta) = signup(&app, "cs-emit-alice").await;
+    let (bob, tb) = signup(&app, "cs-emit-bob").await;
+
+    // 主叫邀请 → 只投给被叫，状态 ringing。
+    let (status, body) = invite(&app, &ta, &bob, "video").await;
+    assert_eq!(status, 200, "{body}");
+    let id = body["id"].as_str().unwrap().to_string();
+    let events = recorder.take();
+    assert_eq!(events.len(), 1, "invite 只向对端发一条 call.signal");
+    let env = &events[0];
+    assert_eq!(env.sender, alice);
+    assert_eq!(env.to, vec![bob.clone()]);
+    assert_eq!(env.conv_id, dm_conv(&alice, &bob));
+    assert_eq!(env.seq, 0, "瞬态信令不占用会话 seq");
+    assert_ne!(env.msg_id, [0u8; 16], "信令带独立 msg_id 防重放");
+    match &env.body {
+        MsgBody::Custom { kind, payload } => {
+            assert_eq!(kind, custom_kind::CALL_SIGNAL);
+            assert_eq!(payload["id"], json!(id));
+            assert_eq!(payload["state"], json!("ringing"));
+        }
+        other => panic!("call.signal 必须是 Custom body: {other:?}"),
+    }
+
+    // 被叫接听 → 反向投给主叫，状态 accepted。
+    let (status, body) = call(
+        &app,
+        req("POST", &format!("/api/call/{id}/accept"), None, Some(&tb)),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sender, bob);
+    assert_eq!(events[0].to, vec![alice.clone()]);
+    assert!(matches!(
+        &events[0].body,
+        MsgBody::Custom { kind, payload }
+            if kind == custom_kind::CALL_SIGNAL && payload["state"] == json!("accepted")
+    ));
+
+    // 主叫挂断 → 投给被叫，状态 ended。
+    let (status, body) = call(
+        &app,
+        req("POST", &format!("/api/call/{id}/hangup"), None, Some(&ta)),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let events = recorder.take();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].sender, alice);
+    assert_eq!(events[0].to, vec![bob.clone()]);
+    assert!(matches!(
+        &events[0].body,
+        MsgBody::Custom { kind, payload }
+            if kind == custom_kind::CALL_SIGNAL && payload["state"] == json!("ended")
+    ));
+
+    // 非法转移（终态再挂断）失败且不发假事件。
+    let (status, _) = call(
+        &app,
+        req("POST", &format!("/api/call/{id}/hangup"), None, Some(&ta)),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(recorder.take().is_empty());
 }

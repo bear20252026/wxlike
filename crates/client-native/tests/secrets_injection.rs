@@ -1,11 +1,12 @@
 //! D4 平台端口：`NativeCore` 的密钥后端注入缝隙。
 //!
-//! 桌面默认走 `FileSecrets`；移动端要把密钥放进系统安全存储（iOS Keychain /
-//! Android Keystore）。`Secrets` 在 `Ports`/`Session` 层本就是 `Arc<dyn Secrets>`
-//! 注入，这里验装配层也把缝隙开好了：
+//! 桌面默认走 `OsSecrets`（OS keyring 优先，不可用时 AEAD 加密文件兜底）；
+//! 宿主也可以通过 `Secrets` 端口注入自己的后端（`Arc<dyn Secrets>`）。这里验
+//! 装配层把缝隙开好了：
 //!
-//! 1. 注入的后端**真的被用上**（缓存密钥落进注入方，而不是默认文件）；
-//! 2. 不注入时默认行为不变（仍 `FileSecrets`，`secrets.tsv` 照常生成）；
+//! 1. 注入的后端**真的被用上**（缓存密钥落进注入方，而不是默认后端）；
+//! 2. 不注入时默认行为不回退明文 `secrets.tsv`：OS 钥匙串可用时落系统密钥库，
+//!    不可用时落 AEAD 加密密钥库；
 //! 3. 后端拒绝访问时**明确报错**，不静默吞掉（与"解不开就报错"同口径）。
 
 use std::sync::{Arc, Mutex};
@@ -101,7 +102,7 @@ async fn injected_backend_is_used_for_cache_key() {
 }
 
 #[tokio::test]
-async fn default_open_still_uses_file_secrets() {
+async fn default_open_never_writes_plaintext_secrets_tsv() {
     let dir = tempfile::tempdir().expect("临时目录");
     let core = NativeCore::open(config(dir.path()))
         .await
@@ -111,11 +112,26 @@ async fn default_open_still_uses_file_secrets() {
         core.get_cache("note").await.expect("读缓存"),
         Some(b"hi".to_vec())
     );
-    // 默认路径行为不变：密钥文件照常生成。
+    // 桌面默认走 OsSecrets（keyring 优先，不可用时 AEAD 加密文件兜底）；
+    // 无论哪种后端，都不允许再生成十六进制明文的 secrets.tsv。
     assert!(
-        dir.path().join("secrets.tsv").exists(),
-        "默认 open 应仍用 FileSecrets 生成 secrets.tsv"
+        !dir.path().join("secrets.tsv").exists(),
+        "默认 open 不得回退到明文 secrets.tsv"
     );
+    let os_backed = wxlike_client_native::secrets::probe_keyring_os_backed("wxlike");
+    let has_fallback = dir.path().join("secrets-file.json").exists()
+        || dir.path().join("keys").join("secrets-file.key").exists();
+    if os_backed {
+        assert!(
+            !has_fallback,
+            "OS 钥匙串可用时默认打开应只落系统密钥库，不再生成 AEAD 回退文件"
+        );
+    } else {
+        assert!(
+            has_fallback,
+            "keyring 不可用的测试环境应生成 AEAD 加密密钥库"
+        );
+    }
     core.shutdown();
 }
 

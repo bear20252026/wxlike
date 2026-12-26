@@ -104,6 +104,8 @@ pub(super) struct HubState {
     /// #684 3B-3a：归档正文写端口（PG 模式由 server 注入）。`Some` 时归档
     /// append/撤回/重放/回执走端口，`storage` 仅保留给 delivery_outbox。
     pub(super) archive_writer: Option<Arc<dyn crate::mq_hub::ArchiveWritePort>>,
+    /// 投递任务端口（PG 模式注入；`Some` 时优先于 `storage` 的 legacy outbox）。
+    pub(super) delivery_outbox: Option<Arc<dyn crate::mq_hub::DeliveryOutboxPort>>,
     /// P3 读扩散信箱：内容帧除了落 `Store`（归档/扇出），也镜像进信箱，
     /// 未读与多端同步才有统一真相。`None` = 不镜像（老部署/纯路由测试）。
     ///
@@ -136,6 +138,11 @@ pub(super) struct HubState {
     pub(super) conn_closers: Arc<RwLock<HashMap<ConnId, ConnCloser>>>,
     /// WP-13: connections / throughput / parked / latency, per hub.
     pub(super) metrics: crate::metrics::HubMetrics,
+    /// 连接任务集合：优雅停机时先发取消信号，再在宽限期内等待这些任务
+    /// 释放登记并退出，而不是把任务留在进程里随 exit 一起硬杀。
+    pub(super) conn_tasks: tokio_util::task::TaskTracker,
+    /// 停机取消令牌：接受循环与每条连接的入站泵都会在 select 中监听它。
+    pub(super) shutdown: tokio_util::sync::CancellationToken,
 }
 /// Cloneable handle for routing envelopes into a running hub.
 #[derive(Clone)]
@@ -145,6 +152,11 @@ pub struct HubHandle {
 impl HubHandle {
     pub fn hub_id(&self) -> &str {
         &self.state.hub_id
+    }
+
+    /// `/ready` 探针：hub 是否仍在接受连接（优雅关停开始后返回 false）。
+    pub fn is_ready(&self) -> bool {
+        !self.state.shutdown.is_cancelled()
     }
 
     /// Number of users currently bound to this hub (tests + metrics).
@@ -222,7 +234,7 @@ impl HubHandle {
     /// identical lifecycle to a QUIC connection — Hello, bind, drain, serve.
     pub fn attach_transport(&self, conn: PeerConn) -> tokio::task::JoinHandle<()> {
         let state = self.state.clone();
-        tokio::spawn(async move {
+        self.state.conn_tasks.spawn(async move {
             // WS 载体无 ConnCloser：主动撤销走 `PeerConn::close`（发 Close 帧）。
             if let Err(err) = serve_transport(state, conn, None, None).await {
                 eprintln!("[mq-hub] attached conn error: {err:#}");
@@ -317,6 +329,7 @@ pub(super) fn build_hub_state(
         offline,
         storage,
         archive_writer,
+        delivery_outbox,
         mailbox,
         dedup_cap,
         membership,
@@ -334,6 +347,7 @@ pub(super) fn build_hub_state(
         offline,
         storage,
         archive_writer,
+        delivery_outbox,
         mailbox,
         seen: Arc::new(Mutex::new(MsgIdLru::new(dedup_cap))),
         reclaim_idle_ms,
@@ -350,6 +364,8 @@ pub(super) fn build_hub_state(
         conn_devices: Arc::new(RwLock::new(HashMap::new())),
         conn_closers: Arc::new(RwLock::new(HashMap::new())),
         metrics: crate::metrics::HubMetrics::new(hub_id.clone()),
+        conn_tasks: tokio_util::task::TaskTracker::new(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
         hub_id,
     })
 }

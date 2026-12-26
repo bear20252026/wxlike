@@ -64,6 +64,8 @@ import uniffi.wxlike_ffi.FfiFavoriteResult
 import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
+import uniffi.wxlike_ffi.FfiGroupCreated
+import uniffi.wxlike_ffi.FfiGroupInfo
 import uniffi.wxlike_ffi.FfiMediaBlob
 import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.FfiRedPacket
@@ -292,6 +294,19 @@ class CoreRepository(
     /** 会话列表投影为群聊候选；群判定（kind/members）在纯逻辑层完成。 */
     suspend fun contactGroupConversations(): List<ContactGroupConversation> =
         chat.conversations().conversations.map { it.toContactGroupConversation() }
+
+    // ---------------------------------------------------------------- 群管理写操作
+
+    suspend fun createGroup(
+        name: String,
+        memberIds: List<String>,
+        idempotencyKey: String = UUID.randomUUID().toString(),
+    ): FfiGroupCreated = contacts.createGroup(name, memberIds, idempotencyKey)
+
+    suspend fun renameGroup(groupId: String, name: String): FfiGroupInfo =
+        contacts.renameGroup(groupId, name)
+
+    suspend fun groupInfo(groupId: String): FfiGroupInfo = contacts.groupInfo(groupId)
 
     suspend fun contactProfile(userId: String): ContactProfile = contacts.contactProfile(userId)
 

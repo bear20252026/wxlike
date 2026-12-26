@@ -21,7 +21,7 @@ export interface DiscoverEntry {
 /* 发现九宫格入口（基线 10/11/30：动态 / 短视频 / 搜索 / 游戏 / 小程序） */
 export const DISCOVER_ENTRIES: DiscoverEntry[] = [
   { id: "moments", name: "动态", icon: "image", tone: "brand", to: "/discover/moments", thumb: true },
-  { id: "channels", name: "短视频", icon: "video", tone: "warning" },
+  { id: "channels", name: "短视频", icon: "video", tone: "warning", to: "/discover/channels" },
   { id: "search", name: "搜索", icon: "search", tone: "danger", to: "/discover/search" },
   { id: "games", name: "游戏", icon: "play", tone: "link" },
   { id: "mini", name: "小程序", icon: "grid", tone: "link", to: "/discover/mini" },

@@ -11,9 +11,9 @@ use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
 use super::super::model::{
-    allowed_convs, authorize_conv, hex, idempotent_msg_id, message_json, message_json_with_seq,
-    one_message_visibility, parse_msg_id_hex, recall_target_authorize, secret_ttl_expired,
-    ForwardBody, HistoryQuery, RecallBody, SearchQuery,
+    allowed_convs, authorize_conv_async, hex, idempotent_msg_id, message_json,
+    message_json_with_seq, one_message_visibility, parse_msg_id_hex, recall_target_authorize,
+    secret_ttl_expired, ForwardBody, HistoryQuery, RecallBody, SearchQuery,
 };
 use super::super::{secret_ttl_or_fail_closed, HistoryArchivePort, HistoryAuth, HistoryDeps};
 use crate::history_archive;
@@ -32,7 +32,7 @@ pub(crate) async fn history_page(
     Path(conv_id): Path<String>,
     Query(q): Query<HistoryQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
@@ -316,7 +316,7 @@ pub(crate) async fn recall_message(
     Path(conv_id): Path<String>,
     ApiJson(body): ApiJson<RecallBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     // 与 quote_of / forward / one_message 共用同一份 hex+16 字节校验，
@@ -358,7 +358,7 @@ pub(crate) async fn forward_message(
     if body.to_conv != to_conv {
         return Err((StatusCode::BAD_REQUEST, "to_conv 与路径不一致".to_string()).into());
     }
-    check_forward_access(&deps, &authed.user_id, &body.from_conv, &to_conv)?;
+    check_forward_access(&deps, &authed.user_id, &body.from_conv, &to_conv).await?;
     let env = build_forward(
         &deps,
         &body.from_conv,
@@ -384,14 +384,14 @@ pub(crate) async fn forward_message(
 }
 
 /// 两边都要鉴权，且两边都不能是秘密会话（issue #15：服务端自己守，不靠客户端）。
-fn check_forward_access(
+async fn check_forward_access(
     deps: &HistoryDeps,
     user_id: &str,
     from_conv: &str,
     to_conv: &str,
 ) -> Result<(), (StatusCode, String)> {
     for conv in [from_conv, to_conv] {
-        if !authorize_conv(&deps.platform, user_id, conv) {
+        if !authorize_conv_async(&deps.platform, user_id, conv).await {
             return Err((
                 StatusCode::FORBIDDEN,
                 format!("not your conversation: {conv}"),
@@ -472,7 +472,7 @@ pub(crate) async fn one_message(
     authed: HistoryAuth,
     Path((conv_id, msg_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     let id = parse_msg_id_hex("msg_id", msg_id.trim())?;

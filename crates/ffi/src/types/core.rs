@@ -1,11 +1,11 @@
-//! 绑定层的数据形状（Dart 侧直接渲染的东西）。
+//! 绑定层的数据形状（移动端 Kotlin/Swift 壳直接渲染的东西）。
 //!
 //! 每个结构体都是**Rust 已经算完**的结果：`mine` 已经比过发送者是不是我、
 //! `unread` 直接来自服务端信箱、`pending` 是本会话队列里还没发出去条数。
-//! Dart 拿不到"需要再判断一次"的原始字段。
+//! Kotlin/Swift 拿不到"需要再判断一次"的原始字段。
 //!
-//! 数字一律用 `i64`（含时间戳与 seq）：UniFFI 的 `u64` 在 Dart 侧会变成
-//! `BigInt`，把 JS 风格的数值问题带进 UI；`i64` 对应 Dart 的 `int`。
+//! 数字一律用 `i64`（含时间戳与 seq）：Kotlin `Long` / Swift `Int64` 都精确表示，
+//! 避免 `u64` 在绑定层映射成无符号大整数或 `BigInt` 的差异。
 
 /// 一次会话凭据。token 本身不出现在这里——移动端不需要看它，
 /// 存它的是 Rust（`crates/ffi/src/cache_adapter.rs` 经统一 `SqliteStore` 落盘），
@@ -35,7 +35,7 @@ pub struct ConversationRow {
 ///
 /// 包一层记录而不是直接返回数组，有两个原因：一是 `MessagePage` 已经带的
 /// `from_cache` 在这里同样需要（列表读的是本地缓存时，界面不能说"这是最新的"）；
-/// 二是绑定层的现实——`uniffi-bindgen-dart` 生成"顶层返回数组"的方法时会留下
+/// 二是绑定层的现实——部分第三方绑定后端生成"顶层返回数组"的方法时会留下
 /// 一个 `UnsupportedError` 占位（RustCallStatus out-arg 那条路径还没实现），
 /// 记录返回则正常。数组装进记录里就没这个问题。
 #[derive(uniffi::Record, Clone, Debug)]
@@ -208,6 +208,21 @@ pub struct FfiCallSession {
     pub ended_at: i64,
 }
 
+/// LiveKit 入房凭证（服务端 `POST /api/call/{conv}/livekit-token` 响应）。
+///
+/// `token` 是短期 HS256 JWT，只回给已认证客户端用于连接 LiveKit sidecar；
+/// 不在本地落盘、不打印到日志。`url` 是部署配置的 `wss://` 地址。
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct FfiLiveKitToken {
+    pub url: String,
+    pub token: String,
+    pub room: String,
+    pub identity: String,
+    pub device: String,
+    pub expires_at_ms: i64,
+    pub engine: String,
+}
+
 /// ICE/TURN 探测结果（对齐 Android `CallIceInfo`）。
 ///
 /// 服务端未配置 TURN 时 `enabled=false` 且带 `reason`（如 `turn_not_configured`）；
@@ -273,8 +288,8 @@ pub struct LiveInfo {
 /// `media.upload.begin`（底层 `media.upload.start`）返回的上传会话。
 ///
 /// `upload_id` 是服务端分配的真实会话 id；`raw_json` 保留服务端原始回包，
-/// 供 Dart 侧在字段对齐期读取尚未固化的键（如分片 URL、过期时间），
-/// 但 Dart 不得据此伪造任何 id。
+/// 供 Kotlin/Swift 壳在字段对齐期读取尚未固化的键（如分片 URL、过期时间），
+/// 但壳层不得据此伪造任何 id。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiMediaUploadSession {
     pub upload_id: String,
@@ -302,7 +317,7 @@ pub struct FfiUploadPartAck {
 
 /// `media.upload.complete`（底层 `media.upload.complete`）的结果。
 ///
-/// `media_id` 为空表示服务端完成回包未带对象 id（Dart 侧必须拒绝发送，
+/// `media_id` 为空表示服务端完成回包未带对象 id（壳层必须拒绝发送，
 /// 不能拿 upload_id 或本地占位冒充 media_id）。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiMediaUploadResult {
@@ -315,7 +330,7 @@ pub struct FfiMediaUploadResult {
 ///
 /// 用于跨次上传续传：`complete=true` 且 `object_id` 非空时直接复用该对象，
 /// 不重传；否则从 `offset` 继续分片。`status` 原样透传服务端状态串
-/// （`uploading`/`completed`/`canceled`/`expired` 等），Dart 不据此猜进度。
+/// （`uploading`/`completed`/`canceled`/`expired` 等），壳层不据此猜进度。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiMediaUploadStatus {
     pub upload_id: String,
@@ -399,7 +414,7 @@ pub struct FavoriteMessageArgs {
 ///
 /// 字段与 `contracts/domains/identity/contract.json` 的 `challenge` 契约对齐；
 /// 服务端尚未挂载路由时这些方法会以真实网络错误失败，**不会**返回假挑战。
-/// 时间戳统一毫秒；服务端若只给秒级 `expires_at`，Dart 侧按 0/缺省处理，
+/// 时间戳统一毫秒；服务端若只给秒级 `expires_at`，壳层按 0/缺省处理，
 /// 倒计时以服务端裁定为准。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiSmsChallenge {
@@ -440,7 +455,7 @@ pub struct FfiQrScanResult {
 /// bind / approve / reject 的统一回包。
 ///
 /// - bind 成功回 `{bound:true, already_bound:bool}`：同 secret+verifier 重复 bind 幂等，
-///   `already_bound=true` 表示此前已绑定，Dart 应直接进入轮询而非报错；
+///   `already_bound=true` 表示此前已绑定，壳层应直接进入轮询而非报错；
 /// - approve/reject 服务端只回 `{ok:true}`，`already_bound` 恒为 false。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiQrDecision {
@@ -453,7 +468,7 @@ pub struct FfiQrDecision {
 ///
 /// `state` 原样透传服务端 `pending/scanned/approved/rejected/expired`；
 /// 已消费（consumed）在服务端 `PollState::of` 归并为 `expired`，并发重复兑换
-/// 则以 409 `QR_ALREADY_CONSUMED` 错误上抛，Dart 不臆造 `consumed` 状态。
+/// 则以 409 `QR_ALREADY_CONSUMED` 错误上抛，壳层不臆造 `consumed` 状态。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct FfiQrPoll {
     pub state: String,

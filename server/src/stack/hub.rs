@@ -17,13 +17,16 @@ use crate::stack::StackOptions;
 pub(crate) async fn build_hub(
     opts: &StackOptions,
     router: wxlike_mq::MqRouter,
-    // 节点本地归档 Store：仅 SQLite 模式注入（delivery_outbox 与 legacy 归档写）。
+    // 节点本地归档 Store：仅 SQLite 模式注入（legacy 归档写 + 本地 delivery_outbox）。
     // PG 模式传 `None`——归档正文真相改由 `archive_writer`（M037 原生 PG 端口）承担，
-    // hub 不再把节点本地 SQLite 作为 PG 归档写入者。
+    // 投递任务改由 `delivery_outbox`（M040 原生 PG 端口）承担。
     storage: Option<Arc<wxlike_core::Store>>,
     // #684 3B-3a 写侧闭环：PG 模式注入与 history 读共用同一池的 PG 归档写端口；
     // SQLite 模式传 `None`，hub 回退 `storage` 的同步 Store 归档（零回归）。
     archive_writer: Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    // PG 模式注入 M040 投递任务端口（与归档写共用共享池）；SQLite 传 `None`，
+    // hub 回退 `storage` 的本地 delivery_outbox。
+    delivery_outbox: Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
     // W1d：hub 写路径只依赖后端中立端口。SQLite 默认由组合根把共享
     // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源）；
     // PG 模式由组合根传 `PgMessageStore` 的原生端口，hub 无需按后端分支改动。
@@ -38,6 +41,7 @@ pub(crate) async fn build_hub(
         wxlike_net::MqHubOptions {
             storage,
             archive_writer,
+            delivery_outbox,
             // 信箱：读扩散的唯一真相。SQLite 下端口背后是与 platform/history 同源的
             // 共享 `MessageStore`（序列号分配 `UPDATE … RETURNING` 原子，WAL +
             // busy_timeout 下并发写安全）；PG 下为原生 async 端口实现。
@@ -57,10 +61,7 @@ pub(crate) async fn build_hub(
             cert_dir: Some(sidecar_dir(opts.db_path.as_deref(), "quic")),
             reclaim_idle_ms: Some(wxlike_net::DEFAULT_CLAIM_IDLE_MS),
             push_hook: Some(wxlike_push::AggregatingDispatchHook::spawn(
-                wxlike_push::DispatchHook::new(
-                    Arc::new(PlatformDevices(platform.clone())),
-                    wxlike_push::provider_from_env(),
-                ),
+                wxlike_push::DispatchHook::from_env(Arc::new(PlatformDevices(platform.clone()))),
                 Arc::new(PlatformRules(platform.clone())),
                 std::env::var("WXLIKE_PUSH_WINDOW_MS")
                     .ok()

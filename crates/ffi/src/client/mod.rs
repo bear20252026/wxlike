@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use wxlike_client_core::avalanche::{Avalanche, AvalancheConfig};
 use wxlike_client_core::outbox_kernel::{
-    prepare_send_payload, Outbox, OutboxTask, PumpPolicy, SendFailure, FLUSH_BATCH,
+    new_task_id, prepare_send_payload, Outbox, OutboxTask, PumpPolicy, SendFailure, FLUSH_BATCH,
 };
 
 use serde_json::{json, Value};
@@ -36,6 +36,7 @@ use crate::Cache;
 mod call_signaling;
 mod commerce;
 mod favorites;
+mod groups;
 mod internal;
 mod mappers;
 mod panic_guard;
@@ -69,7 +70,7 @@ fn usable_token(token: &str) -> bool {
 
 /// 直聊会话 id 的算法在 `crates/client`（它是协议的一部分）。
 ///
-/// 导出来是为了让 Dart 不用照着抄一遍——抄错就是"同一个人两个会话"。
+/// 导出来是为了让 Kotlin/Swift 不用照着抄一遍——抄错就是"同一个人两个会话"。
 #[uniffi::export]
 pub fn direct_conv_id(a: String, b: String) -> String {
     // 自由函数同样是 FFI 导出面：panic 不得穿过边界，降级为空串（不伪造会话 id）。
@@ -94,25 +95,55 @@ pub struct WxlikeClient {
     /// 停机时通过这个把线程从 `recv_timeout` 里叫醒。
     pub(super) wake: Mutex<Sender<()>>,
     pub(super) pump_error: Mutex<String>,
-    /// 同一时刻只允许一条发送路径在飞。
+    /// 发送路径的会话屏障：发送/补发持读锁（可并发），登出清队列持写锁。
     ///
-    /// 补发线程与"用户点发送/点重试"会同时看到同一条 pending 任务：不加锁时
-    /// 两边各发一次（同一个幂等键，服务端会去重，但请求翻倍，测试里就是
-    /// `bodies.len()` 变成 3）。这是真并发 bug，不是测试抖动。
-    pub(super) send_lock: Mutex<()>,
+    /// 旧实现用一把 `Mutex<()>` 把整轮 HTTP 发送串行化：一条慢网络请求会挡住
+    /// 所有会话的发送与补发。现在会话级只保留读/写屏障防止"发送跨登出清空"，
+    /// 同一任务内的互斥下沉到 [`Self::send_flight`] 的按任务闸。
+    pub(super) send_sessions: RwLock<()>,
+    /// 按 outbox `task_id` 惰性建立的发送闸（Weak 表，最后一个使用者退出即回收）。
+    ///
+    /// 补发线程与"用户点发送/点重试"可能同时命中同一条 pending 任务；只对
+    /// **同一个 task_id** 互斥，不再阻塞其它会话。补发侧用 `try_lock` 跳过
+    /// 正在飞的同任务，避免拿着过期 `due()` 快照重复发送。
+    pub(super) send_flights: Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub(super) policy: Policy,
     pub(super) outbox: Outbox,
     /// 补发防雪崩漏斗（与桌面端共用 `client-core::avalanche` 口径）。
     pub(super) avalanche: Avalanche,
     pub(super) cache: Arc<Cache>,
-    /// 实时事件回调（沿用 CoreHandle 的 [`EventSink`] 与专用分发线程）。
-    pub(super) sinks: Arc<crate::core_handle::Sinks>,
+    /// 实时事件回调（[`EventSink`] + 每 sink 专用分发线程）。
+    pub(super) sinks: Arc<crate::events::Sinks>,
     /// 实时长连接会话（`start_realtime` 之后存在；Drop/`stop_realtime` 停止）。
     pub(super) realtime: Mutex<Option<realtime::RealtimeSession>>,
     /// 401 续期薄适配：内核状态机 `wxlike_client_core::refresh_kernel::SessionKernel`
     /// （单飞/leader 所有权/会话代数）+ FFI 侧 gate/Condvar；会话代数经
     /// [`WxlikeClient::session_epoch`] 读取，不再在客户端结构上单独持有 AtomicU64。
     pub(crate) refresh: session_refresh::RefreshFlight,
+}
+
+impl WxlikeClient {
+    /// 会话级发送读屏障：发送与登出互斥，但多条发送可以并发。
+    pub(super) fn begin_send(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.send_sessions
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 取某条 outbox 任务专属的发送闸（Weak 表自动回收已无使用者的条目）。
+    pub(super) fn send_flight(&self, task_id: &str) -> Arc<Mutex<()>> {
+        let mut table = self
+            .send_flights
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(existing) = table.get(task_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        table.retain(|_, weak| weak.strong_count() > 0);
+        let gate = Arc::new(Mutex::new(()));
+        table.insert(task_id.to_string(), Arc::downgrade(&gate));
+        gate
+    }
 }
 
 impl Drop for WxlikeClient {
@@ -135,7 +166,7 @@ impl Drop for WxlikeClient {
     }
 }
 
-/// 绑定面。方法名就是 Dart/Kotlin 侧看到的名字（Dart 侧转成 camelCase）。
+/// 绑定面。方法名就是 Kotlin/Swift 侧看到的名字。
 // 按职责拆分到 client/<domain>.rs；导出面与方法签名保持不变
 // （UniFFI 仍由各子模块的 `#[uniffi::export] impl WxlikeClient` 导出）。
 mod conversations;
@@ -316,5 +347,47 @@ fn profile_from_json(row: &Value) -> FfiProfile {
         // phone 仅本人 /api/me 与本人 profile 会有值；他人 profile 与好友列表
         // 服务端不投影，这里自然落到空串。
         phone: row["phone"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod send_gate_tests {
+    use super::*;
+
+    fn client() -> Arc<WxlikeClient> {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "wxlike-ffi-send-gate-{}-{}.db",
+            std::process::id(),
+            wxlike_core::types::now_ms()
+        ));
+        WxlikeClient::new(
+            "http://127.0.0.1:9".to_string(),
+            path.to_string_lossy().to_string(),
+        )
+        .expect("client")
+    }
+
+    #[test]
+    fn distinct_tasks_do_not_share_a_send_gate() {
+        let c = client();
+        let a = c.send_flight("task-a");
+        let b = c.send_flight("task-b");
+        assert!(!Arc::ptr_eq(&a, &b), "不同任务不得共用粗粒度发送锁");
+    }
+
+    #[test]
+    fn same_task_reuses_gate_while_in_flight_and_recycles_after_release() {
+        let c = client();
+        let first = c.send_flight("task-same");
+        let second = c.send_flight("task-same");
+        assert!(Arc::ptr_eq(&first, &second), "同 task_id 必须命中同一把闸");
+        let held = second.clone();
+        drop(first);
+        drop(second);
+        assert!(Arc::ptr_eq(&held, &c.send_flight("task-same")));
+        drop(held);
+        let fresh = c.send_flight("task-same");
+        assert_eq!(Arc::strong_count(&fresh), 1, "无人持有后旧闸应被回收");
     }
 }

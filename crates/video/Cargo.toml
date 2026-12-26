@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+wxlike-pg-runtime = { path = "../pg-runtime" }
 wxlike-core = { path = "../core" }
 # 退避策略（runtime::Backoff）与作业失败类型（outbox_kernel::SendFailure）
 # 与客户端共用一份；默认特性即可（纯类型 + 纯 std，不启用 sqlite）。

@@ -30,7 +30,20 @@ async fn send_frame(sock: &mut ServerSocket, frame: &WireFrame) {
         .unwrap();
 }
 
-async fn accept_hello(sock: &mut ServerSocket, expect_token: &str) {
+async fn accept_v3_hello(sock: &mut ServerSocket, expect_token: &str) -> String {
+    let device_id = match recv_frame(sock).await {
+        WireFrame::ClientHello {
+            device_id,
+            protocol,
+            caps,
+        } => {
+            assert_eq!(protocol, wxlike_wire::PROTOCOL_V3);
+            assert_eq!(caps, wxlike_wire::CAP_RESUME);
+            assert!(!device_id.is_empty());
+            device_id
+        }
+        other => panic!("expected ClientHello, got {other:?}"),
+    };
     match recv_frame(sock).await {
         WireFrame::Hello { token } => assert_eq!(token, expect_token),
         other => panic!("expected Hello, got {other:?}"),
@@ -43,6 +56,21 @@ async fn accept_hello(sock: &mut ServerSocket, expect_token: &str) {
         },
     )
     .await;
+    send_frame(
+        sock,
+        &WireFrame::Auth {
+            user_id: "u-1".to_string(),
+            device_id: device_id.clone(),
+            session_id: "s-1".to_string(),
+            version: wxlike_wire::PROTOCOL_V3,
+        },
+    )
+    .await;
+    match recv_frame(sock).await {
+        WireFrame::Subscribe { scopes } => assert_eq!(scopes, vec!["conv:*".to_string()]),
+        other => panic!("expected Subscribe, got {other:?}"),
+    }
+    device_id
 }
 
 #[test]
@@ -71,7 +99,7 @@ async fn realtime_receives_server_push_without_polling() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut sock = tokio_tungstenite::accept_async(stream).await.unwrap();
-        accept_hello(&mut sock, "tok-1").await;
+        accept_v3_hello(&mut sock, "tok-1").await;
         send_frame(&mut sock, &WireFrame::Msg(pushed)).await;
         // 客户端停止后连接关闭，服务端任务即可结束。
         let _ = sock.next().await;
@@ -106,7 +134,7 @@ async fn realtime_receives_server_push_without_polling() {
             other => panic!("unexpected event {other:?}"),
         }
     }
-    assert!(saw_connected, "must see Connected after HelloAck");
+    assert!(saw_connected, "must see Connected after Auth");
     let env = received.expect("must receive pushed message");
     assert_eq!(env.conv_id, expected.conv_id);
     assert_eq!(env.msg_id, expected.msg_id);
@@ -124,7 +152,7 @@ async fn realtime_reconnects_after_disconnect() {
         for round in 0..2 {
             let (stream, _) = listener.accept().await.unwrap();
             let mut sock = tokio_tungstenite::accept_async(stream).await.unwrap();
-            accept_hello(&mut sock, "tok-2").await;
+            accept_v3_hello(&mut sock, "tok-2").await;
             if round == 0 {
                 // 首连握手后直接断开，迫使客户端重连。
                 drop(sock);
@@ -180,10 +208,7 @@ async fn realtime_stops_on_hello_reject() {
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let mut sock = tokio_tungstenite::accept_async(stream).await.unwrap();
-        match recv_frame(&mut sock).await {
-            WireFrame::Hello { .. } => {}
-            other => panic!("expected Hello, got {other:?}"),
-        }
+        accept_v3_hello(&mut sock, "tok-3").await;
         send_frame(
             &mut sock,
             &WireFrame::HelloReject {

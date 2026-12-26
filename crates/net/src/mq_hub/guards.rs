@@ -10,12 +10,13 @@ use crate::policy::DeliveryPolicy;
 use super::reject::{InboundRejected, RejectKind};
 use super::state::HubState;
 
-/// 用户能合法发出的控制帧：回执（`receipt`）、撤回（`Recall` body）、typing。
+/// 用户能合法发出的控制帧：回执（`receipt`）、撤回（`Recall` body）与
+/// `high_priority` 瞬态帧（typing / rtc-signal / live.*）。
 ///
-/// 这三类以前也带 `Notice`/`System` 的形状（回执的 body 就是空 Notice），
-/// 所以"禁掉 Notice"必须放行它们，否则读回执和撤回会一起失灵。
+/// 这些帧以前也带 `Notice`/`System` 的形状（回执的 body 就是空 Notice），
+/// 所以"禁掉 Notice"必须放行它们，否则读回执、撤回和通话/直播信令会一起失灵。
 fn is_user_control_frame(env: &Envelope) -> bool {
-    env.receipt.is_some() || env.is_recall() || env.is_typing()
+    env.receipt.is_some() || env.is_recall() || env.is_transient_signal()
 }
 /// 只有服务端能发的帧形状：`Notice`（界面上渲染成系统文案）。
 ///

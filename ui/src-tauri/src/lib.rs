@@ -23,14 +23,12 @@
 
 use tauri::Manager as _;
 
-pub mod callrtc;
-
 // Stage 4B (#686)：业务状态/core bridge/本地存储已迁出到 `wxlike-desktop-core`，
-// 本 crate 只保留窗口/托盘/菜单、callrtc 设备桥与薄 Tauri IPC 转发。
+// 本 crate 只保留窗口/托盘/菜单与薄 Tauri IPC 转发。
 pub mod commands;
-pub mod win;
-mod win_size;
-// macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
+// macOS 平台层（原生菜单 / 生命周期）；Windows 构建整体 cfg 掉。
+// 窗口控制与 mac_* 偏好已全部收进 core_dispatch 的 platform.* action，
+// 这里不再注册任何 raw IPC 命令。
 #[cfg(target_os = "macos")]
 pub mod mac;
 
@@ -47,7 +45,6 @@ pub use wxlike_desktop_core::{
 /// 三个不同类型各占一行，集中在本函数内。
 fn register_managed_states(app: &tauri::App, state: AppState) {
     app.manage(core_bridge::CoreState::new());
-    app.manage(callrtc::CallEngine::default());
     app.manage(state);
     // 客户端直连混元翻译（第二轮）：进程内 Rust 客户端，默认 local_direct。
     app.manage(translate_local::TranslationState::new());
@@ -67,7 +64,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        // Q-26：CoreState/CallEngine/AppState 统一在 build 之后由
+        // Q-26：CoreState/AppState 统一在 build 之后由
         // [`register_managed_states`] 注册（组合根唯一注册点）；读取侧只走
         // `BridgeStateExt::bridge_state`（`app.bridge_state::<T>()`），缺失回
         // NOT_READY，不做惰性 manage 兜底。
@@ -117,7 +114,7 @@ pub fn run() -> Result<(), tauri::Error> {
         if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
             if label == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    win::save(app_handle);
+                    wxlike_desktop_core::core_bridge::window_save(app_handle);
                     // macOS：关窗只隐藏窗口、不退出进程；Cmd+Q / 菜单 Quit 才 exit。
                     #[cfg(target_os = "macos")]
                     {
@@ -161,20 +158,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::core_dispatch,
         commands::core_subscribe,
         commands::core_capabilities,
-        // 自定义标题栏（decorations:false）：置顶/最小化/最大化/关闭/全屏 + 状态查询
-        win::win_control,
-        win::win_state,
-        // macOS 平台层命令（仅 mac 编译；Windows 前端不会调用）
-        #[cfg(target_os = "macos")]
-        mac::mac_prefs,
-        #[cfg(target_os = "macos")]
-        mac::mac_set_appearance,
-        #[cfg(target_os = "macos")]
-        mac::mac_set_badge,
-        #[cfg(target_os = "macos")]
-        mac::mac_focus_window,
-        // 本地直连翻译的 7 个能力已收进 core_dispatch 的 translate.local.* action
-        // （见 desktop-core translate_local.rs），不再注册 raw IPC command。
+        // 窗口控制（platform.window.control）、macOS 偏好（platform.mac.*）与
+        // 本地直连翻译（translate.local.*）均已收进唯一的 core_dispatch，
+        // 不再注册任何 raw IPC command。
     ]
 }
 

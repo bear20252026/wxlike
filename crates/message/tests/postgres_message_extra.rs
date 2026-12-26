@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wxlike_message::{
     MailError, MessageStorePort, MessageStorePortError, OwnerType, PgMessageError, PgMessageStore,
+    SyncDirective,
 };
 
 fn pg_url() -> Option<String> {
@@ -484,6 +485,74 @@ async fn postgres_rest_conversation_clear_monotonic_unread_and_event() {
         ),
         "期望 BadOwner，实际 {missing:?}"
     );
+
+    cleanup(&store, &tag).await;
+    cleanup_rest_msg_rest(&store, &tag).await;
+}
+
+/// PG 端口新补齐的四条路径：sender_of / reset_member_snapshot / sync_plan /
+/// conversation_prefs，与 SQLite 参考语义一致。
+#[tokio::test]
+async fn postgres_rest_sender_snapshot_sync_plan_and_prefs() {
+    let Some((store, tag)) = connect().await else {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 PG 成员/撤回辅助测试");
+        return;
+    };
+    let oid = format!("{tag}-aux");
+    let owner = (OwnerType::Group, oid.as_str());
+    let port: std::sync::Arc<dyn MessageStorePort> = std::sync::Arc::new(store.clone());
+    let msg_id = format!("{tag}-m1");
+    store
+        .append(owner, "alice", "text", &msg_id, "{}")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        port.sender_of(owner, &msg_id).await.unwrap(),
+        Some("alice".to_string())
+    );
+    assert_eq!(port.sender_of(owner, "missing").await.unwrap(), None);
+
+    port.reset_member_snapshot(
+        owner,
+        &["carol".to_string(), "bob".to_string(), "carol".to_string()],
+    )
+    .await
+    .unwrap();
+    let mut members = port.members(owner).await.unwrap();
+    members.sort();
+    assert_eq!(members, vec!["bob".to_string(), "carol".to_string()]);
+    port.reset_member_snapshot(owner, &["alice".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(
+        port.members(owner).await.unwrap(),
+        vec!["alice".to_string()]
+    );
+
+    assert_eq!(
+        port.sync_plan(owner, 0).await.unwrap(),
+        SyncDirective::UpToDate
+    );
+    port.append_member_change(owner, "join", "bob", "{}")
+        .await
+        .unwrap();
+    port.append_member_change(owner, "role_change", "bob", "{}")
+        .await
+        .unwrap();
+    assert_eq!(
+        port.sync_plan(owner, 1).await.unwrap(),
+        SyncDirective::Delta { since_version: 1 }
+    );
+    assert_eq!(
+        port.sync_plan(owner, 2).await.unwrap(),
+        SyncDirective::UpToDate
+    );
+    assert_eq!(
+        port.sync_plan(owner, 5).await.unwrap(),
+        SyncDirective::FullResync
+    );
+    assert!(!port.conversation_prefs("bob", &oid).await.unwrap().archived);
 
     cleanup(&store, &tag).await;
     cleanup_rest_msg_rest(&store, &tag).await;

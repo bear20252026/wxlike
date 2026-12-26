@@ -27,6 +27,7 @@ pub mod model;
 pub mod platform;
 pub mod processing;
 pub mod store;
+mod store_pg;
 pub mod uploads;
 
 pub use access::{AccessGrant, AudiencePort, SignedAccess};
@@ -52,6 +53,7 @@ pub use processing::{
     TransformRunner,
 };
 pub use store::{LocalObjectStore, ObjectStore};
+pub use store_pg::PgObjectStore;
 pub use uploads::{CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart};
 pub use wxlike_sqlstore::PostgresPool;
 
@@ -159,11 +161,25 @@ impl MediaService {
         pool: wxlike_sqlstore::PostgresPool,
         audience: Arc<dyn AudiencePort>,
     ) -> Result<Self> {
-        Self::from_db(config, MediaDb::from_pool(pool)?, audience)
+        let db = MediaDb::from_pool(pool.clone())?;
+        // PG 模式：对象字节进 `media.media_object_blob`（多实例共享），
+        // 本地上传暂存/转码工作目录仅作节点级 scratch。
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(PgObjectStore::from_pool(pool, config.object_root.clone())?);
+        Self::from_parts(config, db, audience, store)
     }
 
     fn from_db(config: MediaConfig, db: MediaDb, audience: Arc<dyn AudiencePort>) -> Result<Self> {
         let store = Arc::new(LocalObjectStore::new(&config.object_root)?);
+        Self::from_parts(config, db, audience, store)
+    }
+
+    fn from_parts(
+        config: MediaConfig,
+        db: MediaDb,
+        audience: Arc<dyn AudiencePort>,
+        store: Arc<dyn ObjectStore>,
+    ) -> Result<Self> {
         Ok(Self {
             db,
             store,

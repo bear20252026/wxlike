@@ -173,6 +173,10 @@ impl MessageStorePort for FailingMailbox {
         member_head_version(owner: (OwnerType, &str)) -> u64;
         member_changes_since(owner: (OwnerType, &str), since_version: u64, limit: usize) -> Vec<wxlike_message::MemberChange>;
         clear_local_history(user: &str, conv_id: &str, before_seq: u64) -> u64;
+        conversation_prefs(user: &str, conv_id: &str) -> wxlike_message::ConvPrefs;
+        sender_of(owner: (OwnerType, &str), msg_id: &str) -> Option<String>;
+        reset_member_snapshot(owner: (OwnerType, &str), members: &[String]) -> ();
+        sync_plan(owner: (OwnerType, &str), client_version: u64) -> wxlike_message::SyncDirective;
     }
 }
 
@@ -716,7 +720,7 @@ async fn handle_resume_propagates_sync_hint_error() {
         user_id: "alice",
         token: "t",
         device_id: "d",
-        negotiated: crate::proto::Negotiated::V2,
+        negotiated: crate::proto::Negotiated::negotiate(3, 0).expect("v3"),
     };
 
     let err = handle_resume(&state, &conn, &session, 1, "d-alice~bob", 0)
