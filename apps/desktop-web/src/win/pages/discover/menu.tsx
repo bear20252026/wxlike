@@ -37,7 +37,6 @@ function EntryThumb() {
  * 搜索面板 R42-A4 已接 search.query（见 search-panel.tsx），不再禁用。
  */
 const ENTRY_BLOCKED_NOTE: Record<string, string> = {
-  channels: "短视频播放与视频号内容在当前桌面版本尚未接入。",
   games: "小游戏中心在当前桌面版本尚未接入。",
 };
 

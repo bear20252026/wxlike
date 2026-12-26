@@ -17,6 +17,7 @@ import { createCommerceClient, type CommerceClient } from "@service/commerce";
 import { createSecretClient, type SecretClient } from "@service/secret";
 import { createCallClient, type CallClient } from "@service/call";
 import { createHistoryClient, type HistoryClient } from "@service/history";
+import { createChannelClient, type ChannelClient } from "@service/channel";
 
 let clientSingleton: CoreClient | null = null;
 let serviceSingleton: DesktopAppService | null = null;
@@ -25,6 +26,7 @@ let commerceSingleton: CommerceClient | null = null;
 let secretSingleton: SecretClient | null = null;
 let callSingleton: CallClient | null = null;
 let historySingleton: HistoryClient | null = null;
+let channelSingleton: ChannelClient | null = null;
 
 /** 懒加载 typed CoreClient：首次 call/subscribe 时经 shell selectCore 选适配器。 */
 export function getWinCoreClient(): CoreClient {
@@ -82,6 +84,14 @@ export function getHistoryClient(): HistoryClient {
   return historySingleton;
 }
 
+/** 懒加载 ChannelClient 单例：视频号 feed/详情/互动/评论的唯一出口。 */
+export function getChannelClient(): ChannelClient {
+  if (!channelSingleton) {
+    channelSingleton = createChannelClient(getWinCoreClient());
+  }
+  return channelSingleton;
+}
+
 /** 测试/热重置：清空单例，下一次 get 重新构造。 */
 export function __resetDesktopAppServiceForTests(): void {
   serviceSingleton = null;
@@ -91,4 +101,5 @@ export function __resetDesktopAppServiceForTests(): void {
   secretSingleton = null;
   callSingleton = null;
   historySingleton = null;
+  channelSingleton = null;
 }

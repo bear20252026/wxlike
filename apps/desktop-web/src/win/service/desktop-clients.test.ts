@@ -4,6 +4,7 @@ import { createFakeCore, ok } from "./test-utils";
 import { createSecretClient } from "@service/secret";
 import { createCallClient } from "@service/call";
 import { createHistoryClient } from "@service/history";
+import { createChannelClient } from "@service/channel";
 
 function setup(route: (req: { action_id: string; params: Record<string, unknown>; idempotency_key?: string }) => unknown) {
   const fake = createFakeCore((req) => ok(route(req as never)));
@@ -135,5 +136,43 @@ describe("HistoryClient", () => {
     const policy = await hc.retentionSet("c", { retentionDays: 30 });
     expect(policy.retentionDays).toBe(30);
     expect(fake.calls[1].params).toEqual({ conv_id: "c", retention_days: 30 });
+  });
+});
+
+describe("ChannelClient", () => {
+  it("feed 解析 SQLite/PG 两种响应形状", async () => {
+    const { fake, client } = setup((req) => {
+      if (req.params.mode === "follow") {
+        return { mode: "follow", items: [{ id: "v2", author_id: "b", media_id: "m2", caption: "pg", duration_ms: 1000, like_count: 1, comment_count: 2, published_at: 9 }], limit: 20, offset: 0 };
+      }
+      return { mode: "hot", items: [{ video_id: "v1", id: "v1", author_id: "a", media_id: "m1", caption: "sqlite", duration_ms: 2000, like_count: 3, comment_count: 4, published_at: 8 }], next_cursor: "c1", has_more: true, ranking: "hot" };
+    });
+    const cc = createChannelClient(client);
+    const hot = await cc.feed("hot", null, 20);
+    expect(hot.items[0]).toMatchObject({ id: "v1", caption: "sqlite", likeCount: 3 });
+    expect(hot.nextCursor).toBe("c1");
+    expect(hot.hasMore).toBe(true);
+    const follow = await cc.feed("follow", null, 20);
+    expect(follow.items[0].caption).toBe("pg");
+    expect(follow.hasMore).toBe(false);
+    expect(fake.calls[0].action_id).toBe("channel.feed");
+  });
+
+  it("like/follow/comment 参数与幂等键/评论解析", async () => {
+    const { fake, client } = setup((req) => {
+      if (req.action_id === "channel.like") return { liked: true, like_count: 5 };
+      if (req.action_id === "channel.unfollow") return { following: false };
+      if (req.action_id === "channel.comments") return { items: [{ id: "c1", video_id: "v1", author_id: "u", author_name: "U", text: "hi", created_at: 7 }], next_cursor: null, has_more: false };
+      return { id: "c2", video_id: "v1", author_id: "me", author_name: "Me", text: "new", created_at: 8 };
+    });
+    const cc = createChannelClient(client);
+    expect(await cc.like("v1")).toEqual({ liked: true, likeCount: 5 });
+    expect(await cc.unfollow("a")).toEqual({ following: false });
+    const page = await cc.comments("v1");
+    expect(page.items[0]).toMatchObject({ id: "c1", authorName: "U", text: "hi" });
+    const created = await cc.comment("v1", "new");
+    expect(created.text).toBe("new");
+    expect(fake.calls.find((c) => c.action_id === "channel.comment")?.params).toEqual({ video_id: "v1", text: "new" });
+    expect(fake.calls.find((c) => c.action_id === "channel.follow")).toBeUndefined();
   });
 });

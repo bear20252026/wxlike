@@ -38,6 +38,15 @@ export {
   type LiveKitTokenInfo,
 } from "@service/call";
 export {
+  createChannelClient,
+  type ChannelClient,
+  type ChannelComment,
+  type ChannelCommentsPage,
+  type ChannelFeedMode,
+  type ChannelFeedPage,
+  type ChannelVideo,
+} from "@service/channel";
+export {
   createHistoryClient,
   type HistoryClient,
   type HistoryHit,
@@ -105,6 +114,7 @@ export {
   getSecretClient,
   getCallClient,
   getHistoryClient,
+  getChannelClient,
   __resetDesktopAppServiceForTests,
 } from "./singleton";
 export { WinBridgeApi, createWinBridgeApi } from "./win-bridge";
