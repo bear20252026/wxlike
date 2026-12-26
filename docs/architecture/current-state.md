@@ -15,7 +15,7 @@
 | 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 仅剩 1 条外部验证类 `pg_stack_blockers()`（多实例部署/故障切换/回滚演练未签收；媒体对象字节已按 `migrations/0009` 入 PG `media.media_object_blob`，消息信箱/归档/搜索/离线/视频/投递 outbox/媒体元数据与对象均 PG 闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime）；同步 `block_on`/`spawn_blocking` 桥仍在 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**v2 `Hello` 直连已退役（2026-12-25），QUIC `Client`、`transport-client` 与移动 FFI 统一走 v3（ClientHello+Hello→HelloAck+Auth）**；Web 已改回调推送唤醒（2026-12-25 去掉 20ms 轮询）；桌面接收泵已走共享 `QuicEventSource` 并在建连后发 `Subscribe`+按会话 `Resume`，但 outbox 仍是 1 秒 OS 线程、未接 `client-core::Session` |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面接收走共享 `EventSource`，但未接 `client-core::Session`，OS 密钥链未接 |
-| 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **未达成**：服务端 `call.rs`/`call_signaling.rs` 双轨 HTTP API；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线；str0m 仅服务端冷备 |
+| 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **部分达成**：服务端通话 HTTP handler 已合并到 `crates/platform/src/call/{mod,room,signaling}.rs` 单一 `/api/call/*` 路由入口（2026-12-26，组合根只 merge `call::routes()`）；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线、信令仍走 HTTP；str0m 仅服务端冷备 |
 | 契约与 UI | `contracts/` 生成四端类型/动作/错误码；每屏 8 状态；未实现显示 `Unavailable(reason)` | 契约与 codegen 已存在；desktop-web 对等与 `OLD-UI-RETIREMENT` 仍未完成 |
 | 运维 | `/ready`（DB+MQ）、请求 `trace_id`、MqHub 优雅排空、共享媒体对象存储、OS 密钥链 | **2026-12-25 大部分达成**：`/ready`（DB+MQ）、请求级 `trace_id`（日志/错误信封/响应头）、MqHub 优雅排空（删除 `MqHub::leak()`）、PG 媒体对象字节入库、桌面 `NativeCore::open` 默认 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底）；剩余：真实多实例部署/故障切换/回滚演练、移动端真机与签名证据、真实 OS keyring/Keystore 实机证据 |
 | 交付与仓库 | 单一主线文档/计划；无重复运行时/旧协议/归档死重 | 2026-12-25 已删 `archive/`、Dart 工具链/生成器/`.dart` 产物（仓库 `.dart`=0）；`artifacts/agent-reports`、旧 zip 等仍待继续清理 |
@@ -71,7 +71,7 @@
 
 ## 5. 通话（RTC）：双 HTTP API + 300ms 轮询 + 未接线 LiveKit
 
-- `crates/platform/src/call.rs`：多方房间 `/api/call/{conv}/*` + HTTP 信令轮询；`crates/platform/src/call_signaling.rs`：1v1 `/api/call/invite`–`hangup` 与详情 `GET /api/call/session/{id}`。2026-12-25 已将 1v1 详情从 `call::state` 的 `cs_` 前缀分派拆成独立路由，消除“一个 handler 按前缀走两种状态”；两族 API 仍在同一 `/api/call/*` 命名空间下，后续按 C2 合并信令与实时连接。
+- `crates/platform/src/call/` 是唯一通话 HTTP API 入口：`mod.rs::routes()` 合并多人房间 `room.rs`（`/api/call/{conv}/*`）与 1v1 会话 `signaling.rs`（`/api/call/invite`、`/api/call/session/{id}`、`/api/call/{id}/accept|decline|hangup`、`/api/call/ice`），组合根只挂一次 `call::routes()`（2026-12-26）；1v1 详情已从 `cs_` 前缀分派拆为独立路由，不再有一个 handler 走两种状态。剩余：信令仍走 HTTP 轮询，未收敛到 MqHub 实时连接；LiveKit SFU 未接线。
 - 桌面 `ui/src-tauri/src/callrtc` 死引擎已于 2026-12-25 整体删除（专用 OS 线程、10ms UDP/str0m、300ms HTTP 信令轮询及 `call://rtc` 死事件随之消失）；`ui/src-tauri` 与 `ui/desktop-core` 均移除 `wxlike-rtc` 依赖和 `audio` feature，`store_orphan_events.rs` 守卫断言 `callrtc/` 不得回流。桌面仅保留 `core_bridge::call::*` 对服务端 `/api/call/*` 的 HTTP 控制面转发。
 - ADR-25 选定 LiveKit 作为生产 RTC 引擎，但 sidecar 编排/凭证/信令接线未完成；生产仍走 str0m“冷备”路径（`crates/rtc/docs/engine-decision.md`）。
 
