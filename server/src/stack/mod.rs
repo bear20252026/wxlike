@@ -53,7 +53,7 @@ pub struct Stack {
     pub app: Router,
     /// 通知 HTTP 服务停止接新连接并排空在飞请求。
     shutdown: tokio::sync::watch::Sender<bool>,
-    http_task: tokio::task::JoinHandle<()>,
+    http_task: Option<tokio::task::JoinHandle<()>>,
     /// #683：嵌入式 admin 内部监听器的停机信号与任务句柄。
     admin_shutdown: Option<tokio::sync::watch::Sender<bool>>,
     admin_task: Option<tokio::task::JoinHandle<()>>,
@@ -78,16 +78,18 @@ impl Stack {
         if let Some(admin_shutdown) = &self.admin_shutdown {
             let _ = admin_shutdown.send(true);
         }
-        match tokio::time::timeout(grace, self.http_task).await {
-            Ok(Ok(())) => tracing::info!("http 已排空并停止"),
-            Ok(Err(err)) => tracing::warn!(%err, "http 任务异常结束"),
-            Err(_) => tracing::warn!(
-                "在 {:?} 内没排空完，强制退出（未完成的请求会被切断）",
-                grace
-            ),
+        if let Some(http_task) = self.http_task.take() {
+            match tokio::time::timeout(grace, http_task).await {
+                Ok(Ok(())) => tracing::info!("http 已排空并停止"),
+                Ok(Err(err)) => tracing::warn!(%err, "http 任务异常结束"),
+                Err(_) => tracing::warn!(
+                    "在 {:?} 内没排空完，强制退出（未完成的请求会被切断）",
+                    grace
+                ),
+            }
         }
         // #683：admin 内部监听器同一停机路径排空；剩余预算内等它停止，不 detached 留孤儿。
-        if let Some(admin_task) = self.admin_task {
+        if let Some(admin_task) = self.admin_task.take() {
             let remaining = grace.saturating_sub(started.elapsed());
             let wait = if remaining.is_zero() {
                 std::time::Duration::from_millis(1)
@@ -113,17 +115,36 @@ impl Stack {
         // checkpoint，避免 checkpoint 与在途写事务抢锁/写半截。abort 在 sleep/
         // await 取消点立即生效；个别正在 spawn_blocking 的短写段由 SQLite
         // busy_timeout 与 checkpoint 等待兜底。
-        for handle in &self.workers {
+        let workers = std::mem::take(&mut self.workers);
+        for handle in &workers {
             handle.abort();
         }
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            for handle in self.workers {
+            for handle in workers {
                 let _ = handle.await;
             }
         })
         .await;
         self.governance_task.abort();
         self.platform.checkpoint_wal();
+    }
+}
+
+/// 未显式调用 [`Stack::shutdown`] 就 drop 的集成测试路径（例如 `boot()` 起完栈
+/// 只取走 platform/hub/addr 后丢弃 `Stack`）：沿用旧的“后台 hub 随 runtime
+/// 存活”语义，把 `MqHub` 交给一个 pending 任务持有，避免 `MqHub::drop` 立刻
+/// 关 endpoint 把刚启动的 QUIC hub 杀掉。生产停机必须显式走 `shutdown()`，
+/// 那条路径已在前面 `take()` 掉 runner，不受这里影响。
+impl Drop for Stack {
+    fn drop(&mut self) {
+        if let Some(runner) = self.hub_runner.take() {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _keep_alive = runner;
+                    std::future::pending::<()>().await;
+                });
+            }
+        }
     }
 }
 
@@ -491,7 +512,7 @@ pub async fn start_stack_with_secrets(
         admin_addr,
         quic_addr,
         shutdown: shutdown_tx,
-        http_task,
+        http_task: Some(http_task),
         admin_shutdown,
         admin_task,
         governance_task,
