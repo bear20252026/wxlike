@@ -851,8 +851,15 @@ mod tests {
 
     #[test]
     fn now_i64_is_non_negative_and_saturated() {
+        // 不比较两次 now_ms() 的瞬时相等：毫秒边界上第二次采样会前进 1ms，
+        // Windows CI 曾因此偶发 left=...380 / right=...381。用采样区间包住即可。
+        let start = wxlike_core::types::now_ms();
         let now = now_i64();
+        let end = wxlike_core::types::now_ms();
         assert!(now >= 0, "epoch ms 绑定值不得为负: {now}");
-        assert_eq!(now, saturating_i64(wxlike_core::types::now_ms()));
+        assert!(
+            now >= saturating_i64(start) && now <= saturating_i64(end),
+            "now_i64 必须落在采样区间 [{start}, {end}] 内，实际 {now}"
+        );
     }
 }
