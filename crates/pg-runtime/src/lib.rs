@@ -68,9 +68,10 @@ impl std::ops::Deref for DedicatedRuntime {
     type Target = tokio::runtime::Runtime;
 
     fn deref(&self) -> &Self::Target {
-        self.0
-            .as_ref()
-            .expect("dedicated runtime is present until Drop")
+        match self.0.as_ref() {
+            Some(runtime) => runtime,
+            None => unreachable!("dedicated runtime is present until Drop"),
+        }
     }
 }
 
