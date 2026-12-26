@@ -406,6 +406,39 @@
       ]
     },
     {
+      "name": "FfiLiveKitToken",
+      "fields": [
+        {
+          "name": "url",
+          "type": "String"
+        },
+        {
+          "name": "token",
+          "type": "String"
+        },
+        {
+          "name": "room",
+          "type": "String"
+        },
+        {
+          "name": "identity",
+          "type": "String"
+        },
+        {
+          "name": "device",
+          "type": "String"
+        },
+        {
+          "name": "expires_at_ms",
+          "type": "i64"
+        },
+        {
+          "name": "engine",
+          "type": "String"
+        }
+      ]
+    },
+    {
       "name": "FfiMediaBlob",
       "fields": [
         {
@@ -1662,6 +1695,26 @@
         }
       ],
       "return_type": "FfiCallSession",
+      "error_type": "WxlikeError"
+    },
+    {
+      "id": "WxlikeClient.call_livekit_token",
+      "owner": "WxlikeClient",
+      "name": "call_livekit_token",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "conv_id",
+          "type": "String"
+        },
+        {
+          "name": "device_id",
+          "type": "String"
+        }
+      ],
+      "return_type": "FfiLiveKitToken",
       "error_type": "WxlikeError"
     },
     {
