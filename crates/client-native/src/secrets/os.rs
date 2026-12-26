@@ -129,13 +129,12 @@ impl KeyringPort for RealKeyring {
             return KeyringWrite::Failed(err.to_string());
         }
         // 回读必须用**新的 Entry**：同 Entry 能读回可能只是进程内 mock。
-        let durable = keyring::Entry::new(&self.service, key)
-            .and_then(|fresh| fresh.get_password())
-            .is_ok_and(|stored| stored == value);
-        if durable {
-            KeyringWrite::Durable
-        } else {
-            KeyringWrite::NotDurable
+        // 区分“回读值不一致”与“回读本身失败（锁链/权限）”，后者把真实错误
+        // 报到日志与探针，避免 macOS 锁链只留下一句笼统的 NotDurable。
+        match keyring::Entry::new(&self.service, key).and_then(|fresh| fresh.get_password()) {
+            Ok(stored) if stored == value => KeyringWrite::Durable,
+            Ok(_) => KeyringWrite::NotDurable,
+            Err(err) => KeyringWrite::Failed(format!("keyring 回读校验失败: {err}")),
         }
     }
 
