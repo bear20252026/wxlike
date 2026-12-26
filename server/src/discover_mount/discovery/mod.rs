@@ -98,28 +98,25 @@ impl DiscoveryMount {
     }
 }
 
-/// 装配发现域路由。返回值由 `start_stack` 拆成路由 + 句柄。
-///
-/// `pg_url` 为 PG 全栈连接串（`WXLIKE_STORAGE=postgres` 时由组合根解析）；
-/// `redis_url` 为 `WXLIKE_REDIS_URL`（可选，PG 模式下缺失会 fail-closed）。
-pub async fn assemble(
+/// 组合根显式注入共享 PG 句柄的装配（不按 DSN 另建池）。
+pub async fn assemble_with_shared_pg(
     platform: &PlatformState,
     secrets: &AppSecrets,
-    pg_url: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
     redis_url: Option<&str>,
 ) -> anyhow::Result<DiscoveryMount> {
     let qr_key = signing_key(&secrets.qr_signing_key, QR_SECRET_ENV);
     let codec = Arc::new(QrCodec::new(qr_key.clone()));
 
     // 持久事实：PG（M038）或 SQLite/单节点模式下的显式内存实现。
-    let facts: Arc<dyn DiscoveryFactStore> = match pg_url {
-        Some(url) => Arc::new(PgDiscoveryFactStore::open(url).await?),
+    let facts: Arc<dyn DiscoveryFactStore> = match pg {
+        Some(shared) => Arc::new(PgDiscoveryFactStore::from_shared(shared.clone()).await?),
         None => Arc::new(MemoryDiscoveryFactStore::default()),
     };
 
     // 临时态：Redis（PG 全栈默认必需）或显式 dev/test 内存兜底。
     let memory_fallback = std::env::var(MEMORY_FALLBACK_ENV).as_deref() == Ok("1");
-    let pg_mode = pg_url.is_some();
+    let pg_mode = pg.is_some();
     let (presence, shake, nonces): (
         Arc<dyn PresenceStore>,
         Arc<dyn ShakeStore>,

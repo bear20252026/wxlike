@@ -1,57 +1,96 @@
-//! Process-wide PostgreSQL pool owner.
+//! Explicit PostgreSQL pool owner for the composition root.
 //!
 //! Historically every PG-backed domain opened its own `PgPool` and (for the
-//! synchronous repositories) its own multi-thread Tokio runtime. One server
-//! process therefore held ~12 pools and several runtimes. This crate is the
-//! single owner: callers sharing a DSN get the same `PgPool`, and sync trait
-//! bridges share one dedicated runtime.
+//! synchronous repositories) its own multi-thread Tokio runtime, so one server
+//! process held ~12 pools and several runtimes. This crate now provides an
+//! owned handle that the composition root creates once (`SharedPg::connect`)
+//! and injects (via `Clone`) into every domain sharing the same `PgPool` and
+//! sync-bridge runtime. There is no implicit DSN registry.
 
-use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 const MAX_CONNECTIONS: u32 = 16;
 
-/// Shared pool + the one dedicated runtime used by sync trait bridges.
+/// Owned PostgreSQL pool + the one dedicated runtime used by synchronous trait bridges.
+///
+/// This type is an explicit composition-root value, not a process-wide cache:
+/// the composition root (or a test) calls [`SharedPg::connect`] once and clones
+/// the handle into every domain that must share the same `PgPool`. Cloning only
+/// increments the `Arc` refcounts; dropping the last handle closes the pool when
+/// the runtime inside is dropped. There is intentionally no DSN-keyed registry,
+/// so two independently constructed handles cannot silently alias or outlive each
+/// other across Tokio runtimes.
 #[derive(Clone)]
 pub struct SharedPg {
     pool: PgPool,
-    runtime: Arc<tokio::runtime::Runtime>,
+    runtime: SharedRuntime,
+    /// DSN when this handle was opened by [`SharedPg::open`]/[`SharedPg::connect`].
+    /// `None` for test handles built from an existing pool via [`SharedPg::from_parts`].
+    url: Option<String>,
 }
 
-/// Cache key: DSN + the Tokio runtime that owns the pool's connection tasks.
+#[derive(Clone)]
+enum SharedRuntime {
+    Owned(Arc<DedicatedRuntime>),
+    Borrowed(Arc<tokio::runtime::Runtime>),
+}
+
+impl std::ops::Deref for SharedRuntime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Owned(owned) => owned,
+            Self::Borrowed(borrowed) => borrowed,
+        }
+    }
+}
+
+/// Owns the dedicated runtime and makes dropping it safe from async contexts.
 ///
-/// sqlx binds connection driver/return-to-pool tasks to the runtime that polls
-/// the pool. Sharing one pool across distinct runtimes breaks when any of them
-/// shuts down (`A Tokio 1.x context was found, but it is being shutdown`).
-/// Keying by runtime id keeps one pool per DSN in a server process (one Tokio
-/// runtime shared by sync bridges and async handlers) while isolating tests
-/// that each build their own runtime; pure sync callers (no runtime) use
-/// `None` and their dedicated runtime.
-type RegistryKey = (String, Option<tokio::runtime::Id>);
+/// Tokio forbids dropping a runtime while blocking is disallowed (inside an
+/// async runtime worker). With an explicit owned `SharedPg` (no process-wide
+/// registry), the last clone is commonly dropped inside an async test or
+/// request cleanup. Move the runtime to a short-lived OS thread in that case
+/// so shutdown happens outside the async context.
+struct DedicatedRuntime(Option<tokio::runtime::Runtime>);
 
-fn runtime_key() -> Option<tokio::runtime::Id> {
-    tokio::runtime::Handle::try_current()
-        .ok()
-        .map(|handle| handle.id())
+impl DedicatedRuntime {
+    fn new(runtime: tokio::runtime::Runtime) -> Self {
+        Self(Some(runtime))
+    }
 }
 
-fn registry() -> &'static Mutex<HashMap<RegistryKey, SharedPg>> {
-    static REGISTRY: OnceLock<Mutex<HashMap<RegistryKey, SharedPg>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+impl std::ops::Deref for DedicatedRuntime {
+    type Target = tokio::runtime::Runtime;
+
+    fn deref(&self) -> &Self::Target {
+        self.0
+            .as_ref()
+            .expect("dedicated runtime is present until Drop")
+    }
 }
 
-fn cached(key: &RegistryKey) -> Option<SharedPg> {
-    registry()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .get(key)
-        .cloned()
+impl Drop for DedicatedRuntime {
+    fn drop(&mut self) {
+        let Some(runtime) = self.0.take() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            // Detached is intentional: Drop must not block an async worker.
+            let _ = std::thread::Builder::new()
+                .name("pg-runtime-drop".into())
+                .spawn(move || drop(runtime));
+        } else {
+            drop(runtime);
+        }
+    }
 }
 
-/// Blocking bridge: drive `future` on the shared dedicated runtime.
+/// Blocking bridge: drive `future` on the dedicated runtime.
 ///
 /// * no current runtime (spawn_blocking thread / sync test): direct `block_on`;
 /// * multi-thread runtime worker: `block_in_place` then `block_on`;
@@ -80,41 +119,34 @@ fn open_fresh(url: &str) -> Result<SharedPg, sqlx::Error> {
         .enable_all()
         .build()
         .map_err(|e| sqlx::Error::Io(std::io::Error::other(format!("pg shared runtime: {e}"))))?;
-    let runtime = Arc::new(runtime);
-    let pool = runtime.block_on(async {
+    let pool = block_on_dedicated(
+        &runtime,
         PgPoolOptions::new()
             .max_connections(MAX_CONNECTIONS)
-            .connect(url)
-            .await
-    })?;
-    runtime.block_on(async { sqlx::query("SELECT 1").execute(&pool).await })?;
-    Ok(SharedPg { pool, runtime })
+            .connect(url),
+    )?;
+    block_on_dedicated(&runtime, sqlx::query("SELECT 1").execute(&pool))?;
+    Ok(SharedPg {
+        pool,
+        runtime: SharedRuntime::Owned(Arc::new(DedicatedRuntime::new(runtime))),
+        url: Some(url.to_owned()),
+    })
 }
 
 impl SharedPg {
-    /// Return the process-wide shared pool for `url`, connecting on first use.
+    /// Construct a fresh owned pool/runtime pair for `url` and run `SELECT 1`.
     ///
-    /// Synchronous callers must not be inside an async runtime context; the
-    /// async [`SharedPg::connect`] handles that case.
+    /// Synchronous callers must not be inside an async runtime context; use
+    /// [`SharedPg::connect`] from async code. The caller owns the handle and
+    /// passes clones to every domain that shares this pool.
     pub fn open(url: &str) -> Result<Self, sqlx::Error> {
-        let key = (url.to_owned(), runtime_key());
-        if let Some(pg) = cached(&key) {
-            return Ok(pg);
-        }
-        let fresh = open_fresh(url)?;
-        let mut guard = registry()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Ok(guard.entry(key).or_insert_with(|| fresh.clone()).clone())
+        open_fresh(url)
     }
 
-    /// Async-friendly entry point: connects on the blocking pool when the DSN
-    /// is new, and returns the cached shared pool afterwards.
+    /// Async-friendly constructor: creates a fresh pool/runtime pair on the
+    /// blocking pool and returns the owned shared handle. Call once at the
+    /// composition root and inject clones into domains.
     pub async fn connect(url: &str) -> Result<Self, sqlx::Error> {
-        let key = (url.to_owned(), runtime_key());
-        if let Some(pg) = cached(&key) {
-            return Ok(pg);
-        }
         let url = url.to_owned();
         tokio::task::spawn_blocking(move || SharedPg::open(&url))
             .await
@@ -127,7 +159,17 @@ impl SharedPg {
 
     /// Wrap an already-built pool/runtime pair (tests with bespoke pools).
     pub fn from_parts(pool: PgPool, runtime: Arc<tokio::runtime::Runtime>) -> Self {
-        Self { pool, runtime }
+        Self {
+            pool,
+            runtime: SharedRuntime::Borrowed(runtime),
+            url: None,
+        }
+    }
+
+    /// DSN this handle was opened with, if it was built by `open`/`connect`.
+    #[must_use]
+    pub fn url(&self) -> Option<&str> {
+        self.url.as_deref()
     }
 
     #[must_use]
@@ -156,7 +198,7 @@ impl SharedPg {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_on_dedicated, runtime_key};
+    use super::{block_on_dedicated, DedicatedRuntime};
     use std::sync::Arc;
 
     #[test]
@@ -214,6 +256,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_owned_runtime_inside_async_context_is_safe() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let owned = DedicatedRuntime::new(rt);
+        drop(owned);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn multi_thread_path_propagates_panic() {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -226,15 +279,5 @@ mod tests {
             .join()
             .expect("drop rt");
         assert!(caught.is_err(), "future panic 必须传播");
-    }
-
-    #[tokio::test]
-    async fn spawn_blocking_keeps_parent_runtime_key() {
-        let expected = runtime_key();
-        let observed = tokio::task::spawn_blocking(runtime_key)
-            .await
-            .expect("blocking task");
-        assert!(expected.is_some());
-        assert_eq!(observed, expected);
     }
 }

@@ -185,21 +185,26 @@ pub struct PgStatus {
 #[derive(Clone)]
 pub struct PgContentStore {
     pub(crate) pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgContentStore {
     /// 建立连接池并 `SELECT 1` 探活。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = wxlike_pg_runtime::SharedPg::connect(url)
-            .await?
-            .pool()
-            .clone();
-        Ok(Self { pool })
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
+        Ok(Self {
+            pool,
+            _shared: Some(shared),
+        })
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试断言与清理。

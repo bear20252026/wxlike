@@ -84,10 +84,33 @@ pub fn assemble_with_secrets_and_pg(
     pg_url: Option<&str>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    assemble_with_provider_and_pg(
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::open(url)
+                .map_err(|err| anyhow::anyhow!("commerce PG connect failed: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_provider_shared_pg(
         platform,
         db_path,
-        pg_url,
+        shared.as_ref(),
+        Arc::new(SandboxProvider::new()),
+        secrets,
+    )
+}
+
+/// 组合根显式注入共享 PG 句柄的装配（不按 DSN 另建池）。
+pub fn assemble_with_secrets_and_shared_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    assemble_with_provider_shared_pg(
+        platform,
+        db_path,
+        pg,
         Arc::new(SandboxProvider::new()),
         secrets,
     )
@@ -114,6 +137,24 @@ pub fn assemble_with_provider_and_pg(
     provider: Arc<dyn wxlike_commerce::PaymentProvider>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::open(url)
+                .map_err(|err| anyhow::anyhow!("commerce PG connect failed: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_provider_shared_pg(platform, db_path, shared.as_ref(), provider, secrets)
+}
+
+/// 共享 PG 句柄版本（组合根生产路径）：commerce 与其它 PG 域共用同一池/runtime。
+pub fn assemble_with_provider_shared_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+    provider: Arc<dyn wxlike_commerce::PaymentProvider>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
     let secret = if secrets.payment_webhook_secret.is_empty() {
         // 到这里的只有测试与 WXLIKE_DEV_INSECURE=1 的开发进程：启动密钥闸
         // AppSecrets::from_env 会在生产缺 env 时先拒绝启动（server/src/main.rs）。
@@ -128,8 +169,8 @@ pub fn assemble_with_provider_and_pg(
 
     let ports = Ports::new(provider, Arc::new(PlatformMembership(platform.clone())));
     let config = CommerceConfig::sandbox(secret);
-    let commerce = match pg_url {
-        Some(url) => Commerce::open_pg(url, config, ports),
+    let commerce = match pg {
+        Some(shared) => Commerce::open_pg_shared(shared.clone(), config, ports),
         None => {
             let path = crate::sidecar_dir(db_path, "commerce").join("commerce.db");
             Commerce::open(path.to_str(), config, ports)

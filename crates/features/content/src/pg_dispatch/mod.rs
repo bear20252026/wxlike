@@ -86,6 +86,13 @@ pub async fn open_content_pg(
     Ok((content, favorites))
 }
 
+/// 从组合根显式注入的共享连接池构造 content + favorites（不新建池/runtime）。
+pub fn open_content_pg_shared(pool: sqlx::PgPool) -> (PgContentStore, PgFavoritesStore) {
+    let content = PgContentStore::from_pool(pool.clone());
+    let favorites = PgFavoritesStore::from_pool(pool);
+    (content, favorites)
+}
+
 /// PG 仓储错误 → content 域错误：存储故障保持 500（不折叠成 404），业务变体一一对应。
 pub(crate) fn map_pg_err(e: PgContentError) -> ContentError {
     match e {

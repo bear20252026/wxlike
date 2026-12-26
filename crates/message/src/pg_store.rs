@@ -105,21 +105,32 @@ pub type PgResult<T> = std::result::Result<T, PgMessageError>;
 #[derive(Clone)]
 pub struct PgMessageStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgMessageStore {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = wxlike_pg_runtime::SharedPg::connect(url)
-            .await?
-            .pool()
-            .clone();
-        Ok(Self { pool })
+        Ok(Self::from_shared(
+            wxlike_pg_runtime::SharedPg::connect(url).await?,
+        ))
+    }
+
+    /// 从组合根显式注入的共享句柄构造（同时持有运行时生命周期）。
+    pub fn from_shared(shared: wxlike_pg_runtime::SharedPg) -> Self {
+        let pool = shared.pool().clone();
+        Self {
+            pool,
+            _shared: Some(shared),
+        }
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试做断言与清理。

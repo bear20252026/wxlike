@@ -3,7 +3,7 @@
 > 状态：**本地 vm 演练脚本与证据已落地**；生产割接尚未执行，本文件不构成生产验收。
 > 演练报告：`/home/user/pg-import-drill-report.md`（vm 实测数字、命令 exit code、日志路径）。
 > 适用基线：仓库 `c26bfcb1`（`fix/dompurify-3.5.1` 工作副本）。
-> 最后更新：2026-12-04（vm Linux，PostgreSQL 19.0 Ubuntu 19.0-2.pgdg22.04+1）。
+> 最后更新：2026-12-26（vm Linux，PostgreSQL 14.25 真实实例 55501 实跑恢复/PITR/主备切换/逻辑回滚/停写窗口）。
 
 ---
 
@@ -16,7 +16,8 @@
 - 受控停写窗口脚本在**自建独立实例 55501** 上真实执行（`scripts/pg_stop_write_window.sh`）；
 - SQLite 一致性快照回退（`scripts/pg_sqlite_rollback.py`）；
 - PG19 PITR（`scripts/pg_pitr_drill.sh`，自建实例 55501 + 归档 + 55502 恢复）；
-- PG19 物理备份恢复演练（`scripts/pg_physical_restore_drill.sh`，`pg_basebackup` + `pg_verifybackup` + 55503 恢复）。
+- PG19 物理备份恢复演练（`scripts/pg_physical_restore_drill.sh`，`pg_basebackup` + `pg_verifybackup` + 55503 恢复）；
+- 2026-12-26 在本机真实 PostgreSQL 14.25 重跑物理恢复、PITR、流复制主备切换（`scripts/pg_failover_drill.sh`，RTO 575ms）与 PG 逻辑回滚（`scripts/pg_rollback_drill.sh`，RTO 159ms），并修复 `pg-backup.sh` manifest 布尔值 bug 与 `pg_physical_restore_drill.sh` 的 `psql -c` 参数 bug；产物 JSON 在 `/home/user/pg-drill/json/`。
 
 **本环境做不到、必须在生产由 `owner: ops` / `owner: dba` 补齐的部分**（详见第 11 节 blocker 表）：
 
@@ -236,7 +237,7 @@ python3 scripts/pg_rowcount_check.py --sqlite <snapshot.db> --run-id <run-id> \
 
 > 回滚决策人：值班 `owner: ops`（总指挥），`owner: dba` 提供可行性与 RTO 评估；重大资金/数据决策需业务负责人确认。**决策与时间点必须记录在割接记录中。**
 
-### 8.2 SQLite 源侧一致性快照回退（本地已演练）
+### 8.2 SQLite 源侧一致性快照回退（历史脚本；当前 schema 替代方案见 8.4）
 
 切换前对源 SQLite 做 `VACUUM INTO` 一致性快照并记录 sha256；回滚时用快照覆盖 live 文件并校验：
 
@@ -254,6 +255,18 @@ python3 scripts/pg_sqlite_rollback.py \
 - **逻辑回退**：若 PG 仅承载本次导入且未承接生产写，可在 `owner: dba` 确认后丢弃目标库/表并回到 SQLite 流量（应用切回 SQLite 连接串与旧版本）。
 - **物理回退**：用最近 `pg_basebackup` + WAL 归档在新目录/新端口恢复（第 9.3、10 节），或用 PITR 回到割接前时间点（第 9.2 节）。
 - 回滚后必须重跑三方对账与应用冒烟，并记录实际 RTO（回滚开始到流量恢复）。
+
+### 8.4 PG 逻辑回滚演练（2026-12-26 本机真实 PG 已实跑）
+
+当前 schema 已无旧 `wallets` 表，旧的 `scripts/pg_sqlite_rollback.py` 不能直接复现；使用 `scripts/pg_rollback_drill.sh` 做 PG 目标侧逻辑回滚：
+
+```bash
+PGPORT=55501 WORK_DIR=/home/user/pg-drill/rollback-pg \
+OUTPUT_JSON=/home/user/pg-drill/json/pg-rollback.json \
+  bash scripts/pg_rollback_drill.sh
+```
+
+流程：`pg_dump --format=custom` 预切换快照 → 模拟错误写入/坏账 → `DROP SCHEMA public CASCADE` + `pg_restore` 回滚 → 校验行数、钱包合计、账本合计与 md5 哈希全部恢复一致（本次 RTO 159ms，`rollback_ok=true`）。这是本地逻辑回滚路径，不替代生产物理回退/反向同步演练。
 
 > 生产回滚的应用开关、连接串切换、DNS/网关回切与数据反向同步（PG→SQLite）在本环境无法演练，列为 blocker（第 11 节）。
 
@@ -306,7 +319,21 @@ OUTPUT_JSON=/home/user/pg-drill/json/restore-drill.json \
 
 流程：造演练数据 → 归档 → `pg_basebackup` → `pg_verifybackup` → 模拟故障尾部事务（测 RPO）→ 新目录/新端口恢复 → 一致性查询（表数/行数/钱包合计/分录守恒）→ 输出 RTO/RPO 与校验结论。
 
-### 9.4 保留策略建议（**数值待 `owner: dba`/`owner: ops` 按合规与容量确认**）
+2026-12-26 在 PostgreSQL 14.25 实跑结果：`restore_drill_ok=true`，RPO 窗口 11s，RTO 2s，8 项检查全部 true；同时验证 `deploy/production/pg-backup.sh` + `deploy/production/pg-restore-drill.sh` 物理备份/离线校验链路（修复 manifest 布尔值序列化 bug 后 `wal_verified=true`、RTO 11.7s）。
+
+### 9.4 流复制主备故障切换演练（2026-12-26 本机真实 PG 已实跑）
+
+```bash
+PGPORT=55501 PRIMARY_PORT=55501 STANDBY_PORT=55511 \
+PG_BIN=/usr/lib/postgresql/14/bin PRIMARY_DATA=/home/user/pg-drill/data \
+STANDBY_DIR=/home/user/pg-drill/failover/standby RUN_DIR=/home/user/pg-drill/failover \
+SOCKET_DIR=/home/user/pg-drill/run OUTPUT_JSON=/home/user/pg-drill/json/failover.json \
+  bash scripts/pg_failover_drill.sh
+```
+
+流程：`pg_basebackup -R` 建流复制 standby → 等 `pg_stat_replication=streaming` 且 standby 回放预置行 → `pg_ctl stop -m immediate` 模拟主库故障 → `pg_ctl promote` 提升备库 → 验证旧行保留、提升后可写、timeline 前缀 `00000002`。本次 RTO 575ms，`failover_ok=true`。脚本会停止 primary，演练后需重新启动 55501。
+
+### 9.5 保留策略建议（**数值待 `owner: dba`/`owner: ops` 按合规与容量确认**）
 
 | 对象 | 建议策略（占位，需生产确认） | 责任 |
 |---|---|---|

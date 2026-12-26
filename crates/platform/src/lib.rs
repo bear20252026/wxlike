@@ -398,9 +398,23 @@ impl Platform {
     }
 
     pub fn open_with(path: Option<&str>, options: PlatformOptions) -> Result<Self> {
+        let db = Db::open(path)?;
+        Self::from_db(path, options, db)
+    }
+
+    /// 组合根显式注入 PostgreSQL 共享池打开平台（不按 DSN 再建第二份池）。
+    pub fn open_with_postgres_shared(
+        path: Option<&str>,
+        options: PlatformOptions,
+        shared: wxlike_pg_runtime::SharedPg,
+    ) -> Result<Self> {
+        let db = Db::open_postgres_shared(shared)?;
+        Self::from_db(path, options, db)
+    }
+
+    fn from_db(path: Option<&str>, options: PlatformOptions, db: Db) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let db = Db::open(path)?;
         let governance =
             crate::domain::governance::GovernanceLinks::open(path, db.postgres_pool())?;
         let message_store: Option<std::sync::Arc<dyn wxlike_message::MessageStorePort>> =

@@ -191,11 +191,26 @@ pub struct PostgresPool {
 }
 
 impl PostgresPool {
-    /// 取（或首次建立）该 DSN 的进程级共享池并跑一次 `SELECT 1`。
+    /// 建立该 DSN 的独立共享池并跑一次 `SELECT 1`（测试/独立工具入口）。
+    ///
+    /// 服务端组合根应先建立 `SharedPg` 再经 [`Self::from_shared`] 注入，
+    /// 避免同一进程反复建池。
     pub fn open(url: &str) -> Result<Self> {
         let inner = wxlike_pg_runtime::SharedPg::open(url)
             .map_err(|e| PlatformError::Storage(format!("postgres connect: {e}")))?;
         Ok(Self { inner })
+    }
+
+    /// 从组合根已建立的 [`wxlike_pg_runtime::SharedPg`] 构造，不建新池/runtime。
+    #[must_use]
+    pub fn from_shared(inner: wxlike_pg_runtime::SharedPg) -> Self {
+        Self { inner }
+    }
+
+    /// 取底层显式共享句柄（供需要继续注入下一代适配器的组合根复用）。
+    #[must_use]
+    pub fn shared(&self) -> &wxlike_pg_runtime::SharedPg {
+        &self.inner
     }
 
     #[must_use]
@@ -767,6 +782,23 @@ impl PgStorage {
             )));
         };
         let pool = PostgresPool::open(url)?;
+        Self::with_pool(profile, pool)
+    }
+
+    /// 从组合根显式注入的共享池构造，复用同一 `PgPool` 与同步桥 runtime。
+    pub fn with_shared(
+        profile: StorageProfile,
+        shared: wxlike_pg_runtime::SharedPg,
+    ) -> Result<Self> {
+        if !matches!(profile, StorageProfile::Postgres { .. }) {
+            return Err(PlatformError::Storage(format!(
+                "PgStorage 只接受 postgres profile：{profile}"
+            )));
+        }
+        Self::with_pool(profile, PostgresPool::from_shared(shared))
+    }
+
+    fn with_pool(profile: StorageProfile, pool: PostgresPool) -> Result<Self> {
         pool.require_objects(&required_pg_objects())?;
         pool.require_columns(&required_pg_columns())?;
         Ok(Self {

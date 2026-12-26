@@ -40,11 +40,16 @@ pub(crate) struct PgBackend {
 }
 
 impl PgBackend {
-    /// 取进程级共享连接池并跑 `SELECT 1`。
+    /// 独立打开连接池（测试/工具入口）。
     pub(crate) fn open(url: &str) -> Result<Self> {
         let shared = SharedPg::open(url).map_err(CommerceError::PgStorage)?;
+        Ok(Self::from_shared(shared))
+    }
+
+    /// 从组合根显式注入的共享句柄构造（共用 `PgPool` 与同步桥 runtime）。
+    pub(crate) fn from_shared(shared: SharedPg) -> Self {
         let pool = shared.pool().clone();
-        Ok(Self { pool, shared })
+        Self { pool, shared }
     }
 
     /// 在专属 runtime 上驱动一个 commerce 结果 future。

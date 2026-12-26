@@ -12,7 +12,7 @@
 
 | 维度 | 完成态（单一真值） | 当前状态 |
 | --- | --- | --- |
-| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；PG 仅剩 1 条外部验证类 `pg_stack_blockers()`（多实例部署/故障切换/回滚演练未签收；媒体对象字节已按 `migrations/0009` 入 PG `media.media_object_blob`，消息信箱/归档/搜索/离线/视频/投递 outbox/媒体元数据与对象均 PG 闭环）；生产池构造已统一到 `wxlike-pg-runtime` 共享 `PgPool` + 单同步桥 runtime（按 (DSN, Tokio runtime) 缓存；单服务进程即 1 池 1 runtime）；同步 `block_on`/`spawn_blocking` 桥仍在 |
+| 服务端 DB | PostgreSQL 唯一生产库；组合根 1 个共享 `PgPool`；原生 async sqlx；单 migrations 目录 | **部分达成**：默认 SQLite；`pg_stack_blockers()` 仍非空（生产拓扑/生产备份窗口未签收 + platform/server 同步桥仍在；媒体对象字节已按 `migrations/0009` 入 PG `media.media_object_blob`，消息信箱/归档/搜索/离线/视频/投递 outbox/媒体元数据与对象均 PG 闭环）；`wxlike-pg-runtime::SharedPg` 已改为组合根显式创建一次并注入各域（移除按 DSN 的全局注册表，最后持有者析构时异步安全关闭 runtime）；同步 `block_on`/`spawn_blocking` 桥仍在 |
 | 实时接入 | 单一 MqHub 收口 QUIC + `/ws`；客户端统一 `client-core::Session` + `EventSource` + wire v3 | 服务端 MqHub 模式正确；**v2 `Hello` 直连已退役（2026-12-25），QUIC `Client`、`transport-client` 与移动 FFI 统一走 v3（ClientHello+Hello→HelloAck+Auth）**；Web 已改回调推送唤醒（2026-12-25 去掉 20ms 轮询）；桌面接收泵已走共享 `QuicEventSource` 并在建连后发 `Subscribe`+按会话 `Resume`，但 outbox 仍是 1 秒 OS 线程、未接 `client-core::Session` |
 | 客户端核心 | 桌面/Web/Android/iOS 共用一个 Rust 核心、一套本地库、OS 密钥链 | **移动端已完成单核**：`CoreHandle`/`CoreGateway` 已删除，Android/iOS 只走 `WxlikeClient` + 单个 `wxlike.db`，已接 protocol v3 实时 EventSink 与群管理；桌面接收走共享 `EventSource`，但未接 `client-core::Session`，OS 密钥链未接 |
 | 通话 | 一套信令走实时连接，媒体 LiveKit SFU | **部分达成**：服务端通话 HTTP handler 已合并到 `crates/platform/src/call/{mod,room,signaling}.rs` 单一 `/api/call/*` 路由入口（2026-12-26，组合根只 merge `call::routes()`）；桌面 `callrtc` 死引擎（专用线程 + 300ms 轮询）已删除；LiveKit 未接线、信令仍走 HTTP；str0m 仅服务端冷备 |
@@ -38,18 +38,18 @@
 **剩余阻塞项（`server/src/message_backend.rs` `pg_stack_blockers()`，2026-12-25 第三批后 2 → 1）**
 
 1. **已收口（不再列为 blocker）**：媒体对象字节已从节点本地目录迁入 PG `media.media_object_blob`（根迁移 `migrations/0009_media_object_blob.sql` + `crates/features/media/src/store_pg.rs::PgObjectStore` + `MediaService::open_pg` 接线）；上传暂存与转码工作目录只是节点级 scratch，不再是对象真相。hub `delivery_outbox` 已按 M040 迁入 PG，`GovernanceLinks` 已走共享 PG 池。
-2. **多实例 PG 部署验证未完成（唯一剩余 blocker）**：设备本地手动未读/本机删除墓碑不在 `MessageStorePort` 与服务端会话列表读写路径（无对应写接口，不是双写缺口）；真实多实例全栈部署、故障切换与回滚演练仍待验证签收。部署链已补齐配置与脚本，但尚不能在未演练的情况下把 PG 设为生产唯一库。
+2. **多实例 PG 生产签收与同步桥收口（剩余 blocker）**：2026-12-26 已在本机真实 PostgreSQL 14.25 上实跑并修复物理备份/恢复、PITR、流复制主备切换（`scripts/pg_failover_drill.sh`）、逻辑回滚（`scripts/pg_rollback_drill.sh`）与停写窗口演练；设备本地手动未读/本机删除墓碑仍不在 `MessageStorePort` 与服务端会话列表读写路径（无对应写接口，不是双写缺口）。尚未完成的是生产拓扑/生产备份窗口的 DBA/ops 签收，以及 platform/server 同步桥迁移为原生 async。因此 PG 仍只能本地 opt-in，不能作为生产唯一库。
 
 **同步/双轨现状**
 
 - 服务端仍默认 SQLite（`WXLIKE_DB` 未设置时为文件库，生产 `:memory:` fail-closed 但不等于 PG）；`G00-04-PG` 仍 OPEN。
-- **进程级共享连接池已落地（2026-12-25）**：新增 `crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`），按 `(DSN, Tokio runtime id)` 复用同一个 `PgPool`（上限 16）与同一个同步桥 Tokio runtime：生产服务进程只有一个 Tokio runtime，因此同步桥与 async 处理器共享 1 池 1 runtime；测试各自创建 runtime 时互不复用，避免某个测试 runtime 关停后池内连接任务报 `A Tokio 1.x context was found, but it is being shutdown`。platform `PostgresPool`、commerce、content（含 favorites）、discovery、ledger、message archive/store、net offline、service-catalog、server mini_pg、video 的生产构造全部改为取该共享池；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身，单测仍可自建隔离池。
+- **组合根显式共享连接池（2026-12-26 收口）**：`crates/pg-runtime`（`wxlike-pg-runtime::SharedPg`）已删除按 DSN 的全局注册表；组合根 `server/src/stack/mod.rs::prepare_stack_runtime` 只调用一次 `SharedPg::connect(url)`，把同一个 `PgPool`/`SharedPg` 显式注入 platform/message/history/offline/content/video/commerce/discovery/catalog/mini。`SharedPg` 自身持有连接池与同步桥 runtime，clone 只增引用计数；最后一个句柄在 async 上下文中析构时把专属 runtime 移到短命 OS 线程关闭，避免 `Cannot drop a runtime in a context where blocking is not allowed`。独立 `open()` 测试入口也会在仓储内保留 `SharedPg` 生命周期；生产源码剩余 `PgPoolOptions::new`/`PgPool::connect` 仅在 `crates/pg-runtime` 本身。
 - `crates/platform/src/storage.rs` 的 `PostgresPool` 现为 `SharedPg` 薄包装，不再自建 runtime/连接上限；同步 trait 调用仍经共享 runtime 的 `block_on`（multi-thread worker 走 `block_in_place`，current-thread 测试走 scoped 线程）。
 - `server/src` 中 `spawn_blocking` 命中 **55 处**；`crates/platform/src` 约 **29,435 行**（整个 `crates/platform` 含测试约 64,606 行）。
-- **部署链路已补 PG 配置与备份脚本（尚未实跑签收）**：`docker-compose.yml`、`containers/server/compose.prod.yml`、`deploy/production/wxlike.env.example` 已暴露 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`（PG 当前仍需 `WXLIKE_PG_PARTIAL_OPT_IN=1`，compose healthcheck 改为 `/ready`）；`deploy/production/backup.sh` 同时支持 SQLite 与 PG `pg_dump --format=custom`，新增 `pg-backup.sh`（`pg_basebackup` + `pg_verifybackup`）与 `pg-restore-drill.sh`（离线产物校验），`deploy/runbooks/backup-restore.md` 已补 PG 备份/PITR 说明。本机无 PG 工具链，脚本只做了 `bash -n` 与逻辑审查，尚未在真实 PG/多实例环境执行演练；`docs/ops/pg-cutover-runbook.md` 仍不是已签收的生产割接记录。
+- **部署链路与本地真实 PG 演练（2026-12-26）**：`docker-compose.yml`、`containers/server/compose.prod.yml`、`deploy/production/wxlike.env.example` 已暴露 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`（PG 当前仍需 `WXLIKE_PG_PARTIAL_OPT_IN=1`，compose healthcheck 改为 `/ready`）；`backup.sh` 支持 SQLite 与 PG `pg_dump --format=custom`，`pg-backup.sh`（`pg_basebackup` + `pg_verifybackup`）与 `pg-restore-drill.sh` 已在本机真实 PostgreSQL 14.25 实跑通过，并修复了 `pg-basebackup` manifest 布尔序列化 bug 与恢复脚本 `psql` 参数 bug；`scripts/pg_pitr_drill.sh`、`scripts/pg_failover_drill.sh`（流复制主备故障切换，RTO 575ms）、`scripts/pg_rollback_drill.sh`（逻辑回滚，RTO 159ms）与 `scripts/pg_stop_write_window.sh` 均实跑通过。生产拓扑/生产备份窗口的 DBA/ops 签收仍未完成，`docs/ops/pg-cutover-runbook.md` 仍不是已签收的生产割接记录。
 - `#735` 为了避免同步 DB 饿死 MqHub 的异步投递，曾在测试中把两个重型用例串行化并把 Tokio `worker_threads` 从 4 提到 8；这是**症状压制**，不是并发架构修复（见 roadmap Phase A3 的退出条件）。
 
-**判断**：代码侧节点本地 sidecar（媒体对象字节、历史归档、搜索、离线、视频、投递 outbox）已全部 PG 闭环，消息端口与连接池也已闭环（全进程 1 个共享 `PgPool`/1 个同步桥 runtime）；剩余唯一 blocker 是真实多实例 PG 部署/故障切换/回滚演练未签收，加上同步 `block_on`/`spawn_blocking` 桥仍在请求路径，因此仍不能宣称 PG 已是生产唯一库。
+**判断**：代码侧节点本地 sidecar（媒体对象字节、历史归档、搜索、离线、视频、投递 outbox）已全部 PG 闭环，消息端口与连接池也已闭环（组合根显式 1 个共享 `PgPool`/1 个同步桥 runtime）；2026-12-26 已在本机真实 PostgreSQL 14 完成恢复/PITR/主备切换/逻辑回滚/停写窗口演练，剩余 blocker 是生产拓扑与备份窗口签收，以及同步 `block_on`/`spawn_blocking` 桥仍在请求路径，因此仍不能宣称 PG 已是生产唯一库。
 
 ## 4. 客户端：共享核心已建，但生产应用大多绕开
 
@@ -81,7 +81,7 @@
 - **可观测（2026-12-25 关闭）**：`crates/api/src/trace.rs` 的最外层 `trace_context` 中间件接受/生成 `x-request-id`（`x-trace-id` 亦可），放入 `tracing` 的 `http_request` span，响应头回写 `x-request-id`，非 2xx JSON 错误信封注入同一 `trace_id`；`crates/api` 4 个单测 + `server/tests/readiness.rs` 覆盖错误信封同 id。`OBS-TRACE-ID` 已关闭。
 - **密钥（桌面已接 OS 后端，实机证据待补）**：`NativeCore::open` 默认改用 `OsSecrets`（OS keyring 优先，Linux 无 D-Bus 快速跳过，AEAD `secrets-file.json` 加密兜底，不再写明文 `secrets.tsv`）；`OsSecrets` 实现 Rust `Secrets` 端口（二进制用 `hex:` 编码），单测证明缓存密钥写入 OS keyring 而非明文文件；桌面 `core_bridge` 同用 `OsSecrets`，`secrets_os_backed` 为运行时探测。真实 macOS/Windows/Android/iOS 钥匙串实机证据仍缺，`SECRETS-OS-BACKED` 保持 open。
 - **MqHub 生命周期（2026-12-25 完成）**：删除 `MqHub::leak()`/`HubLease`；`MqHub::shutdown_with_grace` 注销路由 → 取消 accept 循环 → 关闭连接 `TaskTracker` 并等待存活连接泵退出（有 grace 超时，超时后 abort）→ 关闭 endpoint；`Stack::shutdown` 在 HTTP 排空后按剩余预算关闭 hub。`server/tests/graceful_shutdown.rs` 覆盖 SIGTERM 退出 0 与停止接受连接。
-- **多实例（2026-12-25 代码闭环）**：媒体对象字节已入 PG `media.media_object_blob`（`PgObjectStore`），不再写节点本地对象目录；上传暂存/转码工作目录仍为节点级 scratch（进行中上传需会话粘滞，不影响已发布对象跨实例读取）。真实多实例 PG 部署/故障切换/回滚演练仍待签收。
+- **多实例（2026-12-25 代码闭环，2026-12-26 本地真实 PG 演练通过）**：媒体对象字节已入 PG `media.media_object_blob`（`PgObjectStore`），不再写节点本地对象目录；上传暂存/转码工作目录仍为节点级 scratch（进行中上传需会话粘滞，不影响已发布对象跨实例读取）。本地 PG14 已完成物理恢复/PITR/流复制主备切换/逻辑回滚/停写窗口实跑；生产环境 DBA/ops 签收仍待完成。
 - **桌面宿主例外面**：业务面已收口到 `core_dispatch`/`core_subscribe`/`core_capabilities`，但 `ui/src-tauri/src/lib.rs` 仍有 `win_control`、`win_state` 以及 macOS 的 `mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window` 作为 `NATIVE_PLATFORM_COMMANDS` 有界 raw-IPC 例外（`ui/README.md`、`ci/jobs/tests/test_ci.py` 守卫）；这些命令需要与 `core_dispatch` 同样的锁策略/错误信封测试，且不得新增例外。
 - **Tauri/glib 告警已关闭（2026-12-25）**：`ui/src-tauri/Cargo.toml`/`Cargo.lock` 为 tauri 2.13.1、gtk 0.19.0、glib 0.22.11（高于 `RUSTSEC-2024-0429` 修复线 0.20.0）；`ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT` evidence 与 `security/advisory-policy/advisories.json` 已同步更新，不再把该公告列为 Linux 桌面风险。
 
@@ -114,8 +114,8 @@
 
 | # | 附件条目 | 核对结果（基线 `7732bea8`） |
 | --- | --- | --- |
-| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（12 处独立建池归零；按 runtime id 缓存，单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
-| 2 | SQLite 默认 vs 多实例 PG 割接 | **代码侧基本收口**：消息信箱端口已补齐，媒体对象字节已入 PG `media.media_object_blob`（`migrations/0009` + `PgObjectStore`），`pg_stack_blockers()` 从 2 条降为 1 条（仅剩真实多实例部署/故障切换/回滚演练签收）；`docker-compose.yml`/`containers/server/compose.prod.yml`/`deploy/production/wxlike.env.example` 已补 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`，`backup.sh` 支持 PG 逻辑备份，新增 `pg-backup.sh`/`pg-restore-drill.sh` 物理备份与离线校验（仅 `bash -n`，尚未在真实 PG 实跑） |
+| 1 | 同步 SQLite 代码 vs 异步 PostgreSQL / 专属 runtime 桥 | **部分收口**：生产 PG 池/同步桥 runtime 已统一到 `crates/pg-runtime::SharedPg`（组合根显式创建一次并注入，移除 DSN 全局注册表；单服务进程 1 池 1 runtime）；`block_on` 桥与 `server/src` 的 `spawn_blocking` 仍在，同步仓储改 async 才能删除 |
+| 2 | SQLite 默认 vs 多实例 PG 割接 | **代码侧基本收口 + 本地真实 PG 演练通过**：消息信箱端口已补齐，媒体对象字节已入 PG `media.media_object_blob`（`migrations/0009` + `PgObjectStore`），`pg_stack_blockers()` 仍保留 1 条（生产拓扑/备份窗口签收 + 同步桥）；`docker-compose.yml`/`containers/server/compose.prod.yml`/`deploy/production/wxlike.env.example` 已补 `WXLIKE_STORAGE`/`WXLIKE_PG_URL`，`backup.sh`/`pg-backup.sh`/`pg-restore-drill.sh` 已在本机 PG14 实跑，`pg_pitr_drill.sh`/`pg_failover_drill.sh`/`pg_rollback_drill.sh`/`pg_stop_write_window.sh` 全部通过（生产签收待做） |
 | 3 | UniFFI + 移动工具链现实 | **主要问题已在 PR #736 修复，关键 CI job 已绿**；`CoreHandle`/Dart/Flutter 归档已删除，Android/iOS 均为 `WxlikeClient` 单核单库并接 wire v3 实时，群管理有类型化 FFI，Android Gradle `preBuild` 已加 `.so` 缺库预检；剩余真实签名/真机证据与推送 |
 | 4 | HTTP + QUIC 双通道 / 幂等 | **部分收口**：带幂等键的五类消息已统一 HTTP 幂等 + 同键重放/同键 QUIC 回退，跨通道不重复；无键仍走 QUIC，桌面接收泵已走共享 `QuicEventSource` 并发送 `Subscribe`/`Resume`，但 outbox 仍是 1s OS 线程、未接 `client-core::Session`；v2 `Hello` 握手与 v2 控制帧分支已于 2026-12-25 删除，所有传输统一 v3 握手。`SendFlightGate` 已因无生产调用方在 HEAD 删除，FFI 只剩粗粒度 `Mutex<()>`；桌面 `NativeCore::open` 已改用 `OsSecrets`（keyring 优先 + AEAD 文件兜底），不再默认 `FileSecrets` 明文 `secrets.tsv` |
 | 5 | str0m vs LiveKit SFU | **部分已收口**；服务端仍有两套 `/api/call/*` HTTP 路由（1v1 详情已拆到 `/api/call/session/{id}`，不再按 `cs_` 前缀分派）、LiveKit 未接线、RTC-WEAK-NET open；桌面 `callrtc` 死引擎（含 300ms 轮询与 `call://rtc`）已于 2026-12-25 删除，桌面不再链接 `wxlike-rtc` |

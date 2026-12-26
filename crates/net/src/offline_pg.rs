@@ -52,6 +52,7 @@ const OFFLINE_BUDGET_LOCK_KEY: i64 = 0x4f46_4c49_4e45_5442; // "OFLINETB"
 #[derive(Clone)]
 pub struct PgOfflineStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
     cap_per_user: usize,
     limits: OfflineLimits,
 }
@@ -72,15 +73,24 @@ impl PgOfflineStore {
         cap_per_user: usize,
         limits: OfflineLimits,
     ) -> anyhow::Result<Arc<Self>> {
-        let pool = wxlike_pg_runtime::SharedPg::connect(url)
-            .await?
-            .pool()
-            .clone();
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
         Ok(Arc::new(Self {
             pool,
+            _shared: Some(shared),
             cap_per_user: cap_per_user.max(1),
             limits,
         }))
+    }
+
+    /// 从组合根显式注入的共享池构造（不新建池/runtime）。
+    pub fn from_pool(pool: PgPool, cap_per_user: usize, limits: OfflineLimits) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            _shared: None,
+            cap_per_user: cap_per_user.max(1),
+            limits,
+        })
     }
 
     /// 连接池句柄（集成测试做直连播种/断言时使用；生产路径不需要）。

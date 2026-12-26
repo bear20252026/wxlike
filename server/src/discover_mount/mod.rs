@@ -53,11 +53,32 @@ pub async fn assemble_with_publishing(
     pg_url: Option<&str>,
     publishing: Option<std::sync::Arc<wxlike_publishing::PublishingDomain>>,
 ) -> anyhow::Result<DiscoverBundle> {
-    let catalog = catalog::assemble(platform, db_path, pg_url, publishing).await?;
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::connect(url)
+                .await
+                .map_err(|err| anyhow::anyhow!("discover pg connect failed: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_shared_pg_publishing(platform, db_path, secrets, shared.as_ref(), publishing)
+        .await
+}
+
+/// 组合根显式注入共享 PG 句柄的单一入口：catalog 与 discovery 共用同一 `PgPool`。
+pub async fn assemble_with_shared_pg_publishing(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    secrets: &AppSecrets,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+    publishing: Option<std::sync::Arc<wxlike_publishing::PublishingDomain>>,
+) -> anyhow::Result<DiscoverBundle> {
+    let catalog = catalog::assemble_with_shared_pg(platform, db_path, pg, publishing).await?;
     let redis_url = std::env::var("WXLIKE_REDIS_URL")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let discovery = discovery::assemble(platform, secrets, pg_url, redis_url.as_deref()).await?;
+    let discovery =
+        discovery::assemble_with_shared_pg(platform, secrets, pg, redis_url.as_deref()).await?;
     Ok(DiscoverBundle { catalog, discovery })
 }

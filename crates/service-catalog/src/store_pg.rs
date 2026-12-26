@@ -49,18 +49,34 @@ use crate::store::OrderStore;
 #[derive(Clone)]
 pub struct PgOrderStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgOrderStore {
     /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
     /// （M036）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgOfflineStore` 同风格）。
     pub async fn open(url: &str) -> Result<Arc<Self>> {
-        let pool = wxlike_pg_runtime::SharedPg::connect(url)
+        let shared = wxlike_pg_runtime::SharedPg::connect(url)
             .await
-            .map_err(pg_err)?
-            .pool()
-            .clone();
-        Ok(Arc::new(Self { pool }))
+            .map_err(pg_err)?;
+        Ok(Self::from_shared(shared))
+    }
+
+    /// 从组合根显式注入的共享句柄构造（同时持有运行时生命周期）。
+    pub fn from_shared(shared: wxlike_pg_runtime::SharedPg) -> Arc<Self> {
+        let pool = shared.pool().clone();
+        Arc::new(Self {
+            pool,
+            _shared: Some(shared),
+        })
+    }
+
+    /// 从已有连接池构造（调用方负责持有池所属的共享句柄/运行时）。
+    pub fn from_pool(pool: PgPool) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            _shared: None,
+        })
     }
 
     /// 连接池句柄（集成测试做直连播种/断言时使用；生产路径不需要）。

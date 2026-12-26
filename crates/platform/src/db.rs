@@ -69,6 +69,15 @@ impl Db {
         Ok(Self { storage })
     }
 
+    /// 按组合根显式注入的 PostgreSQL 共享池打开（不按 DSN 再建第二份池）。
+    pub fn open_postgres_shared(shared: wxlike_pg_runtime::SharedPg) -> Result<Self> {
+        let profile = StorageProfile::Postgres {
+            url: shared.url().unwrap_or_default().to_owned(),
+        };
+        let storage = DbStorage::Postgres(Arc::new(PgStorage::with_shared(profile, shared)?));
+        Ok(Self { storage })
+    }
+
     /// 后端探活：SQLite 跑 `SELECT 1`，PG 走共享池健康检查。
     pub fn health(&self) -> Result<()> {
         match &self.storage {

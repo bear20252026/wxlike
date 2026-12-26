@@ -101,7 +101,7 @@ payload = {
         "start_wal_location": "${START_WAL}",
     },
     "wal_archive": {
-        "included": ${WAL_INCLUDED},
+        "included": "${WAL_INCLUDED}" == "true",
         "path": "wal-archive.tar.gz" if "${WAL_INCLUDED}" == "true" else None,
         "sha256": "${WAL_SHA}" or None,
         "bytes": int("${WAL_BYTES}"),

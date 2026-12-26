@@ -141,11 +141,13 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          server/src/stack/hub_outbox_pg.rs、server/src/history/archive_port.rs、\
          server/src/history/search_port.rs、crates/features/media/src/store_pg.rs、\
          crates/net/src/mq_hub/{archive_port,delivery,session,state,tasks}.rs",
-        "多实例 PG 部署验证：设备本地手动未读/本机删除墓碑不在 MessageStorePort 与 \
-         服务端会话列表读写路径（无对应写接口，不是双写缺口）；消息信箱端口已补齐 \
-         MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, conversation_prefs} \
-         且 platform 不再保留具体 SQLite 句柄或过渡注入接口，但真实多实例 PG 全栈部署、\
-         故障切换与回滚演练验证尚未完成",
+        "多实例 PG 生产签收与同步桥收口：设备本地手动未读/本机删除墓碑不在 \
+         MessageStorePort 与服务端会话列表读写路径（无对应写接口，不是双写缺口）；\
+         消息信箱端口已补齐 MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, \
+         conversation_prefs}，platform 不再保留具体 SQLite 句柄或过渡注入接口；\
+         2026-12-26 本机真实 PostgreSQL 14 已完成物理恢复、PITR、流复制主备切换、\
+         逻辑回滚与停写窗口演练，但生产拓扑/生产备份窗口尚未签收，且 platform/server \
+         的同步 .block_on/spawn_blocking 桥尚未迁移为原生 async，故 PG 仍不能作为生产唯一库",
     ]
 }
 
@@ -216,16 +218,32 @@ pub async fn build_message_read_port(
     backend: &MessageBackend,
     sqlite: Option<Arc<MessageStore>>,
 ) -> anyhow::Result<Arc<dyn MessageStorePort>> {
+    let shared = match backend {
+        MessageBackend::Postgres { url } => Some(
+            wxlike_pg_runtime::SharedPg::connect(url)
+                .await
+                .map_err(|e| anyhow::anyhow!("connect postgres shared pool: {e}"))?,
+        ),
+        MessageBackend::Sqlite => None,
+    };
+    build_message_read_port_shared(backend, sqlite, shared.as_ref()).await
+}
+
+/// 从组合根显式注入的共享 PG 句柄装配消息读端口（不按 DSN 另建池）。
+pub async fn build_message_read_port_shared(
+    backend: &MessageBackend,
+    sqlite: Option<Arc<MessageStore>>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+) -> anyhow::Result<Arc<dyn MessageStorePort>> {
     match backend {
         MessageBackend::Sqlite => {
             let sqlite = sqlite
                 .ok_or_else(|| anyhow::anyhow!("sqlite 后端装配需要共享 MessageStore 实例"))?;
             Ok(sqlite_read_port(sqlite))
         }
-        MessageBackend::Postgres { url } => {
-            let pg = PgMessageStore::open(url)
-                .await
-                .map_err(|e| anyhow::anyhow!("open postgres message store: {e}"))?;
+        MessageBackend::Postgres { .. } => {
+            let shared = pg.ok_or_else(|| anyhow::anyhow!("PG 消息端口缺少组合根共享池"))?;
+            let pg = PgMessageStore::from_shared(shared.clone());
             Ok(Arc::new(pg) as Arc<dyn MessageStorePort>)
         }
     }
@@ -248,12 +266,29 @@ pub async fn open_message_port(
     backend: &MessageBackend,
     sqlite_path: Option<&str>,
 ) -> anyhow::Result<Arc<dyn MessageStorePort>> {
+    let shared = match backend {
+        MessageBackend::Postgres { url } => Some(
+            wxlike_pg_runtime::SharedPg::connect(url)
+                .await
+                .map_err(|e| anyhow::anyhow!("connect postgres shared pool: {e}"))?,
+        ),
+        MessageBackend::Sqlite => None,
+    };
+    open_message_port_shared(backend, sqlite_path, shared.as_ref()).await
+}
+
+/// 组合根显式注入共享 PG 句柄的邮箱装配（SQLite 分支忽略 `pg`）。
+pub async fn open_message_port_shared(
+    backend: &MessageBackend,
+    sqlite_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+) -> anyhow::Result<Arc<dyn MessageStorePort>> {
     match backend {
         MessageBackend::Sqlite => {
             let mailbox = Arc::new(MessageStore::open(sqlite_path)?);
-            build_message_read_port(backend, Some(mailbox)).await
+            build_message_read_port_shared(backend, Some(mailbox), None).await
         }
-        MessageBackend::Postgres { .. } => build_message_read_port(backend, None).await,
+        MessageBackend::Postgres { .. } => build_message_read_port_shared(backend, None, pg).await,
     }
 }
 
