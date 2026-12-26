@@ -348,6 +348,7 @@ export const ACTIONS = {
   // CALL_ROUTES 对一遍，两边写歪任一处都红。控制类端点服务端回 204，桥读成 {}。
   callState: "call.state",
   callStart: "call.start",
+  callLivekitToken: "call.livekit_token",
   callJoin: "call.join",
   callLeave: "call.leave",
   callMute: "call.mute",

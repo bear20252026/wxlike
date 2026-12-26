@@ -700,8 +700,8 @@ describe("静态守卫：旧 HTTP 回流禁止 + 同源名单（#294/#686）", {
     }
   });
 
-  it("六域 action 名单同源：DOMAIN_REGISTRY actions ↔ core-contract ↔ Rust 桥（12/10/16/4/6/6）", () => {
-    const expected: Record<string, number> = { calls: 12, video: 10, moments: 16, files: 4, discover: 6, mini: 6 };
+  it("六域 action 名单同源：DOMAIN_REGISTRY actions ↔ core-contract ↔ Rust 桥（13/10/16/4/6/6）", () => {
+    const expected: Record<string, number> = { calls: 13, video: 10, moments: 16, files: 4, discover: 6, mini: 6 };
     for (const [id, n] of Object.entries(expected)) {
       const parity = disk.registryParity.find((p) => p.id === id);
       expect(parity, `缺少 ${id} 对账`).toBeTruthy();
