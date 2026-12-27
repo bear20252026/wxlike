@@ -119,7 +119,7 @@ jobs:
         shard:
         - 0
         - 1
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ needs.select.outputs.full_tier == 'true' && matrix.shard == 1 && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
