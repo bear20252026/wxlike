@@ -32,7 +32,8 @@ chacha20poly1305 = "0.10"
 rand = "0.8"
 hex = "0.4"
 rusqlite = { version = "0.41", features = ["bundled"] }
-tauri-plugin-notification = "2"
+# 直接调用 notify-rust 4.19（Linux 走 zbus 6.9+，避开 tauri-plugin-notification 2.x 的 zbus 5.19 未修复公告）
+notify-rust = "4.19"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = "2"

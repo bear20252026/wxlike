@@ -2,7 +2,6 @@ use super::super::*;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_clipboard_manager::ClipboardExt as _;
 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
-use tauri_plugin_notification::NotificationExt as _;
 
 pub(crate) const PLATFORM_SECRET_SERVICE: &str = "wxlike-desktop";
 pub(crate) const PLATFORM_BLOB_MAX: usize = 8 * 1024 * 1024;
@@ -242,20 +241,11 @@ fn platform_group_0_router<R: tauri::Runtime>(
         }
 
         // ---- 通知 ----
-        // 契约：插件/平台不可用时 permission/request 回 state:"unsupported"（不是错误信封）。
-        "platform.notification.permission" => {
-            let state = match app.notification().permission_state() {
-                Ok(state) => notif_permission_str(state),
-                Err(_) => "unsupported",
-            };
-            Ok(serde_json::json!({"state": state}))
-        }
-        "platform.notification.request" => {
-            let state = match app.notification().request_permission() {
-                Ok(state) => notif_permission_str(state),
-                Err(_) => "unsupported",
-            };
-            Ok(serde_json::json!({"state": state}))
+        // 桌面端不要求运行时通知授权（与 tauri-plugin-notification 桌面实现一致，
+        // permission_state/request_permission 恒为 Granted）。直接调用 notify-rust，
+        // 不再引入固定 zbus 5.19 的插件依赖。
+        "platform.notification.permission" | "platform.notification.request" => {
+            Ok(serde_json::json!({"state": "granted"}))
         }
         "platform.notification.show" => {
             let title = required_str(&req.params, "title")?;
@@ -269,10 +259,10 @@ fn platform_group_0_router<R: tauri::Runtime>(
                 .get("silent")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            let mut notification = app.notification().builder().title(title).body(body);
-            if silent {
-                notification = notification.silent();
-            }
+            let mut notification = notify_rust::Notification::new();
+            notification.summary(&title).body(body);
+            // 桌面旧插件同样只把 silent 作为移动端参数，不改变桌面提示音。
+            let _ = silent;
             notification
                 .show()
                 .map_err(|e| platform_plugin_err("弹出通知", e))?;
@@ -501,15 +491,6 @@ pub(crate) fn platform_window_err(e: tauri::Error) -> BridgeError {
 
 pub(crate) fn platform_plugin_err<E: std::fmt::Display>(what: &str, e: E) -> BridgeError {
     BridgeError::NotImpl(format!("{what}失败（插件未初始化或当前平台不支持）：{e}"))
-}
-
-pub(crate) fn notif_permission_str(state: tauri::plugin::PermissionState) -> &'static str {
-    match state {
-        tauri::plugin::PermissionState::Granted => "granted",
-        tauri::plugin::PermissionState::Denied => "denied",
-        tauri::plugin::PermissionState::Prompt => "prompt",
-        tauri::plugin::PermissionState::PromptWithRationale => "prompt_with_rationale",
-    }
 }
 
 // ============================ 托盘 ============================

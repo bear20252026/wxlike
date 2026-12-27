@@ -24,6 +24,52 @@ use wxlike_client_core::ports::SecretError;
 use super::vault::{SecretVault, SECRETS_DATA_FILE, SECRETS_KEY_FILE};
 use super::{redact_log_text, SecretsBackend};
 
+/// 桌面 OS 钥匙串统一适配层：`keyring-core` 只提供接口与默认 store 槽位，
+/// 各平台 store 显式注册，避免 `default-features=false` 静默落内存 mock。
+mod keyring {
+    use std::sync::OnceLock;
+
+    pub use keyring_core::{Error, Result};
+
+    static STORE_INIT: OnceLock<std::result::Result<(), String>> = OnceLock::new();
+
+    fn init_store() -> std::result::Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let store =
+            apple_native_keyring_store::keychain::Store::new().map_err(|err| err.to_string())?;
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new().map_err(|err| err.to_string())?;
+        #[cfg(target_os = "linux")]
+        let store =
+            zbus_secret_service_keyring_store::Store::new().map_err(|err| err.to_string())?;
+        keyring_core::set_default_store(store);
+        Ok(())
+    }
+
+    pub struct Entry(keyring_core::Entry);
+
+    impl Entry {
+        pub fn new(service: &str, user: &str) -> Result<Self> {
+            if STORE_INIT.get_or_init(init_store).is_err() {
+                return Err(Error::NoDefaultStore);
+            }
+            keyring_core::Entry::new(service, user).map(Self)
+        }
+
+        pub fn get_password(&self) -> Result<String> {
+            self.0.get_password()
+        }
+
+        pub fn set_password(&self, password: &str) -> Result<()> {
+            self.0.set_password(password)
+        }
+
+        pub fn delete_credential(&self) -> Result<()> {
+            self.0.delete_credential()
+        }
+    }
+}
+
 /// 读结果：区分 keyring 命中 / 可达但缺失 / 文件命中 / 整体不可用。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SecretRead {

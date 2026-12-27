@@ -28,15 +28,25 @@ chacha20poly1305 = { workspace = true }
 # AEAD secrets-file.json 信封的 base64 编解码（与桌面 ui 同版本线）
 base64 = "0.23"
 
-# OS 钥匙串（keyring）只在桌面三平台启用；移动端 Kotlin/Swift 壳各自用
+# OS 钥匙串只在桌面三平台启用；移动端 Kotlin/Swift 壳各自用
 # Android Keystore / iOS Keychain 保存会话凭据（尚未经 Rust `Secrets` 端口注入），
 # wasm 客户端不依赖本 crate。按 target_os 门控
 # 而非 target_arch，避免被 ci/jobs/build/check_wasm.py 的 Cargo.toml 标记扫描误判。
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-# keyring 3 没有 default features；不显式启用平台后端会静默落 mock 凭证库，
-# 导致 macOS/Windows/Linux 全部“写得进但新 Entry 读不回”并降级 AEAD 文件。
-# 这里按平台显式打开真实 Keychain / Credential Manager / Secret Service。
-keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+# 直接接 keyring-core + 各平台 store（不走 keyring 3 的 async-secret-service/zbus 4
+# 或 keyring 4 兼容层固定的 zbus 5）：Linux 用 zbus-secret-service-keyring-store 2
+# （secret-service 6 / zbus 6.9+，修复 RUSTSEC-2026-0724），macOS 用
+# apple-native Keychain，Windows 用 Credential Manager。
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring-core = "1"
+windows-native-keyring-store = "1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -6,18 +6,30 @@
 
 `crates/client-native/Cargo.toml` 之前声明 `keyring = "3"` 且关闭了 default features（为了不引入 Linux 的同步 dbus 依赖），但没有显式打开平台后端。`keyring` 3 在没有任何平台 feature 时会退化为**内存 mock credential store**：写入返回成功，但新建 `Entry` 后读不回，桌面实际一直走 AEAD `secrets-file.json` 回退，而不是系统钥匙串。
 
-修复后的桌面三平台声明（`crates/client-native/Cargo.toml`）：
+2026-12-27 安全更新：keyring 3 的 `async-secret-service` 链锁 `zbus 4.4.0`，命中新公告
+`RUSTSEC-2026-0724`（未知 D-Bus header 可让连接停止读取，修复版本 `zbus >= 6.9.0`），
+且 `keyring 4` 兼容层固定依赖 `zbus 5.19.0` 同样未修复。因此不再依赖 `keyring` 兼容层，
+改为直接接 `keyring-core 1` + 各平台 store（`crates/client-native/Cargo.toml`）：
 
 ```toml
-keyring = { version = "3", default-features = false, features = [
-  "apple-native", "windows-native",
-  "async-secret-service", "async-io", "crypto-rust",
-] }
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring-core = "1"
+windows-native-keyring-store = "1"
 ```
 
-- macOS → `apple-native`（Keychain）
-- Windows → `windows-native`（Credential Manager）
-- Linux → `async-secret-service` + `async-io` + `crypto-rust`（纯 Rust zbus Secret Service，不依赖 `libdbus-1-dev`；无 Secret Service 的环境仍快速跳过并回退 AEAD 加密文件）
+- macOS → `apple-native-keyring-store`（Keychain）
+- Windows → `windows-native-keyring-store`（Credential Manager）
+- Linux → `zbus-secret-service-keyring-store 2` → `secret-service 6.0.0` / `zbus 6.9.0`（纯 Rust Secret Service，不依赖 `libdbus-1-dev`；无 Secret Service 的环境仍快速跳过并回退 AEAD 加密文件）
+- `crates/client-native/src/secrets/os.rs` 内 `keyring` 适配层在首次 `Entry::new` 时通过 `OnceLock` 显式调用各平台 `Store::new()` 并 `set_default_store`，初始化失败返回 `NoDefaultStore`，不会静默退化为内存 mock。
+- 桌面独立工程 `ui/src-tauri` 同步移除 `tauri-plugin-notification 2.x`（其 Linux 目标固定 `zbus 5.19.0`，无修复版）：`platform.notification.permission/request` 保持桌面恒为 `granted`（与插件桌面实现一致），`platform.notification.show` 改为 `wxlike-desktop-core` 直接调用 `notify-rust 4.19`（解析到 `zbus 6.9.0`），`capabilities/default.json` 移除 `notification:default`。
 - 移动端未启用 keyring：Android/iOS 原生壳自行保存会话凭据，未接入 Rust `Secrets` 端口（见第 4 节）。
 
 同时 `crates/client-native/src/secrets/os.rs` 的 `write_durable` 已区分「回读不一致」与「回读失败」并返回真实错误，不再把 keyring 写入失败静默当成成功。

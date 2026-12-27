@@ -54,9 +54,10 @@ fn register_managed_states(app: &tauri::App, state: AppState) {
 /// command registry is testable next to the code it calls.
 pub fn run() -> Result<(), tauri::Error> {
     // platform 域的原生能力插件：全部是 Rust 侧直接调用（core_dispatch 内
-    // `app.notification()` 等），不经过 IPC，因此不需要改 capabilities JSON。
+    // `app.dialog()` / `app.autolaunch()` 等），不经过 IPC，因此不需要改 capabilities JSON。
+    // 桌面通知由 wxlike-desktop-core 直接调用 notify-rust，不挂 tauri-plugin-notification
+    // （该插件 2.x 固定 zbus 5.19，命中 RUSTSEC-2026-0724 且无修复版）。
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--wxlike-autostart"]),
