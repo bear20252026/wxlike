@@ -5,7 +5,7 @@
 本脚本不编译 Swift，只检查：
 1. 旧文件/符号没有回流；
 2. 实时连接、群管理与 Keychain 会话凭证恢复/续期在 Swift 网关真实接线
-   （subscribeEvents/startRealtime/groupCreate/groupRename/sessionToken/setSessionCredentials/refreshSession）；
+   （subscribeEvents/startRealtime/groupCreate/groupRename/sessionToken/setSessionCredentials/refreshSession/runAuthorized）；
 3. 壳内不再出现按 action 字符串派发的 JSON 通道。
 退出码非 0 表示发现回流或缺口。
 """
@@ -39,6 +39,9 @@ REQUIRED_GATEWAY_TOKENS = [
     "sessionRefreshToken",
     "setSessionCredentials",
     "refreshSession",
+    # 运行期 401 自动续期并重试一次（与 Android SessionRequestRetry 对等）。
+    "runAuthorized",
+    "persistCurrentCredentials",
 ]
 
 

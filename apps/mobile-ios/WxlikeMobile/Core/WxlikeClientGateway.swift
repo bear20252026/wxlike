@@ -72,6 +72,65 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         try await runBlocking { try client.clearToken() }
     }
 
+    // MARK: 401 自动续期（与 Android SessionExecutor/SessionRequestRetry 对等）
+
+    /// 业务调用统一入口：首次抛出 `WxlikeError.unauthorized` 时经 FFI `refresh_session()`
+    /// 续期（单飞/轮换状态机在 Rust `client-core::refresh_kernel`），成功后把轮换后的
+    /// access/refresh/expires 整体覆盖回 Keychain，并用新 token 重试原调用恰好一次。
+    ///
+    /// 失败语义与 Android 对齐：
+    /// * 网络/5xx 瞬时失败（`retryable=true`）→ 抛 `Network` 临时不可用，**保留 Keychain 凭证、不登出**；
+    /// * 服务端明确拒绝（`logout_required=true`）→ 清 Keychain 条目并原样抛 401；
+    /// * 第二次仍 401 直接上抛，不循环刷新。
+    private func runAuthorized<T>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        do {
+            return try await runBlocking(work)
+        } catch let error as WxlikeError {
+            guard case .unauthorized(_) = error else { throw error }
+            let result: SessionRefreshResult
+            do {
+                result = try await runBlocking { try self.client.refreshSession() }
+            } catch {
+                throw WxlikeError.network(detail: "会话续期暂时不可用：\(error.localizedDescription)")
+            }
+            if result.refreshed {
+                if let persistenceError = persistCurrentCredentials() {
+                    throw WxlikeError.unexpected(
+                        detail: "会话已续期但未能写入 Keychain：\(persistenceError)"
+                    )
+                }
+                return try await runBlocking(work)
+            }
+            if result.logoutRequired {
+                KeychainStore.shared.clearSession()
+                throw error
+            }
+            if result.retryable {
+                let reason = result.error.isEmpty ? "请稍后重试" : result.error
+                throw WxlikeError.network(detail: "会话续期暂时不可用：\(reason)")
+            }
+            throw error
+        }
+    }
+
+    /// 自动续期成功后把 Rust 内存里的新凭证整体覆盖到 Keychain；返回失败原因（nil=成功）。
+    private func persistCurrentCredentials() -> String? {
+        guard let token = self.client.sessionToken(),
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "核心未返回 access token"
+        }
+        do {
+            try KeychainStore.shared.saveSession(
+                accessToken: token,
+                refreshToken: self.client.sessionRefreshToken(),
+                expiresAtMs: self.client.sessionExpiresAt()
+            )
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     // MARK: 账号 / 连接
 
     @discardableResult
@@ -89,7 +148,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     /// 注册推送设备 token（APNs alert 用 `ios`，PushKit VoIP 用 `ios_voip`）。
     public func registerPushToken(platform: String = "ios", token: String) async throws {
         let client = self.client
-        try await runBlocking { try client.registerPushToken(platform: platform, token: token) }
+        try await runAuthorized { try client.registerPushToken(platform: platform, token: token) }
     }
 
     public func logout() async throws {
@@ -100,7 +159,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func connect() async throws -> LiveInfo {
         let client = self.client
-        return try await runBlocking { try client.connect() }
+        return try await runAuthorized { try client.connect() }
     }
 
     public func disconnect() async {
@@ -111,7 +170,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func liveInfo() async throws -> LiveInfo {
         let client = self.client
-        return try await runBlocking { try client.liveInfo() }
+        return try await runAuthorized { try client.liveInfo() }
     }
 
     // MARK: 会话 / 消息读
@@ -119,13 +178,13 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func conversations() async throws -> ConversationList {
         let client = self.client
-        return try await runBlocking { try client.conversations() }
+        return try await runAuthorized { try client.conversations() }
     }
 
     @discardableResult
     public func history(conv: String, beforeSeq: Int64, limit: Int64) async throws -> MessagePage {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.history(conv: conv, beforeSeq: beforeSeq, limit: limit)
         }
     }
@@ -133,13 +192,13 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func unread(conv: String) async throws -> UnreadState {
         let client = self.client
-        return try await runBlocking { try client.unread(conv: conv) }
+        return try await runAuthorized { try client.unread(conv: conv) }
     }
 
     @discardableResult
     public func markRead(conv: String, uptoSeq: Int64) async throws -> UnreadState {
         let client = self.client
-        return try await runBlocking { try client.markRead(conv: conv, uptoSeq: uptoSeq) }
+        return try await runAuthorized { try client.markRead(conv: conv, uptoSeq: uptoSeq) }
     }
 
     // MARK: 短信验证码登录
@@ -282,7 +341,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func sendText(conv: String, text: String) async throws -> SendOutcome {
         let client = self.client
-        return try await runBlocking { try client.sendText(conv: conv, text: text) }
+        return try await runAuthorized { try client.sendText(conv: conv, text: text) }
     }
 
     @discardableResult
@@ -293,7 +352,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         idempotencyKey: String
     ) async throws -> SendOutcome {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.sendImage(
                 conv: conv,
                 mediaId: mediaId,
@@ -314,7 +373,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         digest: String
     ) async throws -> FfiMediaUploadSession {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.mediaUploadBegin(
                 purpose: purpose,
                 name: name,
@@ -333,7 +392,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         digest: String
     ) async throws -> FfiUploadPartAck {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.mediaUploadPart(
                 uploadId: uploadId,
                 offset: offset,
@@ -346,7 +405,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func mediaUploadComplete(uploadId: String, digest: String) async throws -> FfiMediaUploadResult {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.mediaUploadComplete(uploadId: uploadId, digest: digest)
         }
     }
@@ -354,14 +413,14 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func mediaUploadStatus(uploadId: String) async throws -> FfiMediaUploadStatus {
         let client = self.client
-        return try await runBlocking { try client.mediaUploadStatus(uploadId: uploadId) }
+        return try await runAuthorized { try client.mediaUploadStatus(uploadId: uploadId) }
     }
 
     /// 读取媒体字节（thumb=true 取缩略图）。图片渲染只使用这里返回的真实 Data。
     @discardableResult
     public func mediaBlobGet(mediaId: String, thumb: Bool) async throws -> FfiMediaBlob {
         let client = self.client
-        return try await runBlocking { try client.mediaBlobGet(mediaId: mediaId, thumb: thumb) }
+        return try await runAuthorized { try client.mediaBlobGet(mediaId: mediaId, thumb: thumb) }
     }
 
     // MARK: Outbox（读 Rust 持久化状态；Swift 不自建队列）
@@ -369,25 +428,25 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func outboxStatus() async throws -> OutboxSummary {
         let client = self.client
-        return try await runBlocking { try client.outboxStatus() }
+        return try await runAuthorized { try client.outboxStatus() }
     }
 
     @discardableResult
     public func flushOutbox() async throws -> FlushReport {
         let client = self.client
-        return try await runBlocking { try client.flushOutbox() }
+        return try await runAuthorized { try client.flushOutbox() }
     }
 
     @discardableResult
     public func retryOutbox(taskId: String) async throws -> OutboxSummary {
         let client = self.client
-        return try await runBlocking { try client.retryOutbox(taskId: taskId) }
+        return try await runAuthorized { try client.retryOutbox(taskId: taskId) }
     }
 
     @discardableResult
     public func dropOutbox(taskId: String) async throws -> Bool {
         let client = self.client
-        return try await runBlocking { try client.dropOutbox(taskId: taskId) }
+        return try await runAuthorized { try client.dropOutbox(taskId: taskId) }
     }
 
     // MARK: 实时事件（WxlikeClient.start_realtime + subscribe_events，protocol v3）
@@ -405,7 +464,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     /// 启动 WS 实时长连接（幂等；要求已登录，断线自动退避重连）。
     public func startRealtime() async throws {
         let client = self.client
-        try await runBlocking { try client.startRealtime() }
+        try await runAuthorized { try client.startRealtime() }
     }
 
     /// 停止实时长连接（幂等，不清凭据/缓存）。
@@ -428,7 +487,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         idempotencyKey: String
     ) async throws -> FfiGroupCreated {
         let client = self.client
-        return try await runBlocking {
+        return try await runAuthorized {
             try client.groupCreate(name: name, memberIds: memberIds, idempotencyKey: idempotencyKey)
         }
     }
@@ -436,13 +495,13 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     @discardableResult
     public func groupRename(groupId: String, name: String) async throws -> FfiGroupInfo {
         let client = self.client
-        return try await runBlocking { try client.groupRename(groupId: groupId, name: name) }
+        return try await runAuthorized { try client.groupRename(groupId: groupId, name: name) }
     }
 
     @discardableResult
     public func groupInfo(groupId: String) async throws -> FfiGroupInfo {
         let client = self.client
-        return try await runBlocking { try client.groupInfo(groupId: groupId) }
+        return try await runAuthorized { try client.groupInfo(groupId: groupId) }
     }
 }
 
