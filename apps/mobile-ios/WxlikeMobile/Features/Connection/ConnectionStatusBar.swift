@@ -66,6 +66,9 @@ struct ConnectionView: View {
                         Text("尚未取得 liveInfo（点击下方“立即探测”）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let error = app.sessionPersistenceError {
+                        row("会话持久化", value: error)
+                    }
                 }
                 Section("实时事件通道（WxlikeClient EventSink）") {
                     Text(store.lastRealtimeEvent)

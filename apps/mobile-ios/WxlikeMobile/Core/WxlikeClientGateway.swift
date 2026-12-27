@@ -26,6 +26,52 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         client.session()
     }
 
+    // MARK: 会话凭据（只经内存槽进出 Rust 内核；持久化由 KeychainStore 负责）
+
+    /// 当前内存中的 access token；未登录为 nil。不打印、不写入日志。
+    public func sessionToken() -> String? {
+        client.sessionToken()
+    }
+
+    /// 当前内存中的 refresh token；未签发为 nil。
+    public func sessionRefreshToken() -> String? {
+        client.sessionRefreshToken()
+    }
+
+    /// 登录首跳 access token 过期时间（毫秒时间戳）；未知为 nil。
+    public func sessionExpiresAt() -> Int64? {
+        client.sessionExpiresAt()
+    }
+
+    /// 冷启动从 Keychain 解密后一次性注入 access/refresh/expires 三个内存槽。
+    public func setSessionCredentials(
+        accessToken: String,
+        refreshToken: String?,
+        expiresAtMs: Int64?
+    ) async throws {
+        let client = self.client
+        try await runBlocking {
+            try client.setSessionCredentials(
+                accessToken: accessToken,
+                refreshToken: refreshToken,
+                expiresAtMs: expiresAtMs
+            )
+        }
+    }
+
+    /// 用内存中的 refresh_token 静默续期（单飞/轮换状态机在 Rust `refresh_session`）。
+    /// 成功后通过 `sessionToken/sessionRefreshToken/sessionExpiresAt` 读回新凭证并覆盖 Keychain。
+    public func refreshSession() async throws -> SessionRefreshResult {
+        let client = self.client
+        return try await runBlocking { try client.refreshSession() }
+    }
+
+    /// 清除内核内存 token（退出登录/续期被拒降级时调用）；不触碰 SQLite。
+    public func clearToken() async throws {
+        let client = self.client
+        try await runBlocking { try client.clearToken() }
+    }
+
     // MARK: 账号 / 连接
 
     @discardableResult

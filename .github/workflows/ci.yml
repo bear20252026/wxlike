@@ -907,6 +907,13 @@ jobs:
     - name: Verify shell↔core contract (actions / FFI types / core methods)
       shell: bash
       run: node scripts/mobile/verify-bindings.mjs --skip-build
+    - name: Verify Swift static guards (single core + Keychain session wiring)
+      shell: bash
+      run: 'python3 apps/mobile-ios/scripts/verify_actions.py
+
+        python3 apps/mobile-ios/scripts/verify_swift_static.py
+
+        '
     - name: Install iOS Rust targets (macOS only)
       if: runner.os == 'macOS'
       shell: bash

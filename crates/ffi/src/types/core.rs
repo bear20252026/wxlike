@@ -7,9 +7,9 @@
 //! 数字一律用 `i64`（含时间戳与 seq）：Kotlin `Long` / Swift `Int64` 都精确表示，
 //! 避免 `u64` 在绑定层映射成无符号大整数或 `BigInt` 的差异。
 
-/// 一次会话凭据。token 本身不出现在这里——移动端不需要看它，
-/// 存它的是 Rust（`crates/ffi/src/cache_adapter.rs` 经统一 `SqliteStore` 落盘），
-/// 发请求时由 Rust 带上。
+/// 一次会话凭据。token 本身不出现在这里——移动端不需要看它；
+/// Rust `WxlikeClient` 只在进程内存槽持有 token，持久化由原生壳 OS 安全存储
+/// （Android Keystore / iOS Keychain）负责，绝不写入 SQLite，发请求时由 Rust 带上。
 #[derive(uniffi::Record, Clone, Debug)]
 pub struct SessionInfo {
     pub user_id: String,

@@ -31,6 +31,8 @@ final class AppState: ObservableObject {
     @Published var bootstrap: BootstrapState = .loading
     @Published var isSignedIn: Bool = false
     @Published var baseURL: String
+    /// Keychain 会话读写失败的最后一条真实原因；nil 表示最近一次读写成功或未尝试。
+    @Published var sessionPersistenceError: String?
 
     let connection: ConnectionStore
 
@@ -71,6 +73,10 @@ final class AppState: ObservableObject {
 
             self.client = client
             await connection.attach(client: client)
+            // 冷启动：从 Keychain 读出加密会话凭证并注入唯一 Rust 内核的内存槽；
+            // access 已过期时立即经 FFI refresh_session 轮换并覆盖落盘。失败如实显示，
+            // 拿不到有效凭证就停在未登录态，不伪造已登录。
+            await restoreSessionIfNeeded(client: client)
             isSignedIn = client.session().signedIn
             bootstrap = .ready
             if isSignedIn {
@@ -88,9 +94,12 @@ final class AppState: ObservableObject {
         guard let client else { return }
         isSignedIn = client.session().signedIn
         if isSignedIn {
+            // 登录/扫码/短信验证成功后的统一收口：先加密落盘到 Keychain，再启动实时。
+            persistCurrentSession(client: client)
             PushCallManager.shared.attach(client: client)
             Task { await connection.startRealtime() }
         } else {
+            KeychainStore.shared.clearSession()
             PushCallManager.shared.detach()
         }
     }
@@ -99,7 +108,64 @@ final class AppState: ObservableObject {
         PushCallManager.shared.detach()
         await client?.stopRealtime()
         try? await client?.logout()
+        // 退出登录：Keychain 密文、内核内存 token、本地消息/队列三者一起清。
+        KeychainStore.shared.clearSession()
+        sessionPersistenceError = nil
         isSignedIn = false
         connection.markSignedOut()
+    }
+
+    /// 把当前内核内存会话写入 Keychain。失败不静默：记录真实原因供连接页展示。
+    private func persistCurrentSession(client: WxlikeClientGateway) {
+        guard let token = client.sessionToken(),
+              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            sessionPersistenceError = "核心未返回 access token，本次登录未能写入 Keychain"
+            return
+        }
+        do {
+            try KeychainStore.shared.saveSession(
+                accessToken: token,
+                refreshToken: client.sessionRefreshToken(),
+                expiresAtMs: client.sessionExpiresAt()
+            )
+            sessionPersistenceError = nil
+        } catch {
+            sessionPersistenceError = "会话写入 Keychain 失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 冷启动恢复：Keychain → FFI 三槽 →（过期时）FFI 续期 → 回写 Keychain。
+    private func restoreSessionIfNeeded(client: WxlikeClientGateway) async {
+        guard !client.session().signedIn else { return }
+        guard let saved = KeychainStore.shared.loadSession() else { return }
+        do {
+            try await client.setSessionCredentials(
+                accessToken: saved.accessToken,
+                refreshToken: saved.refreshToken,
+                expiresAtMs: saved.expiresAtMs
+            )
+        } catch {
+            KeychainStore.shared.clearSession()
+            sessionPersistenceError = "恢复本地会话失败，已清除 Keychain 条目：\(error.localizedDescription)"
+            return
+        }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if let expires = saved.expiresAtMs, expires > 0, expires <= nowMs {
+            do {
+                let result = try await client.refreshSession()
+                if result.refreshed {
+                    persistCurrentSession(client: client)
+                } else if result.logoutRequired {
+                    KeychainStore.shared.clearSession()
+                    try? await client.clearToken()
+                } else if !result.error.isEmpty {
+                    sessionPersistenceError = result.retryable
+                        ? "会话令牌已过期，续期暂时失败：\(result.error)"
+                        : "会话续期失败：\(result.error)"
+                }
+            } catch {
+                sessionPersistenceError = "会话续期失败：\(error.localizedDescription)"
+            }
+        }
     }
 }

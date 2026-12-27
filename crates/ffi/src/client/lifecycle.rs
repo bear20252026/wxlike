@@ -122,7 +122,8 @@ impl WxlikeClient {
         catch_result(|| self.credentials(&name, &password, false))
     }
 
-    /// 登录。token 落本地库，下次 `create_client` 直接恢复。
+    /// 登录。token 只留进程内存槽，由原生壳 OS 安全存储（Android Keystore / iOS Keychain）加密落盘；
+    /// 下次冷启动由壳经 `set_session_credentials` 注入恢复，不写 SQLite。
     pub fn login(&self, name: String, password: String) -> Result<SessionInfo, WxlikeError> {
         catch_result(|| self.credentials(&name, &password, true))
     }

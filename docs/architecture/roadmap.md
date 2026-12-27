@@ -55,7 +55,7 @@
 - ~~`/ready`~~（2026-12-25 完成：检查 DB + MQ hub 是否在接流量，503 分项，compose healthcheck 已切换；`READINESS-ENDPOINT` 关闭）。
 - ~~请求 `trace_id`~~（2026-12-25 完成：最外层中间件写入 tracing span、响应头 `x-request-id` 与非 2xx 错误信封 `trace_id`；`OBS-TRACE-ID` 关闭）。
 - ~~MqHub 优雅关停~~（2026-12-25 完成：删除 `MqHub::leak()`/`HubLease`，取消 accept、关闭并等待连接 TaskTracker（带 grace 超时）、关闭 endpoint；`graceful_shutdown` 3 测试通过）。
-- 桌面 OS 密钥链（Phase B 已做）：`NativeCore::open` 默认 `OsSecrets` + `Secrets` 端口单测通过；真实 mac/Windows/Android/iOS 钥匙串实机证据仍待 runner，`SECRETS-OS-BACKED` 保持 open。
+- 桌面 OS 密钥链（Phase B 已做）：`NativeCore::open` 默认 `OsSecrets` + `Secrets` 端口单测通过；macOS Keychain / Windows Credential Manager 已在真实 runner 通过（run 51948407734 / 51961696309）。Android Keystore / iOS Keychain 已有壳侧会话凭据持久化（iOS 2026-12-27 补齐 Keychain 恢复/续期回写），但未接入 Rust `Secrets` seam 且无真机证据，`SECRETS-OS-BACKED` 保持 open。
 
 **验收参考**：新增 `/ready` 与 `trace_id`、关停排空测试绿；open known-gaps 中这 2 项关闭；文档同步。
 

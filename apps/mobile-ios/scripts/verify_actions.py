@@ -4,7 +4,8 @@
 旧的 CoreHandle JSON 通道（CoreGateway/ActionCatalog/CoreActionRequest）已删除；
 本脚本不编译 Swift，只检查：
 1. 旧文件/符号没有回流；
-2. 实时连接与群管理在 Swift 网关真实接线（subscribeEvents/startRealtime/groupCreate/groupRename）；
+2. 实时连接、群管理与 Keychain 会话凭证恢复/续期在 Swift 网关真实接线
+   （subscribeEvents/startRealtime/groupCreate/groupRename/sessionToken/setSessionCredentials/refreshSession）；
 3. 壳内不再出现按 action 字符串派发的 JSON 通道。
 退出码非 0 表示发现回流或缺口。
 """
@@ -33,6 +34,11 @@ REQUIRED_GATEWAY_TOKENS = [
     "startRealtime",
     "groupCreate",
     "groupRename",
+    # 会话凭据持久化：Keychain 恢复/落盘与 FFI 续期走同一 WxlikeClient 内存槽。
+    "sessionToken",
+    "sessionRefreshToken",
+    "setSessionCredentials",
+    "refreshSession",
 ]
 
 
