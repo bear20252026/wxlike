@@ -201,6 +201,23 @@ async fn duplicate_ids_from_different_senders_are_both_kept() {
         ..Envelope::direct("conv1", "bob", vec!["alice".into()], 1, "from bob")
     };
     alice.send(&a).await.unwrap();
+    // 归档在 blocking pool 执行（A3）：先等 alice 的第一条真正持久化，再让
+    // bob 发同 id 的帧，避免跨连接调度顺序把“首写者”测试变成竞态。
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let alice_persisted = store.list_messages("conv1").is_ok_and(|rows| {
+            rows.iter()
+                .any(|r| r.envelope.msg_id == shared_id && r.envelope.sender == "alice")
+        });
+        if alice_persisted {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "alice 的首条消息未在 5s 内持久化"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     bob.send(&b).await.unwrap();
     tokio::time::sleep(Duration::from_millis(400)).await;
     let rows = store.list_messages("conv1").unwrap();

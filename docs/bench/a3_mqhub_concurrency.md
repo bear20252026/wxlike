@@ -60,4 +60,5 @@ test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 ## 结论与边界
 
 - A3 验收项在本地真实起栈 + 同步 SQLite 压力下可复现，p95/p99 远低于 CI 预算，未观察到 WS/QUIC 连接断流或 seq 断言放宽。
+- 附带修复 `crates/net/tests/reliable_msg.rs::duplicate_ids_from_different_senders_are_both_kept`：归档移入 blocking pool 后，跨连接调度可能让后发的同 id 帧先落库；测试先等待 alice 首条消息持久化再让 bob 发送同 id，保留“全局唯一键、首写者保留 id”的原断言（本地 11 passed，关键用例连跑 3 次通过）。
 - 该测试是单进程内真实起栈（内存 MQ + 文件 SQLite），不等同生产 PG/多实例签收；生产 PG 多实例与同步桥去化仍归 Phase A1/A2（`G00-04-PG` 保持 open）。
