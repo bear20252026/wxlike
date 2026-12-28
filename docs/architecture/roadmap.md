@@ -44,11 +44,11 @@
 
 ### A3 MqHub 运行时隔离与并发证明
 
-- MqHub 的 Tokio worker 上不应同步执行 DB/文件操作；不要靠测试串行锁或提高 `worker_threads` 掩盖饥饿。
-- 恢复 `#735` 中被串行化的两个 `seq_concurrency_api` 用例并发语义，移除单纯为掩盖饥饿而做的 worker 数调整（若保留调参需给出独立基准依据）。
-- 增加多实例/并发负载测试：50 路并发 + 同步 DB 压测下 MqHub 投递 p95/p99 与 WS/QUIC 不断流，结果写入 CI 预算。
+- ~~MqHub 的 Tokio worker 上不应同步执行 DB/文件操作~~（2026-12-28 完成：MqHub 热路径查询全部移入 `spawn_blocking`——`server/src/stack/hub.rs` 的 `PlatformDevices`/`PlatformPolicy`（含原子 `check_and_record` + `record` + `moderate_for_send`）/`PlatformRules`/`PlatformMembership`，`server/src/history/mod.rs` 的 token 查询，`crates/net/src/mq_hub/handshake.rs` 的 Hello 认证，`crates/net/src/mq_hub/session.rs` 的逐帧吊销检查，以及 `crates/net/src/offline.rs` 的 `SqliteOffline` 全部 `OfflineStore` 方法；`JoinError` 保持原 fail-open/fail-closed 语义，panic 不静默放行）。
+- ~~恢复 `#735` 中被串行化的两个 `seq_concurrency_api` 用例并发语义，移除单纯为掩盖饥饿而做的 worker 数调整~~（2026-12-28 完成：删除 `SERIAL_TEST_LOCK` 及串行守卫，两个 `#[tokio::test]` 恢复 `worker_threads = 4` 并允许测试 harness 并行执行；原 50 路并发、单发送者 19 放行/31 个 429、连续 seq 与 HTTP/推送集合一致断言未放宽）。
+- ~~增加多实例/并发负载测试：50 路并发 + 同步 DB 压测下 MqHub 投递 p95/p99 与 WS/QUIC 不断流，结果写入 CI 预算~~（2026-12-28 完成：`seq_concurrency_api` 在真实起栈 + 文件 SQLite 同步后端下记录从 HTTP 发送发起到只读 watcher 收到帧的端到端延迟，新增 `DELIVERY_P95_BUDGET_MS = 3000` / `DELIVERY_P99_BUDGET_MS = 5000`，超预算断言失败；原有断言全部保留。本地 debug 实跑：50 路并发 n=50 p95=265ms p99=270ms max=270ms，单发送者 50 路节流 n=19 p95=165ms p99=165ms max=165ms，`2 passed; 0 failed`，见 `docs/bench/a3_mqhub_concurrency.md`）。
 
-**验收参考**：原并发断言不改写；压测可复现且 p95/p99 在预算内；不存在靠串行锁、提高 worker 线程数或其他临时规避掩盖并发缺陷。
+**验收证据（2026-12-28）**：`cargo fmt --all -- --check` 通过；`cargo test --offline -p wxlike-server --test seq_concurrency_api -- --nocapture` 2 passed（两次 `[delivery-budget]` 打印均在预算内）、`cargo test --offline -p wxlike-net --lib` 52 passed、文档守卫 `test_docs_truth`（8）与 `test_progress_snapshot`（11）通过；生产热路径无串行测试锁、无为掩盖饥饿提高的 worker 线程数，原并发断言不改写。详见 `docs/bench/a3_mqhub_concurrency.md`。
 
 ### A4 运维与生命周期收口
 
@@ -93,7 +93,7 @@
 | `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
 | `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
-| Phase A | A1 剩 1 条 `pg_stack_blockers()`（媒体对象字介入 PG、消息信箱端口已收口；只剩多实例部署/故障切换/回滚演练签收）；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩显式注入与同步桥去化 |
+| Phase A | A1 剩 1 条 `pg_stack_blockers()`（媒体对象字节与消息信箱端口已收口；只剩多实例部署/故障切换/回滚演练签收）；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩同步桥去化；**A3 已完成（2026-12-28：MqHub 热路径 offload、`seq_concurrency_api` 去串行锁/恢复 4 worker、p95/p99 投递预算与本地实测）**；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
 | Phase D | 在 C1 统一 FFI + v3 实时接口、C2 信令单轨决策后推进；不要求 A/B 全绿 |

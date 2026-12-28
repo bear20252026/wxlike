@@ -57,12 +57,20 @@ const SEND_THROTTLE_AT: usize = 20;
 const SINGLE_SENDER_ACCEPTED: usize = 19;
 const SINGLE_SENDER_REJECTED: usize = SINGLE_SENDER_BURST - SINGLE_SENDER_ACCEPTED;
 
-/// 两个用例各自起 4 worker 的 tokio runtime、两个独立文件库栈并同时发 50 路
-/// 阻塞 HTTP（rust test harness 默认并行跑同文件用例）。在 2~4 vCPU 的 Windows
-/// runner 上这会让服务端同步 SQLite/风控查询占满 worker，QUIC 驱动与客户端
-/// collector 超过 mq-hub 2s 投递超时，出现与 seq 语义无关的 `stream reset by peer`。
-/// 让两个重型用例串行执行，并在发送期给 runtime 留出调度余量。
-static SERIAL_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// CI 投递延迟预算（毫秒，debug 测试构建）。
+///
+/// 口径：从每次 HTTP `POST /api/conv/{conv}/send` 发起（进入服务端前）到只收不发的
+/// watcher 经 QUIC/WS 收到对应文本帧的端到端延迟。覆盖 50 路并发 + 文件 SQLite
+/// 同步后端（真实 blocking-pool 压力）下的鉴权、成员、风控/审核、归档与 MqHub
+/// 投递全链路；预算在 2~4 vCPU runner 上留调度余量，同时能捕获 Tokio worker 被
+/// 同步 DB 堵塞导致投递尾部失控的回归。结果由测试打印，超预算即失败。
+const DELIVERY_P95_BUDGET_MS: u128 = 3_000;
+const DELIVERY_P99_BUDGET_MS: u128 = 5_000;
+
+/// 并发语义（#735 教训）：两个用例各自起真实 HTTP+QUIC 栈并同时发 50 路阻塞
+/// HTTP；生产热路径上的同步 Platform/Store 查询已全部移入 blocking pool（A3），
+/// 因此这里**不再使用静态串行锁**，也不再把 `worker_threads` 从 4 提到 8 来
+/// 掩盖 Tokio worker 饥饿。rust test harness 可并行执行两个用例。
 
 fn test_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -243,32 +251,50 @@ async fn drain_ws(client: &Client) {
     }
 }
 
-async fn collect_ws_text_seqs(client: &Client, conv: &str, want: usize) -> Vec<i64> {
-    let mut seqs = Vec::new();
+fn batch_index(text: &str) -> Option<usize> {
+    text.strip_prefix("seqconc-")?.parse::<usize>().ok()
+}
+
+/// watcher 收到的一条批次文本帧：seq、发送编号与到达时刻（用于 p95/p99 预算）。
+struct WsArrival {
+    seq: i64,
+    idx: usize,
+    received_at: Instant,
+}
+
+async fn collect_ws_text_seqs(client: &Client, conv: &str, want: usize) -> Vec<WsArrival> {
+    let mut arrivals = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while seqs.len() < want && Instant::now() < deadline {
+    while arrivals.len() < want && Instant::now() < deadline {
         match tokio::time::timeout(Duration::from_secs(2), client.next_envelope()).await {
-            Ok(Ok(env))
-                if env.conv_id == conv
-                    && matches!(&env.body, MsgBody::Text(t) if is_batch_text(t)) =>
-            {
-                seqs.push(env.seq as i64);
+            Ok(Ok(env)) if env.conv_id == conv => {
+                if let MsgBody::Text(t) = &env.body {
+                    if let Some(idx) = batch_index(t) {
+                        arrivals.push(WsArrival {
+                            seq: env.seq as i64,
+                            idx,
+                            received_at: Instant::now(),
+                        });
+                    }
+                }
             }
             Ok(Ok(_)) => {}
-            Ok(Err(err)) => panic!("WS 读帧失败：{err}"),
+            Ok(Err(err)) => panic!("WS 读帧失败（连接断流/流重置）：{err}"),
             Err(_) => {}
         }
     }
-    seqs
+    arrivals
 }
 
-/// 一路并发发送的结果，用于在失败时给出状态码 / accepted 分布与原始响应体。
+/// 一路并发发送的结果，用于在失败时给出状态码 / accepted 分布与原始响应体，
+/// 并保留发起时刻供端到端投递延迟预算比对。
 struct SendOutcome {
     idx: usize,
     sender: usize,
     status: u16,
     accepted: Option<bool>,
     body: Value,
+    started_at: Instant,
 }
 
 /// `total` 路真实并发 HTTP 发送（spawn_blocking 跑阻塞 ureq，服务端并发处理）。
@@ -289,11 +315,19 @@ async fn launch_concurrent_sends(
         let sender = idx % sender_count;
         let token = sender_tokens[sender].clone();
         tasks.push(tokio::task::spawn_blocking(move || {
+            let started_at = Instant::now();
             let (status, body) = call(
                 &agent, "POST", &format!("{base}/api/conv/{gid}/send"), Some(&token),
                 Some(json!({"text": format!("seqconc-{idx}"), "idempotency_key": format!("seq-conc-{idx}")})),
             );
-            SendOutcome { idx, sender, status, accepted: body["accepted"].as_bool(), body }
+            SendOutcome {
+                idx,
+                sender,
+                status,
+                accepted: body["accepted"].as_bool(),
+                body,
+                started_at,
+            }
         }));
     }
     futures_util::future::join_all(tasks)
@@ -325,6 +359,59 @@ fn assert_all_accepted(outcomes: &[SendOutcome]) {
     );
 }
 
+/// nearest-rank 百分位（输入必须非空）。
+fn percentile_ms(sorted: &[u128], percentile: usize) -> u128 {
+    assert!(!sorted.is_empty(), "latency samples must not be empty");
+    let rank = (percentile * sorted.len()).div_ceil(100).max(1);
+    sorted[rank.min(sorted.len()) - 1]
+}
+
+/// 断言端到端投递 p95/p99 在 CI 预算内，并打印可复现的 n/p95/p99/max 结果。
+fn assert_delivery_budget(
+    label: &str,
+    outcomes: &[SendOutcome],
+    arrivals: &[WsArrival],
+    expected: usize,
+) {
+    let started: BTreeMap<usize, Instant> = outcomes
+        .iter()
+        .map(|outcome| (outcome.idx, outcome.started_at))
+        .collect();
+    let mut samples: Vec<u128> = arrivals
+        .iter()
+        .filter_map(|arrival| {
+            started.get(&arrival.idx).map(|start| {
+                arrival
+                    .received_at
+                    .saturating_duration_since(*start)
+                    .as_millis()
+            })
+        })
+        .collect();
+    assert_eq!(
+        samples.len(),
+        expected,
+        "{label} 应恰有 {expected} 条带发送起点的投递延迟样本"
+    );
+    samples.sort_unstable();
+    let p95 = percentile_ms(&samples, 95);
+    let p99 = percentile_ms(&samples, 99);
+    let max = *samples.last().expect("samples non-empty");
+    eprintln!(
+        "[delivery-budget] {label}: n={} p95={p95}ms p99={p99}ms max={max}ms \
+         budget p95<={DELIVERY_P95_BUDGET_MS}ms p99<={DELIVERY_P99_BUDGET_MS}ms",
+        samples.len()
+    );
+    assert!(
+        p95 <= DELIVERY_P95_BUDGET_MS,
+        "{label} 投递 p95={p95}ms 超过 CI 预算 {DELIVERY_P95_BUDGET_MS}ms（样本 max={max}ms）"
+    );
+    assert!(
+        p99 <= DELIVERY_P99_BUDGET_MS,
+        "{label} 投递 p99={p99}ms 超过 CI 预算 {DELIVERY_P99_BUDGET_MS}ms（样本 max={max}ms）"
+    );
+}
+
 /// 断言 seq 集合恰好是长度 `want` 的连续区间（无重复、无空洞），返回排序后的序列。
 fn assert_contiguous(mut seqs: Vec<i64>, want: usize, label: &str) -> Vec<i64> {
     seqs.sort_unstable();
@@ -338,9 +425,8 @@ fn assert_contiguous(mut seqs: Vec<i64>, want: usize, label: &str) -> Vec<i64> {
     seqs
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push() {
-    let _serial = SERIAL_TEST_LOCK.lock().await;
     // 5×10 并发层：120s 总超时兜底，任何卡死都变成明确失败而非占 runner 2h。
     tokio::time::timeout(
         Duration::from_secs(120),
@@ -385,9 +471,11 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
     let http_seqs = wait_history_seqs(&agent, &base, &gid, &watcher_token, TOTAL).await;
 
     // 收集 WS/QUIC 推送的文本帧 seq（watcher 不发送，不存在自身回显）。
-    let ws_seqs = ws_collector.await.expect("WS collector task");
-    assert_eq!(ws_seqs.len(), TOTAL, "WS 应收到 {TOTAL} 条群消息帧");
+    let ws_arrivals = ws_collector.await.expect("WS collector task");
+    assert_eq!(ws_arrivals.len(), TOTAL, "WS 应收到 {TOTAL} 条群消息帧");
+    assert_delivery_budget("50 路并发 seq", &outcomes, &ws_arrivals, TOTAL);
 
+    let ws_seqs: Vec<i64> = ws_arrivals.iter().map(|arrival| arrival.seq).collect();
     let http_sorted = assert_contiguous(http_seqs, TOTAL, "HTTP 历史");
     let ws_sorted = assert_contiguous(ws_seqs, TOTAL, "WS 推送");
     assert_eq!(
@@ -412,9 +500,8 @@ async fn concurrent_group_sends_have_contiguous_seq_and_match_ws_push_inner() {
 /// 线程上直接阻塞 ureq 打同一 runtime 的 server，导致 CI 三平台 + coverage 死锁 2h，
 /// 见文件顶部教训与 HANG-ROOTCAUSE.md）。恢复 50 路真实并发；放行数确定性由服务端
 /// 原子 `RiskStore::check_and_record`（裁决+预留同一临界区）保证为 19，而非串行降级。
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches() {
-    let _serial = SERIAL_TEST_LOCK.lock().await;
     // 60s 总超时兜底：任何死锁/长等待都在 1~2 分钟内变成明确失败。
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -499,9 +586,21 @@ async fn single_sender_burst_is_throttled_with_honest_429_and_history_matches_in
     // 以 /api/history 的 seq 集合为权威口径（不依赖 head_seq 的 owner 视角）。
     let http_seqs =
         wait_history_seqs(&agent, &base, &gid, &watcher_token, SINGLE_SENDER_ACCEPTED).await;
-    let ws_seqs = ws_collector.await.expect("WS collector task");
+    let ws_arrivals = ws_collector.await.expect("WS collector task");
+    assert_eq!(
+        ws_arrivals.len(),
+        SINGLE_SENDER_ACCEPTED,
+        "WS 应恰好收到放行的 {SINGLE_SENDER_ACCEPTED} 条群消息帧"
+    );
+    assert_delivery_budget(
+        "单发送者 50 路节流",
+        &outcomes,
+        &ws_arrivals,
+        SINGLE_SENDER_ACCEPTED,
+    );
 
     // 被拒的 31 条绝不能落库：HTTP 历史批次条数恰为接受数，且连续无重无洞。
+    let ws_seqs: Vec<i64> = ws_arrivals.iter().map(|arrival| arrival.seq).collect();
     let http_sorted = assert_contiguous(http_seqs, SINGLE_SENDER_ACCEPTED, "HTTP 历史");
     let ws_sorted = assert_contiguous(ws_seqs, SINGLE_SENDER_ACCEPTED, "WS 推送");
     assert_eq!(http_sorted.len(), accepted, "历史条数必须等于被接受条数");

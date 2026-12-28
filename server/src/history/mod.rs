@@ -97,8 +97,12 @@ impl FromRequestParts<Arc<HistoryDeps>> for HistoryAuth {
         let token = Authed::bearer_from(&parts.headers)
             .ok_or((StatusCode::UNAUTHORIZED, "missing bearer token"))?;
         let token = token.to_string();
-        match state.platform.lookup_token(&token) {
-            Ok(Some(user_id)) => Ok(HistoryAuth { user_id }),
+        // token 查库是同步 Platform 调用：放到 blocking pool，避免 50 路并发
+        // 发送时在 Tokio worker 上同步读 SQLite/PG（A3）。
+        let platform = state.platform.clone();
+        let token_for_lookup = token.clone();
+        match tokio::task::spawn_blocking(move || platform.lookup_token(&token_for_lookup)).await {
+            Ok(Ok(Some(user_id))) => Ok(HistoryAuth { user_id }),
             _ => Err((StatusCode::UNAUTHORIZED, "invalid or expired token")),
         }
     }

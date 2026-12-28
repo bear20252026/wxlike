@@ -123,7 +123,20 @@ pub(super) async fn authenticate_hello(
         reject_hello(conn, "hub is not accepting connections (no authenticator)").await;
         anyhow::bail!("hub is not accepting connections (no authenticator)");
     };
-    let Some(identity) = auth.authenticate(&hello.token) else {
+    // 认证器通常同步查 sessions 表：移到 blocking pool，避免 hub accept/握手
+    // 任务在 Tokio worker 上同步读库（A3）。JoinError 按 fail-closed 拒绝。
+    let auth_for_lookup = auth.clone();
+    let token = hello.token.clone();
+    let identity =
+        match tokio::task::spawn_blocking(move || auth_for_lookup.authenticate(&token)).await {
+            Ok(identity) => identity,
+            Err(err) => {
+                tracing::error!(hub = %state.hub_id, "authenticator blocking task failed: {err}");
+                reject_hello(conn, "authentication unavailable").await;
+                anyhow::bail!("authenticator blocking task failed");
+            }
+        };
+    let Some(identity) = identity else {
         tracing::warn!(hub = %state.hub_id, "hello rejected: invalid or expired credential");
         reject_hello(conn, "invalid or expired credential").await;
         anyhow::bail!("invalid credential");

@@ -1,6 +1,6 @@
 # docs/ 文档索引
 
-> 更新：2026-12-25｜基线：`origin/main @ 1b1e8070`
+> 更新：2026-12-28｜基线：`origin/main @ 1b1e8070`
 >
 > **唯一权威入口**：[`architecture/current-state.md`](architecture/current-state.md)（当前实况）与 [`architecture/roadmap.md`](architecture/roadmap.md)（现行路线图与验收参考，非审批门）。其余文档分为“现行专题”和“历史资料”；历史资料中的数字/计划不代表现状，仅作背景阅读。
 
@@ -9,7 +9,7 @@
 | 文档 | 用途 |
 | --- | --- |
 | [architecture/README.md](architecture/README.md) | 架构文档入口与目标摘要 |
-| [architecture/current-state.md](architecture/current-state.md) | 截至 2026-12-25 的目标 vs 实况、可复核指标、阻塞项与根因 |
+| [architecture/current-state.md](architecture/current-state.md) | 截至 2026-12-28 的目标 vs 实况、可复核指标、阻塞项与根因 |
 | [architecture/roadmap.md](architecture/roadmap.md) | 现行路线图与验收参考（不是审批门）：Phase 0 建账、A 服务端单栈、B 桌面/Web 单核、C 删重复/死重、D 扩展；阶段可按依赖并行 |
 | [architecture-boundaries.md](architecture-boundaries.md) | 现行架构边界摘要（旧长文已收口到 current-state/roadmap，本路径保留兼容引用） |
 | [architecture/adr/](architecture/adr/) | ADR-001…008 决策记录（历史决策背景，不是完成度） |
@@ -32,6 +32,7 @@
 | [feature-reachability.md](feature-reachability.md) | 特性域可达性账（含历史结论与后续更正，按文中“当前判定”阅读） |
 | [ai-command-surface.md](ai-command-surface.md) / [video-control-plane.md](video-control-plane.md) | AI 命令面与视频控制面专题（计数由测试锁定） |
 | [postgres-test-isolation.md](postgres-test-isolation.md) | 本地 PG 测试隔离 helper |
+| [bench/a3_mqhub_concurrency.md](bench/a3_mqhub_concurrency.md) | Phase A3：MqHub 热路径 offload、`seq_concurrency_api` 去串行锁与投递 p95/p99 预算实测（2026-12-28） |
 | [architecture/13-ffi-binding-pitfalls.md](architecture/13-ffi-binding-pitfalls.md) | UniFFI 生成/绑定踩坑记录 |
 | [architecture/17-native-shell-boundary.md](architecture/17-native-shell-boundary.md) | 原生壳与 Rust 权责边界（`scripts/check-native-shell.py` 依据） |
 | [old-ui-retirement.md](old-ui-retirement.md) | 旧 UI 退役台账（`OLD-UI-RETIREMENT` 2026-12-26 关闭；历史行号以标注为准） |

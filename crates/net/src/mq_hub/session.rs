@@ -282,12 +282,22 @@ fn decode_wire(_session: &Session<'_>, frame: &[u8]) -> anyhow::Result<Option<Wi
 }
 /// 心跳与每条入站帧都复查凭据：HTTP 那边退出登录/远程下线之后，
 /// 这条 QUIC/WS 连接最多只能再活一帧的时间（原来是一个心跳周期）。
-fn ensure_not_revoked(state: &Arc<HubState>, session: &Session<'_>) -> anyhow::Result<()> {
-    if state
-        .auth
-        .as_ref()
-        .is_some_and(|a| a.is_revoked(session.token))
-    {
+///
+/// 认证器实现通常是同步查库（`lookup_token`）：查询移到 blocking pool，
+/// 避免每帧在 Tokio worker 上同步读库（A3）；JoinError 按 fail-closed 断开。
+async fn ensure_not_revoked(state: &Arc<HubState>, session: &Session<'_>) -> anyhow::Result<()> {
+    let Some(auth) = state.auth.clone() else {
+        return Ok(());
+    };
+    let token = session.token.to_owned();
+    let revoked = match tokio::task::spawn_blocking(move || auth.is_revoked(&token)).await {
+        Ok(revoked) => revoked,
+        Err(err) => {
+            tracing::error!(hub = %state.hub_id, user = %session.user_id, "revocation check blocking task failed (fail-closed): {err}");
+            true
+        }
+    };
+    if revoked {
         tracing::info!(hub = %state.hub_id, user = %session.user_id, "credential revoked; closing long connection");
         anyhow::bail!("credential revoked");
     }
@@ -313,7 +323,7 @@ async fn pump_frames(
         let Some(wire) = decode_wire(session, &frame)? else {
             continue;
         };
-        ensure_not_revoked(state, session)?;
+        ensure_not_revoked(state, session).await?;
         let Some(env) = dispatch_control(state, conn, session, conn_id, wire).await? else {
             continue;
         };
