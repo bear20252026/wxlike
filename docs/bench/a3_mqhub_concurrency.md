@@ -18,12 +18,12 @@
 
 `server/tests/seq_concurrency_api.rs` 使用真实 HTTP + QUIC 起栈和文件 SQLite 同步后端；只收不发的 watcher 经 QUIC/transport client 订阅会话，不依赖测试串行锁。测试 harness 保持 `worker_threads = 4`（删除了 `#735` 的 `SERIAL_TEST_LOCK` 与 8 worker 变通，两个用例可由 harness 并行运行）。
 
-每个发送请求在发起前记录 `Instant`，watcher 收到对应文本帧时记录到达时刻，按发送编号配对得到端到端延迟样本（覆盖鉴权、成员、风控/审核、归档与 MqHub 投递全链路）。CI 预算：
+每个发送请求在发起前记录 `Instant`，watcher 收到对应文本帧时记录到达时刻，按发送编号配对得到端到端延迟样本（覆盖鉴权、成员、风控/审核、归档与 MqHub 投递全链路）。CI 预算（跨平台）：
 
-- 端到端投递 p95 ≤ **3000 ms**
-- 端到端投递 p99 ≤ **5000 ms**
+- 端到端投递 p95 ≤ **10000 ms**
+- 端到端投递 p99 ≤ **15000 ms**
 
-超预算时 `assert_delivery_budget` 立即失败，并在输出打印 `[delivery-budget]` 实测行。
+预算依据：本地 Linux debug 实跑 p95≈0.27s；GitHub `windows-latest` 首次实跑（CI run `52229894772`）50 路并发 p95=5563ms / p99=5566ms，主要来自 Windows 文件 SQLite 串行事务/fsync 抖动。预算为跨 OS 调度与落盘留出余量，同时仍远低于同步 DB 饿死 worker 时的 60s 请求超时/挂死，可把投递尾部失控变成明确失败。超预算时 `assert_delivery_budget` 立即失败，并在输出打印 `[delivery-budget]` 实测行。
 
 ## 本地实测结果
 
@@ -49,6 +49,8 @@ test concurrent_group_sends_have_contiguous_seq_and_match_ws_push ... ok
 
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.14s
 ```
+
+> 上述本地输出采于预算初值 3000/5000ms 时；CI Windows 首轮实测后常量已调整为 10000/15000ms，本地样本值不变。
 
 | 用例 | 样本数 | p95 | p99 | max | 结果 |
 | --- | ---: | ---: | ---: | ---: | --- |
