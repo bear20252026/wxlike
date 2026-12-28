@@ -64,7 +64,23 @@ async fn kick(
     Path((id, user)): Path<(String, String)>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload(&platform, move |p| p.kick_member(&id, &actor, &user)).await?;
+    // 写事务在阻塞池完成；频道成员快照回到 async 上下文直接 await 信箱端口，
+    // 随后再写审计（保持原顺序：快照失败时请求失败且不落审计）。
+    let (target, snapshots) = offload(&platform, move |p| {
+        let (community, target) = p.kick_member_without_snapshot(&id, &actor, &user)?;
+        let snapshots = p.community_snapshot_jobs(&community)?;
+        Ok((target, snapshots))
+    })
+    .await?;
+    for snapshot in snapshots {
+        snapshot.apply().await?;
+    }
+    let audit_actor = authed.user_id.clone();
+    offload(&platform, move |p| {
+        p.audit(&audit_actor, "community.kick", &target, "");
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

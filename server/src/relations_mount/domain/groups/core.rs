@@ -26,7 +26,7 @@
 use serde::Serialize;
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::AuditTrail;
+use wxlike_platform::{AuditTrail, PendingMemberSnapshot};
 
 use crate::relations_mount::repo::groups::{
     count_admins as repo_count_admins, delete_member, group_exists as repo_group_exists,
@@ -154,6 +154,20 @@ impl crate::relations_mount::RelationsService {
             // 同步失败不该让建群/拉人失败：下次成员变更会再重置一次
             eprintln!("[platform] 信箱成员快照同步失败（{group_id}）: {err}");
         }
+    }
+
+    /// 收集群信箱成员快照任务（同步 DB 读，调用方位于阻塞池）；没有信箱
+    /// 端口或读取成员失败时返回 `None`，与 [`Self::sync_mailbox_members`] 的
+    /// 静默跳过一致。HTTP async 路径拿到任务后直接 `.await` 端口执行。
+    pub(crate) fn mailbox_snapshot_job(&self, group_id: &str) -> Option<PendingMemberSnapshot> {
+        let store = self.message_port().cloned()?;
+        let ids = self.group_member_ids(group_id).ok()?;
+        Some(PendingMemberSnapshot::new(
+            store,
+            wxlike_message::OwnerType::Group,
+            group_id,
+            ids,
+        ))
     }
 
     /// 群成员 id 列表（不含角色等展示字段）。
@@ -367,6 +381,21 @@ impl crate::relations_mount::RelationsService {
 
     /// Returns how many members were actually added (duplicates are idempotent).
     pub fn add_members(&self, group_id: &str, actor: &str, user_ids: &[String]) -> Result<usize> {
+        let (added, group_id) = self.add_members_without_snapshot(group_id, actor, user_ids)?;
+        if added > 0 {
+            self.sync_mailbox_members(&group_id);
+        }
+        Ok(added)
+    }
+
+    /// 拉人但暂不刷新信箱快照：async HTTP 路径在阻塞池里调用，回到 async
+    /// 上下文后直接 `.await` 快照任务（返回已校验的群 id 供后续使用）。
+    pub(crate) fn add_members_without_snapshot(
+        &self,
+        group_id: &str,
+        actor: &str,
+        user_ids: &[String],
+    ) -> Result<(usize, String)> {
         let group_id = validate::id(group_id)?.to_string();
         self.assert_manager(&group_id, actor)?;
         if !self.group_exists(&group_id)? {
@@ -413,10 +442,7 @@ impl crate::relations_mount::RelationsService {
             Ok(added)
         })?;
         self.invalidate_group(&group_id);
-        if added > 0 {
-            self.sync_mailbox_members(&group_id);
-        }
-        Ok(added)
+        Ok((added, group_id))
     }
 
     /// 移除成员（`DELETE /api/groups/{id}/members/{uid}`）。
@@ -432,6 +458,19 @@ impl crate::relations_mount::RelationsService {
     /// 被移除者的登录会话不做全局吊销：群成员身份不是会话凭据，踢人只影响
     /// 群投递（成员缓存失效 + 信箱快照重置，见下）；重新加入后恢复投递。
     pub fn remove_member(&self, group_id: &str, actor: &str, target: &str) -> Result<()> {
+        let group_id = self.remove_member_without_snapshot(group_id, actor, target)?;
+        self.sync_mailbox_members(&group_id);
+        Ok(())
+    }
+
+    /// 移除成员但暂不刷新信箱快照（async HTTP 路径在阻塞池里调用；
+    /// 返回已校验的群 id）。移除自己时复用 [`Self::leave_group_without_snapshot`]。
+    pub(crate) fn remove_member_without_snapshot(
+        &self,
+        group_id: &str,
+        actor: &str,
+        target: &str,
+    ) -> Result<String> {
         let group_id = validate::id(group_id)?.to_string();
         let target = validate::id(target)?.to_string();
         // 事务外快速失败，保持既有 404 语义；权威权限/计数/删除在事务内加锁重读。
@@ -446,14 +485,13 @@ impl crate::relations_mount::RelationsService {
         // 移除自己 = 退群：必须在打开本方法写事务**之前**先走 leave_group（独立
         // 事务），否则同连接/同非重入 Mutex 会自锁（#652 HIGH 6）。
         if target == actor {
-            return self.leave_group(&group_id, actor);
+            return self.leave_group_without_snapshot(&group_id, actor);
         }
         self.db()
             .with_tx(|c| Self::remove_member_in_tx(c, &group_id, actor, &target))?;
         self.invalidate_group(&group_id);
-        self.sync_mailbox_members(&group_id);
         self.audit(actor, "group.remove_member", &target, &group_id);
-        Ok(())
+        Ok(group_id)
     }
 
     /// Self-service exit. The owner cannot simply leave: ownership must move
@@ -462,6 +500,18 @@ impl crate::relations_mount::RelationsService {
     /// 角色检查与成员行删除收敛到同一事务并锁群行（#652 HIGH 6），避免并发转让/
     /// 踢出与退群交错产生半截状态；删除影响 0 行显式 NotFound。
     pub fn leave_group(&self, group_id: &str, actor: &str) -> Result<()> {
+        let group_id = self.leave_group_without_snapshot(group_id, actor)?;
+        self.sync_mailbox_members(&group_id);
+        Ok(())
+    }
+
+    /// 退群但暂不刷新信箱快照：async HTTP 路径在阻塞池里调用，返回已校验的
+    /// 群 id 供回到 async 上下文后 `.await` 快照任务。
+    pub(crate) fn leave_group_without_snapshot(
+        &self,
+        group_id: &str,
+        actor: &str,
+    ) -> Result<String> {
         let group_id = validate::id(group_id)?.to_string();
         self.db().with_tx(|c| -> Result<()> {
             // 旧 role_of 对“群不存在/非成员”均返 Forbidden；群行锁的 NotFound 显式
@@ -483,9 +533,8 @@ impl crate::relations_mount::RelationsService {
             Ok(())
         })?;
         self.invalidate_group(&group_id);
-        self.sync_mailbox_members(&group_id);
         self.audit(actor, "group.leave", &group_id, "");
-        Ok(())
+        Ok(group_id)
     }
 
     /// 事务内管理员权限复查（#652 评审 should-fix）：群行锁后在**同一事务**重读

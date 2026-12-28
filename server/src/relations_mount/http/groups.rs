@@ -61,6 +61,16 @@ pub struct RemarkMine {
     pub remark: String,
 }
 
+/// 群成员快照写入是 best-effort（失败不阻断建群/拉人/退群，下次成员变更再全量重置）；
+/// 这里直接 await 信箱端口，不在阻塞池里走 `block_on_message_port` 同步桥。
+async fn apply_mailbox_snapshot(job: Option<wxlike_platform::PendingMemberSnapshot>) {
+    if let Some(job) = job {
+        if let Err(err) = job.apply().await {
+            eprintln!("[platform] 信箱成员快照同步失败: {err}");
+        }
+    }
+}
+
 async fn create_group(
     State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,
@@ -87,14 +97,15 @@ async fn create_group(
     let idem_owned = idem_key.zip(Some(hash));
     let name_for_task = name.clone();
     let members_for_task = member_ids.clone();
-    let outcome = offload(&state, move |p| {
+    let (outcome, snapshot) = offload(&state, move |p| {
         let ctx =
             idem_owned.as_ref().map(
                 |(key, request_hash)| wxlike_platform::domain::idem::IdemCtx { key, request_hash },
             );
-        p.create_group_with_idem(&actor, &name_for_task, &members_for_task, ctx)
+        p.create_group_with_idem_without_snapshot(&actor, &name_for_task, &members_for_task, ctx)
     })
     .await?;
+    apply_mailbox_snapshot(snapshot).await;
     let (id, creator_name, reply) = match outcome {
         GroupCreateOutcome::Replay(value) => return Ok((StatusCode::OK, Json(value))),
         GroupCreateOutcome::Done {
@@ -157,13 +168,19 @@ async fn add_members(
     // 信箱成员快照，全链在一个阻塞任务里跑完（顺序与改前一致）。
     let user_ids = body.user_ids.clone();
     let conv = group_id.clone();
-    let (added, members, name) = offload(&state, move |p| {
-        let added = p.add_members(&conv, &actor, &user_ids)?;
+    let (added, members, name, snapshot) = offload(&state, move |p| {
+        let (added, validated_group) = p.add_members_without_snapshot(&conv, &actor, &user_ids)?;
         let members = p.group_members(&conv)?;
         let name = p.profile_of(&actor).map(|m| m.name).unwrap_or_default();
-        Ok((added, members, name))
+        let snapshot = if added > 0 {
+            p.mailbox_snapshot_job(&validated_group)
+        } else {
+            None
+        };
+        Ok((added, members, name, snapshot))
     })
     .await?;
+    apply_mailbox_snapshot(snapshot).await;
     if added > 0 {
         let recipients: Vec<String> = members
             .iter()
@@ -204,15 +221,17 @@ async fn remove_member(
     let target = user_id.clone();
     // 移除自己在域层复用退群语义；通知文案也按退群发，避免"把自己移出群聊"。
     let self_leave = target == actor;
-    let (members, name) = offload(&state, move |p| {
-        p.remove_member(&conv, &actor, &target)?;
+    let (members, name, snapshot) = offload(&state, move |p| {
+        let validated_group = p.remove_member_without_snapshot(&conv, &actor, &target)?;
         let members = p.group_members(&conv)?;
         Ok((
             members,
             p.profile_of(&actor).map(|x| x.name).unwrap_or_default(),
+            p.mailbox_snapshot_job(&validated_group),
         ))
     })
     .await?;
+    apply_mailbox_snapshot(snapshot).await;
     let recipients: Vec<String> = members.iter().map(|m| m.user_id.clone()).collect();
     if !recipients.is_empty() {
         let text = if self_leave {
@@ -234,15 +253,17 @@ async fn leave(
     // ADR-28 样板 ③「群管理写」：退群 = 校验角色 + 删行 + 缓存失效 + 快照同步。
     let actor = authed.user_id.clone();
     let conv = group_id.clone();
-    let (members, name) = offload(&state, move |p| {
-        p.leave_group(&conv, &actor)?;
+    let (members, name, snapshot) = offload(&state, move |p| {
+        let validated_group = p.leave_group_without_snapshot(&conv, &actor)?;
         let members = p.group_members(&conv)?;
         Ok((
             members,
             p.profile_of(&actor).map(|x| x.name).unwrap_or_default(),
+            p.mailbox_snapshot_job(&validated_group),
         ))
     })
     .await?;
+    apply_mailbox_snapshot(snapshot).await;
     let recipients: Vec<String> = members.iter().map(|m| m.user_id.clone()).collect();
     if !recipients.is_empty() {
         let env = group_notice(

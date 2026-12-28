@@ -8,7 +8,7 @@ use crate::storage::StorageConnection;
 use crate::validate;
 use crate::Platform;
 
-use crate::domain::read::{block_on_message_port, mail_port};
+use crate::domain::read::{block_on_message_port, mail_port, PendingMemberSnapshot};
 use crate::domain::repo::communities::{
     channel_community as repo_channel_community, channel_ids as repo_channel_ids,
     channel_kind as repo_channel_kind, channel_role_raw as repo_channel_role,
@@ -103,6 +103,23 @@ impl Platform {
         name: &str,
         kind: &str,
     ) -> Result<String> {
+        let id = self.create_channel_without_snapshot(community, actor, name, kind)?;
+        // 频道的扇出名单从社区成员来（C3）——不落这一步，频道时间线只有作者
+        // 自己看得见未读，别人永远收不到。
+        self.sync_channel_members(&id)?;
+        Ok(id)
+    }
+
+    /// 建频道但暂不写信箱快照：供 async HTTP 路径在 offload 里建行/映射，
+    /// 回到 async 上下文后直接 `.await` [`PendingMemberSnapshot::apply`]。
+    /// 同步 API 仍由 [`Self::create_channel`] 包一层（保留既有同步语义/测试）。
+    pub(crate) fn create_channel_without_snapshot(
+        &self,
+        community: &str,
+        actor: &str,
+        name: &str,
+        kind: &str,
+    ) -> Result<String> {
         let community = validate::id(community)?;
         self.require_manager(community, actor)?;
         let name = validate::name(name)?;
@@ -124,9 +141,6 @@ impl Platform {
         drop(c);
         // 信箱按属主组织，HTTP 拿到的是 conv_id，所以要落一张映射
         self.set_owner_kind(&id, wxlike_message::OwnerType::Channel)?;
-        // 频道的扇出名单从社区成员来（C3）——不落这一步，频道时间线只有作者
-        // 自己看得见未读，别人永远收不到。
-        self.sync_channel_members(&id)?;
         Ok(id)
     }
 
@@ -352,6 +366,55 @@ impl Platform {
         let ids = self.community_member_ids(&community)?;
         let owner = (wxlike_message::OwnerType::Channel, channel);
         block_on_message_port(store.reset_member_snapshot(owner, &ids))
+    }
+
+    /// 收集频道的信箱成员快照任务（同步 DB 读，调用方在阻塞池里调用）；
+    /// HTTP async 路径拿到后直接 `.await` [`PendingMemberSnapshot::apply`]。
+    /// 频道不存在返回 `NotFound`；没有信箱端口时返回 `Ok(None)`（与
+    /// [`Self::sync_channel_members`] 的静默跳过一致）。
+    pub(crate) fn channel_snapshot_job(
+        &self,
+        channel: &str,
+    ) -> Result<Option<PendingMemberSnapshot>> {
+        let Some(community) = self.channel_community(channel)? else {
+            return Err(PlatformError::NotFound);
+        };
+        let Some(store) = self.message_port().cloned() else {
+            return Ok(None);
+        };
+        let ids = self.community_member_ids(&community)?;
+        Ok(Some(PendingMemberSnapshot::new(
+            store,
+            wxlike_message::OwnerType::Channel,
+            channel,
+            ids,
+        )))
+    }
+
+    /// 社区成员变更后的频道快照任务列表（同步 DB 读，阻塞池内调用）。
+    /// 没有信箱端口或社区下没有频道时返回空列表；不吞 DB 错误。
+    pub(crate) fn community_snapshot_jobs(
+        &self,
+        community: &str,
+    ) -> Result<Vec<PendingMemberSnapshot>> {
+        let Some(store) = self.message_port().cloned() else {
+            return Ok(Vec::new());
+        };
+        let c = self.db().acquire();
+        let channels = repo_channel_ids(&c, community)?;
+        let ids = repo_community_member_ids(&c, community)?;
+        drop(c);
+        Ok(channels
+            .into_iter()
+            .map(|channel| {
+                PendingMemberSnapshot::new(
+                    store.clone(),
+                    wxlike_message::OwnerType::Channel,
+                    &channel,
+                    ids.clone(),
+                )
+            })
+            .collect())
     }
 
     /// 社区成员变了 → 该社区下**每个**频道的快照都要重写。

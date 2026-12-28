@@ -80,7 +80,7 @@ pub use crate::domain::live::{LiveSession, LiveState};
 pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort};
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
-pub use crate::domain::read::{block_on_message_port, SyncView, UnreadView};
+pub use crate::domain::read::{block_on_message_port, PendingMemberSnapshot, SyncView, UnreadView};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
     hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step,

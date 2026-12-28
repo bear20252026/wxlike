@@ -8,7 +8,9 @@
 
 mod common;
 
-use common::{app, signup, PlatformRelExt};
+use axum::http::StatusCode;
+use common::{app, call, req, signup, PlatformRelExt};
+use serde_json::json;
 use wxlike_message::OwnerType;
 use wxlike_platform::Platform;
 
@@ -78,4 +80,159 @@ async fn leaving_removes_the_member_from_the_snapshot() {
         !after_leave.contains(&bob),
         "退群后必须从快照里消失：{after_leave:?}"
     );
+}
+
+/// HTTP 请求路径（async handler）也必须刷新信箱成员快照：群建/拉人/踢人/退群
+/// 与社区入群/建频道/踢人都不再在阻塞池里经 `block_on_message_port` 同步等待，
+/// 而是在 handler 里直接 `.await` 快照任务；漏掉任何一步都会让扇出名单失真。
+#[tokio::test]
+async fn http_membership_mutations_refresh_mailbox_snapshot() {
+    let p = common::platform();
+    let router = app(p.clone());
+    let (alice, alice_tok) = signup(&router, "alice").await;
+    let (bob, bob_tok) = signup(&router, "bob").await;
+    let (carol, carol_tok) = signup(&router, "carol").await;
+
+    // ---- 群：HTTP 建群 → 拉人 → 踢人 → 退群 ----
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "team", "member_ids": [bob.clone()]})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create group: {body}");
+    let group = body["group_id"].as_str().expect("group_id").to_string();
+    let mut got = members(&p, &group).await;
+    got.sort();
+    let mut want = vec![alice.clone(), bob.clone()];
+    want.sort();
+    assert_eq!(got, want, "HTTP 建群后快照应包含群主和初始成员");
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/{group}/members"),
+            Some(json!({"user_ids": [carol.clone()]})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "add members: {body}");
+    assert!(
+        members(&p, &group).await.contains(&carol),
+        "HTTP 拉人后快照应含新成员"
+    );
+
+    let (status, body) = call(
+        &router,
+        req(
+            "DELETE",
+            &format!("/api/groups/{group}/members/{bob}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "remove member: {body}");
+    assert!(
+        !members(&p, &group).await.contains(&bob),
+        "HTTP 踢人后快照应移除成员"
+    );
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/{group}/leave"),
+            None,
+            Some(&carol_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "leave group: {body}");
+    assert!(
+        !members(&p, &group).await.contains(&carol),
+        "HTTP 退群后快照应移除成员"
+    );
+
+    // ---- 社区/频道：HTTP 建社区 → 入社区 → 建频道 → 踢人 ----
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            "/api/communities",
+            Some(json!({"name": "圈", "member_limit": 5})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create community: {body}");
+    let community = body["community_id"]
+        .as_str()
+        .expect("community_id")
+        .to_string();
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/communities/{community}/join"),
+            None,
+            Some(&bob_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "join community: {body}");
+    assert_eq!(body["state"], "joined");
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/communities/{community}/channels"),
+            Some(json!({"name": "综合", "kind": "text"})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create channel: {body}");
+    let channel = body["channel_id"].as_str().expect("channel_id").to_string();
+    let mut got = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("members");
+    got.sort();
+    let mut want = vec![alice.clone(), bob.clone()];
+    want.sort();
+    assert_eq!(got, want, "HTTP 建频道后快照应含社区成员");
+
+    let (status, body) = call(
+        &router,
+        req(
+            "DELETE",
+            &format!("/api/communities/{community}/members/{bob}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "kick community member: {body}"
+    );
+    let got = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("members");
+    assert_eq!(got, vec![alice], "HTTP 踢人后频道快照只保留剩余成员");
 }

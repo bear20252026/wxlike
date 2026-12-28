@@ -254,6 +254,23 @@ impl Platform {
 
     /// 踢出社区：不能踢群主；管理员之间不能互踢（要群主）。
     pub fn kick_member(&self, community: &str, actor: &str, target: &str) -> Result<()> {
+        let (community, target) = self.kick_member_without_snapshot(community, actor, target)?;
+        // 频道信箱成员快照在事务外重建（sync 另开连接/锁，不能在 tx 闭包内重入
+        // 同一把 std Mutex），把被踢者从该社区每个频道的扇出名单里移除。
+        self.sync_community_channels(&community)?;
+        self.audit(actor, "community.kick", &target, "");
+        Ok(())
+    }
+
+    /// 踢出社区但暂不刷新频道快照/写审计：async HTTP 路径在阻塞池里调用，
+    /// 回到 async 上下文后按原顺序 `await` 快照再写审计。
+    /// 返回已校验的 `(community, target)` 供后续步骤使用。
+    pub(crate) fn kick_member_without_snapshot(
+        &self,
+        community: &str,
+        actor: &str,
+        target: &str,
+    ) -> Result<(String, String)> {
         let community = validate::id(community)?.to_string();
         let target = validate::id(target)?.to_string();
         let actor_role = self.require_perm(&community, actor, Perm::ManageMembers)?;
@@ -274,11 +291,7 @@ impl Platform {
             delete_thread_subs_for_member(c, &community, &target)?;
             Ok(())
         })?;
-        // 频道信箱成员快照在事务外重建（sync 另开连接/锁，不能在 tx 闭包内重入
-        // 同一把 std Mutex），把被踢者从该社区每个频道的扇出名单里移除。
-        self.sync_community_channels(&community)?;
-        self.audit(actor, "community.kick", &target, "");
-        Ok(())
+        Ok((community, target))
     }
 }
 

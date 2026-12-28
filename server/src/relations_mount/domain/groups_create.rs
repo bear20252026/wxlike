@@ -7,7 +7,7 @@
 
 use wxlike_platform::error::{PlatformError, Result};
 use wxlike_platform::validate;
-use wxlike_platform::MailboxRead;
+use wxlike_platform::{MailboxRead, PendingMemberSnapshot};
 
 use crate::relations_mount::domain::groups::{MAX_GROUP_MEMBERS, ROLE_MEMBER, ROLE_OWNER};
 use crate::relations_mount::repo::groups::{insert_group, insert_member, user_exists};
@@ -103,6 +103,31 @@ impl crate::relations_mount::RelationsService {
         member_ids: &[String],
         idem: Option<IdemCtx<'_>>,
     ) -> Result<GroupCreateOutcome> {
+        let (outcome, _) =
+            self.create_group_with_idem_inner(owner, name, member_ids, idem, true)?;
+        Ok(outcome)
+    }
+
+    /// 建群但暂不刷新信箱快照：async HTTP 路径在阻塞池里调用，返回结果与
+    /// 待执行的快照任务，回到 async 上下文后直接 `.await` 快照端口。
+    pub(crate) fn create_group_with_idem_without_snapshot(
+        &self,
+        owner: &str,
+        name: &str,
+        member_ids: &[String],
+        idem: Option<IdemCtx<'_>>,
+    ) -> Result<(GroupCreateOutcome, Option<PendingMemberSnapshot>)> {
+        self.create_group_with_idem_inner(owner, name, member_ids, idem, false)
+    }
+
+    fn create_group_with_idem_inner(
+        &self,
+        owner: &str,
+        name: &str,
+        member_ids: &[String],
+        idem: Option<IdemCtx<'_>>,
+        sync_snapshot: bool,
+    ) -> Result<(GroupCreateOutcome, Option<PendingMemberSnapshot>)> {
         let prep = Self::prepare_group_create(owner, name, member_ids)?;
         let key = idem.as_ref().map(|c| c.key.to_string());
         let outcome = self.db().with_tx(|port| -> Result<GroupCreateOutcome> {
@@ -147,20 +172,28 @@ impl crate::relations_mount::RelationsService {
             group_id, reply, ..
         } = outcome
         else {
-            return Ok(outcome);
+            return Ok((outcome, None));
         };
         // 提交后的缓存/信箱副作用：必须在事务提交后做，避免锁内重入。
         self.invalidate_group(&group_id);
         self.set_owner_kind(&group_id, wxlike_message::OwnerType::Group)?;
-        self.sync_mailbox_members(&group_id);
+        let snapshot = if sync_snapshot {
+            self.sync_mailbox_members(&group_id);
+            None
+        } else {
+            self.mailbox_snapshot_job(&group_id)
+        };
         let creator_name = self
             .profile_of(&prep.owner)
             .map(|u| u.name)
             .unwrap_or_default();
-        Ok(GroupCreateOutcome::Done {
-            group_id,
-            creator_name,
-            reply,
-        })
+        Ok((
+            GroupCreateOutcome::Done {
+                group_id,
+                creator_name,
+                reply,
+            },
+            snapshot,
+        ))
     }
 }

@@ -22,6 +22,7 @@ use crate::error::{PlatformError, Result};
 use crate::storage::StorageConnection;
 use crate::Platform;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 use super::repo::read::{owner_kind, set_owner_kind as set_owner_kind_row};
 
@@ -76,6 +77,46 @@ where
             .build()
             .map_err(|e| PlatformError::Internal(format!("mailbox helper runtime: {e}")))
             .and_then(|rt| map(rt.block_on(future))),
+    }
+}
+
+/// 待写入信箱的成员快照任务：在阻塞线程里收集好属主与成员名单，
+/// 由 async 请求路径直接 `.await` 端口执行，不再经 [`block_on_message_port`]
+/// 同步桥在阻塞池里再套一层 `Handle::block_on`。
+///
+/// 快照任务只持有可跨线程移动的 `Arc<dyn MessageStorePort>` 与已归集数据；
+/// 不持有 `StorageConnection` 锁守卫，因此不会跨 `await` 持锁。
+#[derive(Clone)]
+pub struct PendingMemberSnapshot {
+    store: Arc<dyn wxlike_message::MessageStorePort>,
+    owner_type: wxlike_message::OwnerType,
+    owner_id: String,
+    member_ids: Vec<String>,
+}
+
+impl PendingMemberSnapshot {
+    /// 用已归集的属主与成员名单构造任务（成员名单读取由调用方在阻塞池完成）。
+    pub fn new(
+        store: Arc<dyn wxlike_message::MessageStorePort>,
+        owner_type: wxlike_message::OwnerType,
+        owner_id: &str,
+        member_ids: Vec<String>,
+    ) -> Self {
+        Self {
+            store,
+            owner_type,
+            owner_id: owner_id.to_owned(),
+            member_ids,
+        }
+    }
+
+    /// 把成员快照全量重置进信箱（async 路径直接 await）。
+    pub async fn apply(self) -> Result<()> {
+        mail_port(
+            self.store
+                .reset_member_snapshot((self.owner_type, &self.owner_id), &self.member_ids)
+                .await,
+        )
     }
 }
 

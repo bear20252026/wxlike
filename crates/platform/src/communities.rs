@@ -89,7 +89,21 @@ async fn join_community(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let state = offload(&platform, move |p| p.join_community(&id, &actor)).await?;
+    // 写事务在阻塞池完成；频道成员快照任务回到 async 上下文直接 await 信箱端口，
+    // 不再在阻塞池里经 `block_on_message_port` 二次同步等待。
+    let (state, snapshots) = offload(&platform, move |p| {
+        let state = p.join_community_without_snapshot(&id, &actor)?;
+        let snapshots = if state == "joined" {
+            p.community_snapshot_jobs(&id)?
+        } else {
+            Vec::new()
+        };
+        Ok((state, snapshots))
+    })
+    .await?;
+    for snapshot in snapshots {
+        snapshot.apply().await?;
+    }
     Ok(Json(serde_json::json!({ "state": state })))
 }
 
@@ -122,10 +136,15 @@ async fn create_channel(
     let actor = authed.user_id.clone();
     let name = body.name;
     let kind = body.kind;
-    let channel = offload(&platform, move |p| {
-        p.create_channel(&id, &actor, &name, &kind)
+    let (channel, snapshot) = offload(&platform, move |p| {
+        let channel = p.create_channel_without_snapshot(&id, &actor, &name, &kind)?;
+        let snapshot = p.channel_snapshot_job(&channel)?;
+        Ok((channel, snapshot))
     })
     .await?;
+    if let Some(snapshot) = snapshot {
+        snapshot.apply().await?;
+    }
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "channel_id": channel })),

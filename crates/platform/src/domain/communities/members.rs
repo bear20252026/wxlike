@@ -74,6 +74,21 @@ impl Platform {
     }
 
     pub(crate) fn join_community(&self, community: &str, user: &str) -> Result<&'static str> {
+        let state = self.join_community_without_snapshot(community, user)?;
+        if state == "joined" {
+            // 锁/事务必须在 sync 之前放掉：sync 自己还要开一次连接，std Mutex 不可重入。
+            self.sync_community_channels(community)?;
+        }
+        Ok(state)
+    }
+
+    /// 入社区但暂不刷新频道快照：async HTTP 路径在阻塞池里调用此方法，
+    /// 回到 async 上下文后再收集/await 快照任务（不在请求路径走同步桥）。
+    pub(crate) fn join_community_without_snapshot(
+        &self,
+        community: &str,
+        user: &str,
+    ) -> Result<&'static str> {
         let community = validate::id(community)?;
         let user = validate::id(user)?;
         if self.community_role(community, user)?.is_some() {
@@ -110,8 +125,6 @@ impl Platform {
             }
             Ok(())
         })?;
-        // 锁/事务必须在 sync 之前放掉：sync 自己还要开一次连接，std Mutex 不可重入。
-        self.sync_community_channels(community)?;
         Ok("joined")
     }
 
