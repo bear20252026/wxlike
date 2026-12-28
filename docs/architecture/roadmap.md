@@ -36,7 +36,7 @@
 
 ### A2 单共享 PgPool + 去 sync-over-async
 
-- ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 全部改走共享池，生产构造点只剩 `crates/pg-runtime`）。剩余：把隐式 DSN 注册表改成组合根显式构造并通过 `Arc<PgPool>` 注入。
+- ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 全部改走共享池，生产构造点只剩 `crates/pg-runtime`）。~~隐式 DSN 注册表改组合根显式注入~~（2026-12-26 完成：`server/src/stack/mod.rs::prepare_stack_runtime` 只创建一次 `SharedPg` 并显式注入各域，移除按 DSN 的全局注册表；单进程 1 个 `PgPool`/1 个同步桥 runtime）。
 - 清理生产请求路径的 `PostgresPool::block_on` / `block_in_place`；将 commerce、ledger、platform storage 以及 identity/sessions/devices/keys/recovery、relations 剩余同步 SQL（`server/src/relations_mount/repo/*`、`server/src/identity_mount/legacy/*`、`crates/platform/src/domain/identity/repo/*`）迁为 `sqlx::PgPool` 原生 async，并删除旧同步双后端代码与 `StorageSqlExec` 方言重写桥。
 - ~~HTTP 成员快照路径的 sync-over-async 桥~~（2026-12-29 部分收口：新增 `PendingMemberSnapshot` 快照任务，社区入群/建频道/踢人（`crates/platform/src/{communities,perms}.rs`）与群建群/拉人/踢人/退群（`server/src/relations_mount/http/groups.rs`）及邀请 token 直入群/入群审批通过（`server/src/relations_mount/http/groups_admin.rs`）的 HTTP handler 改为在 offload 内收集快照任务、`.await` 后直接调信箱端口 `reset_member_snapshot`，生产请求路径不再经 `block_on_message_port`；同步 API/测试路径的 `sync_*_members` 包装与 `block_on_message_port` 保留行为不变，仍待后续统一迁 async。回归覆盖见 `crates/platform/tests/mailbox_members.rs::http_membership_mutations_refresh_mailbox_snapshot`）。
 - 只保留根 `migrations/` 单一 PG 迁移链；admin SQLite 迁移只用于本地测试。
@@ -103,5 +103,5 @@
 
 1. 更新 `#668` 账本并挂接 `#684`；其他工作照常推进。
 2. Phase A1：只剩真实多实例 PG 部署/故障切换/回滚演练签收；部署配置与备份脚本已补，需在真实 PG 环境执行并登记 RTO/RPO。
-3. Phase A2：共享 `PgPool` 已落地；下一步把 `SharedPg` 改为组合根显式注入并去 identity/relations/platform 同步桥（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
+3. Phase A2：共享 `PgPool` 与组合根显式注入已落地；下一步把 identity/relations/platform 剩余同步 SQL 迁 `sqlx::PgPool` 原生 async，并清理同步桥与 `StorageSqlExec` 方言重写层（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
 4. 可并行启动 B1（wire v3 统一）与 C1（移动 FFI 收口设计）；A/B/C 的接口边界不冲突时可同时推进，共享文件按正常小批量 PR 合并。
