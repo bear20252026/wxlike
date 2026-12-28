@@ -1,6 +1,6 @@
 # ADR-004 · 唯一性由存储保证 + 版本化迁移
 
-- **状态**：Accepted（Phase 1 设计，未实施）
+- **状态**：Accepted；**已实施（2026-12-28 核对）**
 - **日期**：2026-12-11
 - **相关**：`08 §5.2`、`10 S3-1`、`06 RC-5`、`02 R-01/R-17`
 
@@ -48,3 +48,11 @@ CREATE INDEX IF NOT EXISTS idx_local_messages_conv_msg ON local_messages(conv_id
 1. 含重复行的老库 → 迁移后只剩一条可见，重复行可追溯。
 2. 两个进程并发 append 同 `(conv_id,msg_id)` → 只有一个成功。
 3. 迁移中断 → 重启后仍能起来，且提示迁移失败原因。
+
+
+## 实施记录（2026-12-28 核对）
+
+- 统一 schema 与迁移所有者：`crates/client-native/src/store/{schema,migrate,mod}.rs`；桌面 `messages.db`、原生 `client.db`、移动 `wxlike.db` 共用同一版本化迁移（`PRAGMA user_version = 2`）。
+- v2 迁移：先备份 `.bak-pre-v2`，在事务内按 `(conv_id, msg_id)` 归并 `local_messages` 重复行（保留 `sent_at_ms` 最大 → `seq` 最大 → `rowid` 最大的一行，其余删除；空 `msg_id` 草稿豁免），删除旧非唯一索引 `idx_local_messages_conv_msg` 后创建部分唯一索引 `idx_local_messages_conv_msg_uniq ON local_messages(conv_id, msg_id) WHERE msg_id <> ''`；失败/回滚会还原版本、索引与数据。
+- 写入路径：`ui/desktop-core/src/store/messages.rs::LocalStore::append` 已删除单连接内的"先查后插"（存在跨连接 TOCTOU），直接 `INSERT ... ON CONFLICT DO NOTHING`，由数据库唯一约束保证跨连接/跨进程只会留下一行（先到者，保留本地回显）；`unique_constraint_tests` 覆盖跨连接重复 `(conv_id, msg_id)` 与空 `msg_id` 豁免两条验收路径。
+- 本 ADR 决策 2 的"标 `dup_of`"按最终实现收敛为**直接删除重复行**（迁移前完整备份保留可追溯性）；决策 4 的备份按列名映射与 `check_backup_schema_version` 版本区间校验一致。

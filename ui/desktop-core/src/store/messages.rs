@@ -25,26 +25,19 @@ impl LocalStore {
         let payload_json = payload.get("payload").map(|p| p.to_string());
         let sent_at_ms = payload["sent_at_ms"].as_i64().unwrap_or(0);
         let conn = self.lock();
-        // 写入侧按 (conv_id, msg_id) 去重：HTTP 发送成功先写本地回显（seq 取本地
-        // next_seq），随后 messages.page 的 merge_server_history 又把同一条服务端
-        // 历史行 append 进来（seq 是服务端序号）；旧主键 (conv_id, seq, msg_id)
-        // 因 seq 不同挡不住，会落成两行同 msg_id。同一把锁内先查后插，已存在即跳过
-        // （保留先到的本地回显）。SQL 里 `msg_id <> ''` 让空 msg_id（旧库/纯本地
-        // 乐观行）不参与判重，避免在 Rust 侧再叠一个分支。
-        let already = conn
-            .query_row(
-                "SELECT 1 FROM local_messages WHERE conv_id = ?1 AND msg_id = ?2 AND msg_id <> '' LIMIT 1",
-                rusqlite::params![conv_id, msg_id],
-                |_| Ok(()),
-            )
-            .is_ok();
-        if already {
-            return Ok(());
-        }
+        // 去重权威是统一 schema 的部分唯一索引
+        // `idx_local_messages_conv_msg_uniq(conv_id, msg_id) WHERE msg_id <> ''`
+        // （v2 迁移建；见 ADR-004）：HTTP 发送成功先写本地回显（seq 取本地
+        // next_seq），随后 `messages.page` 的 `merge_server_history` 又把同一条
+        // 服务端历史行 append 进来（seq 是服务端序号），旧主键
+        // `(conv_id, seq, msg_id)` 因 seq 不同挡不住。这里不再先查后插（两个
+        // 连接/进程并发时存在 TOCTOU 窗口），直接依赖数据库唯一约束忽略冲突，
+        // 保留先到的那一行（本地回显）；空 `msg_id` 行被部分索引豁免。
         conn.execute(
-            "INSERT OR IGNORE INTO local_messages
+            "INSERT INTO local_messages
              (conv_id, seq, msg_id, sender, kind, text, media_id, payload, quote_of, sent_at_ms)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT DO NOTHING",
             rusqlite::params![
                 conv_id,
                 seq,
@@ -218,6 +211,90 @@ impl LocalStore {
             ))
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod unique_constraint_tests {
+    //! ADR-004 / B3：`local_messages` 的 `(conv_id, msg_id)` 唯一性由数据库
+    //! 部分唯一索引兜底，不依赖单连接内的"先查后插"；跨连接并发写入也必须
+    //! 只留一行，空 `msg_id` 的本地草稿/占位行仍被豁免。
+
+    use super::*;
+
+    fn unique_db(tag: &str) -> std::path::PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push(format!(
+            "wxlike-store-unique-{tag}-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        p
+    }
+
+    fn append(store: &LocalStore, conv: &str, seq: i64, msg_id: &str, text: &str) {
+        store
+            .append(&serde_json::json!({
+                "conv_id": conv,
+                "seq": seq,
+                "msg_id": msg_id,
+                "sender": "u1",
+                "kind": "text",
+                "text": text,
+                "sent_at_ms": 1_000 + seq,
+            }))
+            .expect("append");
+    }
+
+    fn cleanup(path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn duplicate_conv_msg_id_from_two_connections_keeps_first_row() {
+        let db = unique_db("conns");
+        let first = LocalStore::open(&db).expect("open first");
+        let second = LocalStore::open(&db).expect("open second");
+        // 两个连接（等价两个进程）写入同一个 (conv_id, msg_id)，seq 不同：
+        // 旧主键 (conv_id, seq, msg_id) 挡不住，必须由部分唯一索引拦住第二行。
+        append(&first, "c1", 1, "m-dup", "first");
+        append(&second, "c1", 2, "m-dup", "second");
+        append(&first, "c1", 3, "m-dup", "third");
+
+        let rows = second.page("c1", 0, 10).expect("page");
+        assert_eq!(rows.len(), 1, "同一 (conv_id, msg_id) 只允许一行");
+        assert_eq!(
+            rows[0].seq, 1,
+            "保留先写入者（本地回显），后到者被唯一约束忽略"
+        );
+        assert_eq!(rows[0].text.as_deref(), Some("first"));
+        drop(first);
+        drop(second);
+
+        // 重新打开同一库：唯一约束与数据仍生效。
+        let reopened = LocalStore::open(&db).expect("reopen");
+        assert_eq!(reopened.page("c1", 0, 10).expect("page").len(), 1);
+        drop(reopened);
+        cleanup(&db);
+    }
+
+    #[test]
+    fn empty_msg_id_rows_are_exempt_from_partial_unique_index() {
+        let db = unique_db("empty");
+        let store = LocalStore::open(&db).expect("open");
+        // 空 msg_id（本地草稿/旧乐观行）不参与 (conv_id, msg_id) 去重；
+        // 主键包含 seq，所以不同 seq 的空 msg_id 行都能保留。
+        append(&store, "c1", 1, "", "draft-1");
+        append(&store, "c1", 2, "", "draft-2");
+
+        let rows = store.page("c1", 0, 10).expect("page");
+        assert_eq!(rows.len(), 2, "空 msg_id 行必须被部分唯一索引豁免");
+        drop(store);
+        cleanup(&db);
     }
 }
 
