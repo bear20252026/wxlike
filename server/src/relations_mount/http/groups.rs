@@ -63,7 +63,7 @@ pub struct RemarkMine {
 
 /// 群成员快照写入是 best-effort（失败不阻断建群/拉人/退群，下次成员变更再全量重置）；
 /// 这里直接 await 信箱端口，不在阻塞池里走 `block_on_message_port` 同步桥。
-async fn apply_mailbox_snapshot(job: Option<wxlike_platform::PendingMemberSnapshot>) {
+pub(crate) async fn apply_mailbox_snapshot(job: Option<wxlike_platform::PendingMemberSnapshot>) {
     if let Some(job) = job {
         if let Err(err) = job.apply().await {
             eprintln!("[platform] 信箱成员快照同步失败: {err}");

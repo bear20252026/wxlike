@@ -215,7 +215,11 @@ async fn join_by_token(
     // ADR-28 样板 ③「群管理写」：token 查群 → 免审批直接入群 / 否则排申请，
     // 两条分支的读写都收进同一次阻塞（原来的两次上锁顺序不变）。
     let actor = authed.user_id.clone();
-    let state = offload(&state, move |p| p.join_by_token(&token, &actor)).await?;
+    let (state, snapshot) = offload(&state, move |p| {
+        p.join_by_token_without_snapshot(&token, &actor)
+    })
+    .await?;
+    super::groups::apply_mailbox_snapshot(snapshot).await;
     Ok(Json(serde_json::json!({ "state": state })))
 }
 
@@ -241,10 +245,11 @@ async fn approve_join(
 ) -> std::result::Result<StatusCode, ApiError> {
     // ADR-28 样板 ③「群管理写」：审批通过 = 更新申请行 + 插入成员行 + 缓存失效。
     let actor = authed.user_id.clone();
-    offload(&state, move |p| {
-        p.decide_join_request(&group, &actor, &uid, true)
+    let snapshot = offload(&state, move |p| {
+        p.decide_join_request_without_snapshot(&group, &actor, &uid, true)
     })
     .await?;
+    super::groups::apply_mailbox_snapshot(snapshot).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -255,10 +260,11 @@ async fn reject_join(
 ) -> std::result::Result<StatusCode, ApiError> {
     // ADR-28 样板 ③「群管理写」：驳回只动申请行，同样是整段阻塞执行。
     let actor = authed.user_id.clone();
-    offload(&state, move |p| {
-        p.decide_join_request(&group, &actor, &uid, false)
+    let snapshot = offload(&state, move |p| {
+        p.decide_join_request_without_snapshot(&group, &actor, &uid, false)
     })
     .await?;
+    super::groups::apply_mailbox_snapshot(snapshot).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

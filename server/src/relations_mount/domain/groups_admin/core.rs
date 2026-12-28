@@ -400,7 +400,7 @@ impl crate::relations_mount::RelationsService {
     /// 申请 UPSERT 全部收敛到同一事务。`rejected` 永远不能凭 token 回退为
     /// `pending`；`pending` 幂等；并发 token 入群/审批不会把已决状态覆回。
     /// 缓存失效在提交后执行。
-    pub(crate) fn join_by_token(&self, token: &str, user: &str) -> Result<&'static str> {
+    fn join_by_token_tx(&self, token: &str, user: &str) -> Result<(&'static str, String)> {
         let token = validate::id(token)?;
         let user = validate::id(user)?;
         // 邀请行不可变（仅过期时间），事务外读取即可；过期判断不依赖群状态。
@@ -419,10 +419,23 @@ impl crate::relations_mount::RelationsService {
         let state = self
             .db()
             .with_tx(|c| join_by_token_in_tx(c, &group, user))?;
+        Ok((state, group))
+    }
+
+    /// HTTP async 路径：token 直接入群后返回信箱快照任务，由 handler `.await`
+    /// 直接写端口（不在阻塞池里走 `block_on_message_port`）。
+    pub(crate) fn join_by_token_without_snapshot(
+        &self,
+        token: &str,
+        user: &str,
+    ) -> Result<(&'static str, Option<wxlike_platform::PendingMemberSnapshot>)> {
+        let (state, group) = self.join_by_token_tx(token, user)?;
         if state == "joined" {
             self.invalidate_group(&group);
+            Ok((state, self.mailbox_snapshot_job(&group)))
+        } else {
+            Ok((state, None))
         }
-        Ok(state)
     }
 
     pub fn join_requests(&self, group: &str, actor: &str) -> Result<Vec<(String, String)>> {
@@ -434,14 +447,15 @@ impl crate::relations_mount::RelationsService {
             .collect())
     }
 
-    pub fn decide_join_request(
+    fn decide_join_request_tx(
         &self,
         group: &str,
         actor: &str,
         user: &str,
         approve: bool,
-    ) -> Result<()> {
-        let (group, user) = (validate::id(group)?, validate::id(user)?);
+    ) -> Result<(DecideOutcome, String, String)> {
+        let group = validate::id(group)?.to_string();
+        let user = validate::id(user)?.to_string();
         // #652 HIGH 6：权限读取、申请行锁定、成员写入与状态 CAS 翻转收敛到同一
         // 事务（见 `decide_join_request_in_tx`）。PG 对 group 行 + group_join_requests
         // 行加 FOR UPDATE；SQLite 写事务由进程内 Mutex 串行。并发 approve vs reject
@@ -449,18 +463,60 @@ impl crate::relations_mount::RelationsService {
         // 已 approved 再 reject 明确返回 409，绝不出现"成员已入群但申请 rejected"。
         let outcome = self
             .db()
-            .with_tx(|c| decide_join_request_in_tx(c, group, actor, user, approve))?;
+            .with_tx(|c| decide_join_request_in_tx(c, &group, actor, &user, approve))?;
+        Ok((outcome, group, user))
+    }
+
+    /// HTTP async 路径：审批通过的缓存失效/审计仍同步完成，信箱成员快照
+    /// 任务返回给 handler 直接 `.await`（批准幂等重放也重试一次快照修复）。
+    pub(crate) fn decide_join_request_without_snapshot(
+        &self,
+        group: &str,
+        actor: &str,
+        user: &str,
+        approve: bool,
+    ) -> Result<Option<wxlike_platform::PendingMemberSnapshot>> {
+        let (outcome, group, user) = self.decide_join_request_tx(group, actor, user, approve)?;
         // 缓存失效与审计一律在事务提交后执行。
         match outcome {
             DecideOutcome::ApprovedTransition => {
-                self.invalidate_group(group);
-                self.audit(actor, "group.join_approve", user, group);
+                self.invalidate_group(&group);
+                self.audit(actor, "group.join_approve", &user, &group);
+                Ok(self.mailbox_snapshot_job(&group))
             }
             DecideOutcome::ApprovedIdempotent => {
-                self.invalidate_group(group);
+                self.invalidate_group(&group);
+                Ok(self.mailbox_snapshot_job(&group))
             }
             DecideOutcome::RejectedTransition => {
-                self.audit(actor, "group.join_reject", user, group);
+                self.audit(actor, "group.join_reject", &user, &group);
+                Ok(None)
+            }
+            DecideOutcome::RejectedIdempotent => Ok(None),
+        }
+    }
+
+    pub fn decide_join_request(
+        &self,
+        group: &str,
+        actor: &str,
+        user: &str,
+        approve: bool,
+    ) -> Result<()> {
+        let (outcome, group, user) = self.decide_join_request_tx(group, actor, user, approve)?;
+        // 缓存失效与审计一律在事务提交后执行。
+        match outcome {
+            DecideOutcome::ApprovedTransition => {
+                self.invalidate_group(&group);
+                self.audit(actor, "group.join_approve", &user, &group);
+                self.sync_mailbox_members(&group);
+            }
+            DecideOutcome::ApprovedIdempotent => {
+                self.invalidate_group(&group);
+                self.sync_mailbox_members(&group);
+            }
+            DecideOutcome::RejectedTransition => {
+                self.audit(actor, "group.join_reject", &user, &group);
             }
             DecideOutcome::RejectedIdempotent => {}
         }

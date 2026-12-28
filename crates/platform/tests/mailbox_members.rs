@@ -235,4 +235,96 @@ async fn http_membership_mutations_refresh_mailbox_snapshot() {
         .await
         .expect("members");
     assert_eq!(got, vec![alice], "HTTP 踢人后频道快照只保留剩余成员");
+
+    // ---- 邀请 token 直入群 / 审批通过：两条入群路径也要刷新群快照 ----
+    let (dave, dave_tok) = signup(&router, "dave").await;
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/{group}/invites"),
+            Some(json!({"ttl_ms": 60_000})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create invite: {body}");
+    let invite = body["token"].as_str().expect("invite token").to_string();
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/join/{invite}"),
+            None,
+            Some(&dave_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "join by invite: {body}");
+    assert_eq!(body["state"], "joined");
+    assert!(
+        members(&p, &group).await.contains(&dave),
+        "token 直入群后快照应含新成员"
+    );
+
+    let (status, body) = call(
+        &router,
+        req(
+            "PUT",
+            &format!("/api/groups/{group}/approval"),
+            Some(json!({"on": true})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "enable approval: {body}");
+    let (erin, erin_tok) = signup(&router, "erin").await;
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/{group}/invites"),
+            Some(json!({"ttl_ms": 60_000})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create invite 2: {body}");
+    let invite = body["token"].as_str().expect("invite token").to_string();
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/join/{invite}"),
+            None,
+            Some(&erin_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "join request pending: {body}");
+    assert_eq!(body["state"], "pending");
+    assert!(
+        !members(&p, &group).await.contains(&erin),
+        "待审批成员不应进快照"
+    );
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/groups/{group}/join-requests/{erin}/approve"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "approve join request: {body}"
+    );
+    assert!(
+        members(&p, &group).await.contains(&erin),
+        "审批通过后快照应含新成员"
+    );
 }
