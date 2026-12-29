@@ -328,3 +328,87 @@ async fn http_membership_mutations_refresh_mailbox_snapshot() {
         "审批通过后快照应含新成员"
     );
 }
+
+/// 注销清理不仅删成员表行，还要把群/频道信箱的扇出成员快照一起重置：
+/// 否则注销用户仍留在 `member_snapshot`，后续消息扇出/成员计数继续带着他。
+#[tokio::test]
+async fn account_deletion_resets_group_and_channel_mailbox_snapshots() {
+    let p = common::platform();
+    let router = app(p.clone());
+    let (alice, alice_tok) = signup(&router, "alice").await;
+    let (bob, bob_tok) = signup(&router, "bob").await;
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            "/api/groups",
+            Some(json!({"name": "team", "member_ids": [bob.clone()]})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "create group: {body}");
+    let group = body["group_id"].as_str().expect("group_id").to_string();
+
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            "/api/communities",
+            Some(json!({"name": "圈", "member_limit": 5})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create community: {body}");
+    let community = body["community_id"]
+        .as_str()
+        .expect("community_id")
+        .to_string();
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/communities/{community}/join"),
+            None,
+            Some(&bob_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "join community: {body}");
+    let (status, body) = call(
+        &router,
+        req(
+            "POST",
+            &format!("/api/communities/{community}/channels"),
+            Some(json!({"name": "综合", "kind": "text"})),
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "create channel: {body}");
+    let channel = body["channel_id"].as_str().expect("channel_id").to_string();
+
+    assert!(members(&p, &group).await.contains(&bob));
+    let channel_members = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("channel members");
+    assert!(channel_members.contains(&bob));
+
+    common::inject_zero_funds_gate(&p);
+    p.schedule_deletion(&bob).expect("schedule deletion");
+    assert_eq!(p.run_account_jobs().await.expect("run deletion"), 1);
+
+    assert_eq!(members(&p, &group).await, vec![alice.clone()]);
+    let channel_members = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("channel members");
+    assert_eq!(channel_members, vec![alice]);
+}

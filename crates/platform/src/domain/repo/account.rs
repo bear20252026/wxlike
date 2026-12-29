@@ -75,6 +75,37 @@ fn rows_json(
     rows.collect::<Result<Vec<_>>>()
 }
 
+/// 用户注销前所在的群 id 列表（用于清理后重置信箱成员快照）。
+pub(in crate::domain) fn group_ids_of_user(
+    conn: &StorageConnection<'_>,
+    user_id: &str,
+) -> Result<Vec<String>> {
+    let stmt = conn.prepare("SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id")?;
+    let rows = stmt.query_map(params![user_id], |r: &StorageRow<'_>| r.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>>>()
+}
+
+/// 用户注销前所在的社区 id 列表（用于清理后重置频道信箱成员快照）。
+pub(in crate::domain) fn community_ids_of_user(
+    conn: &StorageConnection<'_>,
+    user_id: &str,
+) -> Result<Vec<String>> {
+    let stmt =
+        conn.prepare("SELECT community_id FROM community_members WHERE user_id = ?1 ORDER BY community_id")?;
+    let rows = stmt.query_map(params![user_id], |r: &StorageRow<'_>| r.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>>>()
+}
+
+/// 群里当前成员 id 列表（注销清理后在同一个事务里读取，保证快照不含已删成员）。
+pub(in crate::domain) fn group_member_ids(
+    conn: &StorageConnection<'_>,
+    group_id: &str,
+) -> Result<Vec<String>> {
+    let stmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY user_id")?;
+    let rows = stmt.query_map(params![group_id], |r: &StorageRow<'_>| r.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>>>()
+}
+
 /// 逐域执行 DELETE，返回每个域清掉的行数（写进作业的摘要）。
 ///
 /// 关系域两类 DELETE 已收敛到 relations 薄端口（#571 方向 3）：

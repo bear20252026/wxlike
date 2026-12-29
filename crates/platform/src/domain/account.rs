@@ -57,11 +57,16 @@ use wxlike_security::privacy::{
 
 use super::repo::account as account_repo;
 use super::repo::account::{
-    anonymize_user, deleted_at, export_contacts, export_media, export_messages, export_profile,
-    export_user_settings, open_delete_job, purge_rows,
+    anonymize_user, community_ids_of_user, deleted_at, export_contacts, export_media,
+    export_messages, export_profile, export_user_settings, group_ids_of_user, group_member_ids,
+    open_delete_job, purge_rows,
 };
 use super::repo::account_jobs;
+use super::repo::communities::{
+    channel_ids as repo_channel_ids, community_member_ids as repo_community_member_ids,
+};
 use super::repo::preferences as pref_repo;
+use crate::domain::read::PendingMemberSnapshot;
 use crate::domain::repo::sessions::BackendSessionsRepo;
 use crate::domain::repo::users::BackendUsersRepo;
 
@@ -511,11 +516,13 @@ impl Platform {
     /// 失败（含外键冲突）就整体回滚，作业记 `failed`，绝不留"删了一半"。
     async fn run_delete_job(&self, job: &Job) -> Result<()> {
         let job = job.clone();
+        let user_id_for_log = job.user_id.clone();
         let now = wxlike_core::types::now_ms() as i64;
         // 资金闸走唯一账本（commerce/ledger）；未注入时 fail-closed，绝不把
         // "没接账本"当成"余额为 0"放行（#684 三账本合一）。
         let funds_gate = self.account_funds_gate();
-        self.db().with_tx(move |conn| {
+        let message_port = self.message_port().cloned();
+        let (_, snapshots) = self.db().with_tx(move |conn| {
             // 没有标记绝不清理：一条凭空出现的 delete 作业不属于注销流程。
             if deleted_at(conn, &job.user_id)?.is_none() {
                 return Err(PlatformError::Blocked("deletion was never scheduled"));
@@ -533,14 +540,51 @@ impl Platform {
             if funds_gate.locked_minor(&job.user_id)? != 0 {
                 return Err(PlatformError::Blocked("redpacket escrow not settled"));
             }
+            let group_ids = group_ids_of_user(conn, &job.user_id)?;
+            let community_ids = community_ids_of_user(conn, &job.user_id)?;
             let counts = purge_rows(conn, &job.user_id)?;
             anonymize_user(conn, &job.user_id)?;
+            // 成员关系被物理删除后，同一个事务里读出剩余名单，构造信箱快照任务：
+            // 注销用户不能继续留在群/频道扇出名单里。任务在提交后异步 apply，
+            // 不在事务里调用信箱端口（避免跨存储提交顺序与阻塞端口）。
+            let mut snapshots = Vec::new();
+            if let Some(store) = message_port {
+                for group_id in group_ids {
+                    let ids = group_member_ids(conn, &group_id)?;
+                    snapshots.push(PendingMemberSnapshot::new(
+                        store.clone(),
+                        wxlike_message::OwnerType::Group,
+                        &group_id,
+                        ids,
+                    ));
+                }
+                for community_id in community_ids {
+                    let ids = repo_community_member_ids(conn, &community_id)?;
+                    for channel_id in repo_channel_ids(conn, &community_id)? {
+                        snapshots.push(PendingMemberSnapshot::new(
+                            store.clone(),
+                            wxlike_message::OwnerType::Channel,
+                            &channel_id,
+                            ids.clone(),
+                        ));
+                    }
+                }
+            }
             let total: i64 = counts.iter().map(|(_, n)| *n as i64).sum();
             // 注销作业的 artifact 存的是"每个域清掉多少行"的摘要，不是下载地址
             // （`export_link` 只认 kind = export，所以这里不会被误当成产物路径）。
             let summary = serde_json::to_string(&counts)?;
-            account_jobs::finish(conn, &job.id, &summary, total, now)
-        })
+            account_jobs::finish(conn, &job.id, &summary, total, now)?;
+            Ok((counts, snapshots))
+        })?;
+        // 提交后按快照任务重置信箱成员名单；失败记录日志，不让已提交的注销回滚，
+        // 与其余成员变更路径一样由下一次成员变更/人工重试修复（注销本身不重放）。
+        for snapshot in snapshots {
+            if let Err(err) = snapshot.apply().await {
+                tracing::error!(user = %user_id_for_log, error = %err, "account deletion: mailbox snapshot refresh failed");
+            }
+        }
+        Ok(())
     }
 
     async fn mark_job_failed(&self, job_id: &str, reason: &str) {
