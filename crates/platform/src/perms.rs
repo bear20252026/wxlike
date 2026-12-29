@@ -114,6 +114,14 @@ async fn delete_channel(
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload(&platform, move |p| p.delete_channel(&id, &actor)).await?;
+    let snapshot = offload(&platform, move |p| {
+        p.delete_channel_without_snapshot(&id, &actor)
+    })
+    .await?;
+    if let Some(snapshot) = snapshot {
+        if let Err(err) = snapshot.apply().await {
+            tracing::error!(error = %err, "channel deletion: mailbox snapshot refresh failed");
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }

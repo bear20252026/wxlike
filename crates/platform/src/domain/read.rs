@@ -118,6 +118,15 @@ impl PendingMemberSnapshot {
                 .await,
         )
     }
+
+    /// 同步领域方法等待快照写入。调用方必须已位于阻塞池/非 async 上下文中，
+    /// 与 [`block_on_message_port`] 的约束相同。
+    pub fn apply_blocking(self) -> Result<()> {
+        block_on_message_port(
+            self.store
+                .reset_member_snapshot((self.owner_type, &self.owner_id), &self.member_ids),
+        )
+    }
 }
 
 /// 直聊 id 的两半；不是恰好 `d-a~b` 形状就返回 `None`。

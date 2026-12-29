@@ -203,7 +203,23 @@ impl Platform {
     }
 
     /// 删频道（频道消息随外键级联删除，见 schema）。
+    ///
+    /// 频道删除后信箱 `member_snapshot` 也重置为空，避免已删除频道继续保留
+    /// 旧成员名单；同步入口与 HTTP async 入口共用 `delete_channel_without_snapshot`。
     pub fn delete_channel(&self, channel: &str, actor: &str) -> Result<()> {
+        if let Some(snapshot) = self.delete_channel_without_snapshot(channel, actor)? {
+            snapshot.apply_blocking()?;
+        }
+        Ok(())
+    }
+
+    /// 删频道并收集信箱快照清理任务；同步调用方在阻塞池里拿到任务，async HTTP
+    /// 路径回到 async 上下文后直接 `.await` [`PendingMemberSnapshot::apply`]。
+    pub(crate) fn delete_channel_without_snapshot(
+        &self,
+        channel: &str,
+        actor: &str,
+    ) -> Result<Option<super::read::PendingMemberSnapshot>> {
         let channel = validate::id(channel)?.to_string();
         let community = self.require_channel_perm(&channel, actor, Perm::ManageChannel)?;
         {
@@ -212,7 +228,15 @@ impl Platform {
         }
         self.audit(actor, "channel.delete", &channel, "");
         let _ = community;
-        Ok(())
+        let Some(store) = self.message_port().cloned() else {
+            return Ok(None);
+        };
+        Ok(Some(super::read::PendingMemberSnapshot::new(
+            store,
+            wxlike_message::OwnerType::Channel,
+            &channel,
+            Vec::new(),
+        )))
     }
 
     /// 改成员角色：`admin` / `member`。只有群主能授予或撤销管理员。

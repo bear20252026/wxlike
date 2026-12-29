@@ -12,7 +12,7 @@ use axum::http::StatusCode;
 use common::{app, call, req, signup, PlatformRelExt};
 use serde_json::json;
 use wxlike_message::OwnerType;
-use wxlike_platform::Platform;
+use wxlike_platform::{CommunityOps, Platform};
 
 /// 平台 + 两个用户，返回 (platform, alice, bob)。
 async fn setup() -> (std::sync::Arc<Platform>, String, String) {
@@ -411,4 +411,47 @@ async fn account_deletion_resets_group_and_channel_mailbox_snapshots() {
         .await
         .expect("channel members");
     assert_eq!(channel_members, vec![alice]);
+}
+
+/// 删除频道后，信箱里该频道的成员快照必须清空，不能保留删除前的成员名单。
+#[tokio::test]
+async fn deleting_channel_clears_its_mailbox_snapshot() {
+    let p = common::platform();
+    let router = app(p.clone());
+    let (alice, alice_tok) = signup(&router, "alice").await;
+    let (bob, _) = signup(&router, "bob").await;
+    let community = p.create_community(&alice, "圈", 10).expect("community");
+    p.join_community(&community, &bob).expect("join community");
+    let channel = p
+        .create_channel(&community, &alice, "综合", "text")
+        .expect("channel");
+    let mut before = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("channel members");
+    before.sort();
+    let mut want = vec![alice.clone(), bob.clone()];
+    want.sort();
+    assert_eq!(before, want);
+
+    let (status, body) = call(
+        &router,
+        req(
+            "DELETE",
+            &format!("/api/channels/{channel}"),
+            None,
+            Some(&alice_tok),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "delete channel: {body}");
+    let after = p
+        .message_port()
+        .expect("mailbox")
+        .members((OwnerType::Channel, &channel))
+        .await
+        .expect("channel members");
+    assert!(after.is_empty(), "删除频道后快照应清空：{after:?}");
 }
