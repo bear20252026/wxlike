@@ -1615,6 +1615,58 @@
       "error_type": "FfiTranslationError"
     },
     {
+      "id": "SecretStore.delete",
+      "owner": "SecretStore",
+      "name": "delete",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "bool",
+      "error_type": null
+    },
+    {
+      "id": "SecretStore.get",
+      "owner": "SecretStore",
+      "name": "get",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        }
+      ],
+      "return_type": "Option<Vec<u8>>",
+      "error_type": null
+    },
+    {
+      "id": "SecretStore.put",
+      "owner": "SecretStore",
+      "name": "put",
+      "kind": "callback-method",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "key",
+          "type": "String"
+        },
+        {
+          "name": "value",
+          "type": "Vec<u8>"
+        }
+      ],
+      "return_type": "bool",
+      "error_type": null
+    },
+    {
       "id": "WxlikeClient.call_accept",
       "owner": "WxlikeClient",
       "name": "call_accept",
@@ -2764,6 +2816,17 @@
       "error_type": "WxlikeError"
     },
     {
+      "id": "WxlikeClient.restore_session",
+      "owner": "WxlikeClient",
+      "name": "restore_session",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "bool",
+      "error_type": "WxlikeError"
+    },
+    {
       "id": "WxlikeClient.retry_outbox",
       "owner": "WxlikeClient",
       "name": "retry_outbox",
@@ -2927,6 +2990,17 @@
       "constructor": false,
       "params": [],
       "return_type": "Option<i64>",
+      "error_type": null
+    },
+    {
+      "id": "WxlikeClient.session_persistence_error",
+      "owner": "WxlikeClient",
+      "name": "session_persistence_error",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "Option<String>",
       "error_type": null
     },
     {
@@ -3243,6 +3317,30 @@
       ],
       "return_type": "String",
       "error_type": null
+    },
+    {
+      "id": "new_wxlike_client_with_secrets",
+      "owner": null,
+      "name": "new_wxlike_client_with_secrets",
+      "kind": "function",
+      "async": false,
+      "constructor": false,
+      "params": [
+        {
+          "name": "base",
+          "type": "String"
+        },
+        {
+          "name": "db_path",
+          "type": "String"
+        },
+        {
+          "name": "secret_store",
+          "type": "Box<dyn crate::secrets::SecretStore>"
+        }
+      ],
+      "return_type": "Arc<WxlikeClient>",
+      "error_type": "WxlikeError"
     },
     {
       "id": "translation_default_mode",
