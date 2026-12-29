@@ -3,7 +3,7 @@
 > 目的：每个组开工/评审前**先查本表对应行**，再动手写代码。
 > 完整政策见 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) 与
 > [reference-mirror.md](reference-mirror.md)（Tier 0 总表）、
-> [full-platform-delivery/references.md](full-platform-delivery/references.md)（移植流程与许可义务）。
+> [reference-mirror.md](reference-mirror.md) 与 [`third_party/reviews/README.md`](../third_party/reviews/README.md)（移植流程与来源义务）。
 > 镜像统一在仓库外 `D:\mimo\test\refs\`（浅克隆）。
 
 ## 怎么借（四步，缺一不可）
@@ -12,7 +12,7 @@
 2. **选引入方式**：同语言能整段照搬就 vendoring/依赖；不能就直接依赖 crate/npm；
    语言不同就**按原语境重写**（保留分层与边界条件），绝不逐行翻译；
 3. **移植 PR 七要素**：上游仓库 + 完整 SHA + 文件级许可 + NOTICE + 引入方式 +
-   本地适配差异 + 上游测试改编（references.md 第 1 节）；
+   本地适配差异 + 上游测试改编（`third_party/reviews/README.md`）；
 4. **G17-01 来源审查**：SBOM 注册表登记，CI 有零 diff 门禁。
 
 红线：反编译代码（微信/腾讯产物）一行不进分发物；sourcemap 找回的原始源码只当地图。

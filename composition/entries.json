@@ -2,7 +2,7 @@
  "contract_version": "entries-v1",
  "generated_by": "composition/generate_entries.py",
  "inputs": {
-  "entry_seed_csv": "docs/full-platform-delivery/entry_seed.csv",
+  "entry_seed_csv": "composition/entry_seed.csv",
   "entry_seed_sha256": "3279c7a0dfc6699e5d5ae16cfaa8f04e68f7e6da50bc1dbbe24523544e8eb768",
   "prototype_src": "design/ui-v2/prototype/src"
  },

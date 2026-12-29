@@ -25,7 +25,7 @@
 > PR 标题含 `(#N)`/`（#N）` 标记的 open issue 为 **23** 条（其中 #189/#191/#192/#194 与显式 Closes 重叠，
 > #545/#570/#571 为 2026-12 仍在提交的活跃 epic，#103 被 PR 正文明确要求保留）；
 > merged PR 正文含 closing 关键词的 open issue 为 **11** 条（其中 #103 是"Closes 无…保持 open"的正则误报，
-> 真实显式关闭意图为 10 条）。旧快照 `docs/full-platform-delivery/issues-state.json` 只有
+> 真实显式关闭意图为 10 条）。旧快照 `issues-state.json`（原交付目录已清理）只有
 > `{number,state,title}`、无 PR 字段，无法精确还原"21/14"的旧口径；本台账一律以实时 `gh` 数据为准。
 
 ---

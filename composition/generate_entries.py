@@ -2,7 +2,7 @@
 """G00-01 入口总账生成器（确定性，可重跑）。
 
 输入：
-  docs/full-platform-delivery/entry_seed.csv   331 个 onClick 种子（交付方快照）
+  composition/entry_seed.csv   331 个 onClick 种子（交付方快照）
   design/ui-v2/prototype/src/                  UI v2 原型源码（非 click 交互证据）
 
 输出：
@@ -25,7 +25,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SEED = ROOT / "docs/full-platform-delivery/entry_seed.csv"
+SEED = ROOT / "composition/entry_seed.csv"
 OUT_LEDGER = ROOT / "composition/entries.json"
 OUT_SUMMARY = ROOT / "composition/entries-summary.json"
 
@@ -261,7 +261,7 @@ def main() -> None:
         "contract_version": "entries-v1",
         "generated_by": "composition/generate_entries.py",
         "inputs": {
-            "entry_seed_csv": "docs/full-platform-delivery/entry_seed.csv",
+            "entry_seed_csv": "composition/entry_seed.csv",
             "entry_seed_sha256": sha256(SEED),
             "prototype_src": "design/ui-v2/prototype/src",
         },

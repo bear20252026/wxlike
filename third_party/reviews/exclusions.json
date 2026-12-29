@@ -24,7 +24,7 @@
     {
       "id": "EXCL-RESEARCH-HEAD",
       "note": "upstream_manifest 的 29 个锚点是研究用 HEAD 固定，不是引入批准；正式依赖必须换成已修复的发行版",
-      "match": ["docs/full-platform-delivery/upstream_manifest.json"],
+      "match": ["third_party/reviews/upstream_manifest.json"],
       "applies_to": ["*"]
     },
     {

@@ -1,7 +1,7 @@
 {
   "schema": "wxlike.advisories.v1",
   "checked_at": "2026-11-10",
-  "source": "docs/full-platform-delivery/00_master_guide.md#6（当日已联网核对）",
+  "source": "历史设计包第 6 节（2026-10-24 当日已联网核对；旧交付目录已清理，原文见 Git 历史）",
   "note": "机器可读的公告表。affected 是**受影响区间**（数组元素之间是 OR，单个元素内逗号是 AND），fixed 只是当日最低修复版本，冻结时会重查。severity 未在上游明确分级时按保守值登记并在 severity_source 里注明。",
   "advisories": [
     {

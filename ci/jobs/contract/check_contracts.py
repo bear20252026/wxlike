@@ -15,7 +15,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from check_delivery_checksums import check as check_delivery_checksums
 from check_release_evidence import check_release_evidence
 from check_script_modes import check as check_script_modes
 
@@ -75,7 +74,7 @@ def check_contracts(root: Path) -> tuple[list[str], list[str]]:
 def check_seed(root: Path) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notes: list[str] = []
-    seed = root / "docs" / "full-platform-delivery" / "entry_seed.csv"
+    seed = root / "composition" / "entry_seed.csv"
     if not seed.exists():
         return ["entry_seed.csv missing"], []
     with seed.open(encoding="utf-8", newline="") as fh:
@@ -95,7 +94,7 @@ def check_registry(root: Path, require: bool) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     notes: list[str] = []
     path = root / "composition" / "entries.json"
-    seed_path = root / "docs" / "full-platform-delivery" / "entry_seed.csv"
+    seed_path = root / "composition" / "entry_seed.csv"
     if not path.exists():
         message = "PENDING composition/entries.json (G00-01/G00-03) not present"
         (errors if require else notes).append(message)
@@ -183,9 +182,6 @@ def main(argv: list[str] | None = None) -> int:
     all_errors += errors
     all_notes += notes
 
-    manifest = args.root / "docs/full-platform-delivery/checksums.json"
-    if check_delivery_checksums(args.root, manifest, "HEAD") != 0:
-        all_errors.append("delivery checksums do not match committed blobs (M-31)")
     if check_script_modes(args.root) != 0:
         all_errors.append("tracked shell scripts are not executable (M-40)")
     all_errors += check_release_evidence(args.root)

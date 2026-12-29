@@ -145,10 +145,6 @@
     {
       "file": "README.md",
       "reason": "根 README 不含硬编码产品版本号（版本以 VERSION/platforms.json 为准），无需校验。"
-    },
-    {
-      "file": "docs/full-platform-delivery/**",
-      "reason": "历史交付证据文档（含 0.6.0 记录），由他人维护，属于归档事实而非版本源，不参与 lint。"
     }
   ]
 }

@@ -186,7 +186,7 @@ CI PG 冒烟 `ci/jobs/build/pg_platform_tests.sh`/`pg_data_import_*.sh`/`pg_rest
   输出文件级与嵌套 PENDING/REVIEW/解析错误清单；默认 rc=0 只清点，`--fail-on-backlog` 有 PENDING 时 rc=1，
   `--fail-on-parse-error` 有 YAML 解析错误时 rc=2（解析错误默认只报告，因 G03/G05 历史坏文件在本批授权范围外）。
 - 聚合进 `ci/run-g00-gates.sh` 第 5 步（`--fail-on-backlog` 可升级为阻断）。
-- 既有 `docs/full-platform-delivery/integration-rhythm.md` 与 `ci/jobs/audit/check_integration_requests.py` 继续作为节奏/格式门禁。
+- `ci/jobs/audit/check_integration_requests.py` 继续作为格式门禁；节奏以 `docs/architecture/roadmap.md` 为准（旧集成节奏文档已随旧交付目录清理）。
 
 **剩余具体缺口**
 1. 任务单计划的 `composition/release-gates.md`、`composition/merge-train.yaml`、`composition/capacity-profile.json`

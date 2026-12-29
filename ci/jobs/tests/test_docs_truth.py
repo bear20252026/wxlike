@@ -11,20 +11,6 @@ ROOT = pathlib.Path(__file__).resolve().parents[3]
 
 
 class HistoricalDocBannerTest(unittest.TestCase):
-    def test_delivery_package_is_marked_frozen(self):
-        guide = (ROOT / "docs/full-platform-delivery/wxlike_full_development_guide-v2.md").read_text(encoding="utf-8")
-        head = "\n".join(guide.splitlines()[:20])
-        self.assertIn("历史设计包", head)
-        self.assertIn("d0bef13", head)
-        self.assertIn("101 张", head)
-        self.assertIn("不是当前实现状态", head)
-
-        index = (ROOT / "docs/full-platform-delivery/README.md").read_text(encoding="utf-8")
-        head = "\n".join(index.splitlines()[:20])
-        self.assertIn("历史设计包", head)
-        self.assertIn("101 张", head)
-        self.assertNotIn("当前总册", index)
-
     def test_r5_report_is_marked_historical(self):
         text = (ROOT / "AUDIT_REPORT_R5.md").read_text(encoding="utf-8")
         head = "\n".join(text.splitlines()[:15])
@@ -32,12 +18,6 @@ class HistoricalDocBannerTest(unittest.TestCase):
         self.assertIn("e126222", head)
         self.assertIn("不是当前安全状态", head)
         self.assertIn("60895e18", head)
-
-    def test_guide_task_count_matches_current_ledger(self):
-        tasks = json.loads((ROOT / "docs/full-platform-delivery/tasks.json").read_text(encoding="utf-8"))
-        count = len(tasks)
-        guide = (ROOT / "docs/full-platform-delivery/wxlike_full_development_guide-v2.md").read_text(encoding="utf-8")
-        self.assertIn(f"{count} 张", "\n".join(guide.splitlines()[:20]))
 
 
 class CurrentDocTruthTest(unittest.TestCase):

@@ -210,7 +210,7 @@
       "expires": "2099-12-31"
     },
     {
-      "path": "docs/full-platform-delivery/upstream_manifest.json",
+      "path": "third_party/reviews/upstream_manifest.json",
       "upstream": "UP-BOXIM",
       "upstream_path": "（29 个研究锚点仓的 HEAD 固定表）",
       "decision": "excluded",

@@ -10,9 +10,8 @@
   与 `scripts/guard_scope_guard.py`。
 - **ADR-29（2026-11-15）**：移动端路线转向的决策记录分散在
   [`docs/mobile-support.md`](../mobile-support.md)、
-  [`docs/full-platform-delivery/teams/G13.md`](../full-platform-delivery/teams/G13.md)
-  顶部退役声明、[`ci/jobs/policy/disabled-jobs.json`](../../ci/jobs/policy/disabled-jobs.json)
-  与 `crates/ffi/src/core_handle.rs` 的 D1/D3 注释中；当时未单独建文件。
+  [`docs/mobile-support.md`](../mobile-support.md)、
+  [`ci/jobs/policy/disabled-jobs.json`](../../ci/jobs/policy/disabled-jobs.json) 与移动 FFI 生命周期模块中；当时未单独建文件。
 - **ADR-11**（Flutter 统一基座）已被 ADR-29 取代，见 master-blueprint 修订标注。
 
 ## 本目录

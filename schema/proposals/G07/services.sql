@@ -1,5 +1,5 @@
 -- G07 services 域持久化提案（无编号；由 G00 登记后进入正式迁移并统一编号）。
--- 基准：docs/full-platform-delivery/01_contracts_and_data.md §2（discovery.offer/quote/order 行）
+-- 基准：旧交付文档 01_contracts_and_data §2（已清理，原文见 Git 历史）（discovery.offer/quote/order 行）
 --       与 contracts/domains/services/actions.yaml。
 -- 现状：worktree g07 的 crates/service-catalog 为纯域实现（内存状态），
 --       本提案是接入 PG 时的目标结构；订单/资金事实只增不删。

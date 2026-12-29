@@ -367,5 +367,5 @@ win 桌面域（`apps/desktop-web/src/win/**`）共 **18 文件、+1069/-21**：
 2. 新增测试文件（`members.test.tsx`、`file-chunk.test.ts`、`window-size.test.ts`）需在
    `npm run test` 真实通过；测试存在 ≠ 功能端到端可用。
 3. 桥 `core_bridge` 与 `server/src` 的跨域改动需对应服务端/安全域证据（见
-   `docs/full-platform-delivery/completion-matrix-2026-12-12.md` C/E 域）。
+   旧 completion matrix C/E 域，原文见 Git 历史）。
 4. 本附录仅登记「观察到的变化」，不替代合并后的代码审查、构建与真机/服务端验证。

@@ -8,7 +8,7 @@
 // 为什么不在两边各写一份：第五/六轮遗留的正是"两份校验逻辑各自漂移"。这里只有一份，
 // 规则改动只改这个文件，Rust 与 TS 同时被约束。
 //
-// 约束（与 docs/full-platform-delivery 的 G00 契约一致）：
+// 约束（与 composition 入口契约一致）：
 // - 顶层只允许 version / allow / deny / deny_prefixes 四个键；
 // - version 必须为 1；
 // - allow：非空、元素为非空字符串、不重复；

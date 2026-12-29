@@ -5,7 +5,7 @@ labels: ["delivery:ui-v2", "type:task"]
 body:
   - type: markdown
     attributes:
-      value: "请先查阅 docs/full-platform-delivery/issues/index.md，避免重复任务；新路径与公共改动先交G00协调。"
+      value: "请先查阅 docs/architecture/roadmap.md 与 docs/architecture/current-state.md，避免重复任务；新路径与公共改动先交G00协调。"
   - type: dropdown
     id: group
     attributes:

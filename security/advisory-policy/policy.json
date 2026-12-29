@@ -1,7 +1,7 @@
 {
   "schema": "wxlike.advisory-policy.v1",
   "decided_at": "2026-10-25",
-  "source_of_truth": "docs/full-platform-delivery/00_master_guide.md 第 6 节（核查时间 2026-10-24）",
+  "source_of_truth": "历史设计包第 6 节（核查时间 2026-10-24；旧交付目录已清理，原文见 Git 历史）",
   "note": "门禁规则本身是政策：改这里等于改'什么算能发'。任何一条例外都必须带 owner + issue + 到期日，到期自动阻断。",
   "gate": {
     "block_severities": [

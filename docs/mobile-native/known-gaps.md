@@ -155,5 +155,5 @@
   但**缺少构建通过 + 端到端可用**的完整闭环，不得读作 REAL。
 - 本轮 `scripts/qa/verify-all.sh` 会复跑 Rust、绑定、desktop-web、CI 测试与 Android/iOS 静态盘点；
   其 PASS/FAIL/SKIP 原始输出与日志目录见 `artifacts/agent-reports/qa-report.md`。
-- 并行批次若在本附录之后继续改壳，上层合并时应在 `docs/full-platform-delivery/completion-matrix-2026-12-12.md`
-  的「本轮并行批次结果」列回填，而不是直接改写本表历史结论。
+- 并行批次若在本附录之后继续改壳，上层合并时应在 `docs/architecture/current-state.md` / `roadmap.md`
+  回填，而不是直接改写本表历史结论（旧 completion matrix 已随旧交付目录清理）。

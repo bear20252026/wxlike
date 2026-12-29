@@ -1,5 +1,5 @@
 -- G07 discovery 域持久化提案（无编号；由 G00 登记后进入正式迁移并统一编号）。
--- 基准：docs/full-platform-delivery/01_contracts_and_data.md §2 与本组 actions.yaml/events.yaml。
+-- 基准：旧交付文档 01_contracts_and_data §2（已清理，原文见 Git 历史） 与本组 actions.yaml/events.yaml。
 -- 现状：worktree g07 的 crates/features/discovery 为纯域实现（内存状态），
 --       本提案是接入 PG 时的目标结构；字段与公开类型一一对应，不引入域外语义。
 

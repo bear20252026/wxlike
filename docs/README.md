@@ -55,7 +55,7 @@
 | 路径 | 性质 |
 | --- | --- |
 | [archive/](archive/README.md) | 冻结审计/旧规划快照（含 2026-10–12 的多轮审计），不反映 HEAD |
-| [full-platform-delivery/](full-platform-delivery/README.md) | 2026-10-24 冻结设计包（18 组 100/101 卡、旧 Flutter/str0m 设计）；被 `test_docs_truth`/checksum 校验锁定，不是当前实现状态 |
+| ~~full-platform-delivery/~~ | 2026-10-24 冻结设计包（18 组 101 卡、旧 Flutter/str0m 设计）；**2026-12-29 已清理**，入口种子迁至 `composition/entry_seed.csv`、上游锚点迁至 `third_party/reviews/upstream_manifest.json`，原文在 Git 历史 |
 | [handover-2026-11-10.md](handover-2026-11-10.md)、[handover-2026-11-19.md](handover-2026-11-19.md)、[handover-r5.md](handover-r5.md) | 历史交接快照（已加历史横幅；外部索引仍有引用，故留根） |
 | [plan/](plan/) | 历史实施记录/模块契约（13 篇，代码注释与 integration-requests 仍引用；**不是现行计划**，现行只有 `architecture/roadmap.md`） |
 | [WORK_BREAKDOWN.md](WORK_BREAKDOWN.md)、[task-assignment.md](task-assignment.md) | 早期任务分解/外包任务书（历史，外部注释引用） |
