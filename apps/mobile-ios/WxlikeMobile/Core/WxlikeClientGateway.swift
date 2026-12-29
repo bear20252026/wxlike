@@ -16,9 +16,25 @@ public final class WxlikeClientGateway: @unchecked Sendable {
     /// 打开类型化客户端。dbPath 为 App 私有目录下的 SQLite 文件（Rust 侧 Outbox 与本地缓存）。
     public static func open(baseURL: String, dbPath: String) async throws -> WxlikeClientGateway {
         let client = try await runBlocking {
-            try WxlikeClient(base: baseURL, dbPath: dbPath)
+            try newWxlikeClientWithSecrets(
+                base: baseURL,
+                dbPath: dbPath,
+                secretStore: KeychainSecretStore()
+            )
         }
         return WxlikeClientGateway(client: client)
+    }
+
+    /// 冷启动从 Keychain（经 Rust `Secrets` 端口）恢复完整会话；无保存条目返回 false，
+    /// 条目损坏/服务端不一致抛错（Rust 已删除坏条目）。
+    public func restoreSessionFromSecrets() async throws -> Bool {
+        let client = self.client
+        return try await runBlocking { try client.restoreSession() }
+    }
+
+    /// 最近一次 Rust 侧 OS 密钥写入/删除失败原因（成功后自动清空）。
+    public func sessionPersistenceError() -> String? {
+        client.sessionPersistenceError()
     }
 
     /// 同步读取当前会话（无 token 时返回 signedIn=false 的 SessionInfo，不抛错）。

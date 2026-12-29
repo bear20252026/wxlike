@@ -12,9 +12,92 @@
 
 | client 方法 | 结果 |
 |---|---|
-| （绑定缺失，跳过方法级 parity；检测到 83 个 client.<method> 调用） | SKIP |
-
-> 跳过 WxlikeClient 方法核对：检测到 83 个 client.<method> 调用（callAccept, callDecline, callHangup, callIce, callInvite, clearToken, close, connect, conversations, directConvId, disconnect, dropOutbox, favoriteList, favoriteMessage, favoriteSearch, flushOutbox, forwardMessage, friendRequestAccept, friendRequestCreate, friendRequestDecline, friendRequestsIncoming, friendRequestsOutgoing, friends, groupCreate, groupInfo, groupRename, history, identityLoginChallenge, identityLoginResend, identityLoginVerify, liveInfo, login, logout, markRead, me, mediaBlobGet, mediaUploadBegin, mediaUploadBeginVoice, mediaUploadComplete, mediaUploadCompleteVoice, mediaUploadPart, mediaUploadProgress, mediaUploadStatus, outboxStatus, profile, qrLoginApprove, qrLoginBind, qrLoginCreate, qrLoginExchange, qrLoginPoll, qrLoginReject, qrLoginScan, recallMessage, redPacketClaim, redPacketCreate, redPacketGet, refreshSession, register, registerPushToken, retryOutbox, searchMessages, sendImage, sendText, sendTextReply, sendVoice, session, sessionExpiresAt, sessionRefreshToken, sessionToken, setSessionCredentials, setToken, startRealtime, stopRealtime, subscribeEvents, transferAccept, transferCreate, transferGet, transferPrepare, transferReject, unread, updateProfile, walletBalance, walletStatement），但 Kotlin 绑定文件缺失（crates/ffi/generated/kotlin/uniffi/wxlike_ffi/wxlike_ffi.kt）；需先跑 crates/ffi/regenerate.sh 生成绑定后再做方法级 parity 核对。
+| `callAccept` | OK |
+| `callDecline` | OK |
+| `callHangup` | OK |
+| `callIce` | OK |
+| `callInvite` | OK |
+| `callLivekitToken` | OK |
+| `clearToken` | OK |
+| `close` | OK |
+| `connect` | OK |
+| `conversations` | OK |
+| `directConvId` | OK |
+| `disconnect` | OK |
+| `dropOutbox` | OK |
+| `favoriteList` | OK |
+| `favoriteMessage` | OK |
+| `favoriteSearch` | OK |
+| `flushOutbox` | OK |
+| `forwardMessage` | OK |
+| `friendRequestAccept` | OK |
+| `friendRequestCreate` | OK |
+| `friendRequestDecline` | OK |
+| `friendRequestsIncoming` | OK |
+| `friendRequestsOutgoing` | OK |
+| `friends` | OK |
+| `groupCreate` | OK |
+| `groupInfo` | OK |
+| `groupRename` | OK |
+| `history` | OK |
+| `identityLoginChallenge` | OK |
+| `identityLoginResend` | OK |
+| `identityLoginVerify` | OK |
+| `liveInfo` | OK |
+| `login` | OK |
+| `logout` | OK |
+| `markRead` | OK |
+| `me` | OK |
+| `mediaBlobGet` | OK |
+| `mediaUploadBegin` | OK |
+| `mediaUploadBeginVoice` | OK |
+| `mediaUploadComplete` | OK |
+| `mediaUploadCompleteVoice` | OK |
+| `mediaUploadPart` | OK |
+| `mediaUploadProgress` | OK |
+| `mediaUploadStatus` | OK |
+| `outboxStatus` | OK |
+| `profile` | OK |
+| `qrLoginApprove` | OK |
+| `qrLoginBind` | OK |
+| `qrLoginCreate` | OK |
+| `qrLoginExchange` | OK |
+| `qrLoginPoll` | OK |
+| `qrLoginReject` | OK |
+| `qrLoginScan` | OK |
+| `recallMessage` | OK |
+| `redPacketClaim` | OK |
+| `redPacketCreate` | OK |
+| `redPacketGet` | OK |
+| `refreshSession` | OK |
+| `register` | OK |
+| `registerPushToken` | OK |
+| `restoreSession` | OK |
+| `retryOutbox` | OK |
+| `searchMessages` | OK |
+| `sendImage` | OK |
+| `sendText` | OK |
+| `sendTextReply` | OK |
+| `sendVoice` | OK |
+| `session` | OK |
+| `sessionExpiresAt` | OK |
+| `sessionPersistenceError` | OK |
+| `sessionRefreshToken` | OK |
+| `sessionToken` | OK |
+| `setSessionCredentials` | OK |
+| `setToken` | OK |
+| `startRealtime` | OK |
+| `stopRealtime` | OK |
+| `subscribeEvents` | OK |
+| `transferAccept` | OK |
+| `transferCreate` | OK |
+| `transferGet` | OK |
+| `transferPrepare` | OK |
+| `transferReject` | OK |
+| `unread` | OK |
+| `updateProfile` | OK |
+| `walletBalance` | OK |
+| `walletStatement` | OK |
 
 ## 3. 括号 / import 平衡
 

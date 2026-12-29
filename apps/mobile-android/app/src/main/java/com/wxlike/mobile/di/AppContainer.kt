@@ -5,6 +5,7 @@ import com.wxlike.mobile.core.CoreFailure
 import com.wxlike.mobile.core.WxlikeCore
 import com.wxlike.mobile.core.session.AndroidKeyStoreSessionCipher
 import com.wxlike.mobile.core.session.ColdStartRetrySingleFlight
+import com.wxlike.mobile.core.session.AndroidKeystoreSecretStore
 import com.wxlike.mobile.core.session.EncryptedSessionStore
 import com.wxlike.mobile.core.session.SessionCredential
 import com.wxlike.mobile.core.session.SessionRefreshOutcome
@@ -159,7 +160,8 @@ class AppContainer(
             _coreState.value = CoreState.Loading
             _sessionRestoreState.value = SessionRestoreState.Restoring
             try {
-                val client = WxlikeCore.open(config.baseUrl, config.wxlikeDbPath)
+                val osSecretStore = runCatching { AndroidKeystoreSecretStore(appContext) }.getOrNull()
+                val client = WxlikeCore.open(config.baseUrl, config.wxlikeDbPath, osSecretStore)
                 wxlike = client
 
                 // 假恢复防线（issue #514 P0-1）：WxlikeCore 为 null 时 restoreSession 经注入器

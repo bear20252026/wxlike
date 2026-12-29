@@ -51,6 +51,8 @@ impl AppState {
         *self.client.lock().unwrap_or_else(PoisonError::into_inner) = Some(client);
         *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = Some(addr.to_string());
         self.record_hub_connected();
+        // 重连后立刻唤醒补发泵，不再等下一条 1s 定时器。
+        self.wake_outbox_pump();
         Ok(format!("quic {sock} (tofu pinned)"))
     }
 
@@ -96,8 +98,9 @@ impl AppState {
         let local = self.local.clone();
         let secret = self.secret.clone();
         let avalanche = self.avalanche.clone();
+        let wake = self.outbox_wake.clone();
         tauri::async_runtime::spawn(async move {
-            run_outbox_pump(outbox, client_slot, local, secret, avalanche).await;
+            run_outbox_pump(outbox, client_slot, local, secret, avalanche, wake).await;
         });
     }
 }
@@ -153,22 +156,36 @@ pub(super) fn append_local_event(
     }
 }
 
-/// 重发泵任务主体：每秒读一次连接槽，按自适应心跳采样，再冲一轮队列。
+/// 重发泵任务主体：在线且有积压时用忙节拍，离线/空队列降到空闲节拍；
+/// 入队、手动重试与重连通过 `Notify` 立即唤醒，空队列不再每秒空转。
+///
+/// 每轮把同步 `outbox.flush_with_limiter` + `wait(client.send(...))` 投到
+/// blocking pool，避免阻塞 async worker；节拍与移动端共用
+/// [`wxlike_client_core::outbox_kernel::PumpPolicy`]。
 async fn run_outbox_pump(
     outbox: Arc<wxlike_client_core::outbox_kernel::Outbox>,
     client_slot: Arc<Mutex<Option<Client>>>,
     local: Arc<Mutex<Option<LocalStore>>>,
     secret: Arc<Mutex<Option<SecretStore>>>,
     avalanche: Arc<wxlike_transport_client::avalanche::Avalanche>,
+    wake: Arc<tokio::sync::Notify>,
 ) {
+    use wxlike_client_core::outbox_kernel::{PumpPolicy, FLUSH_BATCH};
     let mut next_sample = std::time::Instant::now();
+    let mut wait = std::time::Duration::ZERO;
     loop {
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        if !wait.is_zero() {
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = wake.notified() => {}
+            }
+        }
         let client = client_slot
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let Some(client) = client else {
+            wait = PumpPolicy::next_tick(false, false);
             continue;
         };
         // 自适应心跳：按策略给的时间点采一次 RTT/存活状态。
@@ -188,14 +205,22 @@ async fn run_outbox_pump(
         let secret_cycle = secret.clone();
         let local_cycle = local.clone();
         let avalanche_cycle = avalanche.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _ = outbox_cycle.flush_with_limiter(
-                now,
-                wxlike_client_core::outbox_kernel::FLUSH_BATCH,
-                &avalanche_cycle,
-                |task| flush_outbox_task(&client, &secret_cycle, &local_cycle, task),
-            );
+        let flushed = tokio::task::spawn_blocking(move || {
+            let report =
+                outbox_cycle.flush_with_limiter(now, FLUSH_BATCH, &avalanche_cycle, |task| {
+                    flush_outbox_task(&client, &secret_cycle, &local_cycle, task)
+                });
+            let pending = outbox_cycle
+                .pending_count()
+                .map(|count| count > 0)
+                .unwrap_or(report.is_ok());
+            (report, pending)
         })
         .await;
+        let has_pending = match flushed {
+            Ok((_, pending)) => pending,
+            Err(_) => true,
+        };
+        wait = PumpPolicy::next_tick(true, has_pending);
     }
 }

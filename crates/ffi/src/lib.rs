@@ -42,6 +42,7 @@ mod error;
 mod events;
 // 进程级唯一共享 Tokio runtime（issue #685）：私有模块，不进入 UniFFI 导出面。
 mod runtime;
+mod secrets;
 mod types;
 
 pub use cache_adapter::Cache;
@@ -49,9 +50,10 @@ pub use client::translation::{
     translation_default_mode, FfiConsentStatus, FfiTranslationClient, FfiTranslationError,
     FfiTranslationResult,
 };
-pub use client::{direct_conv_id, WxlikeClient};
+pub use client::{direct_conv_id, new_wxlike_client_with_secrets, WxlikeClient};
 pub use error::{classify, WxlikeError};
 pub use events::EventSink;
+pub use secrets::SecretStore;
 pub use types::{
     ChatMessage, ConversationList, ConversationRow, FfiCallIceInfo, FfiCallSession,
     FfiFavoriteRecord, FfiFavoriteResult, FfiForwardResult, FfiFriend, FfiFriendRequest,

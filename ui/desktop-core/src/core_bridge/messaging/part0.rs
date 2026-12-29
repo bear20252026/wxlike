@@ -75,6 +75,7 @@ pub(crate) fn act_messaging_retry<R: tauri::Runtime>(
         .ok_or_else(|| BridgeError::Other("本地库未打开".into()))?;
     ob.requeue(&msg_id, wxlike_core::types::now_ms() as i64)
         .map_err(|e| BridgeError::Other(e.to_string()))?;
+    state.wake_outbox_pump();
     Ok(json!({ "msg_id": msg_id, "state": "LOCAL_QUEUED" }))
 }
 

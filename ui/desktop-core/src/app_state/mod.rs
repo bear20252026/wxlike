@@ -38,6 +38,9 @@ pub struct AppState {
     /// 重连三次就有三个线程同时抢同一条任务（靠数据库状态不会重发两次，
     /// 但白烧 CPU）。
     pub(super) outbox_pump: std::sync::atomic::AtomicBool,
+    /// 重发泵立即唤醒信号：入队/重试/重连后立刻冲一轮，避免空队列 30s
+    /// 空闲节拍造成新消息长时间排队。
+    pub(super) outbox_wake: Arc<tokio::sync::Notify>,
     /// 收包泵代次：每次 start_recv_pump 抬一代，旧泵在下一条事件/错误后
     /// 退场——重连不再叠出双泵（旧实现重连后两个泵同时跑，重复 `im-in`、
     /// 旧泵断开时还会误报 `im-down`）。
@@ -92,6 +95,7 @@ impl AppState {
             local: Arc::new(Mutex::new(None)),
             outbox: Mutex::new(None),
             outbox_pump: std::sync::atomic::AtomicBool::new(false),
+            outbox_wake: Arc::new(tokio::sync::Notify::new()),
             pump_generation: Arc::new(AtomicU64::new(0)),
             avalanche: Arc::new(wxlike_transport_client::avalanche::Avalanche::new(
                 wxlike_transport_client::avalanche::AvalancheConfig::messages(),
@@ -247,7 +251,13 @@ impl AppState {
                 wxlike_core::types::now_ms() as i64,
             )
             .map_err(|e| format!("outbox: {e:#}"))?;
+        self.wake_outbox_pump();
         Ok(env.clone())
+    }
+
+    /// 立即唤醒重发泵（入队/手动重试/重连后调用；泵未启动时是空操作）。
+    pub(crate) fn wake_outbox_pump(&self) {
+        self.outbox_wake.notify_one();
     }
 
     /// 数据目录。秘密聊天**必须**有它才能持久化密钥，所以没打开本地库时

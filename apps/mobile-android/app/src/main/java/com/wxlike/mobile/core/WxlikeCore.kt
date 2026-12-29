@@ -42,7 +42,9 @@ import uniffi.wxlike_ffi.MessagePage
 import uniffi.wxlike_ffi.OutboxSummary
 import uniffi.wxlike_ffi.SendOutcome
 import uniffi.wxlike_ffi.SessionInfo
+import uniffi.wxlike_ffi.SecretStore
 import uniffi.wxlike_ffi.SessionRefreshResult
+import uniffi.wxlike_ffi.newWxlikeClientWithSecrets
 import uniffi.wxlike_ffi.ConversationList
 import uniffi.wxlike_ffi.UnreadState
 import uniffi.wxlike_ffi.WxlikeClient
@@ -224,6 +226,26 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
             throw CoreFailure.from(e)
         }
         startRealtimeQuietly()
+    }
+
+    /**
+     * 冷启动从注入的 OS 密钥端口（Android Keystore 回调）恢复完整会话。
+     * 返回 true 表示已校验并写入内存/本地身份 meta；false 表示没有保存的会话；
+     * 损坏条目会抛 [CoreFailure]（Rust 已删除坏条目）。
+     */
+    fun restoreSessionFromSecretsSync(): Boolean {
+        try {
+            return client.restoreSession()
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /** 最近一次 OS 密钥写入/删除失败原因（成功后清空）；无失败返回 null。 */
+    fun sessionPersistenceError(): String? = try {
+        client.sessionPersistenceError()
+    } catch (e: WxlikeException) {
+        throw CoreFailure.from(e)
     }
 
     /** 同步清除内存 access token（退出登录 / 续期被拒降级）；FFI 侧不落盘。 */
@@ -580,9 +602,20 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     }
 
     companion object {
-        /** 打开 WxlikeClient；dbPath 是 Android 壳唯一的 SQLite 文件路径。 */
-        fun open(baseUrl: String, dbPath: String): WxlikeCore = try {
-            WxlikeClient(baseUrl, dbPath).let { WxlikeCore(it) }
+        /** 打开 WxlikeClient；dbPath 是 Android 壳唯一的 SQLite 文件路径。
+         * 传入 [secretStore] 时由 Rust 会话状态机经 `Secrets` 端口自动持久化/恢复凭证。
+         */
+        fun open(
+            baseUrl: String,
+            dbPath: String,
+            secretStore: SecretStore? = null,
+        ): WxlikeCore = try {
+            val client = if (secretStore != null) {
+                newWxlikeClientWithSecrets(baseUrl, dbPath, secretStore)
+            } else {
+                WxlikeClient(baseUrl, dbPath)
+            }
+            WxlikeCore(client)
         } catch (e: CoreFailure) {
             throw e
         } catch (e: WxlikeException) {

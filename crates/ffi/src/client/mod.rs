@@ -42,10 +42,12 @@ mod mappers;
 mod panic_guard;
 mod pump;
 mod session_refresh;
+mod session_secrets;
 // 客户端直连混元翻译（第二轮）：薄封装 wxlike-translation，不碰 client/commerce.rs。
 // pub(crate) 以便 crate 根 lib.rs 经 `pub use client::translation::*` 再导出给集成测试/Kotlin。
 pub(crate) mod translation;
 
+pub use lifecycle::new_wxlike_client_with_secrets;
 use mappers::*;
 use panic_guard::catch_or;
 use pump::*;
@@ -120,6 +122,12 @@ pub struct WxlikeClient {
     /// （单飞/leader 所有权/会话代数）+ FFI 侧 gate/Condvar；会话代数经
     /// [`WxlikeClient::session_epoch`] 读取，不再在客户端结构上单独持有 AtomicU64。
     pub(crate) refresh: session_refresh::RefreshFlight,
+    /// 原生壳注入的 OS 密钥端口（Android Keystore / iOS Keychain）。注入后由
+    /// [`WxlikeClient::restore_session`] 与登录/续期/登出状态机自动读写，壳不再
+    /// 手工拼 token 三元组落盘。
+    pub(super) session_secrets: Option<Arc<dyn wxlike_client_core::ports::Secrets>>,
+    /// 最近一次 OS 密钥读写失败原因（成功后清空）；不包含密钥明文。
+    pub(super) session_persistence_error: Mutex<Option<String>>,
 }
 
 impl WxlikeClient {

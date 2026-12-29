@@ -73,8 +73,8 @@ final class AppState: ObservableObject {
 
             self.client = client
             await connection.attach(client: client)
-            // 冷启动：从 Keychain 读出加密会话凭证并注入唯一 Rust 内核的内存槽；
-            // access 已过期时立即经 FFI refresh_session 轮换并覆盖落盘。失败如实显示，
+            // 冷启动：优先经 Rust `Secrets` seam 从 Keychain 恢复完整会话（状态机自动校验/
+            // 删除坏条目/持久化刷新轮换）；旧 KeychainStore 条目仅作兼容回退。失败如实显示，
             // 拿不到有效凭证就停在未登录态，不伪造已登录。
             await restoreSessionIfNeeded(client: client)
             isSignedIn = client.session().signedIn
@@ -94,8 +94,9 @@ final class AppState: ObservableObject {
         guard let client else { return }
         isSignedIn = client.session().signedIn
         if isSignedIn {
-            // 登录/扫码/短信验证成功后的统一收口：先加密落盘到 Keychain，再启动实时。
-            persistCurrentSession(client: client)
+            // 登录/扫码/短信验证成功后的统一收口：Rust 状态机已把凭证写入注入的
+            // Keychain `SecretStore`，这里读取其持久化结果并启动实时。
+            syncSessionPersistenceError(client: client)
             PushCallManager.shared.attach(client: client)
             Task { await connection.startRealtime() }
         } else {
@@ -115,28 +116,29 @@ final class AppState: ObservableObject {
         connection.markSignedOut()
     }
 
-    /// 把当前内核内存会话写入 Keychain。失败不静默：记录真实原因供连接页展示。
-    private func persistCurrentSession(client: WxlikeClientGateway) {
-        guard let token = client.sessionToken(),
-              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            sessionPersistenceError = "核心未返回 access token，本次登录未能写入 Keychain"
-            return
-        }
-        do {
-            try KeychainStore.shared.saveSession(
-                accessToken: token,
-                refreshToken: client.sessionRefreshToken(),
-                expiresAtMs: client.sessionExpiresAt()
-            )
+    /// 读取 Rust 侧最近一次 OS 密钥持久化结果；失败不静默，供连接页展示。
+    private func syncSessionPersistenceError(client: WxlikeClientGateway) {
+        if let err = client.sessionPersistenceError() {
+            sessionPersistenceError = "会话写入系统钥匙串失败：\(err)"
+        } else {
             sessionPersistenceError = nil
-        } catch {
-            sessionPersistenceError = "会话写入 Keychain 失败：\(error.localizedDescription)"
         }
     }
 
-    /// 冷启动恢复：Keychain → FFI 三槽 →（过期时）FFI 续期 → 回写 Keychain。
+    /// 冷启动恢复：Rust `Secrets` seam（Keychain）优先；没有条目时才回退旧 KeychainStore
+    /// → FFI 三槽 →（过期时）FFI 续期。
     private func restoreSessionIfNeeded(client: WxlikeClientGateway) async {
         guard !client.session().signedIn else { return }
+        do {
+            if try await client.restoreSessionFromSecrets() {
+                syncSessionPersistenceError(client: client)
+                return
+            }
+        } catch {
+            // Rust 已校验并删除损坏/服务端不一致条目；停在未登录态并展示真实原因。
+            sessionPersistenceError = "恢复本地会话失败：\(error.localizedDescription)"
+            return
+        }
         guard let saved = KeychainStore.shared.loadSession() else { return }
         do {
             try await client.setSessionCredentials(
@@ -154,7 +156,7 @@ final class AppState: ObservableObject {
             do {
                 let result = try await client.refreshSession()
                 if result.refreshed {
-                    persistCurrentSession(client: client)
+                    syncSessionPersistenceError(client: client)
                 } else if result.logoutRequired {
                     KeychainStore.shared.clearSession()
                     try? await client.clearToken()
