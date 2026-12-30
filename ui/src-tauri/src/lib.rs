@@ -106,6 +106,9 @@ pub fn run() -> Result<(), tauri::Error> {
     // > AppState::DEFAULT_BASE_URL（唯一默认常量，不再在装配处写死）。
     let data_dir = app.path().app_data_dir().ok();
     let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
+    if let Some(dir) = data_dir.as_deref() {
+        state.start_client_core_session(dir);
+    }
     register_managed_states(&app, state);
     // messaging.send 客户端幂等的跨进程/重启持久层（WXLIKE_DATA_DIR 覆盖，与
     // messages.db 同源；失败降级纯内存，不阻断发送）。

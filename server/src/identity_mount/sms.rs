@@ -403,7 +403,7 @@ pub(super) async fn keys_rotate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&s.platform, &headers) {
+    let actor = match actor_or_response(&s.platform, &headers).await {
         Ok(actor) => actor,
         Err(response) => return *response,
     };

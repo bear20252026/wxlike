@@ -319,7 +319,7 @@ pub(super) async fn qr_scan(
     let Some(secret) = require_str(&payload, "secret") else {
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     };
-    let scanner = match actor_or_response(&s.platform, &headers) {
+    let scanner = match actor_or_response(&s.platform, &headers).await {
         Ok(actor) => actor,
         Err(response) => return *response,
     };
@@ -366,7 +366,7 @@ async fn qr_decide(
     body: &Bytes,
     approve: bool,
 ) -> Response {
-    let actor = match actor_or_response(&s.platform, headers) {
+    let actor = match actor_or_response(&s.platform, headers).await {
         Ok(actor) => actor,
         Err(response) => return *response,
     };

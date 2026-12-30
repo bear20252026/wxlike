@@ -47,7 +47,7 @@ async fn issue_recovery(
     State(s): State<IdentityState>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };

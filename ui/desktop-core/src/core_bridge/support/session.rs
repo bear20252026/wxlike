@@ -315,7 +315,7 @@ pub fn sign_out_confirmed<R: tauri::Runtime>(
     // 必须在 core.clear_account() 之前捕获账号：clear_account 会清空内存投影，
     // 之后只能退化为全清。账号已知 → 清该账号全部 scope；未知 → 全清。
     let account_user_id = core.account_user_id();
-    state.http().token = None;
+    state.set_http_token(None);
     core.clear_account();
     // 安全存储里的凭据与旧明文 kv 都要抹掉，否则 restore 会把这张已撤销的票再捡回来；
     // 应用锁口令摘要同样不能留给下一个账号。

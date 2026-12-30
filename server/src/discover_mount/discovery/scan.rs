@@ -24,7 +24,7 @@ pub(super) async fn scan_payload(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -112,7 +112,7 @@ pub(super) async fn scan_confirm(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };

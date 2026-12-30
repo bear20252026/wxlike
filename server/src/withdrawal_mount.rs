@@ -54,7 +54,7 @@ fn withdrawal_json(w: &Withdrawal) -> serde_json::Value {
 
 /// `GET /api/withdrawals`：当前用户的提现申请列表（只读，按创建时间倒序，上限 100）。
 async fn list_withdrawals(State(state): State<WithdrawalState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -80,7 +80,7 @@ async fn get_withdrawal(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -100,7 +100,7 @@ async fn withdrawal_status(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };

@@ -58,7 +58,7 @@ pub(super) async fn geo_opt_in(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -81,7 +81,7 @@ pub(super) async fn geo_publish(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -107,7 +107,7 @@ pub(super) async fn geo_presence(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -122,7 +122,7 @@ pub(super) async fn geo_revoke(
     State(state): State<DiscoveryState>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -142,7 +142,7 @@ pub(super) async fn geo_nearby(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -166,7 +166,7 @@ pub(super) async fn geo_block(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -188,7 +188,7 @@ pub(super) async fn geo_report(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };

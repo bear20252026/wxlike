@@ -31,7 +31,7 @@ use axum::response::{IntoResponse as _, Response};
 
 use crate::auth::Authed;
 use crate::error::ApiError;
-use crate::PlatformState;
+use crate::{AccountSessionsAsync as _, PlatformState};
 
 /// (method, path) → 受控行为。`None` = 不归这层闸管（读接口、预密钥认领
 /// 等已有各自闸门的路径，以及直播推流回调）。
@@ -126,24 +126,24 @@ pub async fn gate(
     let Some(token) = bearer_of(request.headers()) else {
         return next.run(request).await;
     };
-    let action_for_task = action;
-    let token_for_task = token;
-    // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
-    // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
-    // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
-    match crate::db::offload(&platform, move |p| {
-        let Some(user_id) = p.lookup_token(&token_for_task)? else {
-            return Ok(None);
-        };
-        p.risk_gate_reserve(action_for_task, &user_id)?;
-        Ok(Some(()))
-    })
-    .await
-    {
-        Ok(Some(())) => {}
+    // 会话认证走 PostgreSQL 原生 async 查询；SQLite 仍由平台内部投到
+    // blocking pool。随后只把同步风控预占投进阻塞池，不再为查 token 再进一次。
+    let user_id = match platform.clone().lookup_token_async(&token).await {
+        Ok(Some(user_id)) => user_id,
         Ok(None) => return next.run(request).await,
         Err(err) => return ApiError::from(err).into_response(),
     };
+    // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
+    // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
+    // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
+    if let Err(err) = crate::db::offload(&platform, move |p| {
+        p.risk_gate_reserve(action, &user_id)?;
+        Ok(())
+    })
+    .await
+    {
+        return ApiError::from(err).into_response();
+    }
     // 计数已在进入 handler 前落账，这里不再重复 record（避免双计）。
     next.run(request).await
 }

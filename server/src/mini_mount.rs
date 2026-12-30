@@ -31,7 +31,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use wxlike_platform::{AccountSessions, Authed, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformState};
 
 /// 小程序发布记录（前端 MiniAppRelease 契约形状）。
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,13 +329,15 @@ impl AppState {
     }
 }
 
-/// 会话校验：bearer → 平台 sessions 表换可信 actor。
-fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+/// 会话校验：bearer → 平台 sessions 表换可信 actor（原生 async 查询）。
+async fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
     let token = Authed::bearer_from(headers)
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "missing session"))?;
     state
         .platform
-        .lookup_token(token)
+        .clone()
+        .lookup_token_async(token)
+        .await
         .ok()
         .flatten()
         .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "session rejected"))
@@ -384,7 +386,7 @@ fn app_view(app: &MiniApp, installed: Option<&str>) -> Value {
 
 /// GET /api/miniapps：目录（含当前用户的 installed_version）。
 async fn list_apps(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult {
-    let user = actor(&state, &headers)?;
+    let user = actor(&state, &headers).await?;
     let apps: Vec<MiniApp> = match &state.publishing {
         Some(domain) => domain
             .runtime_miniapps()
@@ -434,7 +436,7 @@ async fn list_releases(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> ApiResult {
-    actor(&state, &headers)?;
+    actor(&state, &headers).await?;
     if let Some(domain) = &state.publishing {
         let releases = domain.runtime_mini_releases(&id).await.map_err(|err| {
             tracing::error!(error = %err, "load publishing releases failed");
@@ -476,7 +478,7 @@ async fn list_grants(
     headers: HeaderMap,
     Query(query): Query<GrantQuery>,
 ) -> ApiResult {
-    let user = actor(&state, &headers)?;
+    let user = actor(&state, &headers).await?;
     let grants = state
         .store
         .list_grants(&user, query.app_id.as_deref())
@@ -506,7 +508,7 @@ async fn create_grant(
     headers: HeaderMap,
     body: Option<Json<GrantBody>>,
 ) -> ApiResult {
-    let user = actor(&state, &headers)?;
+    let user = actor(&state, &headers).await?;
     let Json(body) =
         body.ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "request body is required"))?;
     if body.app_id.trim().is_empty() {
@@ -555,7 +557,7 @@ async fn revoke_grant(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let user = actor(&state, &headers)?;
+    let user = actor(&state, &headers).await?;
     state
         .store
         .revoke_grant(&user, &app_id)
@@ -570,7 +572,7 @@ async fn uninstall(
     headers: HeaderMap,
     Path(app_id): Path<String>,
 ) -> ApiResult {
-    let user = actor(&state, &headers)?;
+    let user = actor(&state, &headers).await?;
     // 卸载同时撤权（与原契约一致：卸载即收回该应用的授权）；PG 后端在同一
     // 事务内删 install+grant，JSON 后端在同一把锁内改两张表后原子落盘。
     state
@@ -584,7 +586,7 @@ async fn uninstall(
 /// POST /api/mini-installs：安装。**诚实阻塞**——install 依赖"下载签名包 →
 /// sha256 校验 → 提交"的二进制链路，没有 JSON 流式核心提供者，不伪造安装成功。
 async fn install(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult {
-    actor(&state, &headers)?;
+    actor(&state, &headers).await?;
     Err(ApiError::new(
         StatusCode::NOT_IMPLEMENTED,
         "小程序安装依赖包体二进制下载与 sha256 校验，尚无流式核心提供者",
@@ -594,7 +596,7 @@ async fn install(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiR
 /// GET /api/miniapps/{id}/releases/{version}/package：包体下载。**诚实阻塞**
 /// （二进制流，无 JSON 核心提供者）。
 async fn download_package(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult {
-    actor(&state, &headers)?;
+    actor(&state, &headers).await?;
     Err(ApiError::new(
         StatusCode::NOT_IMPLEMENTED,
         "小程序包体下载（二进制流）尚无流式核心提供者",

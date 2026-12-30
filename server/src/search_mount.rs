@@ -52,7 +52,7 @@ async fn search_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };

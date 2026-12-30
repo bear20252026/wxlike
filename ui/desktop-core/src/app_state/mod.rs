@@ -57,9 +57,16 @@ pub struct AppState {
     /// `platform.file` 句柄令牌表（open→read_chunk→close）+ 对话框授权路径集合。
     /// P0 安全修复：文件读不再接受任意路径字符串，只认句柄 + 允许根白名单。
     pub(super) file_handles: Mutex<FileHandleTable>,
+    /// B2：桌面端持有的共享客户端核心会话（`client_core::Session`），
+    /// 由 [`app_state::client_core`] 装配并同步登录 token / 后台补发。
+    pub(super) client_core: Arc<Mutex<Option<client_core::ClientCoreHandle>>>,
+    /// 启动任务只投递一次，避免并发调用 `start_client_core_session` 抢同一把
+    /// `client.lock` 导致第二个 Session 打开失败。
+    pub(super) client_core_started: AtomicBool,
 }
 
 mod auth;
+mod client_core;
 mod connection;
 use connection::*;
 mod events;
@@ -104,6 +111,8 @@ impl AppState {
             conn: Mutex::new(ConnStatus::default()),
             hub_alive: AtomicBool::new(false),
             file_handles: Mutex::new(FileHandleTable::new()),
+            client_core: Arc::new(Mutex::new(None)),
+            client_core_started: AtomicBool::new(false),
         }
     }
 

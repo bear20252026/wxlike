@@ -73,7 +73,7 @@ pub(super) async fn privacy_evaluate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if let Err(response) = actor_or_response(&s.platform, &headers) {
+    if let Err(response) = actor_or_response(&s.platform, &headers).await {
         return *response;
     }
     let Some(payload) = parse_json(&body) else {

@@ -31,7 +31,7 @@ async fn register(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
@@ -46,7 +46,7 @@ async fn register(
 
 /// 列出本人设备（脱敏：不含推送 token 明文）。
 async fn list(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
@@ -68,7 +68,7 @@ async fn remove(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };

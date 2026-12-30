@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::Router;
 use wxlike_commerce::{Commerce, Currency, Money};
 use wxlike_platform::extract::ApiJson;
-use wxlike_platform::{AccountSessions, AdminAccess, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, AdminAccess, PlatformState};
 
 use crate::env::non_empty_env;
 
@@ -46,8 +46,15 @@ async fn turn_credentials(
     turn_uris: Vec<String>,
     headers: axum::http::HeaderMap,
 ) -> (StatusCode, axum::Json<serde_json::Value>) {
-    let caller = wxlike_platform::Authed::bearer_from(&headers)
-        .and_then(|t| platform.lookup_token(t).ok().flatten());
+    let caller = match wxlike_platform::Authed::bearer_from(&headers) {
+        Some(token) => platform
+            .clone()
+            .lookup_token_async(token)
+            .await
+            .ok()
+            .flatten(),
+        None => None,
+    };
     let Some(user_id) = caller else {
         return (
             StatusCode::UNAUTHORIZED,

@@ -29,7 +29,7 @@ async fn publish(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
@@ -43,7 +43,7 @@ async fn publish(
 }
 
 async fn own(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
@@ -59,7 +59,7 @@ async fn claim(
     headers: HeaderMap,
     Path(user_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
