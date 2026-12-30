@@ -8,9 +8,10 @@
 //!
 //! * platform data plane (accounts, friends, groups, wallet, media) over
 //!   HTTP ([`http`]);
-//! * message transport over the QUIC hub ([`wxlike_transport_client::Client`]), with
-//!   WP-12 TOFU certificate pinning — first connect pins the hub cert
-//!   fingerprint under the app data dir, a changed cert is refused.
+//! * message transport over the shared client-core Session (subscribe event
+//!   stream + persistent outbox), with WP-12 TOFU certificate pinning — first
+//!   connect pins the hub cert fingerprint under the app data dir, a changed
+//!   cert is refused.
 //!
 //! Command handlers are thin wrappers; the real logic lives in inherent
 //! methods on [`AppState`], which the integration tests drive against a
@@ -33,9 +34,7 @@ pub mod commands;
 pub mod mac;
 
 pub use wxlike_client::direct_conv_id;
-pub use wxlike_desktop_core::{
-    core_bridge, local_kv, translate_local, AppState, CoreState, Http, LocalStore,
-};
+pub use wxlike_desktop_core::{core_bridge, local_kv, translate_local, AppState, CoreState, Http};
 
 /// Q-26：Tauri 托管状态的**唯一注册点**（组合根）。
 ///
@@ -111,7 +110,7 @@ pub fn run() -> Result<(), tauri::Error> {
     }
     register_managed_states(&app, state);
     // messaging.send 客户端幂等的跨进程/重启持久层（WXLIKE_DATA_DIR 覆盖，与
-    // messages.db 同源；失败降级纯内存，不阻断发送）。
+    // client.db 同源；失败降级纯内存，不阻断发送）。
     core_bridge::install_send_dedupe_store(&app);
 
     app.run(|app_handle, event| {
@@ -183,7 +182,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let store = LocalStore::open(&path).expect("open");
+        let store = wxlike_client_native::SqliteStore::open(&path).expect("open");
         let row = |conv: &str, seq: i64, msg: &str, at: u64| {
             serde_json::json!({
                 "conv_id": conv, "seq": seq, "msg_id": msg, "sender": "u1",
@@ -191,9 +190,15 @@ mod tests {
             })
         };
         let now = 10_000_000u64;
-        store.append(&row("c1", 1, "old", now - 61_000)).unwrap();
-        store.append(&row("c1", 2, "fresh", now - 1_000)).unwrap();
-        store.append(&row("c2", 1, "other", now - 61_000)).unwrap();
+        store
+            .local_messages_append(&row("c1", 1, "old", now - 61_000))
+            .unwrap();
+        store
+            .local_messages_append(&row("c1", 2, "fresh", now - 1_000))
+            .unwrap();
+        store
+            .local_messages_append(&row("c2", 1, "other", now - 61_000))
+            .unwrap();
 
         store.set_secret_ttl("c1", true, 60_000).unwrap();
         store.set_secret_ttl("c2", false, 0).unwrap();
@@ -206,13 +211,13 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         let left: Vec<Option<String>> = store
-            .page("c1", 0, 10)
+            .local_messages_page("c1", 0, 10)
             .unwrap()
             .into_iter()
             .map(|r| r.msg_id)
             .collect();
         assert_eq!(left, vec![Some("fresh".to_string())]);
-        assert_eq!(store.page("c2", 0, 10).unwrap().len(), 1);
+        assert_eq!(store.local_messages_page("c2", 0, 10).unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_file(&path);

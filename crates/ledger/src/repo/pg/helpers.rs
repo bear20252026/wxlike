@@ -1,7 +1,7 @@
 //! `PgLedgerRepo` 的自由异步 helper：行映射、记账/锁额/日结的 SQL 与校验。
 //!
 //! 这些函数不持有 `self`，统一以 `&mut PgConnection` / `&PgPool` 为参数，
-//! 由 `pg/mod.rs` 的 trait 实现通过 `block_on` 驱动；拆成自由函数是为了让
+//! 由 `pg/mod.rs` 的 async 端口实现直接 `.await`；拆成自由函数是为了让
 //! 每个方法体保持短小、可独立评审，且不新增顶层 `impl` 块。
 
 use sqlx::Row;

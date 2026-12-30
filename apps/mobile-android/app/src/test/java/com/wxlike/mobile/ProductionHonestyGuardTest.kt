@@ -58,14 +58,22 @@ class ProductionHonestyGuardTest {
         )
 
         val container = read(mainDir, "di/AppContainer.kt")
-        assertTrue("AppContainer 必须接 AndroidKeyStore 加密存储", container.contains("AndroidKeyStoreSessionCipher"))
-        assertTrue("AppContainer 必须用 SessionRestoreCoordinator 恢复", container.contains("SessionRestoreCoordinator"))
+        // B3 单路径：凭证只经 Rust `Secrets` seam（AndroidKeystoreSecretStore 回调）读写。
+        assertTrue("AppContainer 必须注入 AndroidKeystoreSecretStore 回调", container.contains("AndroidKeystoreSecretStore"))
+        assertTrue("AppContainer 冷启动必须走 Rust restore_session", container.contains("restoreSessionFromSecretsSync"))
         assertTrue("AppContainer 必须有登录后持久化入口", container.contains("persistSessionAfterLogin"))
         assertTrue("AppContainer 必须有退出清除入口", container.contains("logoutSession"))
         assertTrue("AppContainer 必须在启动时恢复会话", container.contains("restoreSession("))
-        assertTrue("AppContainer 必须使用单一 WxlikeTokenInjector", container.contains("WxlikeTokenInjector"))
-        assertTrue("WxlikeTokenInjector 必须真调 WxlikeCore.setTokenSync", container.contains("setTokenSync"))
-        assertTrue("WxlikeTokenInjector 必须清 WxlikeCore token", container.contains("clearTokenSync"))
+        // 旧壳侧加密存储/恢复协调器/凭证编解码源文件必须物理删除，不得回潮。
+        val sessionDir = File(mainDir, "com/wxlike/mobile/core/session")
+        val legacySessionFiles = listOf(
+            "EncryptedSession" + "Store.kt",
+            "SessionRestore" + "Coordinator.kt",
+            "SessionCredential" + "Codec.kt",
+        )
+        legacySessionFiles.forEach { name ->
+            assertFalse("旧会话源文件必须删除：$name", File(sessionDir, name).exists())
+        }
         // 双核回潮防线：不得再 import/启动第二内核或使用双通道注入器。
         assertFalse(
             "AppContainer 不得再 import CoreGateway",

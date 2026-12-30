@@ -14,7 +14,6 @@ use tauri::Manager as _;
 use wxlike_core::custom_kind;
 use wxlike_core::e2ee::{Crypto, DEVICE_KEY_BYTES};
 use wxlike_core::{Envelope, MsgBody, MsgId};
-use wxlike_transport_client::Client;
 
 pub use wxlike_client::{direct_conv_id, Http};
 
@@ -27,11 +26,11 @@ mod util;
 
 pub use app_state::AppState;
 pub use core_bridge::CoreState;
-pub use store::LocalStore;
+use wxlike_client_native::SqliteStore;
 
 /// 读本地库 kv（e2e/运维用：直接证明某键已持久化，不经 AppState）。
 pub fn local_kv(path: &std::path::Path, key: &str) -> Option<String> {
-    let store = store::LocalStore::open(path).ok()?;
+    let store = SqliteStore::open(path).ok()?;
     store.kv_get(key)
 }
 pub(crate) use render::*;

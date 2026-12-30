@@ -42,7 +42,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         client.session()
     }
 
-    // MARK: 会话凭据（只经内存槽进出 Rust 内核；持久化由 KeychainStore 负责）
+    // MARK: 会话凭据（只经内存槽进出 Rust 内核；持久化由 Rust `Secrets` seam 驱动）
 
     /// 当前内存中的 access token；未登录为 nil。不打印、不写入日志。
     public func sessionToken() -> String? {
@@ -59,31 +59,8 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         client.sessionExpiresAt()
     }
 
-    /// 冷启动从 Keychain 解密后一次性注入 access/refresh/expires 三个内存槽。
-    public func setSessionCredentials(
-        accessToken: String,
-        refreshToken: String?,
-        expiresAtMs: Int64?
-    ) async throws {
-        let client = self.client
-        try await runBlocking {
-            try client.setSessionCredentials(
-                accessToken: accessToken,
-                refreshToken: refreshToken,
-                expiresAtMs: expiresAtMs
-            )
-        }
-    }
-
-    /// 旧 KeychainStore 兼容迁移：把当前内存会话立即写入注入的 Keychain `SecretStore`。
-    /// 主路径登录/刷新/登出由 Rust 状态机自动持久化；仅旧条目回退恢复后调用一次。
-    public func persistSessionNow() async throws {
-        let client = self.client
-        try await runBlocking { try client.persistSessionNow() }
-    }
-
     /// 用内存中的 refresh_token 静默续期（单飞/轮换状态机在 Rust `refresh_session`）。
-    /// 成功后通过 `sessionToken/sessionRefreshToken/sessionExpiresAt` 读回新凭证并覆盖 Keychain。
+    /// 成功后新三元组由 Rust 状态机自动覆盖写入注入的 `SecretStore`。
     public func refreshSession() async throws -> SessionRefreshResult {
         let client = self.client
         return try await runBlocking { try client.refreshSession() }
@@ -117,7 +94,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
                 throw WxlikeError.network(detail: "会话续期暂时不可用：\(error.localizedDescription)")
             }
             if result.refreshed {
-                if let persistenceError = persistCurrentCredentials() {
+                if let persistenceError = client.sessionPersistenceError() {
                     throw WxlikeError.unexpected(
                         detail: "会话已续期但未能写入 Keychain：\(persistenceError)"
                     )
@@ -125,7 +102,7 @@ public final class WxlikeClientGateway: @unchecked Sendable {
                 return try await runBlocking(work)
             }
             if result.logoutRequired {
-                KeychainStore.shared.clearSession()
+                // Rust 已在 logout_required 临界区内删除 OS 密钥条目并清内存，壳侧不另存。
                 throw error
             }
             if result.retryable {
@@ -133,24 +110,6 @@ public final class WxlikeClientGateway: @unchecked Sendable {
                 throw WxlikeError.network(detail: "会话续期暂时不可用：\(reason)")
             }
             throw error
-        }
-    }
-
-    /// 自动续期成功后把 Rust 内存里的新凭证整体覆盖到 Keychain；返回失败原因（nil=成功）。
-    private func persistCurrentCredentials() -> String? {
-        guard let token = self.client.sessionToken(),
-              !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return "核心未返回 access token"
-        }
-        do {
-            try KeychainStore.shared.saveSession(
-                accessToken: token,
-                refreshToken: self.client.sessionRefreshToken(),
-                expiresAtMs: self.client.sessionExpiresAt()
-            )
-            return nil
-        } catch {
-            return error.localizedDescription
         }
     }
 

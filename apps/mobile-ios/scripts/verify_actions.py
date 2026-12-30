@@ -4,8 +4,8 @@
 旧的 CoreHandle JSON 通道（CoreGateway/ActionCatalog/CoreActionRequest）已删除；
 本脚本不编译 Swift，只检查：
 1. 旧文件/符号没有回流；
-2. 实时连接、群管理与 Keychain 会话凭证恢复/续期在 Swift 网关真实接线
-   （subscribeEvents/startRealtime/groupCreate/groupRename/sessionToken/setSessionCredentials/refreshSession/runAuthorized）；
+2. 实时连接、群管理与 Rust Secrets seam 会话凭证恢复/续期在 Swift 网关真实接线
+   （subscribeEvents/startRealtime/groupCreate/groupRename/sessionToken/sessionRefreshToken/restoreSessionFromSecrets/sessionPersistenceError/refreshSession/runAuthorized）；
 3. 壳内不再出现按 action 字符串派发的 JSON 通道。
 退出码非 0 表示发现回流或缺口。
 """
@@ -34,14 +34,14 @@ REQUIRED_GATEWAY_TOKENS = [
     "startRealtime",
     "groupCreate",
     "groupRename",
-    # 会话凭据持久化：Keychain 恢复/落盘与 FFI 续期走同一 WxlikeClient 内存槽。
+    # 会话凭据：只走 Rust Secrets seam；恢复/落盘错误经 sessionPersistenceError 上报。
     "sessionToken",
     "sessionRefreshToken",
-    "setSessionCredentials",
+    "restoreSessionFromSecrets",
+    "sessionPersistenceError",
     "refreshSession",
     # 运行期 401 自动续期并重试一次（与 Android SessionRequestRetry 对等）。
     "runAuthorized",
-    "persistCurrentCredentials",
 ]
 
 

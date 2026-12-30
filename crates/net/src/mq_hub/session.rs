@@ -289,7 +289,7 @@ async fn ensure_not_revoked(state: &Arc<HubState>, session: &Session<'_>) -> any
     let Some(auth) = state.auth.clone() else {
         return Ok(());
     };
-    let revoked = auth.is_revoked(&session.token).await;
+    let revoked = auth.is_revoked(session.token).await;
     if revoked {
         tracing::info!(hub = %state.hub_id, user = %session.user_id, "credential revoked; closing long connection");
         anyhow::bail!("credential revoked");

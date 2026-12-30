@@ -1,29 +1,19 @@
-//! 本地消息库：打开/就绪/历史/追加、TTL 清理与定时清理。
+//! 共享核心本地库（`client.db`）：打开/就绪/历史/追加、TTL 清理与定时清理。
+//!
+//! 所有 DML 落在 `wxlike_client_native::SqliteStore`（共享核心唯一本地库），
+//! 与 `client_core` 句柄持有的连接指向同一库文件。
 
 use super::*;
 
 impl AppState {
-    /// Opens (or creates) the client-side SQLite message store. Called once
-    /// at app start with the app-data path; tests pass a temp path.
+    /// 打开（或挂载）共享核心本地库。登录/测试调用传入数据目录下的 `client.db`。
     pub fn local_open(&self, path: &std::path::Path) -> Result<(), String> {
-        let store = LocalStore::open(path).map_err(|e| format!("local db: {e:#}"))?;
-        // 发送队列与本地消息库**同一个文件**、各自一条连接（WAL + busy_timeout）。
-        // 放同一文件是为了"一条消息要么在库里、要么在队列里"，备份/迁移不用管两处。
-        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
-            .map_err(|e| format!("outbox: {e:#}"))?;
-        // 自适应心跳：按网络指纹存收敛结果，放在库文件同目录。
-        // 桌面端拿不到"WiFi 还是 4G"，所以用 `WXLIKE_NET_KIND` 显式指定，
-        // 不指定就是 unknown（按最保守的 15 秒起步，收敛后自动变长）。
-        let hb_dir = path.parent().map(std::path::Path::to_path_buf);
-        let _ = wxlike_transport_client::heartbeat::Heartbeat::init(
-            wxlike_transport_client::heartbeat::NetProfile::from_env(),
-            wxlike_transport_client::heartbeat::store_in(hb_dir.as_deref()),
+        let store = Arc::new(
+            SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?,
         );
         // 重启后离线也要能继续清理：TTL 与开关一起落在本地库。
-        // 同时恢复 secret_convs：旧实现只恢复 TTL，内存开关为空，发送闸门
-        // 缓存未命中后遇网络抖动/5xx 会 fail-open 放行明文（issue #634 P0-2）。
+        // 同时恢复 secret_convs：缓存未命中后遇网络抖动/5xx 不得 fail-open 放行明文。
         let persisted = store.load_secret_settings().unwrap_or_default();
-        *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(outbox));
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         {
             let mut convs = self
@@ -71,7 +61,7 @@ impl AppState {
                 return Ok(serde_json::json!({"messages": [], "next_before_seq": null}));
             };
             store
-                .page(conv_id, before_seq, limit)
+                .local_messages_page(conv_id, before_seq, limit)
                 .map_err(|e| format!("local page: {e:#}"))?
         };
         let ttl = self.conv_ttl_ms(conv_id)?;
@@ -85,8 +75,7 @@ impl AppState {
             .filter(|r| !expired(r.to_json().get("sent_at_ms"), ttl, now))
             .collect();
         // 消失消息：到期的那条不再出现在本地历史里（issue #15）。删除动作
-        // 由本地库自己的清理负责，这里先保证"看不见"——界面上的承诺是
-        // "到点消失"，不是"到点仍在但灰掉"。
+        // 由本地库自己的清理负责，这里先保证"看不见"。
         let messages: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json()).collect();
         Ok(serde_json::json!({ "messages": messages, "next_before_seq": next }))
     }
@@ -96,7 +85,7 @@ impl AppState {
     pub fn local_append(&self, payload: &serde_json::Value) {
         let guard = self.local.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(store) = guard.as_ref() {
-            if let Err(err) = store.append(payload) {
+            if let Err(err) = store.local_messages_append(payload) {
                 eprintln!("[local-db] append failed: {err:#}");
             }
         }
@@ -157,12 +146,11 @@ impl AppState {
             });
     }
 
-    /// 备份导入后重开本地库与发送队列（同一文件，两条连接一起换）。
+    /// 备份导入后重开本地库（同一 `client.db`，替换持有的连接句柄）。
     pub fn reopen_local(&self, path: &std::path::Path) -> Result<(), String> {
-        let store = LocalStore::open(path).map_err(|e| format!("local db: {e:#}"))?;
-        let outbox = wxlike_client_core::outbox_kernel::Outbox::open(Some(&path.to_string_lossy()))
-            .map_err(|e| format!("outbox: {e:#}"))?;
-        *self.outbox.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(outbox));
+        let store = Arc::new(
+            SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?,
+        );
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         Ok(())
     }

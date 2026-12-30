@@ -11,7 +11,7 @@
 //!
 //! G00-04 PG repository 补齐：
 //!
-//! - [`ledger::LedgerRepo`]：账户/余额、记账与幂等、锁额、流水、日结。
+//! - [`ledger::LedgerAccountRow`] 等 DTO：账本账户/分录/交易/锁额/日结回读行。
 //! - [`commerce::CommerceRepo`]：admin commerce 的商户/订单/卡券/退款/分录/对账。
 //!
 //! 错误类型用关联类型 `Error`，不把平台错误或业务错误硬编码进端口。
@@ -28,7 +28,7 @@ pub use commerce::{
 pub use ledger::{
     LedgerAccountRow, LedgerApplyOutcome, LedgerClosingBalance, LedgerClosingReport,
     LedgerEntryRow, LedgerHoldRow, LedgerPostReport, LedgerPostingInput, LedgerPostingLine,
-    LedgerRepo, LedgerStatementPage, LedgerTransactionRow,
+    LedgerStatementPage, LedgerTransactionRow,
 };
 pub use sessions::{NewSession, SessionRecord, SessionsRepo};
 pub use users::{NewUser, UserCredentials, UserProfileRow, UsersRepo};

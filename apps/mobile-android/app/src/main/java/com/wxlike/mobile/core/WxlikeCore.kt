@@ -74,7 +74,8 @@ import org.json.JSONObject
  *
  * 存储：`WxlikeClient(base, dbPath)` 的 dbPath 是 Android 壳唯一的 **SQLite 文件**
  * （消息/会话/outbox/缓存同库不同表）；issue #528 Batch C 单核收敛后不再启动第二内核，
- * 也不存在第二份 client.db。token 不落该库（由 AndroidKeyStore 加密保存）。
+ * 也不存在第二份 client.db。token 不落该库，凭证经 Rust `Secrets` seam 由
+ * [AndroidKeystoreSecretStore] 用 AndroidKeyStore 加密保存。
  */
 class WxlikeCore private constructor(private val client: WxlikeClient) : AutoCloseable {
 
@@ -194,11 +195,9 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun refreshSession(): SessionRefreshResult = run { client.refreshSession() }
 
     /**
-     * 同步注入内存 access token（供 [com.wxlike.mobile.core.session.SessionTokenInjector]
-     * 适配器在协程内调用）。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
-     * 可在调用线程直接执行；失败抛 [CoreFailure]。issue #514 P0-1：这是 CoreRepository
-     * 全部业务请求实际携带 `Authorization: Bearer` 的主通道（旧实现只注入 Kotlin gateway，
-     * 业务请求走 WxlikeClient，导致 token 断链）。
+     * 同步注入内存 access token。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
+     * 可在调用线程直接执行；失败抛 [CoreFailure]。这是 CoreRepository
+     * 全部业务请求实际携带 `Authorization: Bearer` 的主通道。
      */
     fun setTokenSync(token: String) {
         try {
@@ -210,10 +209,10 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     }
 
     /**
-     * 冷启动从 AndroidKeyStore 解密恢复**完整凭证**（access + refresh + expires）。
+     * 冷启动恢复**完整凭证**（access + refresh + expires）到 FFI 内存槽。
      * FFI `set_session_credentials` 经统一会话状态机一次写齐三内存槽（不置在线、不动 my_id），
      * 使冷启动 access 过期时 [refreshSession] 真正持有 refresh_token。
-     * 仅写进程内存、不落 SQLite；[refreshToken]/[expiresAtMs] 可为 null（旧密文缺字段）。
+     * 仅写进程内存、不落 SQLite；[refreshToken]/[expiresAtMs] 可为 null。
      */
     fun setSessionCredentialsSync(
         accessToken: String,
@@ -236,20 +235,6 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     fun restoreSessionFromSecretsSync(): Boolean {
         try {
             return client.restoreSession()
-        } catch (e: WxlikeException) {
-            throw CoreFailure.from(e)
-        }
-    }
-
-    /**
-     * 旧壳兼容迁移：把当前内存会话立即写入注入的 OS 密钥端口（Rust `Secrets` seam）。
-     * 主路径登录/刷新由 Rust 状态机自动持久化；仅旧 `EncryptedSessionStore` 回退恢复成功后
-     * 调一次，把历史凭证迁入新存储。
-     */
-    fun persistSessionNow(): Boolean {
-        try {
-            client.persistSessionNow()
-            return true
         } catch (e: WxlikeException) {
             throw CoreFailure.from(e)
         }

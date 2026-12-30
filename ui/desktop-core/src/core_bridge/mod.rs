@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use tauri::Manager as _;
 
-use crate::{AppState, Http, LocalStore};
+use crate::{AppState, Http};
+use wxlike_client_native::SqliteStore;
 
 mod redact;
 mod support;
@@ -92,9 +93,8 @@ use video::*;
 // 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
 pub use dispatch::{capabilities, dispatch};
 pub use messaging::{
-    decide_http_idem_replay, messaging_effective_key, messaging_quic_fallback_msg_id,
-    messaging_request_idempotency_key, messaging_send_rich_wire_body, messaging_send_wire_body,
-    HttpIdemReplayDecision,
+    messaging_effective_key, messaging_request_idempotency_key, messaging_send_rich_wire_body,
+    messaging_send_wire_body,
 };
 pub use platform::ensure_platform_caps;
 pub use platform::window_save;

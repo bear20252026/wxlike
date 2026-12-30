@@ -14,8 +14,8 @@ import uniffi.wxlike_ffi.SecretStore
  *    降级，不把异常抛过 FFI）；
  *  - 删除：同步 `commit()` 删除条目，幂等。
  *
- * 与旧 [EncryptedSessionStore] 使用不同的 SharedPreferences 文件与 key 前缀，升级期间互不覆盖；
- * Rust 端固定只写 `session.credentials.v1` 一条（载荷是 JSON，密文形态落盘，绝不写明文 token）。
+ * 使用独立的 SharedPreferences 文件与 `secret.` key 前缀；Rust 端固定只写
+ * `session.credentials.v1` 一条（载荷是 JSON，密文形态落盘，绝不写明文 token）。
  */
 class AndroidKeystoreSecretStore(
     context: Context,

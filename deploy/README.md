@@ -72,7 +72,8 @@ wxlike-server --check
 |---|---|---|
 | 8099 | TCP | 平台 HTTP API（`/health` `/endpoints` `/metrics` `/api/*`） |
 | 9443 | UDP | QUIC hub（消息推送/同步） |
-| 40000+ | UDP | SFU 媒体（`WXLIKE_SFU_PORT` 起的端口段） |
+| 50000-50100 | UDP | LiveKit SFU 媒体（rtc profile） |
+| 49160-49200 | UDP | coturn TURN 中继媒体（rtc profile） |
 
 公网部署请在 8099 前面放反向代理（Caddy/Nginx）配 TLS；UDP 端口要直接放行，
 反代不管 UDP。
@@ -100,8 +101,8 @@ WXLIKE_TURN_SECRET  coturn 的 static-auth-secret——**设了它才启用 /api
                     客户端登录后向该端点取按用户、1 小时有效的短期凭据
                     （coturn 侧须配 `use-auth-secret` + 同一个 secret，
                     不要再用 static user/password——那等于把中继凭据发给每个客户端）
-WXLIKE_SFU_ADVERTISE  对外宣告的媒体 IP（NAT 后面必须显式指定）
-WXLIKE_SFU_PORT       SFU 端口段起点
+WXLIKE_TURN_EXTERNAL_IP  coturn 对外宣告 IP（1:1 NAT 可填 PUBLIC_IP/PRIVATE_IP）；
+                    LiveKit 侧 NAT 宣告由 livekit.prod.yaml 的 rtc.use_external_ip 自动探测
 
 # 安全相关（公网部署必看）
 WXLIKE_LIVE_INGEST_SECRET  直播推流密钥；**缺失时进程拒绝启动**

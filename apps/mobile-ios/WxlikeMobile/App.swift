@@ -40,8 +40,7 @@ final class AppState: ObservableObject {
     private var probeTask: Task<Void, Never>?
 
     init() {
-        let stored = KeychainStore.shared.serverBaseURL
-        self.baseURL = stored
+        self.baseURL = AppPreferences.shared.serverBaseURL
         self.connection = ConnectionStore()
     }
 
@@ -73,8 +72,8 @@ final class AppState: ObservableObject {
 
             self.client = client
             await connection.attach(client: client)
-            // 冷启动：优先经 Rust `Secrets` seam 从 Keychain 恢复完整会话（状态机自动校验/
-            // 删除坏条目/持久化刷新轮换）；旧 KeychainStore 条目仅作兼容回退。失败如实显示，
+            // 冷启动：经 Rust `Secrets` seam 从 Keychain 恢复完整会话（状态机自动校验/
+            // 删除坏条目/持久化刷新轮换）。失败如实显示，
             // 拿不到有效凭证就停在未登录态，不伪造已登录。
             await restoreSessionIfNeeded(client: client)
             isSignedIn = client.session().signedIn
@@ -100,7 +99,7 @@ final class AppState: ObservableObject {
             PushCallManager.shared.attach(client: client)
             Task { await connection.startRealtime() }
         } else {
-            KeychainStore.shared.clearSession()
+            // Rust 状态机已在 clear_token / 登出 / 续期被拒时删除 OS 密钥条目，壳侧不另存。
             PushCallManager.shared.detach()
         }
     }
@@ -109,8 +108,7 @@ final class AppState: ObservableObject {
         PushCallManager.shared.detach()
         await client?.stopRealtime()
         try? await client?.logout()
-        // 退出登录：Keychain 密文、内核内存 token、本地消息/队列三者一起清。
-        KeychainStore.shared.clearSession()
+        // 退出登录：Rust 在同一临界区内清内核内存 token、本地消息/队列并删除 OS 密钥条目。
         sessionPersistenceError = nil
         isSignedIn = false
         connection.markSignedOut()
@@ -125,57 +123,17 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// 冷启动恢复：Rust `Secrets` seam（Keychain）优先；没有条目时才回退旧 KeychainStore
-    /// → FFI 三槽 →（过期时）FFI 续期。
+    /// 冷启动恢复：只走 Rust `Secrets` seam（KeychainSecretStore 回调）。
+    /// Rust 状态机校验/恢复完整会话；损坏或服务端不一致的条目已由 Rust 删除并抛错。
     private func restoreSessionIfNeeded(client: WxlikeClientGateway) async {
         guard !client.session().signedIn else { return }
         do {
             if try await client.restoreSessionFromSecrets() {
                 syncSessionPersistenceError(client: client)
-                return
             }
         } catch {
             // Rust 已校验并删除损坏/服务端不一致条目；停在未登录态并展示真实原因。
             sessionPersistenceError = "恢复本地会话失败：\(error.localizedDescription)"
-            return
-        }
-        guard let saved = KeychainStore.shared.loadSession() else { return }
-        do {
-            try await client.setSessionCredentials(
-                accessToken: saved.accessToken,
-                refreshToken: saved.refreshToken,
-                expiresAtMs: saved.expiresAtMs
-            )
-        } catch {
-            KeychainStore.shared.clearSession()
-            sessionPersistenceError = "恢复本地会话失败，已清除 Keychain 条目：\(error.localizedDescription)"
-            return
-        }
-        // 把旧 KeychainStore 条目迁入 Rust `Secrets` seam；迁移成功才清掉旧条目，
-        // 之后冷启动直接走 `restoreSessionFromSecrets()`。
-        do {
-            try await client.persistSessionNow()
-            KeychainStore.shared.clearSession()
-        } catch {
-            sessionPersistenceError = "会话迁移到系统钥匙串失败，保留旧条目：\(error.localizedDescription)"
-        }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        if let expires = saved.expiresAtMs, expires > 0, expires <= nowMs {
-            do {
-                let result = try await client.refreshSession()
-                if result.refreshed {
-                    syncSessionPersistenceError(client: client)
-                } else if result.logoutRequired {
-                    KeychainStore.shared.clearSession()
-                    try? await client.clearToken()
-                } else if !result.error.isEmpty {
-                    sessionPersistenceError = result.retryable
-                        ? "会话令牌已过期，续期暂时失败：\(result.error)"
-                        : "会话续期失败：\(result.error)"
-                }
-            } catch {
-                sessionPersistenceError = "会话续期失败：\(error.localizedDescription)"
-            }
         }
     }
 }

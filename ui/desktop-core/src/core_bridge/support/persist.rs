@@ -2,8 +2,8 @@ use super::*;
 
 // support 碎片 7/7（第四轮新增）：core 事件流跨重启持久化。
 //
-// 复用 AppState 持有的同一个 LocalStore（messages.db，见 store.rs 的
-// core_event_journal / core_cursor_watermark 两张表），不另起连接。
+// 复用 AppState 持有的同一个 `SqliteStore`（client.db，见共享核心
+// store 的 core_event_journal / core_cursor_watermark 两张表），不另起连接。
 // 本文件只放桥侧编排：scope 解析、emit 后异步落盘、重启按持久游标真补发、
 // 换服务器/退出/换号清水位、开库时的保留策略清理与 event_seq 抬升。
 // 由 support.inc 在 support_subscribe.inc 之后 include（Replay 类型可见）。
@@ -12,7 +12,7 @@ use super::*;
 ///
 /// 理由：桌面桥事件都是 UI 投影增量，内存环形日志只留 512 条（JOURNAL_CAP）；
 /// 持久层为跨重启补发留更多余量，但单服务器 2000 条 × 约 1KB ≈ 2MB，
-/// 足以覆盖一次重启/刷新后的漏事件，又不会让 messages.db 无限膨胀。
+/// 足以覆盖一次重启/刷新后的漏事件，又不会让 client.db 无限膨胀。
 pub const CORE_JOURNAL_KEEP_EVENTS: usize = 2000;
 /// 事件最长保留时间窗口：7 天（毫秒）。超过的事件行在开库清理时删除。
 ///
@@ -33,7 +33,7 @@ pub fn persist_scope_key(server_base: &str, account_user_id: Option<&str>) -> St
 
 /// 当前持久化 scope：当前控制面基址（归一化后）× 当前账号，与清理端同源。
 /// AppState 尚未托管（单测 mock runtime）时服务器退化为固定 "local"；CoreState 缺失时
-/// 账号段为 "-"。此时没有 LocalStore，落盘会被跳过（persisted=false）。
+/// 账号段为 "-"。此时没有打开本地库，落盘会被跳过（persisted=false）。
 pub fn persist_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
     let server = app
         .try_state::<AppState>()
@@ -47,7 +47,7 @@ pub fn persist_scope<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> String {
 
 /// emit_core 之后异步落盘：不阻塞事件派发。
 ///
-/// - 写线程只持有 `Arc<Mutex<Option<LocalStore>>>`（Clone），实际写由 LocalStore
+/// - 写线程只持有 `Arc<Mutex<Option<Arc<SqliteStore>>>>`（Clone），实际写由 SqliteStore
 ///   内部 Mutex 串行；事件行 INSERT OR IGNORE 幂等，水位 MAX 单调 upsert，
 ///   并发乱序完成也不会让游标回退。
 /// - 失败记账到 CoreState.persist_health/persist_failures，订阅回执据此报
@@ -175,7 +175,9 @@ pub fn migrate_anonymous_scope_after_login(
         );
         return;
     };
-    match store.core_migrate_anonymous_scope(&server, account_user_id) {
+    let old_scope = persist_scope_key(server, None);
+    let new_scope = persist_scope_key(server, account_user_id);
+    match store.core_migrate_anonymous_scope(&old_scope, &new_scope) {
         Ok((events, watermarks)) => {
             if events + watermarks > 0 {
                 eprintln!(

@@ -7301,7 +7301,6 @@ dependencies = [
  "tokio",
  "wxlike-core",
  "wxlike-persistence",
- "wxlike-pg-runtime",
  "wxlike-types",
 ]
 

@@ -8416,7 +8416,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-persistence",
- "wxlike-pg-runtime",
  "wxlike-types",
 ]
 
@@ -8870,6 +8869,7 @@ name = "wxlike-video"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "hex",
  "hmac 0.12.1",

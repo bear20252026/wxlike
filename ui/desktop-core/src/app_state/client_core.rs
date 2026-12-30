@@ -23,10 +23,11 @@ pub(crate) enum ClientCoreSendOutcome {
     Queued,
 }
 
-/// `AppState` 持有的共享核心句柄：会话本体 + 可控 token 的传输层。
+/// `AppState` 持有的共享核心句柄：会话本体 + 可控 token 的传输层 + 唯一本地库。
 pub(super) struct ClientCoreHandle {
     pub(super) session: Arc<Session>,
     pub(super) transport: Arc<HttpTransport>,
+    pub(super) store: Arc<SqliteStore>,
 }
 
 impl AppState {
@@ -47,6 +48,15 @@ impl AppState {
             .map(|handle| handle.session.clone())
     }
 
+    /// 共享核心唯一本地库（`client.db`）；尚未就绪时为 `None`。
+    pub(crate) fn shared_store(&self) -> Option<Arc<SqliteStore>> {
+        self.client_core
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|handle| handle.store.clone())
+    }
+
     /// 桌面登录态变化后同步 token 到共享核心的 `HttpTransport`。
     pub(crate) fn set_http_token(&self, token: Option<String>) {
         self.http().token = token.clone();
@@ -63,7 +73,7 @@ impl AppState {
     /// 启动时打开共享核心 Session 并启动后台补发泵。
     ///
     /// 使用独立 `client.db` 与 `client.lock`（`client-native` 的既有布局），
-    /// 不复用旧 `messages.db`，避免两个存储层在同一文件上写坏 schema。
+    /// 使用独立 `client.db` 与 `client.lock`，避免两个存储层在同一文件上写坏 schema。
     pub fn start_client_core_session(&self, data_dir: &Path) {
         if self
             .client_core
@@ -78,6 +88,7 @@ impl AppState {
         let token = self.auth_token();
         let dir = data_dir.to_path_buf();
         let slot = self.client_core.clone();
+        let ready_slot = self.client_core_ready.clone();
         tauri::async_runtime::spawn(async move {
             let secrets: Arc<dyn Secrets> =
                 Arc::new(wxlike_client_native::OsSecrets::new("wxlike", Some(&dir)));
@@ -85,6 +96,8 @@ impl AppState {
                 Ok(handle) => {
                     let session = handle.session.clone();
                     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+                    *ready_slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(Ok(session.clone()));
                     // 空队列/离线不空转：与桌面旧泵共用 PumpPolicy 节拍。
                     let mut wait = std::time::Duration::ZERO;
                     loop {
@@ -109,6 +122,8 @@ impl AppState {
                 }
                 Err(err) => {
                     eprintln!("[desktop] client-core session open failed: {err}");
+                    *ready_slot.lock().unwrap_or_else(PoisonError::into_inner) =
+                        Some(Err(format!("client-core session: {err}")));
                 }
             }
         });
@@ -116,21 +131,20 @@ impl AppState {
 
     /// 把桌面桥的文本/图片发送参数转成 `client_core` 的 `msg.send` 命令。
     ///
-    /// `None` 表示共享核心未打开或请求键不是合法的 catalog 幂等键（走旧路径
-    /// 兼容）；`Some(Queued)` 表示 Session 已把消息写入自己的持久 outbox，
-    /// 调用方必须返回 `LOCAL_QUEUED` 而不再写旧 `messages.db` outbox。
+    /// fail-closed：共享核心未打开（会话尚未就绪）或请求键不是合法的
+    /// catalog 幂等键时直接返回错误，不再回退到任何旧 HTTP/QUIC 发送路径。
+    /// `Queued` 表示 Session 已把消息写入自己的持久 outbox，调用方据此返回
+    /// `LOCAL_QUEUED`，由 Session 自己的持久 outbox 负责补发。
     pub(crate) fn send_msg_via_client_core(
         &self,
         conv_id: &str,
         wire: &serde_json::Value,
         key: &str,
-    ) -> Result<Option<ClientCoreSendOutcome>, String> {
-        if self.client_core_session().is_none() {
-            return Ok(None);
-        }
-        let Ok(idem) = wxlike_types::IdempotencyKey::parse(key) else {
-            return Ok(None);
-        };
+    ) -> Result<ClientCoreSendOutcome, String> {
+        self.client_core_session()
+            .ok_or_else(|| "client-core session 尚未就绪，已拒绝发送（fail-closed）".to_string())?;
+        let idem = wxlike_types::IdempotencyKey::parse(key)
+            .map_err(|err| format!("非法幂等键：{err}"))?;
         let kind = wire
             .get("kind")
             .and_then(serde_json::Value::as_str)
@@ -167,17 +181,15 @@ impl AppState {
         .with_idempotency(idem);
         let outcome = self.dispatch_client_core(request)?;
         match outcome {
-            wxlike_types::ActionOutcome::Empty => Ok(Some(ClientCoreSendOutcome::Accepted(
+            wxlike_types::ActionOutcome::Empty => Ok(ClientCoreSendOutcome::Accepted(
                 serde_json::json!({}),
-            ))),
+            )),
             wxlike_types::ActionOutcome::Ok { data }
                 if data.get("queued").and_then(serde_json::Value::as_bool) == Some(true) =>
             {
-                Ok(Some(ClientCoreSendOutcome::Queued))
+                Ok(ClientCoreSendOutcome::Queued)
             }
-            wxlike_types::ActionOutcome::Ok { data } => {
-                Ok(Some(ClientCoreSendOutcome::Accepted(data)))
-            }
+            wxlike_types::ActionOutcome::Ok { data } => Ok(ClientCoreSendOutcome::Accepted(data)),
             wxlike_types::ActionOutcome::Failed { error } => Err(error.to_string()),
         }
     }
@@ -229,6 +241,7 @@ pub(super) async fn open_client_core(
     Ok(ClientCoreHandle {
         session: Arc::new(session),
         transport,
+        store,
     })
 }
 
@@ -260,12 +273,11 @@ mod tests {
         assert!(state.client_core_session().is_some());
         assert_eq!(state.auth_token().as_deref(), Some("token-2"));
         // 离线时文本发送交给 Session：写进 client.db 的 outbox 并返回 Queued，
-        // 调用方据此返回 LOCAL_QUEUED，不再重复写旧 messages.db outbox。
+        // 调用方据此返回 LOCAL_QUEUED，记录落 Session 自己的持久 outbox。
         let wire = serde_json::json!({"kind": "text", "text": "hi", "idempotency_key": "k-test"});
         let outcome = state
             .send_msg_via_client_core("c1", &wire, "k-test")
-            .expect("dispatch")
-            .expect("session installed");
+            .expect("dispatch");
         assert!(matches!(outcome, ClientCoreSendOutcome::Queued));
         let _ = std::fs::remove_dir_all(&dir);
     }

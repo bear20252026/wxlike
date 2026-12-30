@@ -70,12 +70,11 @@ pub(crate) fn act_messaging_retry<R: tauri::Runtime>(
     if msg_id.is_empty() {
         return Err(BridgeError::Validation("消息不存在".into()));
     }
-    let ob = state
-        .outbox()
-        .ok_or_else(|| BridgeError::Other("本地库未打开".into()))?;
-    ob.requeue(&msg_id, wxlike_core::types::now_ms() as i64)
+    let session = state
+        .require_client_core_session()
+        .map_err(BridgeError::Other)?;
+    let _ = wait(session.retry_outbox(&msg_id))
         .map_err(|e| BridgeError::Other(e.to_string()))?;
-    state.wake_outbox_pump();
     Ok(json!({ "msg_id": msg_id, "state": "LOCAL_QUEUED" }))
 }
 
@@ -217,7 +216,7 @@ pub(crate) fn act_messaging_conversation_read_all<R: tauri::Runtime>(
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
-    let convs = with_local(state, |s| s.conversations())?;
+    let convs = with_local(state, |s| s.local_messages_conversations())?;
     for (conv, _, _) in convs {
         let unread = state
             .http()
@@ -305,9 +304,10 @@ pub(crate) fn act_messaging_draft_clear<R: tauri::Runtime>(
 }
 
 pub(crate) fn outbox_pending(state: &AppState) -> i64 {
-    state
-        .outbox()
-        .and_then(|ob| ob.pending_count().ok())
+    let guard = state.local_arc().lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .as_ref()
+        .and_then(|store| store.outbox_pending_count().ok())
         .map(|n| n as i64)
         .unwrap_or(0)
 }
@@ -375,7 +375,7 @@ pub(crate) fn conversations_list(state: &AppState, params: &Value) -> Result<Val
 
     let me = current_user_id(state)?;
     let mut rows = Vec::new();
-    for (conv, max_seq, max_at) in with_local(state, |s| s.conversations())? {
+    for (conv, max_seq, max_at) in with_local(state, |s| s.local_messages_conversations())? {
         rows.push(conversation_summary_parts(
             state, &conv, &me, max_seq, max_at,
         ));
@@ -421,7 +421,7 @@ pub(crate) fn conversation_matches_query(conversation: &Value, query: &str) -> b
 pub(crate) fn conversation_summary(state: &AppState, conv_id: &str) -> Result<Value, BridgeError> {
     let me = current_user_id(state)?;
     let last = with_local(state, |s| {
-        Ok(s.page(conv_id, 0, 1)
+        Ok(s.local_messages_page(conv_id, 0, 1)
             .map(|mut rows| rows.pop())
             .unwrap_or(None))
     })?;
@@ -545,7 +545,7 @@ pub(crate) fn merge_server_history(state: &AppState, conv_id: &str, before: i64,
     };
     let _ = with_local(state, |s| {
         for row in rows {
-            let _ = s.append(row);
+            let _ = s.local_messages_append(row);
         }
         Ok(())
     });

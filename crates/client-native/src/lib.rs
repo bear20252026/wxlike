@@ -33,5 +33,5 @@ pub use platform::FileLockPlatform;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 pub use secrets::OsSecrets;
 pub use secrets::{CacheCipher, FileSecrets, CACHE_KEY};
-pub use store::SqliteStore;
+pub use store::{LocalMessageRow, SqliteStore};
 pub use transport::HttpTransport;

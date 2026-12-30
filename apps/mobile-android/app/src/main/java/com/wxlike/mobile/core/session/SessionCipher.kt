@@ -20,19 +20,9 @@ interface SessionCipher {
 
 /**
  * 解密失败的显式异常：密文被篡改、GCM 认证失败、Keystore 主密钥失效/被清除等。
- * 上层 [EncryptedSessionStore] 捕获它并转成 [SessionRestoreResult.Rejected]，
- * 绝不静默吞错、绝不崩溃。
+ * 由 Rust `Secrets` 端口回调捕获后删除损坏条目并按未登录降级，绝不静默吞错、绝不崩溃。
  */
 class SessionDecryptException(
     message: String,
     cause: Throwable? = null,
 ) : Exception(message, cause)
-
-/**
- * 落盘失败的显式异常：`SharedPreferences.commit()` 返回 false 等。
- *
- * 与 [SessionDecryptException] 分开：读失败意味着"密文不可信，删掉降级"，
- * 写失败意味着"旧密文还在，得决定保留还是清除"——两者的处理策略相反，
- * 合成一个异常会让调用方只能猜。
- */
-class SessionPersistException(message: String, cause: Throwable? = null) : Exception(message, cause)

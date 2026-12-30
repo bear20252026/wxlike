@@ -184,219 +184,11 @@ pub fn messaging_request_idempotency_key(idempotency_key: Option<&str>) -> Optio
         .map(str::to_string)
 }
 
-/// HTTP 失败回退 QUIC 时，用**同一字面幂等键**派生稳定的 QUIC 帧 `msg_id`。
+/// 按 body.kind 分派到共享核心 `msg.send`。
 ///
-/// 派生算法与服务端 `server/src/history/model/core.rs::idempotent_msg_id` 完全一致
-/// （`SHA-256(key || user || conv)` 前 16 字节），使 HTTP 尝试与 QUIC 回退共享同一
-/// 逻辑消息身份；QUIC hub 入站按 `env.msg_id` 做 replay 去重
-/// （`crates/net/src/mq_hub/guards.rs::check_replay`）。同一 key 重试/重启重发都得到
-/// 同一 `msg_id`，不会因回退通道不同而 mint 出新身份。
-pub fn messaging_quic_fallback_msg_id(key: &str, user_id: &str, conv_id: &str) -> [u8; 16] {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
-    for part in [key, user_id, conv_id] {
-        hasher.update(part.as_bytes());
-    }
-    let digest = hasher.finalize();
-    let mut id = [0u8; 16];
-    id.copy_from_slice(&digest[..16]);
-    id
-}
-
-/// HTTP 传输歧义（首次 `Ok(None)`，响应可能已到服务端但丢失）后，同键幂等重放的裁决。
-///
-/// - 重放成功 `Ok(Some)`：服务端已确认（首条已落库则返回原消息，否则重放创建），不再回退；
-/// - 重放被明确拒绝 `Err`：服务端有响应但拒绝（如同键异参 409），直接报错，**不回退 QUIC**；
-/// - 重放仍传输失败 `Ok(None)`：服务端不可达，才回退 QUIC 并复用同一 key 派生身份。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HttpIdemReplayDecision {
-    /// 服务端已接受（含同键重放），无需 QUIC 回退。
-    Accepted,
-    /// 服务端明确拒绝，不得回退。
-    Rejected,
-    /// 仍不可达，回退 QUIC。
-    QuicFallback,
-}
-
-/// 依据同键重放结果给出回退裁决（纯函数，便于单测钉死分支）。
-pub fn decide_http_idem_replay(
-    replay_transport_ok: bool,
-    replay_rejected: bool,
-) -> HttpIdemReplayDecision {
-    if replay_transport_ok {
-        HttpIdemReplayDecision::Accepted
-    } else if replay_rejected {
-        HttpIdemReplayDecision::Rejected
-    } else {
-        HttpIdemReplayDecision::QuicFallback
-    }
-}
-
-/// 秘密会话只收密文：明文 text/image 走 QUIC 回退前必须与
-/// `AppState::send_body_with_echo_status` 保持同一拦截，不能因回退路径绕过加密承诺。
-pub(crate) fn ensure_plaintext_allowed(state: &AppState, conv_id: &str) -> Result<(), String> {
-    if state.conv_is_secret(conv_id)? {
-        return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
-    }
-    Ok(())
-}
-
-impl AppState {
-    /// HTTP 传输失败回退 QUIC 的通用发送：用同一 key 派生稳定 `msg_id`，
-    /// 发送失败仍走既有 outbox 持久化（task_id=msg_id，重启后泵重发同一条 envelope）。
-    /// 返回 `accepted`：true=QUIC 直连成功并已回显；false=已落 outbox 排队。
-    pub(crate) fn send_body_status_idem(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        body: wxlike_core::MsgBody,
-        key: &str,
-    ) -> Result<bool, String> {
-        ensure_plaintext_allowed(self, conv_id)?;
-        let me = self.user_id()?;
-        let mut env =
-            wxlike_core::Envelope::with_body(conv_id, me.clone(), to, self.next_seq(), body);
-        env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
-        match crate::wait(self.client()?.send(&env)) {
-            Ok(()) => {
-                self.append_own_echo(&env, None);
-                Ok(true)
-            }
-            Err(err) => self.queue_for_retry(&env, &err, None).map(|_| false),
-        }
-    }
-
-    /// 文本版：用同一 key 派生稳定 `msg_id` 回退 QUIC。
-    pub(crate) fn send_text_status_idem(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        text: &str,
-        key: &str,
-    ) -> Result<bool, String> {
-        self.send_body_status_idem(
-            conv_id,
-            to,
-            wxlike_core::MsgBody::Text(text.to_string()),
-            key,
-        )
-    }
-
-    /// 图片版：QUIC 帧携带同一 key 派生的 msg_id。
-    pub(crate) fn send_image_status_idem(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        media_id: &str,
-        key: &str,
-    ) -> Result<bool, String> {
-        self.send_body_status_idem(
-            conv_id,
-            to,
-            wxlike_core::MsgBody::Bytes(media_id.as_bytes().to_vec()),
-            key,
-        )
-    }
-}
-
-/// 带键文本发送：HTTP 幂等优先；首次传输歧义（响应丢失）时用**同一 key 重放**做
-/// 「先查后发」确认，仍不可达才以同一 key 派生身份回退 QUIC。服务端明确拒绝则上抛，
-/// 绝不回退 QUIC 绕过服务端幂等。
-pub(crate) fn send_text_idem_fallback(
-    state: &AppState,
-    conv_id: &str,
-    to: Vec<String>,
-    text: &str,
-    key: &str,
-) -> Result<bool, BridgeError> {
-    let wire = messaging_send_wire_body("text", text, "", Some(key))
-        .ok_or_else(|| BridgeError::Other("构造文本发送体失败".into()))?;
-    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => return Ok(true),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    // 首次响应丢失/传输失败：同键幂等重放即服务端确认（首条已落库则返回原消息）。
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => Ok(true),
-        Err(e) => Err(BridgeError::Other(e)),
-        Ok(None) => Ok(state.send_text_status_idem(conv_id, to, text, key)?),
-    }
-}
-
-/// 图片版 [`send_text_idem_fallback`]：HTTP 幂等 + 同键 QUIC 回退。
-pub(crate) fn send_image_idem_fallback(
-    state: &AppState,
-    conv_id: &str,
-    to: Vec<String>,
-    media_id: &str,
-    key: &str,
-) -> Result<bool, BridgeError> {
-    let wire = messaging_send_wire_body("image", "", media_id, Some(key))
-        .ok_or_else(|| BridgeError::Other("构造图片发送体失败".into()))?;
-    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => return Ok(true),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => Ok(true),
-        Err(e) => Err(BridgeError::Other(e)),
-        Ok(None) => Ok(state.send_image_status_idem(conv_id, to, media_id, key)?),
-    }
-}
-
-/// 富消息版幂等发送：HTTP 幂等 + 同键重放确认 + 同键派生 QUIC 回退。
-/// `msg_body` 已在本地用 `msgmeta` 校验过，回退时直接复用同一 body。
-pub(crate) fn send_rich_idem_fallback(
-    state: &AppState,
-    conv_id: &str,
-    to: Vec<String>,
-    body: &Value,
-    kind: &str,
-    msg_body: wxlike_core::MsgBody,
-    key: &str,
-) -> Result<bool, BridgeError> {
-    let wire = messaging_send_rich_wire_body(kind, body, Some(key))
-        .ok_or_else(|| BridgeError::Other(format!("构造 {kind} 发送体失败")))?;
-    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
-        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => return Ok(true),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => Ok(true),
-        Err(e) => Err(BridgeError::Other(e)),
-        Ok(None) => Ok(state.send_body_status_idem(conv_id, to, msg_body, key)?),
-    }
-}
-
-/// 按 body.kind 分派到对应的幂等发送路径。
-///
-/// 全部 kind 都必须带非空幂等键（`act_messaging_send` 已用 [`messaging_effective_key`]
-/// 从请求键或 client_msg_id 派生，缺失则拒绝）：先走服务端 HTTP 幂等发送
-/// （`AppState::send_message_http`，服务端按 `(user, conv, key)` 去重）；传输层失败
-/// （`Ok(None)`）先同键重放确认，再以同一键派生 `msg_id` 回退 QUIC 保投递；服务端
-/// 明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
-/// 不再存在"无幂等键直接 QUIC 发送"的分支。
+/// 所有明文 kind（text/image/voice/file/sticker）一律经
+/// [`AppState::send_message_via_client_core`] 交给 `client_core::Session`；
+/// Session 未就绪或发送被拒绝时直接上抛错误，不再回退旧 HTTP/QUIC 路径。
 pub(crate) fn send_body_by_kind(
     state: &AppState,
     conv_id: &str,
@@ -406,7 +198,7 @@ pub(crate) fn send_body_by_kind(
 ) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
-    // 秘密会话只走加密发送：在 HTTP 幂等文本路径之前拦截，绝不让明文
+    // 秘密会话只走加密发送：在 Session 文本路径之前拦截，绝不让明文
     // 误走 `/api/conv/{conv}/send`；密钥协商失败时 fail-closed 取消发送。
     if state.conv_is_secret(conv_id).map_err(BridgeError::Other)? {
         return match kind {
@@ -424,29 +216,28 @@ pub(crate) fn send_body_by_kind(
             )),
         };
     }
-    match kind {
+    let wire = match kind {
         "text" => {
             let text = body["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
             }
-            send_text_idem_fallback(state, conv_id, to, text, key)
+            messaging_send_wire_body("text", text, "", Some(key))
         }
         "image" => {
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
             }
-            send_image_idem_fallback(state, conv_id, to, media_id, key)
+            messaging_send_wire_body("image", "", media_id, Some(key))
         }
-        "file" | "voice" | "sticker" => {
-            let msg_body =
-                crate::app_state::rich_msg_body(kind, body).map_err(BridgeError::Validation)?;
-            send_rich_idem_fallback(state, conv_id, to, body, kind, msg_body, key)
-        }
-        other => {
-            return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));
-        }
+        "file" | "voice" | "sticker" => messaging_send_rich_wire_body(kind, body, Some(key)),
+        other => return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息"))),
+    }
+    .ok_or_else(|| BridgeError::Other(format!("构造 {kind} 发送体失败")))?;
+    match state.send_message_via_client_core(conv_id, to, &wire, key)? {
+        crate::app_state::ClientCoreSendOutcome::Accepted(_) => Ok(true),
+        crate::app_state::ClientCoreSendOutcome::Queued => Ok(false),
     }
 }
 
@@ -459,7 +250,7 @@ pub(crate) fn notify_sent_message<R: tauri::Runtime>(
     client_msg_id: &str,
 ) -> Result<Value, BridgeError> {
     let last = with_local(state, |s| {
-        Ok(s.page(conv_id, 0, 1)
+        Ok(s.local_messages_page(conv_id, 0, 1)
             .map(|mut rows| rows.pop())
             .unwrap_or(None))
     })?;
@@ -519,7 +310,7 @@ pub(crate) fn notify_sent_message<R: tauri::Runtime>(
 //
 // 诚实口径：
 //   * 本碎片当前**不依赖** wxlike-features-messaging（R1 未登记），因此会话本地
-//     状态用既有 `core_kv` 持久化（真实落盘、幂等），历史分页走既有 LocalStore；
+//     状态用既有 `core_kv` 持久化（真实落盘、幂等），历史分页走共享本地库；
 //     域 crate `crates/message` + `crates/features/messaging` 提供权威实现与测试。
 //   * 秘密聊天**没有真实 E2EE 协商通道**：`secret.session.agree/enable` 显式
 //     `BridgeError::NotImpl`，绝不返回伪造密钥或 enabled=true。阅后即焚计时器只在
@@ -655,8 +446,8 @@ pub(crate) fn act_messaging_history_page<R: tauri::Runtime>(
     let limit = field_i64(params, "limit")
         .unwrap_or(HISTORY_PAGE_DEFAULT_LIMIT)
         .clamp(1, 500) as usize;
-    // 多取一条判断 has_more；LocalStore.page 内部按 DESC 取后反转为升序。
-    let rows = with_local(state, |s| s.page(&conv_id, before_seq as i64, limit + 1))?;
+    // 多取一条判断 has_more；共享库分页内部按 DESC 取后反转为升序。
+    let rows = with_local(state, |s| s.local_messages_page(&conv_id, before_seq as i64, limit + 1))?;
     let has_more = rows.len() > limit;
     let items: Vec<Value> = rows.iter().take(limit).map(|r| r.to_json()).collect();
     let next_before_seq = if has_more {

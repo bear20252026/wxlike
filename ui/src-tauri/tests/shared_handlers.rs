@@ -139,7 +139,7 @@ async fn logged_in(tag: &str) -> (MockApp, MockHandle, String, std::path::PathBu
     let (http, _quic, _platform) = stack().await;
     let data_dir = fresh_data_dir(tag);
     std::env::set_var("WXLIKE_DATA_DIR", &data_dir);
-    let db = data_dir.join("messages.db");
+    let db = data_dir.join("client.db");
 
     let alice = AppState::new(&http);
     let bob = AppState::new(&http);

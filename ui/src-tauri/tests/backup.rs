@@ -93,7 +93,7 @@ async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
         .to_string();
 
     // 往本地库塞一条可识别的消息；备份必须把它加密，而不是 base64 明文带出去。
-    let db = dir.join("messages.db");
+    let db = dir.join("client.db");
     {
         let conn = rusqlite::Connection::open(&db).unwrap();
         conn.execute(
@@ -440,7 +440,7 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     );
     ok_data(&v1_import, "导入 v1 旧备份");
 
-    let db_path = dir.join("messages.db");
+    let db_path = dir.join("client.db");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let user_version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))

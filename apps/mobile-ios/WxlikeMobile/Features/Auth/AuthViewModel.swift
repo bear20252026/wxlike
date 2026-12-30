@@ -74,7 +74,7 @@ final class AuthViewModel: ObservableObject {
         do {
             let challenge = try await client.smsChallenge(
                 phone: phone.trimmingCharacters(in: .whitespaces),
-                deviceId: KeychainStore.shared.deviceId
+                deviceId: AppPreferences.shared.deviceId
             )
             smsChallenge = challenge
             code = ""
@@ -121,7 +121,7 @@ final class AuthViewModel: ObservableObject {
             let updated = try await client.smsResend(
                 challengeId: challenge.challengeId,
                 phone: phone.trimmingCharacters(in: .whitespaces),
-                deviceId: KeychainStore.shared.deviceId
+                deviceId: AppPreferences.shared.deviceId
             )
             smsChallenge = updated
             startResendCountdown(seconds: max(1, Int(updated.resendAfterMs / 1000)))
@@ -151,7 +151,7 @@ final class AuthViewModel: ObservableObject {
         defer { qrBusy = false }
         do {
             let ticket = try await client.qrCreate(
-                deviceId: KeychainStore.shared.deviceId,
+                deviceId: AppPreferences.shared.deviceId,
                 platform: "ios",
                 label: "Wxlike iOS"
             )
@@ -163,7 +163,7 @@ final class AuthViewModel: ObservableObject {
                 qrId: ticket.qrId,
                 secret: ticket.secret,
                 verifier: verifier,
-                deviceId: KeychainStore.shared.deviceId,
+                deviceId: AppPreferences.shared.deviceId,
                 platform: "ios",
                 label: "Wxlike iOS"
             )
@@ -246,7 +246,7 @@ final class AuthViewModel: ObservableObject {
         let session = try await client.qrExchange(
             qrId: ticket.qrId,
             verifier: verifier,
-            deviceId: KeychainStore.shared.deviceId,
+            deviceId: AppPreferences.shared.deviceId,
             platform: "ios",
             userAgent: "WxlikeMobile/0.1 (iOS)"
         )

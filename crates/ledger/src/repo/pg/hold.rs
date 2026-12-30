@@ -446,7 +446,8 @@ mod tests {
     use super::super::helpers::journal_id;
     use super::super::PgLedgerRepo;
     use super::*;
-    use wxlike_persistence::{LedgerPostingInput, LedgerPostingLine, LedgerRepo};
+    use crate::repo::LedgerRepo;
+    use wxlike_persistence::{LedgerPostingInput, LedgerPostingLine};
 
     const NOW: i64 = 1_700_000_000_000;
 
@@ -487,8 +488,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn replay_helpers_cover_cas_lost_and_journal_conflict_paths() {
+    #[tokio::test]
+    async fn replay_helpers_cover_cas_lost_and_journal_conflict_paths() {
         let Some(base) = std::env::var("WXLIKE_TEST_PG_URL")
             .ok()
             .filter(|s| !s.is_empty())
@@ -503,111 +504,119 @@ mod tests {
         let schema = format!("wxlike_hold_replay_{}_{}", std::process::id(), nanos);
         let sep = if base.contains('?') { '&' } else { '?' };
         let url = format!("{base}{sep}options=-csearch_path%3D{schema}");
-        let repo = PgLedgerRepo::open(&url).expect("open temp PG schema");
-        repo.block_on(async {
-            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
-                .execute(repo.pool())
-                .await
-        })
-        .expect("create temp schema");
-        repo.init_schema().expect("init ledger schema");
+        let repo = PgLedgerRepo::open(&url).await.expect("open temp PG schema");
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+            .execute(repo.pool())
+            .await
+            .expect("create temp schema");
+        repo.init_schema().await.expect("init ledger schema");
 
         for (name, kind) in [("rev", "revenue"), ("alice", "wallet"), ("bob", "wallet")] {
             repo.create_account(name, kind, "CNY", "virtual", "owner", NOW)
+                .await
                 .expect("create account");
         }
         repo.post_checked(
             &post_req("fund", "deposit", &[("rev", -1_000), ("alice", 1_000)]),
             NOW,
         )
+        .await
         .expect("fund");
-        repo.hold("h1", "alice", 100, "CNY", NOW).expect("hold h1");
+        repo.hold("h1", "alice", 100, "CNY", NOW)
+            .await
+            .expect("hold h1");
         let cap = post_req("cap-1", "capture", &[("alice", -100), ("bob", 100)]);
-        repo.capture_hold("h1", &cap, NOW).expect("capture h1");
+        repo.capture_hold("h1", &cap, NOW)
+            .await
+            .expect("capture h1");
         let jid = journal_id("cap-1");
         let digest = repo
             .stored_request_digest("cap-1")
+            .await
             .expect("digest query")
             .expect("digest present");
 
-        repo.hold("h2", "alice", 100, "CNY", NOW).expect("hold h2");
-        repo.release_hold("h2", NOW).expect("release h2");
+        repo.hold("h2", "alice", 100, "CNY", NOW)
+            .await
+            .expect("hold h2");
+        repo.release_hold("h2", NOW).await.expect("release h2");
         // 重复解冻走冗余释放幂等路径（触发 release_hold_async 的 rollback 分支）。
-        repo.release_hold("h2", NOW).expect("release h2 idempotent");
-        repo.hold("h3", "alice", 100, "CNY", NOW).expect("hold h3");
+        repo.release_hold("h2", NOW)
+            .await
+            .expect("release h2 idempotent");
+        repo.hold("h3", "alice", 100, "CNY", NOW)
+            .await
+            .expect("hold h3");
 
-        repo.block_on(async {
-            let mut tx = repo.pool.begin().await.expect("tx");
-            let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", &digest)
-                .await
-                .expect("captured replay");
-            assert_eq!(got.id, jid);
-            tx.rollback().await.expect("rollback");
+        let mut tx = repo.pool.begin().await.expect("tx");
+        let got = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", &digest)
+            .await
+            .expect("captured replay");
+        assert_eq!(got.id, jid);
+        tx.rollback().await.expect("rollback");
 
-            // #669 #8 回归：同 hold_key + 同 business_key 但请求摘要不同（同键异参），
-            // 不得误判为幂等重放，必须报 IdempotencyConflict（旧实现跳过 digest 校验，
-            // 会直接回读并返回赢家交易）。
-            let mut tx = repo.pool.begin().await.expect("tx");
-            let conflict =
-                replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", "tampered-digest").await;
-            assert!(
-                matches!(conflict, Err(LedgerError::IdempotencyConflict)),
-                "same key with different params must conflict: {conflict:?}"
-            );
-            tx.rollback().await.expect("rollback");
+        // #669 #8 回归：同 hold_key + 同 business_key 但请求摘要不同（同键异参），
+        // 不得误判为幂等重放，必须报 IdempotencyConflict（旧实现跳过 digest 校验，
+        // 会直接回读并返回赢家交易）。
+        let mut tx = repo.pool.begin().await.expect("tx");
+        let conflict = replay_after_cas_lost(&mut tx, "h1", &jid, "cap-1", "tampered-digest").await;
+        assert!(
+            matches!(conflict, Err(LedgerError::IdempotencyConflict)),
+            "same key with different params must conflict: {conflict:?}"
+        );
+        tx.rollback().await.expect("rollback");
 
-            let mut tx = repo.pool.begin().await.expect("tx");
-            match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1", &digest).await {
-                Err(LedgerError::HoldReleased(key)) => assert_eq!(key, "h2"),
-                other => panic!("released hold must fail as HoldReleased: {other:?}"),
-            }
-            tx.rollback().await.expect("rollback");
+        let mut tx = repo.pool.begin().await.expect("tx");
+        match replay_after_cas_lost(&mut tx, "h2", &jid, "cap-1", &digest).await {
+            Err(LedgerError::HoldReleased(key)) => assert_eq!(key, "h2"),
+            other => panic!("released hold must fail as HoldReleased: {other:?}"),
+        }
+        tx.rollback().await.expect("rollback");
 
-            let mut tx = repo.pool.begin().await.expect("tx");
-            match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1", &digest).await {
-                Err(LedgerError::HoldAlreadyCaptured(key)) => assert_eq!(key, "h3"),
-                other => panic!("held hold must fail as HoldAlreadyCaptured: {other:?}"),
-            }
-            tx.rollback().await.expect("rollback");
+        let mut tx = repo.pool.begin().await.expect("tx");
+        match replay_after_cas_lost(&mut tx, "h3", &jid, "cap-1", &digest).await {
+            Err(LedgerError::HoldAlreadyCaptured(key)) => assert_eq!(key, "h3"),
+            other => panic!("held hold must fail as HoldAlreadyCaptured: {other:?}"),
+        }
+        tx.rollback().await.expect("rollback");
 
-            let mut tx = repo.pool.begin().await.expect("tx");
-            let got = replay_after_journal_conflict(&mut tx, "cap-1", &digest)
-                .await
-                .expect("journal replay");
-            assert_eq!(got.id, jid);
-            match replay_after_journal_conflict(&mut tx, "missing-key", "digest").await {
-                Err(LedgerError::IdempotencyConflict) => {}
-                other => panic!("missing journal must be idempotency conflict: {other:?}"),
-            }
-            tx.rollback().await.expect("rollback");
-        });
+        let mut tx = repo.pool.begin().await.expect("tx");
+        let got = replay_after_journal_conflict(&mut tx, "cap-1", &digest)
+            .await
+            .expect("journal replay");
+        assert_eq!(got.id, jid);
+        match replay_after_journal_conflict(&mut tx, "missing-key", "digest").await {
+            Err(LedgerError::IdempotencyConflict) => {}
+            other => panic!("missing journal must be idempotency conflict: {other:?}"),
+        }
+        tx.rollback().await.expect("rollback");
 
         // 并发同键捕获：赢家落正式分录，落败方走 CAS 落败回查（覆盖
         // replay_after_cas_lost 幂等路径），全部调用都应收敛到同一笔交易。
-        repo.hold("h4", "alice", 100, "CNY", NOW).expect("hold h4");
+        repo.hold("h4", "alice", 100, "CNY", NOW)
+            .await
+            .expect("hold h4");
         let cap4 = post_req("cap-4", "capture", &[("alice", -100), ("bob", 100)]);
         let mut handles = Vec::new();
         for _ in 0..6 {
             let repo = repo.clone();
             let cap4 = cap4.clone();
-            handles.push(std::thread::spawn(move || {
-                repo.capture_hold("h4", &cap4, NOW)
+            handles.push(tokio::task::spawn(async move {
+                repo.capture_hold("h4", &cap4, NOW).await
             }));
         }
         for handle in handles {
             let txn = handle
-                .join()
-                .expect("capture thread")
+                .await
+                .expect("capture join")
                 .expect("concurrent capture replay");
             assert_eq!(txn.business_key, "cap-4");
         }
-        assert_eq!(repo.balance_minor("alice").expect("balance"), 800);
+        assert_eq!(repo.balance_minor("alice").await.expect("balance"), 800);
 
-        repo.block_on(async {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
-                .execute(repo.pool())
-                .await
-        })
-        .expect("drop temp schema");
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(repo.pool())
+            .await
+            .expect("drop temp schema");
     }
 }

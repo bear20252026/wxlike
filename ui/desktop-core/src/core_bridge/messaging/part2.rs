@@ -27,9 +27,9 @@ pub(crate) fn act_messaging_history_jump<R: tauri::Runtime>(
     let after = field_i64(params, "after")
         .unwrap_or(HISTORY_JUMP_DEFAULT_WINDOW)
         .clamp(0, 200) as usize;
-    // LocalStore 只有 before 方向分页：取 <= target 的窗口（before+after+1 条）。
+    // 共享本地库只有 before 方向分页：取 <= target 的窗口（before+after+1 条）。
     let fetch = before + after + 1;
-    let rows = with_local(state, |s| s.page(&conv_id, (target_seq + 1) as i64, fetch))?;
+    let rows = with_local(state, |s| s.local_messages_page(&conv_id, (target_seq + 1) as i64, fetch))?;
     let items: Vec<Value> = rows.iter().map(|r| r.to_json()).collect();
     let target_index = items
         .iter()
@@ -125,7 +125,7 @@ pub(crate) fn act_messaging_history_purge<R: tauri::Runtime>(
 ) -> Result<Value, BridgeError> {
     let _ = (app, core, state, req);
     // [WIRING] 真实清理在 wxlike-message::local_history_purge（按保留期/容量 DELETE）。
-    // 桥内 LocalStore 未暴露删除原语，R1 登记 wxlike-features-messaging 依赖后接通。
+    // 桥内共享本地库未暴露删除原语，R1 登记 wxlike-features-messaging 依赖后接通。
     Err(BridgeError::NotImpl(
         "本地历史保留期/容量清理由 wxlike-features-messaging::ChatService::history_purge 提供；\
          待 R1 登记 workspace member 与 ui 依赖后接通，当前桥不做假删除"

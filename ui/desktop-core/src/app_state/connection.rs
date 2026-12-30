@@ -1,8 +1,8 @@
-//! 服务器地址配置与 hub 连接状态：启动引导解析、config.set 持久化/重建、
-//! 收包泵/连接尝试的真实状态记账。
+//! 服务器地址配置与连接状态：启动引导解析、config.set 持久化/重建、
+//! 共享核心会话就绪态与断流记账。
 //!
-//! 诚实边界：`app.connection.status` 只认这里记录的真实尝试（connect_hub、
-//! 收包泵断流、重连）。从没尝试过连接时一律 `unknown`，绝不报 `online`。
+//! 诚实边界：`app.connection.status` 只认这里记录的真实尝试（会话打开、
+//! 订阅断流、重连）。从没尝试过连接时一律 `unknown`，绝不报 `online`。
 
 use super::*;
 
@@ -11,7 +11,7 @@ use super::*;
 pub(super) struct ConnStatus {
     /// `unknown` | `connecting` | `online` | `offline`
     state: String,
-    /// 真实连接尝试次数（connect_hub 每次调用 + reconnect 动作）。
+    /// 真实连接尝试次数（reconnect 动作）。
     attempts: u64,
     last_error: Option<String>,
     last_event_at_ms: u64,
@@ -20,21 +20,16 @@ pub(super) struct ConnStatus {
 impl AppState {
     /// 当前连接状态快照（契约 `app.connection.status` 的 data）。
     ///
-    /// `online` 必须同时满足：hub client 槽里有连接 **且** 收包泵/握手标记存活；
-    /// 只有 client 残留但泵已断（`hub_alive=false`）时降为 `offline`。
+    /// `online` 必须同时满足：共享核心 Session 已打开 **且** 连接记账处于在线；
+    /// Session 未就绪时一律降为 `offline`/`unknown`，绝不凭空报 `online`。
     pub(crate) fn conn_snapshot(&self) -> serde_json::Value {
-        let has_client = self
-            .client
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
-        let alive = self.hub_alive.load(Ordering::SeqCst);
+        let ready = self.client_core_session().is_some();
         let c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let state = if has_client && alive {
+        let state = if ready && c.state == "online" {
             "online"
         } else if c.state == "connecting" {
             "connecting"
-        } else if c.attempts > 0 || has_client {
+        } else if c.attempts > 0 || ready {
             "offline"
         } else {
             "unknown"
@@ -47,7 +42,7 @@ impl AppState {
         })
     }
 
-    /// 一次连接尝试开始（connect_hub / reconnect）。
+    /// 一次连接尝试开始（reconnect 动作）。
     pub(crate) fn record_connect_attempt(&self) {
         let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         c.attempts += 1;
@@ -55,9 +50,8 @@ impl AppState {
         c.last_error = None;
     }
 
-    /// hub 握手成功、收包泵可跑。
+    /// 共享核心会话就绪、事件订阅可跑。
     pub(crate) fn record_hub_connected(&self) {
-        self.hub_alive.store(true, Ordering::SeqCst);
         let now = wxlike_core::types::now_ms() as u64;
         let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         c.state = "online".to_string();
@@ -65,9 +59,8 @@ impl AppState {
         c.last_event_at_ms = now;
     }
 
-    /// 收包泵断流 / 连接失败。
+    /// 事件订阅断流 / 连接失败。
     pub(crate) fn record_hub_disconnected(&self, err: &str) {
-        self.hub_alive.store(false, Ordering::SeqCst);
         let now = wxlike_core::types::now_ms() as u64;
         let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         c.state = "offline".to_string();
@@ -75,31 +68,26 @@ impl AppState {
         c.last_event_at_ms = now;
     }
 
-    /// 收到一条入站信封（泵存活证据），刷新最后事件时间。
+    /// 收到一条入站信封（订阅存活证据），刷新最后事件时间。
     pub(crate) fn record_hub_activity(&self) {
         let now = wxlike_core::types::now_ms() as u64;
         let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         c.last_event_at_ms = now;
     }
 
-    /// 切换服务器时丢弃旧 hub：清 client/地址槽、抬泵代次让旧收包泵退场、
-    /// 标记 offline。HTTP 基址重建由 [`AppState::set_server`] 负责。
-    pub(crate) fn disconnect_hub_for_server_switch(&self) {
-        self.hub_alive.store(false, Ordering::SeqCst);
-        *self.client.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        *self.hub_addr.lock().unwrap_or_else(PoisonError::into_inner) = None;
-        // 旧泵在下一条事件/错误后自检代次退出，不会叠双泵。
-        self.pump_generation.fetch_add(1, Ordering::SeqCst);
+    /// 切换服务器时清掉旧连接记账并标记 offline。HTTP 基址重建由
+    /// [`AppState::set_server`] 负责；Session 会在新基址上重新打开。
+    pub(crate) fn reset_connection_for_switch(&self) {
         let now = wxlike_core::types::now_ms() as u64;
         let mut c = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
         c.state = "offline".to_string();
-        c.last_error = Some("切换服务器：旧 hub 连接已主动断开".to_string());
+        c.last_error = Some("切换服务器：旧会话连接已主动断开".to_string());
         c.last_event_at_ms = now;
     }
 
-    /// 收包泵/握手标记的 hub 存活（区别于 client 槽里可能残留的旧连接）。
+    /// 共享核心会话是否就绪（区别于记账里可能残留的旧连接状态）。
     pub(crate) fn hub_is_alive(&self) -> bool {
-        self.hub_alive.load(Ordering::SeqCst)
+        self.client_core_session().is_some()
     }
 
     pub(crate) fn server_source(&self) -> String {
@@ -119,8 +107,7 @@ impl AppState {
     /// 把 `server.base_url` 持久化到本地 SQLite kv。
     ///
     /// 优先用已打开的本地库槽位；登录前槽位为空时，短开一条连接写同一个
-    /// `messages.db`（WAL + busy_timeout 允许与后续 local_open 并存），
-    /// 不替换 AppState 的本地库/发件箱槽位。
+    /// `client.db`（WAL + busy_timeout 允许与后续挂载并存），不替换 AppState 槽位。
     pub(crate) fn persist_server_base_url(
         &self,
         base: &str,
@@ -138,7 +125,7 @@ impl AppState {
         let dir = data_dir.ok_or_else(|| {
             "本地库未打开且取不到应用数据目录，无法持久化 server.base_url".to_string()
         })?;
-        let store = LocalStore::open(&dir.join("messages.db"))
+        let store = SqliteStore::open(&dir.join("client.db"))
             .map_err(|e| format!("打开本地库以持久化 server.base_url 失败：{e:#}"))?;
         store
             .kv_put("server.base_url", base)
@@ -197,11 +184,11 @@ fn usable_saved_base_url(raw: &str) -> Option<String> {
 /// 启动时解析初始基址：本地 kv `server.base_url` > 环境变量 `WXLIKE_SERVER`
 /// > [`AppState::DEFAULT_BASE_URL`]。返回 `(base_url, source)`。
 pub(crate) fn resolve_initial_base_url(data_dir: Option<&std::path::Path>) -> (String, String) {
-    // 1) 持久化配置（本地 SQLite kv）。仅当 messages.db 已存在才打开，避免在无库的
-    //    全新数据目录里被 `LocalStore::open` 顺手创建一个空库文件。
+    // 1) 持久化配置（本地 SQLite kv）。仅当 client.db 已存在才打开，避免在无库的
+    //    全新数据目录里被 SqliteStore::open 顺手创建一个空库文件。
     let saved = data_dir
-        .filter(|dir| dir.join("messages.db").exists())
-        .and_then(|dir| LocalStore::open(&dir.join("messages.db")).ok())
+        .filter(|dir| dir.join("client.db").exists())
+        .and_then(|dir| SqliteStore::open(&dir.join("client.db")).ok())
         .and_then(|store| store.kv_get("server.base_url"))
         .and_then(|raw| usable_saved_base_url(&raw));
     if let Some(base) = saved {

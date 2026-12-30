@@ -185,30 +185,6 @@ pub(crate) fn try_decrypt_secret(
     Some(opened)
 }
 
-/// 队列项解码：裸 envelope（普通消息）或 `{env, echo}`（秘密消息，
-/// `echo` 是回显要用的明文）。坏 payload 直接判永久失败——重试一万次
-/// 也不会变好。
-pub(crate) fn decode_outbox_task(
-    payload: &serde_json::Value,
-) -> Result<(Envelope, Option<String>), wxlike_client_core::outbox_kernel::SendFailure> {
-    if let Ok(env) = serde_json::from_value::<Envelope>(payload.clone()) {
-        return Ok((env, None));
-    }
-    let Some(inner) = payload.get("env") else {
-        return Err(wxlike_client_core::outbox_kernel::SendFailure::permanent(
-            "payload 解不开: 既不是 envelope 也不是 {env, echo}".to_string(),
-        ));
-    };
-    let env = serde_json::from_value::<Envelope>(inner.clone()).map_err(|e| {
-        wxlike_client_core::outbox_kernel::SendFailure::permanent(format!("payload 解不开: {e}"))
-    })?;
-    let echo = payload
-        .get("echo")
-        .and_then(|e| e.as_str())
-        .map(str::to_string);
-    Ok((env, echo))
-}
-
 /// 消失消息判定：`ttl_ms == 0` 表示不消失。
 ///
 /// #685：纯判定委托 `wxlike_client_core::e2ee::is_message_expired`（与
