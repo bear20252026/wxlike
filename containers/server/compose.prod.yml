@@ -110,7 +110,8 @@ services:
       - "7881:7881"
       - "50000-50100:50000-50100/udp"
     volumes:
-      - ../../deploy/rtc/livekit.yaml:/etc/livekit.yaml:ro
+      # 生产设置 WXLIKE_LIVEKIT_CONFIG=../../deploy/rtc/livekit.prod.yaml（use_external_ip: true）。
+      - ${WXLIKE_LIVEKIT_CONFIG:-../../deploy/rtc/livekit.yaml}:/etc/livekit.yaml:ro
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
@@ -123,16 +124,26 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
+        extra_tls="";
+        if [ -n "$${WXLIKE_TURN_CERT:-}" ] && [ -n "$${WXLIKE_TURN_KEY:-}" ]; then
+          extra_tls="--tls-listening-port=5349 --cert=$${WXLIKE_TURN_CERT} --pkey=$${WXLIKE_TURN_KEY} --no-tlsv1 --no-tlsv1_1";
+        fi;
         exec turnserver --no-cli --log-file=stdout --fingerprint --lt-cred-mech
         --realm=wxlike.internal --static-auth-secret="$${WXLIKE_TURN_SECRET}"
         --min-port=49160 --max-port=49200 --listening-ip=0.0.0.0
         --external-ip="$${WXLIKE_TURN_EXTERNAL_IP:?set WXLIKE_TURN_EXTERNAL_IP for rtc profile}"
+        --no-multicast-peers --no-loopback-peers $$extra_tls
     environment:
       WXLIKE_TURN_SECRET: "${WXLIKE_TURN_SECRET:?set WXLIKE_TURN_SECRET for rtc profile}"
       WXLIKE_TURN_EXTERNAL_IP: "${WXLIKE_TURN_EXTERNAL_IP:-}"
+      WXLIKE_TURN_CERT: "${WXLIKE_TURN_CERT:-}"
+      WXLIKE_TURN_KEY: "${WXLIKE_TURN_KEY:-}"
+    volumes:
+      - ${WXLIKE_TURN_CERT_DIR:-../../deploy/rtc/certs}:/etc/coturn/certs:ro
     ports:
       - "3478:3478/tcp"
       - "3478:3478/udp"
+      - "5349:5349/tcp"
       - "49160-49200:49160-49200/udp"
     security_opt:
       - no-new-privileges:true

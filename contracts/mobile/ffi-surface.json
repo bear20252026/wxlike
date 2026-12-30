@@ -2494,6 +2494,17 @@
       "error_type": "WxlikeError"
     },
     {
+      "id": "WxlikeClient.persist_session_now",
+      "owner": "WxlikeClient",
+      "name": "persist_session_now",
+      "kind": "method",
+      "async": false,
+      "constructor": false,
+      "params": [],
+      "return_type": "()",
+      "error_type": "WxlikeError"
+    },
+    {
       "id": "WxlikeClient.profile",
       "owner": "WxlikeClient",
       "name": "profile",

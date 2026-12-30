@@ -241,6 +241,20 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         }
     }
 
+    /**
+     * 旧壳兼容迁移：把当前内存会话立即写入注入的 OS 密钥端口（Rust `Secrets` seam）。
+     * 主路径登录/刷新由 Rust 状态机自动持久化；仅旧 `EncryptedSessionStore` 回退恢复成功后
+     * 调一次，把历史凭证迁入新存储。
+     */
+    fun persistSessionNow(): Boolean {
+        try {
+            client.persistSessionNow()
+            return true
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
     /** 最近一次 OS 密钥写入/删除失败原因（成功后清空）；无失败返回 null。 */
     fun sessionPersistenceError(): String? = try {
         client.sessionPersistenceError()

@@ -19,7 +19,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::PlatformState;
+use crate::{AccountSessionsAsync as _, PlatformState};
 
 /// 调用方声明"这条请求是执行哪条命令"的头。
 pub const COMMAND_HEADER: &str = "x-wxlike-command";
@@ -55,7 +55,7 @@ pub async fn command_audit(
         .and_then(wxlike_types::Bearer::parse)
         .map(|presented| presented.token().to_string());
     let actor = match token {
-        Some(token) => match crate::db::offload(&platform, move |p| p.lookup_token(&token)).await {
+        Some(token) => match platform.clone().lookup_token_async(&token).await {
             Ok(Some(actor)) => actor,
             Ok(None) => String::new(),
             Err(err) => {

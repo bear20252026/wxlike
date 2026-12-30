@@ -27,11 +27,39 @@ compose 中的 `livekit` 读取 `deploy/rtc/livekit.yaml`（凭据由
 `LIVEKIT_KEYS` 注入，不落在配置文件）；`coturn` 使用同一
 `WXLIKE_TURN_SECRET` 作为 `static-auth-secret`。
 
-## 生产签收边界（未完成）
+## 生产配置（`livekit.prod.yaml` + TLS coturn）与签收边界
 
-- 真实公网 NAT 部署需设置 `rtc.use_external_ip: true`、映射
-  7881/tcp、50000-50100/udp、3478/udp、49160-49200/udp，并让
-  `WXLIKE_LIVEKIT_URL` 是客户端可达的 wss:// 地址；
+仓库提供生产配置模板与预检脚本（**配置验证，不是公网签收**）：
+
+```bash
+# wxlike.env
+WXLIKE_RTC_ENGINE=livekit
+WXLIKE_LIVEKIT_CONFIG=../../deploy/rtc/livekit.prod.yaml
+WXLIKE_LIVEKIT_URL=wss://rtc.example.com
+WXLIKE_LIVEKIT_API_KEY=...
+WXLIKE_LIVEKIT_API_SECRET=...            # >= 32 字节
+WXLIKE_TURN_URL=turns:rtc.example.com:5349
+WXLIKE_TURN_SECRET=...
+WXLIKE_TURN_EXTERNAL_IP=203.0.113.10    # 1:1 NAT 可用 PUBLIC_IP/PRIVATE_IP
+WXLIKE_TURN_CERT=/etc/coturn/certs/turn.crt
+WXLIKE_TURN_KEY=/etc/coturn/certs/turn.key
+# 可选：宿主机证书目录，默认 deploy/rtc/certs
+WXLIKE_TURN_CERT_DIR=../../deploy/rtc/certs
+
+deploy/rtc/check-prod-rtc.sh
+docker compose --env-file deploy/production/wxlike.env --profile rtc \
+  -f containers/server/compose.prod.yml up -d
+```
+
+- `deploy/rtc/livekit.prod.yaml` 设置 `rtc.use_external_ip: true`；
+- compose 的 coturn 在 `WXLIKE_TURN_CERT`/`WXLIKE_TURN_KEY` 都设置时追加
+  `--tls-listening-port=5349 --cert --pkey --no-tlsv1 --no-tlsv1_1`，并发布
+  `5349/tcp`；证书目录以只读方式挂到 `/etc/coturn/certs`；
+- 公网防火墙/NAT 仍需映射 `7880/tcp`（wss 反代）、`7881/tcp`、
+  `50000-50100/udp`、`3478/tcp+udp`、`5349/tcp`（`turns:443 -> 5349` 由 LB 转发）、
+  `49160-49200/udp`，并把 `WXLIKE_LIVEKIT_URL` / `WXLIKE_TURN_URL` 设置为
+  客户端真正可达的 `wss://` / `turns://` 地址；
+- `deploy/rtc/check-prod-rtc.sh` 只检查配置与本地证书文件，不验证公网可达性；
 - desktop-web 已接入 `livekit-client@2.26.3` 媒体 SDK（`livekit-stage.tsx`，入房/订阅/
   自动重连/断开）；2026-12-26 在真实 `livekit-server 1.14.1` + 浏览器 SDK 上完成弱网与
   30s 断网重连演练（见 `docs/ops/rtc-weaknet-drill.md`），`RTC-WEAK-NET` 已按证据关闭；

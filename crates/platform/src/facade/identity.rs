@@ -1,5 +1,7 @@
 //! 账号身份与会话：凭据换 token、会话吊销/签发、推送设备目录、密码找回。
 
+use std::sync::Arc;
+
 use crate::error::{PlatformError, Result};
 use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
@@ -62,6 +64,16 @@ impl SessionDevice {
             pick(&self.ip),
         )
     }
+}
+
+/// 会话认证的 async 门面：PostgreSQL 后端直接 `await sqlx::PgPool`，不经过
+/// `spawn_blocking`/`block_on`；SQLite 后端仍由平台投到 blocking pool（SQLite
+/// 驱动本身同步）。提取器与 history/mini 等 async 入口使用这一份，不再各自
+/// 手写 `spawn_blocking(lookup_token)`。
+#[async_trait::async_trait]
+pub trait AccountSessionsAsync {
+    /// 凭据 → 用户 id；`None` 表示无效、过期、已吊销或治理状态不允许。
+    async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>>;
 }
 
 /// Account 门面的会话切片：凭据换身份、退出登录。
@@ -158,6 +170,58 @@ pub trait AccountSessions {
         refresh_token: &str,
         expected_audience: &str,
     ) -> Result<SessionPair>;
+}
+
+#[async_trait::async_trait]
+impl AccountSessionsAsync for Platform {
+    async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let token = token.to_string();
+            return crate::db::offload(&self, move |p| p.lookup_token(&token)).await;
+        };
+        let digest = crate::auth::token_digest(token);
+        let now = wxlike_core::types::now_ms() as i64;
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT s.user_id, s.expires_at FROM sessions s \
+             JOIN users u ON u.id = s.user_id \
+             WHERE s.token = $1 AND u.deleted_at IS NULL AND s.audience = 'user'",
+        )
+        .bind(&digest)
+        .fetch_optional(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres session lookup: {e}")))?;
+        match row {
+            Some((user_id, expires)) if expires > now => {
+                let gov: Option<(i32, i32, Option<i64>)> = sqlx::query_as(
+                    "SELECT suspended, disabled, suspended_until_ms \
+                     FROM identity_user_governance WHERE user_id = $1",
+                )
+                .bind(&user_id)
+                .fetch_optional(pool.pool())
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres governance lookup: {e}")))?;
+                let allows = match gov {
+                    None => true,
+                    Some((suspended, disabled, until)) => {
+                        disabled == 0
+                            && (suspended == 0 || until.is_some_and(|until_ms| now >= until_ms))
+                    }
+                };
+                Ok(if allows { Some(user_id) } else { None })
+            }
+            Some(_) => {
+                sqlx::query("DELETE FROM identity_session_token WHERE token = $1")
+                    .bind(&digest)
+                    .execute(pool.pool())
+                    .await
+                    .map_err(|e| {
+                        PlatformError::Storage(format!("postgres session expiry delete: {e}"))
+                    })?;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
 }
 
 impl AccountSessions for Platform {

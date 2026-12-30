@@ -75,6 +75,13 @@ public final class WxlikeClientGateway: @unchecked Sendable {
         }
     }
 
+    /// 旧 KeychainStore 兼容迁移：把当前内存会话立即写入注入的 Keychain `SecretStore`。
+    /// 主路径登录/刷新/登出由 Rust 状态机自动持久化；仅旧条目回退恢复后调用一次。
+    public func persistSessionNow() async throws {
+        let client = self.client
+        try await runBlocking { try client.persistSessionNow() }
+    }
+
     /// 用内存中的 refresh_token 静默续期（单飞/轮换状态机在 Rust `refresh_session`）。
     /// 成功后通过 `sessionToken/sessionRefreshToken/sessionExpiresAt` 读回新凭证并覆盖 Keychain。
     public func refreshSession() async throws -> SessionRefreshResult {

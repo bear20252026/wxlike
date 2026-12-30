@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
 use wxlike_net::HubHandle;
-use wxlike_platform::{AccountSessions, Authed, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformState};
 
 mod archive_port;
 mod conv_search;
@@ -97,12 +97,9 @@ impl FromRequestParts<Arc<HistoryDeps>> for HistoryAuth {
         let token = Authed::bearer_from(&parts.headers)
             .ok_or((StatusCode::UNAUTHORIZED, "missing bearer token"))?;
         let token = token.to_string();
-        // token 查库是同步 Platform 调用：放到 blocking pool，避免 50 路并发
-        // 发送时在 Tokio worker 上同步读 SQLite/PG（A3）。
-        let platform = state.platform.clone();
-        let token_for_lookup = token.clone();
-        match tokio::task::spawn_blocking(move || platform.lookup_token(&token_for_lookup)).await {
-            Ok(Ok(Some(user_id))) => Ok(HistoryAuth { user_id }),
+        // PostgreSQL 走原生 async 查询；SQLite 由 Platform 内部投到 blocking pool。
+        match state.platform.clone().lookup_token_async(&token).await {
+            Ok(Some(user_id)) => Ok(HistoryAuth { user_id }),
             _ => Err((StatusCode::UNAUTHORIZED, "invalid or expired token")),
         }
     }

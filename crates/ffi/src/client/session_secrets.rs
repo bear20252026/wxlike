@@ -141,6 +141,33 @@ impl WxlikeClient {
         })
     }
 
+    /// 壳侧兼容迁移入口：把当前内存会话立即写入注入的 OS 密钥端口。
+    ///
+    /// 主路径（登录/恢复/刷新/登出）由状态机自动持久化；只有旧壳把历史
+    /// Keychain/Keystore 条目经 `set_session_credentials` 注入内存后，需要显式
+    /// 调一次把旧凭证迁入新的 Rust `Secrets` seam。写入失败返回错误并保留
+    /// `session_persistence_error()` 供展示。
+    pub fn persist_session_now(&self) -> Result<(), WxlikeError> {
+        catch_result(|| {
+            let _gate = self.refresh.gate_lock();
+            if self.token().is_none() {
+                return Err(WxlikeError::invalid("当前未登录，无法持久化会话"));
+            }
+            self.persist_session_secret_locked();
+            let error = self
+                .session_persistence_error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            match error {
+                Some(message) => Err(WxlikeError::invalid(format!(
+                    "会话写入系统密钥失败：{message}"
+                ))),
+                None => Ok(()),
+            }
+        })
+    }
+
     /// 最近一次 OS 密钥读写失败原因（成功后清空）；无失败返回 `None`。
     pub fn session_persistence_error(&self) -> Option<String> {
         catch_or(
@@ -249,11 +276,43 @@ mod tests {
                 while !stop_thread.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
                             let _ =
                                 stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                            // 读到完整请求（含 Content-Length 请求体）再回包；Windows 上
+                            // 留下未读字节就关闭会让内核发 RST，客户端刷新会被误判成连接中断。
+                            let mut raw = Vec::new();
                             let mut buf = [0u8; 4096];
-                            let n = stream.read(&mut buf).unwrap_or(0);
-                            let req = String::from_utf8_lossy(&buf[..n]);
+                            loop {
+                                let n = match stream.read(&mut buf) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(n) => n,
+                                };
+                                raw.extend_from_slice(&buf[..n]);
+                                if let Some(head_end) =
+                                    raw.windows(4).position(|window| window == b"\r\n\r\n")
+                                {
+                                    let headers = String::from_utf8_lossy(&raw[..head_end]);
+                                    let content_len = headers
+                                        .lines()
+                                        .find_map(|line| {
+                                            let (name, value) = line.split_once(':')?;
+                                            if name.eq_ignore_ascii_case("content-length") {
+                                                value.trim().parse::<usize>().ok()
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .unwrap_or(0);
+                                    if raw.len() >= head_end + 4 + content_len {
+                                        break;
+                                    }
+                                }
+                                if raw.len() > 64 * 1024 {
+                                    break;
+                                }
+                            }
+                            let req = String::from_utf8_lossy(&raw);
                             let body = if req.starts_with("POST /api/sessions/refresh") {
                                 ROTATED_BODY
                             } else {
@@ -265,6 +324,8 @@ mod tests {
                                 body
                             );
                             let _ = stream.write_all(resp.as_bytes());
+                            let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Write);
                         }
                         Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -311,6 +372,11 @@ mod tests {
         assert!(text.contains("access-secret-xyz-123"));
         assert!(text.contains("refresh-secret-abc-456"));
         assert!(text.contains("\"server\":"));
+        // token 不得以明文写进本地 SQLite（OS 密钥才是唯一落点）。
+        let db_bytes = std::fs::read(&db1).expect("read sqlite");
+        let db_text = String::from_utf8_lossy(&db_bytes);
+        assert!(!db_text.contains("access-secret-xyz-123"));
+        assert!(!db_text.contains("refresh-secret-abc-456"));
         drop(client);
 
         let db2 = dir.path().join("two.db");
@@ -348,6 +414,39 @@ mod tests {
         restored.logout().expect("logout");
         assert!(store.get(SESSION_SECRET_KEY.to_string()).is_none());
         assert!(!restored.session().signed_in);
+    }
+
+    #[test]
+    fn persist_session_now_migrates_legacy_memory_session() {
+        let server = TestServer::start();
+        let store = Arc::new(MemSecretStore::default());
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("legacy.db");
+        let client = crate::new_wxlike_client_with_secrets(
+            server.url(),
+            db.display().to_string(),
+            Box::new(SharedStore(store.clone())),
+        )
+        .expect("client");
+        client
+            .login("alice".to_string(), "pw".to_string())
+            .expect("login");
+        // 模拟旧壳路径：OS 密钥端口暂时没有条目（旧 Keychain/Keystore 单独保存）。
+        store.delete(SESSION_SECRET_KEY.to_string());
+        assert!(store.get(SESSION_SECRET_KEY.to_string()).is_none());
+        client.persist_session_now().expect("migrate persist");
+        assert!(store.get(SESSION_SECRET_KEY.to_string()).is_some());
+        drop(client);
+
+        let restored = crate::new_wxlike_client_with_secrets(
+            server.url(),
+            db.display().to_string(),
+            Box::new(SharedStore(store.clone())),
+        )
+        .expect("restored client");
+        assert!(restored.restore_session().expect("restore migrated"));
+        assert_eq!(restored.session().user_id, "alice");
+        assert!(restored.session().signed_in);
     }
 
     #[test]

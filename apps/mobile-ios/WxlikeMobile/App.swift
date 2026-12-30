@@ -151,6 +151,14 @@ final class AppState: ObservableObject {
             sessionPersistenceError = "恢复本地会话失败，已清除 Keychain 条目：\(error.localizedDescription)"
             return
         }
+        // 把旧 KeychainStore 条目迁入 Rust `Secrets` seam；迁移成功才清掉旧条目，
+        // 之后冷启动直接走 `restoreSessionFromSecrets()`。
+        do {
+            try await client.persistSessionNow()
+            KeychainStore.shared.clearSession()
+        } catch {
+            sessionPersistenceError = "会话迁移到系统钥匙串失败，保留旧条目：\(error.localizedDescription)"
+        }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if let expires = saved.expiresAtMs, expires > 0, expires <= nowMs {
             do {

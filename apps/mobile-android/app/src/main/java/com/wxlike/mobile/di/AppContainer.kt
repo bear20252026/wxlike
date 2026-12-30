@@ -200,6 +200,44 @@ class AppContainer(
         // 恢复（含冷启动重试）一开始就置 Restoring：UI 立即切到启动加载态，避免在 Unavailable
         // 重试屏上短暂可点/闪态；WxNav 对 Restoring 渲染 SessionBootSplash，与状态机测试对齐。
         _sessionRestoreState.value = SessionRestoreState.Restoring
+        // 1) 优先走 Rust `Secrets` seam：状态机从注入的 AndroidKeystoreSecretStore 校验/恢复
+        //    完整会话（access/refresh/expires/user_id/server），损坏或服务端不一致时已删除
+        //    条目并抛错，绝不静默降级成假登录。
+        val fromSecrets = runCatchingCancellable {
+            wxlike?.restoreSessionFromSecretsSync() ?: false
+        }.getOrElse { t ->
+            _sessionRestoreState.value = SessionRestoreState.Rejected(
+                t.message ?: t.javaClass.simpleName
+            )
+            return
+        }
+        if (fromSecrets) {
+            val client = wxlike
+            val info = client?.session()
+            val token = client?.sessionToken().orEmpty()
+            val credential = SessionCredential(
+                token = token,
+                userId = info?.userId.orEmpty(),
+                serverUrl = config.baseUrl,
+                savedAtMs = System.currentTimeMillis(),
+                refreshToken = client?.sessionRefreshToken().orEmpty(),
+                expiresAtMs = client?.sessionExpiresAt() ?: 0L,
+            )
+            if (credential.isValid()) {
+                sessionHolder.set(credential)
+                _sessionRestoreState.value = SessionRestoreState.Restored(credential)
+                registerPendingPushTokensIfSignedIn()
+                return
+            }
+            // Rust 已报告恢复成功却没有完整凭证：按拒绝恢复处理，不进入会话列表。
+            wxlike?.clearTokenSync()
+            _sessionRestoreState.value = SessionRestoreState.Rejected(
+                "系统密钥恢复的会话缺少必要凭证"
+            )
+            return
+        }
+        // 2) 兼容旧壳：只有新 OS 密钥存储没有条目时才读旧 `EncryptedSessionStore`，恢复成功后
+        //    立即经 `persistSessionNow()` 迁入 Rust `Secrets` seam 并清掉旧密文。
         // 恢复协调器只依赖刷新端口：冷启动 access 过期时回调本容器的统一 FFI 刷新
         // （refreshSessionAfterUnauthorized → WxlikeCore.refreshSession → /api/sessions/refresh），
         // 不再依赖已删除的 Kotlin SessionRefreshCoordinator/HTTP 网关（issue #685）。
@@ -215,7 +253,15 @@ class AppContainer(
         val outcome = runCatchingCancellable { coordinator.restore() }
             .getOrElse { t -> SessionRestoreOutcome.Rejected(t.message ?: t.javaClass.simpleName) }
         _sessionRestoreState.value = when (outcome) {
-            is SessionRestoreOutcome.Restored -> SessionRestoreState.Restored(outcome.credential)
+            is SessionRestoreOutcome.Restored -> {
+                val migrated = runCatchingCancellable {
+                    wxlike?.persistSessionNow() ?: false
+                }.getOrDefault(false)
+                if (migrated) {
+                    runCatching { sessionStore.clear() }
+                }
+                SessionRestoreState.Restored(outcome.credential)
+            }
             SessionRestoreOutcome.LoggedOut -> SessionRestoreState.LoggedOut
             is SessionRestoreOutcome.Rejected -> SessionRestoreState.Rejected(outcome.reason)
             is SessionRestoreOutcome.TemporarilyUnavailable ->

@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "topology": "primary-replica",
+  "primary": {
+    "host": "CHANGE_ME_pg_primary",
+    "port": 5432,
+    "database": "wxlike"
+  },
+  "replica": {
+    "host": "CHANGE_ME_pg_replica",
+    "port": 5432,
+    "database": "wxlike",
+    "max_lag_bytes": 67108864
+  },
+  "max_connections": 200,
+  "pool": {
+    "max_connections": 40,
+    "min_connections": 4,
+    "acquire_timeout_s": 5
+  },
+  "backup": {
+    "window_utc": "02:00-03:00",
+    "base_backup_cron": "0 2 * * *",
+    "wal_archive_dir": "CHANGE_ME_wal_archive_path",
+    "offsite_bucket": "CHANGE_ME_offsite_backup_bucket",
+    "retention_days": 14,
+    "encryption": "CHANGE_ME_backup_encryption_kms_key",
+    "rpo_minutes": 5,
+    "rto_minutes": 30
+  },
+  "owners": {
+    "ops": "CHANGE_ME_ops_owner",
+    "dba": "CHANGE_ME_dba_owner"
+  },
+  "signoff": {
+    "date": "",
+    "ticket": ""
+  }
+}

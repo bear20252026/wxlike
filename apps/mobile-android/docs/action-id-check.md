@@ -57,6 +57,7 @@
 | `mediaUploadProgress` | OK |
 | `mediaUploadStatus` | OK |
 | `outboxStatus` | OK |
+| `persistSessionNow` | OK |
 | `profile` | OK |
 | `qrLoginApprove` | OK |
 | `qrLoginBind` | OK |

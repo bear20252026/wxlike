@@ -9,7 +9,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use wxlike_api::client_ip::TrustedProxyConfig;
 use wxlike_net::HubHandle;
-use wxlike_platform::{AccountSessions, AdminAccess, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, AdminAccess, PlatformState};
 
 use crate::history::history_routes;
 use crate::history::HistoryDeps;
@@ -166,8 +166,19 @@ async fn endpoints_handler(
     hub_id: &str,
     quic_addr: std::net::SocketAddr,
 ) -> axum::response::Response {
-    let caller = wxlike_platform::Authed::bearer_from(headers)
-        .and_then(|t| platform.lookup_token(t).ok().flatten());
+    let Some(token) = wxlike_platform::Authed::bearer_from(headers) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "login required"})),
+        )
+            .into_response();
+    };
+    let caller = platform
+        .clone()
+        .lookup_token_async(token)
+        .await
+        .ok()
+        .flatten();
     if caller.is_none() {
         return (
             StatusCode::UNAUTHORIZED,

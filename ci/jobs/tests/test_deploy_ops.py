@@ -19,6 +19,9 @@ CHECK_IMAGE = ROOT / "deploy" / "production" / "check-image-ref.sh"
 UP = ROOT / "deploy" / "production" / "up.sh"
 PROD_COMPOSE = ROOT / "containers" / "server" / "compose.prod.yml"
 DEV_COMPOSE = ROOT / "docker-compose.yml"
+RTC_CHECK = ROOT / "deploy" / "rtc" / "check-prod-rtc.sh"
+PG_TOPOLOGY_CHECK = ROOT / "deploy" / "production" / "check-pg-topology.sh"
+PG_TOPOLOGY_EXAMPLE = ROOT / "deploy" / "production" / "pg-topology.example.json"
 DIGEST = "a" * 64
 
 
@@ -243,6 +246,105 @@ class BackupTest(unittest.TestCase):
             self.assertEqual(manifest["media"]["path"], "media.tar.gz")
             self.assertEqual(len(manifest["media"]["sha256"]), 64)
             self.assertEqual(manifest["counts"], {"users": 1, "messages": 1})
+
+
+class ProductionTopologyPreflightTest(unittest.TestCase):
+    def test_rtc_prod_config_and_compose_wiring(self):
+        compose_text = PROD_COMPOSE.read_text(encoding="utf-8")
+        self.assertIn("WXLIKE_LIVEKIT_CONFIG", compose_text)
+        self.assertIn("WXLIKE_TURN_CERT_DIR", compose_text)
+        self.assertIn("--tls-listening-port=5349", compose_text)
+        livekit_prod = (ROOT / "deploy" / "rtc" / "livekit.prod.yaml").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(livekit_prod, r"use_external_ip:\s*true")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cert_dir = tmp_path / "certs"
+            cert_dir.mkdir()
+            (cert_dir / "turn.crt").write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+            (cert_dir / "turn.key").write_text("-----BEGIN PRIVATE KEY-----\n", encoding="utf-8")
+            env = os.environ.copy()
+            env.update(
+                {
+                    "WXLIKE_LIVEKIT_CONFIG": str(ROOT / "deploy" / "rtc" / "livekit.prod.yaml"),
+                    "WXLIKE_TURN_CERT_DIR": str(cert_dir),
+                    "WXLIKE_LIVEKIT_URL": "wss://rtc.example.test",
+                    "WXLIKE_LIVEKIT_API_KEY": "prodkey",
+                    "WXLIKE_LIVEKIT_API_SECRET": "x" * 32,
+                    "WXLIKE_TURN_URL": "turns:rtc.example.test:5349",
+                    "WXLIKE_TURN_SECRET": "turn-secret",
+                    "WXLIKE_TURN_EXTERNAL_IP": "203.0.113.10",
+                }
+            )
+            result = subprocess.run(
+                ["bash", str(RTC_CHECK)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("configuration-only check", result.stdout)
+            os.remove(cert_dir / "turn.key")
+            result = subprocess.run(
+                ["bash", str(RTC_CHECK)],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing readable key", result.stderr)
+
+    def test_pg_topology_preflight_requires_real_values_and_never_claims_signoff(self):
+        result = run("bash", str(PG_TOPOLOGY_CHECK), "--manifest", str(PG_TOPOLOGY_EXAMPLE))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CHANGE_ME", result.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            manifest = tmp_path / "pg-topology.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "topology": "single-primary",
+                        "primary": {"host": "pg-primary.example.test", "port": 5432, "database": "wxlike"},
+                        "max_connections": 200,
+                        "pool": {"max_connections": 40, "min_connections": 4, "acquire_timeout_s": 5},
+                        "backup": {
+                            "window_utc": "02:00-03:00",
+                            "base_backup_cron": "0 2 * * *",
+                            "wal_archive_dir": "/var/lib/postgresql/wal-archive",
+                            "offsite_bucket": "s3://wxlike-backups-prod",
+                            "retention_days": 14,
+                            "encryption": "kms:wxlike-backups",
+                            "rpo_minutes": 5,
+                            "rto_minutes": 30,
+                        },
+                        "owners": {"ops": "oncall-ops", "dba": "dba-oncall"},
+                        "signoff": {"date": "2026-12-30", "ticket": "OPS-1234"},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            out = tmp_path / "evidence.json"
+            result = run(
+                "bash",
+                str(PG_TOPOLOGY_CHECK),
+                "--manifest",
+                str(manifest),
+                "--json-out",
+                str(out),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            evidence = json.loads(out.read_text(encoding="utf-8"))
+            self.assertFalse(evidence["live_checks"])
+            self.assertFalse(evidence["production_signoff"])
+            self.assertEqual(evidence["topology"], "single-primary")
+            self.assertIn("preflight ok", result.stdout)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,21 @@
+# LiveKit SFU production profile (public/NAT deployment).
+#
+# Select with:
+#   WXLIKE_LIVEKIT_CONFIG=../../deploy/rtc/livekit.prod.yaml
+# in deploy/production/wxlike.env before starting the rtc profile.
+#
+# Credentials are injected by compose LIVEKIT_KEYS; never put secrets in this file.
+# The host firewall / cloud NAT must publish:
+#   7880/tcp  -> WSS ingress (usually terminated by a TLS reverse proxy)
+#   7881/tcp  -> ICE/TCP fallback
+#   50000-50100/udp -> RTC media
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  # Required behind 1:1 NAT / cloud public IP: candidates advertise the public
+  # address discovered by LiveKit's STUN probe.
+  use_external_ip: true
+logging:
+  level: info

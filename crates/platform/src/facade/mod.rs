@@ -42,7 +42,10 @@ pub use admin_read::{
     TICKET_STATES,
 };
 pub use governance::{AdminAccess, AuditTrail, ModerationDesk, ReportDesk};
-pub use identity::{AccountDevices, AccountRecovery, AccountSessions, SessionDevice, SessionPair};
+pub use identity::{
+    AccountDevices, AccountRecovery, AccountSessions, AccountSessionsAsync, SessionDevice,
+    SessionPair,
+};
 pub use messaging::{MailboxRead, MessagingPrefs};
 pub use realtime::{CallInspector, LiveOps, RealtimeCalls};
 pub use security::{AccountSecurity, ConversationAccess, GovernanceGate};

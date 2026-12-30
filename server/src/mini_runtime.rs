@@ -47,7 +47,7 @@ use wxlike_miniapps::catalog::source::{
 use wxlike_miniapps::catalog::{Catalog, CatalogError};
 use wxlike_miniapps::packages::{self, MiniError, PackageSignature};
 use wxlike_miniapps::toolchain::{self, DEFAULT_HOST_VERSION};
-use wxlike_platform::{AccountSessions, Authed, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformState};
 
 /// 根信任快照路径的环境变量（验签面用）。没配 = 验签诚实阻塞。
 pub const TRUST_ENV: &str = "WXLIKE_MINI_TRUST";
@@ -139,23 +139,21 @@ impl IntoResponse for RuntimeError {
 
 type ApiResult = Result<Json<Value>, RuntimeError>;
 
-/// 会话校验：bearer → 平台 sessions 表换可信 actor。`lookup_token` 是同步 rusqlite，
-/// 整段进阻塞池（ADR-28），async handler 不持连接锁。失败一律 401，不放行。
+/// 会话校验：bearer → 平台 sessions 表换可信 actor。PostgreSQL 走原生 async
+/// `lookup_token_async`，SQLite 仍由平台内部投到 blocking pool。失败一律 401，不放行。
 async fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, RuntimeError> {
     let token = Authed::bearer_from(headers)
-        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "missing session"))?
-        .to_string();
-    let platform = state.platform.clone();
-    let found = tokio::task::spawn_blocking(move || platform.lookup_token(&token))
+        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "missing session"))?;
+    let found = state
+        .platform
+        .clone()
+        .lookup_token_async(token)
         .await
         .map_err(|err| {
-            tracing::error!(%err, "mini runtime 会话校验阻塞任务异常结束");
+            tracing::error!(%err, "mini runtime 会话校验失败");
             RuntimeError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         })?;
-    found
-        .ok()
-        .flatten()
-        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "session rejected"))
+    found.ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "session rejected"))
 }
 
 /// 把同步域工作整段搬进阻塞池（ADR-28）。闭包只捕获 `Send` 数据，域对象在闭包内
