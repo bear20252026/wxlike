@@ -21,8 +21,9 @@ use wxlike_video::{
 /// 测试用认证器：`x-test-user` 头就是身份。
 struct HeaderUser;
 
+#[async_trait::async_trait]
 impl VideoAuth for HeaderUser {
-    fn caller(&self, headers: &HeaderMap) -> Option<String> {
+    async fn caller(&self, headers: &HeaderMap) -> Option<String> {
         headers
             .get("x-test-user")?
             .to_str()

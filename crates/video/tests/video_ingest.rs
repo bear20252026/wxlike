@@ -22,8 +22,9 @@ use wxlike_video::{routes, VideoAuth, VideoPolicy, VideoState, VideoStore};
 /// 认证器（与 `video_access.rs` 同一模式），别把 401 当成流水线失败。
 struct HeaderUser;
 
+#[async_trait::async_trait]
 impl VideoAuth for HeaderUser {
-    fn caller(&self, headers: &HeaderMap) -> Option<String> {
+    async fn caller(&self, headers: &HeaderMap) -> Option<String> {
         headers
             .get("x-test-user")?
             .to_str()

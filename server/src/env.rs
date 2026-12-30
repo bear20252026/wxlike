@@ -8,7 +8,7 @@ use std::sync::Arc;
 use wxlike_api::client_ip::TrustedProxyConfig;
 use wxlike_api::AppSecrets;
 use wxlike_core::Store;
-use wxlike_platform::{AccountSessions, PlatformState};
+use wxlike_platform::{AccountSessionsAsync, PlatformState};
 
 use crate::media_mount;
 
@@ -261,8 +261,9 @@ struct SessionVideoAuth {
     platform: PlatformState,
 }
 
+#[async_trait::async_trait]
 impl wxlike_video::VideoAuth for SessionVideoAuth {
-    fn caller(&self, headers: &axum::http::HeaderMap) -> Option<String> {
+    async fn caller(&self, headers: &axum::http::HeaderMap) -> Option<String> {
         let token = headers
             .get(axum::http::header::AUTHORIZATION)?
             .to_str()
@@ -272,11 +273,11 @@ impl wxlike_video::VideoAuth for SessionVideoAuth {
         if token.is_empty() {
             return None;
         }
-        match self.platform.lookup_token(token) {
+        match self.platform.clone().lookup_token_async(token).await {
             Ok(found) => found,
             Err(err) => {
                 // 库坏了不等于"凭据有效"：拒绝并留日志（与 hub 同一约定）
-                tracing::error!(error = %err, "lookup_token failed during video auth");
+                tracing::error!(error = %err, "lookup_token_async failed during video auth");
                 None
             }
         }

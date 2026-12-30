@@ -311,6 +311,12 @@ pub(crate) fn send_text_idem_fallback(
 ) -> Result<bool, BridgeError> {
     let wire = messaging_send_wire_body("text", text, "", Some(key))
         .ok_or_else(|| BridgeError::Other("构造文本发送体失败".into()))?;
+    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
+        Err(e) => return Err(BridgeError::Other(e)),
+        Ok(None) => {}
+    }
     match state.send_message_http(conv_id, to.clone(), &wire) {
         Ok(Some(_)) => return Ok(true),
         Err(e) => return Err(BridgeError::Other(e)),
@@ -334,6 +340,12 @@ pub(crate) fn send_image_idem_fallback(
 ) -> Result<bool, BridgeError> {
     let wire = messaging_send_wire_body("image", "", media_id, Some(key))
         .ok_or_else(|| BridgeError::Other("构造图片发送体失败".into()))?;
+    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
+        Err(e) => return Err(BridgeError::Other(e)),
+        Ok(None) => {}
+    }
     match state.send_message_http(conv_id, to.clone(), &wire) {
         Ok(Some(_)) => return Ok(true),
         Err(e) => return Err(BridgeError::Other(e)),
@@ -359,6 +371,12 @@ pub(crate) fn send_rich_idem_fallback(
 ) -> Result<bool, BridgeError> {
     let wire = messaging_send_rich_wire_body(kind, body, Some(key))
         .ok_or_else(|| BridgeError::Other(format!("构造 {kind} 发送体失败")))?;
+    match state.send_message_via_client_core(conv_id, to.clone(), &wire, key) {
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Accepted(_))) => return Ok(true),
+        Ok(Some(crate::app_state::ClientCoreSendOutcome::Queued)) => return Ok(false),
+        Err(e) => return Err(BridgeError::Other(e)),
+        Ok(None) => {}
+    }
     match state.send_message_http(conv_id, to.clone(), &wire) {
         Ok(Some(_)) => return Ok(true),
         Err(e) => return Err(BridgeError::Other(e)),

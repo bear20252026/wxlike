@@ -67,6 +67,7 @@ pub struct AppState {
 
 mod auth;
 mod client_core;
+pub(crate) use client_core::ClientCoreSendOutcome;
 mod connection;
 use connection::*;
 mod events;

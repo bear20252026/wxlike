@@ -43,7 +43,20 @@ pub(super) const MESSAGING_ROUTES: &[Route] = &[
         // 命令面叫 reply_to，HTTP 面叫 quote_of（服务端 SendBody）。
         // kind/media_id 透传图片消息（kind:"image" + media_id）；缺 media_id
         // 的图片在 route() 里被前置拒绝（MEDIA_ID_REQUIRED），不会静默退化成文本。
-        body: &["text", "quote_of", "idempotency_key", "kind", "media_id"],
+        body: &[
+            "text",
+            "quote_of",
+            "idempotency_key",
+            "kind",
+            "media_id",
+            "duration_ms",
+            "waveform",
+            "name",
+            "size",
+            "sha256",
+            "pack",
+            "sticker",
+        ],
     },
     Route {
         id: "msg.forward",

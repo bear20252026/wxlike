@@ -38,6 +38,28 @@ impl AppState {
         Ok(Some(reply))
     }
 
+    /// 优先把文本/图片发送交给共享核心 `client_core::Session`：写它自己的
+    /// 持久 outbox、按 catalog 路由发 HTTP 并复用同一幂等键重试。
+    ///
+    /// * `Ok(Some(Accepted(reply)))`：服务端已接受，并已写本地回显；
+    /// * `Ok(Some(Queued))`：Session 已落盘排队，调用方不得再写旧 outbox；
+    /// * `Ok(None)`：Session 未打开或键不合法，回退旧桌面发送路径。
+    pub(crate) fn send_message_via_client_core(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        wire: &serde_json::Value,
+        key: &str,
+    ) -> Result<Option<ClientCoreSendOutcome>, String> {
+        let Some(outcome) = self.send_msg_via_client_core(conv_id, wire, key)? else {
+            return Ok(None);
+        };
+        if let ClientCoreSendOutcome::Accepted(ref reply) = outcome {
+            self.append_http_echo(conv_id, to, wire, reply);
+        }
+        Ok(Some(outcome))
+    }
+
     /// 把服务端非 2xx 响应体里的 `error` 抽成带状态码的错误文案；缺省给稳定兜底。
     fn http_reject_reason(reply: &serde_json::Value, status: u16) -> String {
         let reason = reply

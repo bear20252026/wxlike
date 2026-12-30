@@ -10,7 +10,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use wxlike_platform::{AccountDevices, ApiError, Authed, DeviceReg, DeviceView};
+use wxlike_platform::{
+    AccountDevices, AccountSessionsAsync, ApiError, Authed, DeviceReg, DeviceView,
+};
 
 use crate::mount_common::actor_or_response;
 
@@ -55,10 +57,7 @@ async fn list(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Resp
     let token = Authed::bearer_from(&headers)
         .unwrap_or_default()
         .to_string();
-    let views: Vec<DeviceView> = platform_call_api(&s.platform, move |p| {
-        p.device_views(&me, &token).map_err(ApiError::from)
-    })
-    .await?;
+    let views: Vec<DeviceView> = s.platform.clone().device_views_async(&me, &token).await?;
     Ok(Json(views).into_response())
 }
 

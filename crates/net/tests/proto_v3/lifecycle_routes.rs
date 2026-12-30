@@ -8,8 +8,9 @@ async fn a_revoked_credential_stops_the_connection_at_the_next_frame() {
     struct Revoker {
         revoked: std::sync::atomic::AtomicBool,
     }
+    #[async_trait::async_trait]
     impl HubAuthenticator for Revoker {
-        fn authenticate(&self, token: &str) -> Option<HubIdentity> {
+        async fn authenticate(&self, token: &str) -> Option<HubIdentity> {
             if token == "alice" {
                 Some(HubIdentity {
                     user_id: "alice".into(),
@@ -20,7 +21,7 @@ async fn a_revoked_credential_stops_the_connection_at_the_next_frame() {
             }
         }
 
-        fn is_revoked(&self, _token: &str) -> bool {
+        async fn is_revoked(&self, _token: &str) -> bool {
             self.revoked.load(std::sync::atomic::Ordering::Relaxed)
         }
     }

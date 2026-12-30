@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::error::{PlatformError, Result};
 use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
+use sqlx::Row as _;
 
 /// 平台会话凭据对：access（平台 `sessions` 表 bearer）+ refresh
 /// （`identity_refresh` 刷新链，一次性轮换）。
@@ -74,6 +75,34 @@ impl SessionDevice {
 pub trait AccountSessionsAsync {
     /// 凭据 → 用户 id；`None` 表示无效、过期、已吊销或治理状态不允许。
     async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>>;
+
+    /// 会话设备页一次取齐：刷新当前会话活跃时间、清过期行、列出会话与推送设备。
+    async fn sessions_page_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<(Vec<crate::SessionRow>, Vec<crate::DeviceRow>)>;
+
+    /// 按 sid 吊销会话并作废刷新链（命中后才写审计）；`false` = 未命中。
+    async fn revoke_session_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        sid: &str,
+    ) -> Result<bool>;
+
+    /// 吊销除当前会话外全部会话并写审计，返回吊销条数。
+    async fn revoke_other_sessions_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize>;
+
+    /// 脱敏设备视图（登录会话 + 推送注册聚合）。
+    async fn device_views_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>>;
 }
 
 /// Account 门面的会话切片：凭据换身份、退出登录。
@@ -221,6 +250,294 @@ impl AccountSessionsAsync for Platform {
             }
             None => Ok(None),
         }
+    }
+
+    async fn sessions_page_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<(Vec<crate::SessionRow>, Vec<crate::DeviceRow>)> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = current_token.to_string();
+            return crate::db::offload(&self, move |p| {
+                p.touch_session(&token)?;
+                let sessions = p.sessions_of(&user, &token)?;
+                let devices = p.devices_of(&user)?;
+                Ok((sessions, devices))
+            })
+            .await;
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let digest = crate::auth::token_digest(current_token);
+        let mut tx = pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres sessions tx: {e}")))?;
+        sqlx::query("UPDATE identity_session_token SET last_seen = $2 WHERE token = $1")
+            .bind(&digest)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session touch: {e}")))?;
+        sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND expires_at <= $2")
+            .bind(user_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session expiry: {e}")))?;
+        let rows = sqlx::query(
+            "SELECT token, sid, device_id, device_name, ip, created_at, last_seen \
+             FROM identity_session_token WHERE user_id = $1 \
+             ORDER BY last_seen DESC, created_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres session list: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session commit: {e}")))?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sid: Option<String> = row
+                .try_get("sid")
+                .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?;
+            sessions.push(crate::SessionRow {
+                sid: sid.unwrap_or_default(),
+                device_id: row
+                    .try_get("device_id")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                device_name: row
+                    .try_get("device_name")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                ip: row
+                    .try_get("ip")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                created_at: row
+                    .try_get("created_at")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                current: row
+                    .try_get::<String, _>("token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?
+                    == digest,
+            });
+        }
+        let devices = sqlx::query(
+            "SELECT platform, device_token, last_seen FROM devices \
+             WHERE user_id = $1 ORDER BY last_seen DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres devices list: {e}")))?;
+        let mut push = Vec::with_capacity(devices.len());
+        for row in devices {
+            push.push(crate::DeviceRow {
+                platform: row
+                    .try_get("platform")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                device_token: row
+                    .try_get("device_token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+            });
+        }
+        Ok((sessions, push))
+    }
+
+    async fn revoke_session_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        sid: &str,
+    ) -> Result<bool> {
+        if sid.is_empty() || sid.len() > 32 {
+            return Err(PlatformError::BadInput("sid malformed".into()));
+        }
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let sid = sid.to_string();
+            return crate::db::offload(&self, move |p| {
+                let hit = p.revoke_session_by_sid(&user, &sid)?;
+                if !hit {
+                    return Ok(false);
+                }
+                p.revoke_refresh_of_sid(&sid)?;
+                p.audit(&user, "session.revoke", &sid, "");
+                Ok(true)
+            })
+            .await;
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres revoke tx: {e}")))?;
+        let done =
+            sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND sid = $2")
+                .bind(user_id)
+                .bind(sid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres session revoke: {e}")))?;
+        let hit = done.rows_affected() > 0;
+        if !hit {
+            tx.commit()
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres revoke commit: {e}")))?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE identity_refresh SET revoked_at = $2 WHERE sid = $1 AND revoked_at IS NULL",
+        )
+        .bind(sid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres refresh revoke: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres revoke commit: {e}")))?;
+        if let Err(err) = sqlx::query(
+            "INSERT INTO audit_log(at_ms, actor, action, target, detail) VALUES($1, $2, 'session.revoke', $3, '')",
+        )
+        .bind(now)
+        .bind(user_id)
+        .bind(sid)
+        .execute(pool.pool())
+        .await
+        {
+            eprintln!("[platform] audit write failed: {err}");
+        }
+        Ok(true)
+    }
+
+    async fn revoke_other_sessions_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = keep_token.to_string();
+            return crate::db::offload(&self, move |p| {
+                let n = p.revoke_other_sessions(&user, &token)?;
+                p.audit(&user, "session.revoke_others", "", &n.to_string());
+                Ok(n)
+            })
+            .await;
+        };
+        let keep = crate::auth::token_digest(keep_token);
+        let done =
+            sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND token <> $2")
+                .bind(user_id)
+                .bind(&keep)
+                .execute(pool.pool())
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres revoke others: {e}")))?;
+        let n = done.rows_affected() as usize;
+        let now = wxlike_core::types::now_ms() as i64;
+        if let Err(err) = sqlx::query(
+            "INSERT INTO audit_log(at_ms, actor, action, target, detail) VALUES($1, $2, 'session.revoke_others', '', $3)",
+        )
+        .bind(now)
+        .bind(user_id)
+        .bind(n.to_string())
+        .execute(pool.pool())
+        .await
+        {
+            eprintln!("[platform] audit write failed: {err}");
+        }
+        Ok(n)
+    }
+
+    async fn device_views_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = current_token.to_string();
+            return crate::db::offload(&self, move |p| p.device_views(&user, &token)).await;
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let digest = crate::auth::token_digest(current_token);
+        sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND expires_at <= $2")
+            .bind(user_id)
+            .bind(now)
+            .execute(pool.pool())
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres device expiry: {e}")))?;
+        let rows = sqlx::query(
+            "SELECT token, sid, device_id, device_name, ip, created_at, last_seen \
+             FROM identity_session_token WHERE user_id = $1 \
+             ORDER BY last_seen DESC, created_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres device sessions: {e}")))?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sid: Option<String> = row
+                .try_get("sid")
+                .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?;
+            sessions.push(crate::SessionRow {
+                sid: sid.unwrap_or_default(),
+                device_id: row
+                    .try_get("device_id")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                device_name: row
+                    .try_get("device_name")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                ip: row
+                    .try_get("ip")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                created_at: row
+                    .try_get("created_at")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                current: row
+                    .try_get::<String, _>("token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?
+                    == digest,
+            });
+        }
+        let devices = sqlx::query(
+            "SELECT platform, device_token, last_seen FROM devices \
+             WHERE user_id = $1 ORDER BY last_seen DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?;
+        let mut push = Vec::with_capacity(devices.len());
+        for row in devices {
+            push.push(crate::DeviceRow {
+                platform: row
+                    .try_get("platform")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+                device_token: row
+                    .try_get("device_token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+            });
+        }
+        Ok(crate::domain::identity::devices::device_views_from(
+            &sessions, &push,
+        ))
     }
 }
 

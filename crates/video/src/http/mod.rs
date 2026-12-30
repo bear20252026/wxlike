@@ -87,7 +87,7 @@ async fn upload(
 ) -> ApiResult<Json<Ingested>> {
     // 同步上传也要登录（issue #7）：500 MiB 的匿名上传是"带宽 + 磁盘 + CPU
     // 三份资源任人取用"，不是"一个方便的调试入口"。
-    let caller = policy::require_caller(state.store.policy(), &headers)?;
+    let caller = policy::require_caller(state.store.policy(), &headers).await?;
     let (source, size) = read_field(&mut form, state.store.root())
         .await
         .map_err(ApiError::unprocessable)?;

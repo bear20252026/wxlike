@@ -16,6 +16,13 @@ use wxlike_client_native::{
     ChannelNotifications, FileLockPlatform, HttpTransport, SqliteStore, SystemClock,
 };
 
+/// 共享核心 `msg.send` 的同步结果：服务端已接受（带回执 JSON）或已落入
+/// Session 自己的持久 outbox。
+pub(crate) enum ClientCoreSendOutcome {
+    Accepted(serde_json::Value),
+    Queued,
+}
+
 /// `AppState` 持有的共享核心句柄：会话本体 + 可控 token 的传输层。
 pub(super) struct ClientCoreHandle {
     pub(super) session: Arc<Session>,
@@ -107,6 +114,74 @@ impl AppState {
         });
     }
 
+    /// 把桌面桥的文本/图片发送参数转成 `client_core` 的 `msg.send` 命令。
+    ///
+    /// `None` 表示共享核心未打开或请求键不是合法的 catalog 幂等键（走旧路径
+    /// 兼容）；`Some(Queued)` 表示 Session 已把消息写入自己的持久 outbox，
+    /// 调用方必须返回 `LOCAL_QUEUED` 而不再写旧 `messages.db` outbox。
+    pub(crate) fn send_msg_via_client_core(
+        &self,
+        conv_id: &str,
+        wire: &serde_json::Value,
+        key: &str,
+    ) -> Result<Option<ClientCoreSendOutcome>, String> {
+        if self.client_core_session().is_none() {
+            return Ok(None);
+        }
+        let Ok(idem) = wxlike_types::IdempotencyKey::parse(key) else {
+            return Ok(None);
+        };
+        let kind = wire
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("text");
+        let mut params = serde_json::json!({
+            "conv": conv_id,
+            "kind": kind,
+            "idempotency_key": key,
+        });
+        // text/image 基础字段；voice/file/sticker 的富消息字段与桌面
+        // `messaging_send_rich_wire_body` 一一对应，原样透传给 catalog。
+        for field in [
+            "text",
+            "media_id",
+            "duration_ms",
+            "waveform",
+            "name",
+            "size",
+            "sha256",
+            "pack",
+            "sticker",
+        ] {
+            if let Some(value) = wire.get(field) {
+                params[field] = value.clone();
+            }
+        }
+        let action = wxlike_types::ActionId::parse("msg.send")
+            .map_err(|err| format!("msg.send action id: {err}"))?;
+        let request = wxlike_types::ActionRequest::new(
+            action,
+            params,
+            wxlike_types::TraceId::derive(key),
+        )
+        .with_idempotency(idem);
+        let outcome = self.dispatch_client_core(request)?;
+        match outcome {
+            wxlike_types::ActionOutcome::Empty => Ok(Some(ClientCoreSendOutcome::Accepted(
+                serde_json::json!({}),
+            ))),
+            wxlike_types::ActionOutcome::Ok { data }
+                if data.get("queued").and_then(serde_json::Value::as_bool) == Some(true) =>
+            {
+                Ok(Some(ClientCoreSendOutcome::Queued))
+            }
+            wxlike_types::ActionOutcome::Ok { data } => {
+                Ok(Some(ClientCoreSendOutcome::Accepted(data)))
+            }
+            wxlike_types::ActionOutcome::Failed { error } => Err(error.to_string()),
+        }
+    }
+
     /// 通过共享核心执行一条 catalog 命令（调用方负责把 `params` 规整为
     /// 命令契约字段）。未打开共享核心时返回明确错误，不静默回退到旧 HTTP。
     pub(crate) fn dispatch_client_core(
@@ -184,6 +259,14 @@ mod tests {
         state.set_http_token(Some("token-2".into()));
         assert!(state.client_core_session().is_some());
         assert_eq!(state.auth_token().as_deref(), Some("token-2"));
+        // 离线时文本发送交给 Session：写进 client.db 的 outbox 并返回 Queued，
+        // 调用方据此返回 LOCAL_QUEUED，不再重复写旧 messages.db outbox。
+        let wire = serde_json::json!({"kind": "text", "text": "hi", "idempotency_key": "k-test"});
+        let outcome = state
+            .send_msg_via_client_core("c1", &wire, "k-test")
+            .expect("dispatch")
+            .expect("session installed");
+        assert!(matches!(outcome, ClientCoreSendOutcome::Queued));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

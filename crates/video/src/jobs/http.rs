@@ -23,7 +23,7 @@ async fn create_job(
     headers: HeaderMap,
     mut form: Multipart,
 ) -> ApiResult<(StatusCode, Json<JobSubmit>)> {
-    let caller = crate::policy::require_caller(state.store.policy(), &headers)?;
+    let caller = crate::policy::require_caller(state.store.policy(), &headers).await?;
     let (source, size, callback_url) = read_job_fields(&state.store, &mut form)
         .await
         .map_err(ApiError::unprocessable)?;
@@ -69,7 +69,7 @@ async fn get_job(
     headers: HeaderMap,
     AxumPath(job_id): AxumPath<String>,
 ) -> ApiResult<Json<Job>> {
-    let caller = crate::policy::require_caller(state.store.policy(), &headers)?;
+    let caller = crate::policy::require_caller(state.store.policy(), &headers).await?;
     crate::check_id(&job_id)?;
     let job = state
         .store
@@ -136,7 +136,7 @@ async fn retry_job(
     headers: HeaderMap,
     AxumPath(job_id): AxumPath<String>,
 ) -> ApiResult<Json<Job>> {
-    let caller = crate::policy::require_caller(state.store.policy(), &headers)?;
+    let caller = crate::policy::require_caller(state.store.policy(), &headers).await?;
     crate::check_id(&job_id)?;
     let current = state
         .store

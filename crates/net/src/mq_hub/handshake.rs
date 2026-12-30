@@ -123,19 +123,9 @@ pub(super) async fn authenticate_hello(
         reject_hello(conn, "hub is not accepting connections (no authenticator)").await;
         anyhow::bail!("hub is not accepting connections (no authenticator)");
     };
-    // 认证器通常同步查 sessions 表：移到 blocking pool，避免 hub accept/握手
-    // 任务在 Tokio worker 上同步读库（A3）。JoinError 按 fail-closed 拒绝。
-    let auth_for_lookup = auth.clone();
-    let token = hello.token.clone();
-    let identity =
-        match tokio::task::spawn_blocking(move || auth_for_lookup.authenticate(&token)).await {
-            Ok(identity) => identity,
-            Err(err) => {
-                tracing::error!(hub = %state.hub_id, "authenticator blocking task failed: {err}");
-                reject_hello(conn, "authentication unavailable").await;
-                anyhow::bail!("authenticator blocking task failed");
-            }
-        };
+    // 认证器已是原生 async（PostgreSQL 直接 sqlx，SQLite 内部走阻塞池），
+    // handle 不再为每次握手额外套 spawn_blocking。
+    let identity = auth.authenticate(&hello.token).await;
     let Some(identity) = identity else {
         tracing::warn!(hub = %state.hub_id, "hello rejected: invalid or expired credential");
         reject_hello(conn, "invalid or expired credential").await;
