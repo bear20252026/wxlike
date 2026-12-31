@@ -59,8 +59,8 @@ mod unix {
     use std::time::{Duration, Instant};
 
     /// 真进程 + 真 SIGTERM。
-    #[test]
-    fn sigterm_exits_zero_and_logs_graceful_shutdown() {
+    #[tokio::test]
+    async fn sigterm_exits_zero_and_logs_graceful_shutdown() {
         let exe = env!("CARGO_BIN_EXE_wxlike-server");
         let media = std::env::temp_dir().join(format!("wxlike-grace-{}", std::process::id()));
         let mut child = Command::new(exe)
@@ -142,8 +142,8 @@ mod unix {
     }
 
     /// `--check` 只打印配置就退出：部署前自检用。
-    #[test]
-    fn check_flag_prints_config_and_exits() {
+    #[tokio::test]
+    async fn check_flag_prints_config_and_exits() {
         let exe = env!("CARGO_BIN_EXE_wxlike-server");
         let out = Command::new(exe)
             .arg("--check")

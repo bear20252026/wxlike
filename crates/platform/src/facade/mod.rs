@@ -58,12 +58,14 @@ pub use status::StatusOps;
 ///
 /// #683：原 `facade/media.rs` 随旧 platform 媒体四文件一并删除；该 trait 是
 /// 视频转码引用查询（与旧 `/api/media` 上传/下载链无关），内联保留在门面模块。
+#[async_trait::async_trait]
 pub trait MediaOps {
-    fn video_ref(&self, video_id: &str) -> Result<Option<crate::VideoRefView>>;
+    async fn video_ref(&self, video_id: &str) -> Result<Option<crate::VideoRefView>>;
 }
 
+#[async_trait::async_trait]
 impl MediaOps for Platform {
-    fn video_ref(&self, video_id: &str) -> Result<Option<crate::VideoRefView>> {
-        Platform::video_ref(self, video_id)
+    async fn video_ref(&self, video_id: &str) -> Result<Option<crate::VideoRefView>> {
+        Platform::video_ref(self, video_id).await
     }
 }

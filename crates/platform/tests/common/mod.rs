@@ -104,27 +104,27 @@ pub fn app(state: PlatformState) -> Router {
 pub trait PlatformRelExt {
     fn rel_service(&self) -> Arc<RelationsService>;
 
-    fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
-    fn friends(
+    async fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
+    async fn friends(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::FriendRow>>;
-    fn send_friend_request(
+    async fn send_friend_request(
         &self,
         from: &str,
         to: &str,
         message: &str,
     ) -> wxlike_platform::Result<(String, String)>;
-    fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>>;
-    fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
-    fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
-    fn group_qr_joinability(
+    async fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>>;
+    async fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool>;
+    async fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
+    async fn group_qr_joinability(
         &self,
         group: &str,
         user: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::GroupQrJoinability>;
-    fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
-    fn create_group(
+    async fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool>;
+    async fn create_group(
         &self,
         owner: &str,
         name: &str,
@@ -133,68 +133,68 @@ pub trait PlatformRelExt {
     fn fault_inject_group_create(&self, on: bool);
 
     // ---- 好友申请切片（FriendRequests）----
-    fn accept_request(
+    async fn accept_request(
         &self,
         me: &str,
         req_id: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow>;
-    fn decline_request(
+    async fn decline_request(
         &self,
         me: &str,
         req_id: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow>;
-    fn incoming_requests(
+    async fn incoming_requests(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>>;
-    fn outgoing_requests(
+    async fn outgoing_requests(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>>;
 
     // ---- 好友变更/消息门（SocialRelations）----
-    fn changes(
+    async fn changes(
         &self,
         me: &str,
         since: i64,
         limit: i64,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::ChangeRow>>;
-    fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64>;
-    fn may_message(
+    async fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64>;
+    async fn may_message(
         &self,
         from: &str,
         to: &str,
     ) -> wxlike_platform::Result<wxlike_relations::port::MessageGate>;
 
     // ---- 群生命周期/缓存（RelationsServiceApi）----
-    fn add_members(
+    async fn add_members(
         &self,
         group_id: &str,
         actor: &str,
         user_ids: &[String],
     ) -> wxlike_platform::Result<usize>;
-    fn remove_member(
+    async fn remove_member(
         &self,
         group_id: &str,
         actor: &str,
         target: &str,
     ) -> wxlike_platform::Result<()>;
-    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()>;
-    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>>;
+    async fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()>;
+    async fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>>;
     fn group_cache_len(&self) -> usize;
-    fn decide_join_request(
+    async fn decide_join_request(
         &self,
         group: &str,
         actor: &str,
         user: &str,
         approve: bool,
     ) -> wxlike_platform::Result<()>;
-    fn group_header(
+    async fn group_header(
         &self,
         group_id: &str,
     ) -> wxlike_platform::Result<Option<(String, String, String, i64)>>;
-    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool>;
-    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String>;
+    async fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool>;
+    async fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String>;
 }
 
 impl PlatformRelExt for PlatformState {
@@ -202,145 +202,145 @@ impl PlatformRelExt for PlatformState {
         relations_service(self)
     }
 
-    fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
-        self.rel_service().are_friends(a, b)
+    async fn are_friends(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().are_friends(a, b).await
     }
 
-    fn friends(
+    async fn friends(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::FriendRow>> {
-        self.rel_service().friends(me)
+        self.rel_service().friends(me).await
     }
 
-    fn send_friend_request(
+    async fn send_friend_request(
         &self,
         from: &str,
         to: &str,
         message: &str,
     ) -> wxlike_platform::Result<(String, String)> {
-        self.rel_service().send_friend_request(from, to, message)
+        self.rel_service().send_friend_request(from, to, message).await
     }
 
-    fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>> {
-        self.rel_service().shared_group_ids(a, b)
+    async fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>> {
+        self.rel_service().shared_group_ids(a, b).await
     }
 
-    fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
-        self.rel_service().stranger_accepted(a, b)
+    async fn stranger_accepted(&self, a: &str, b: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().stranger_accepted(a, b).await
     }
 
-    fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
-        self.rel_service().is_muted(group, user)
+    async fn is_muted(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().is_muted(group, user).await
     }
 
-    fn group_qr_joinability(
+    async fn group_qr_joinability(
         &self,
         group: &str,
         user: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::GroupQrJoinability> {
-        self.rel_service().group_qr_joinability(group, user)
+        self.rel_service().group_qr_joinability(group, user).await
     }
 
-    fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
-        self.rel_service().may_join_by_qr(group, user)
+    async fn may_join_by_qr(&self, group: &str, user: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().may_join_by_qr(group, user).await
     }
 
-    fn create_group(
+    async fn create_group(
         &self,
         owner: &str,
         name: &str,
         member_ids: &[String],
     ) -> wxlike_platform::Result<String> {
-        self.rel_service().create_group(owner, name, member_ids)
+        self.rel_service().create_group(owner, name, member_ids).await
     }
 
     fn fault_inject_group_create(&self, on: bool) {
         self.rel_service().fault_inject_group_create(on)
     }
 
-    fn accept_request(
+    async fn accept_request(
         &self,
         me: &str,
         req_id: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow> {
-        self.rel_service().accept_request(me, req_id)
+        self.rel_service().accept_request(me, req_id).await
     }
 
-    fn decline_request(
+    async fn decline_request(
         &self,
         me: &str,
         req_id: &str,
     ) -> wxlike_platform::Result<wxlike_server::relations_mount::RequestRow> {
-        self.rel_service().decline_request(me, req_id)
+        self.rel_service().decline_request(me, req_id).await
     }
 
-    fn incoming_requests(
+    async fn incoming_requests(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>> {
-        self.rel_service().incoming_requests(me)
+        self.rel_service().incoming_requests(me).await
     }
 
-    fn outgoing_requests(
+    async fn outgoing_requests(
         &self,
         me: &str,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::RequestRow>> {
-        self.rel_service().outgoing_requests(me)
+        self.rel_service().outgoing_requests(me).await
     }
 
-    fn changes(
+    async fn changes(
         &self,
         me: &str,
         since: i64,
         limit: i64,
     ) -> wxlike_platform::Result<Vec<wxlike_server::relations_mount::ChangeRow>> {
-        self.rel_service().changes(me, since, limit)
+        self.rel_service().changes(me, since, limit).await
     }
 
-    fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64> {
-        self.rel_service().changes_head(me)
+    async fn changes_head(&self, me: &str) -> wxlike_platform::Result<i64> {
+        self.rel_service().changes_head(me).await
     }
 
-    fn may_message(
+    async fn may_message(
         &self,
         from: &str,
         to: &str,
     ) -> wxlike_platform::Result<wxlike_relations::port::MessageGate> {
-        self.rel_service().may_message(from, to)
+        self.rel_service().may_message(from, to).await
     }
 
-    fn add_members(
+    async fn add_members(
         &self,
         group_id: &str,
         actor: &str,
         user_ids: &[String],
     ) -> wxlike_platform::Result<usize> {
-        self.rel_service().add_members(group_id, actor, user_ids)
+        self.rel_service().add_members(group_id, actor, user_ids).await
     }
 
-    fn remove_member(
+    async fn remove_member(
         &self,
         group_id: &str,
         actor: &str,
         target: &str,
     ) -> wxlike_platform::Result<()> {
-        self.rel_service().remove_member(group_id, actor, target)
+        self.rel_service().remove_member(group_id, actor, target).await
     }
 
-    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {
-        self.rel_service().leave_group(group_id, actor)
+    async fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {
+        self.rel_service().leave_group(group_id, actor).await
     }
 
-    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>> {
-        self.rel_service().cached_members(group_id)
+    async fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>> {
+        self.rel_service().cached_members(group_id).await
     }
 
     fn group_cache_len(&self) -> usize {
         self.rel_service().group_cache_len()
     }
 
-    fn decide_join_request(
+    async fn decide_join_request(
         &self,
         group: &str,
         actor: &str,
@@ -349,21 +349,22 @@ impl PlatformRelExt for PlatformState {
     ) -> wxlike_platform::Result<()> {
         self.rel_service()
             .decide_join_request(group, actor, user, approve)
+            .await
     }
 
-    fn group_header(
+    async fn group_header(
         &self,
         group_id: &str,
     ) -> wxlike_platform::Result<Option<(String, String, String, i64)>> {
-        self.rel_service().group_header(group_id)
+        self.rel_service().group_header(group_id).await
     }
 
-    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool> {
-        self.rel_service().is_member(group_id, user_id)
+    async fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool> {
+        self.rel_service().is_member(group_id, user_id).await
     }
 
-    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String> {
-        self.rel_service().role_of(group_id, user_id)
+    async fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String> {
+        self.rel_service().role_of(group_id, user_id).await
     }
 }
 

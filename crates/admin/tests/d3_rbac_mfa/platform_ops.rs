@@ -79,7 +79,7 @@ async fn mode_switch_reaches_the_running_process_not_just_a_file() {
 
     // 平台的当前模式只能从**活着的进程**问出来（它不在库里）。公网
     // `/api/admin/moderation/*` 已退役，这里直接查询同一个运行中平台实例。
-    let before = p.moderation_mode();
+    let before = p.moderation_mode().await;
     assert_eq!(
         format!("{before:?}"),
         "PreReview",
@@ -101,7 +101,7 @@ async fn mode_switch_reaches_the_running_process_not_just_a_file() {
 
     // 关键断言：运行中的平台进程确实换了模式。
     // 若 adminx 是"直接写库"，这一步一定是 pre_review（库里根本没有这一列）。
-    let after = p.moderation_mode();
+    let after = p.moderation_mode().await;
     assert_eq!(
         format!("{after:?}"),
         "PostReview",
@@ -178,7 +178,7 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
     let dir = common::TempDir::create("d3-dead");
     let db = dir.join("wxlike.db");
     let p = common::platform(&db);
-    common::seed(&p);
+    common::seed(&p).await;
     drop(p);
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
     let store = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();

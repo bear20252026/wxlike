@@ -5,7 +5,6 @@
 //! 用户提交/自查举报的 `/api/reports`，不再挂载 `/api/admin/reports*`。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::validate;
@@ -43,12 +42,12 @@ async fn create(
     let target_kind = body.target_kind;
     let target_id = validate::id(&body.target_id)?.to_string();
     let detail = body.detail;
-    let ticket = offload_api(&platform, move |p| {
-        p.risk_gate(wxlike_risk::Action::Report, &actor, None)?;
-        let ticket = p.create_report(&actor, &target_kind, &target_id, reason, &detail)?;
+    let ticket = async { let p = &platform; 
+        p.risk_gate(wxlike_risk::Action::Report, &actor, None).await?;
+        let ticket = p.create_report(&actor, &target_kind, &target_id, reason, &detail).await?;
         p.risk_record(wxlike_risk::Action::Report, &actor)?;
-        Ok(ticket)
-    })
+        Ok::<_, crate::PlatformError>(ticket)
+     }
     .await?;
     Ok((
         StatusCode::OK,
@@ -61,6 +60,6 @@ async fn mine(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.reports_by(&actor, 50)).await?;
+    let rows = async { let p = &platform; p.reports_by(&actor, 50).await }.await?;
     Ok(Json(serde_json::json!({ "tickets": rows })))
 }

@@ -64,8 +64,8 @@ fn effect_of(d: Dangerous) -> Effect {
     }
 }
 
-#[test]
-fn case_machine_forbids_skipping_triage() {
+#[tokio::test]
+async fn case_machine_forbids_skipping_triage() {
     assert!(CaseState::Open.can_transition_to(CaseState::Triaged));
     assert!(!CaseState::Open.can_transition_to(CaseState::Actioned));
     assert!(!CaseState::Open.can_transition_to(CaseState::Closed));
@@ -77,8 +77,8 @@ fn case_machine_forbids_skipping_triage() {
     assert_eq!(CaseState::parse("Actioned"), None);
 }
 
-#[test]
-fn projection_drops_every_content_field() {
+#[tokio::test]
+async fn projection_drops_every_content_field() {
     let raw = serde_json::json!({
         "user_id": "u1",
         "state": "active",
@@ -140,8 +140,8 @@ async fn danger_action_needs_role_then_step_up_then_confirmation() {
     assert_eq!(port.calls().len(), 1);
 }
 
-#[test]
-fn confirmation_is_bound_to_the_exact_request() {
+#[tokio::test]
+async fn confirmation_is_bound_to_the_exact_request() {
     let confirmer = Confirmer::new();
     let c = confirmer.prepare("suspend", "u1", "理由A", None);
     let same = fingerprint("suspend", "u1", "理由A", None);
@@ -158,8 +158,8 @@ fn confirmation_is_bound_to_the_exact_request() {
     assert!(confirmer.consume(&c.token, &other_reason).is_err());
 }
 
-#[test]
-fn confirmation_is_bound_to_the_server_state() {
+#[tokio::test]
+async fn confirmation_is_bound_to_the_server_state() {
     let confirmer = Confirmer::new();
     let active = serde_json::json!({"user_id": "u1", "state": "active"});
     let suspended = serde_json::json!({"user_id": "u1", "state": "suspended"});
@@ -198,8 +198,8 @@ async fn a_state_change_between_preview_and_confirm_aborts_the_danger_action() {
     assert!(port.calls().is_empty(), "状态变了不能真的发命令");
 }
 
-#[test]
-fn expired_confirmation_is_refused() {
+#[tokio::test]
+async fn expired_confirmation_is_refused() {
     let confirmer = Confirmer::with_ttl(1);
     let c = confirmer.prepare("suspend", "u1", "理由", None);
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -289,8 +289,8 @@ async fn empty_reason_and_bad_target_are_rejected_before_the_port() {
     assert!(port.calls().is_empty());
 }
 
-#[test]
-fn case_lifecycle_requires_reason_at_every_step() {
+#[tokio::test]
+async fn case_lifecycle_requires_reason_at_every_step() {
     let (svc, _port, _store) = service();
     let case = svc
         .create_case(
@@ -358,8 +358,8 @@ fn case_lifecycle_requires_reason_at_every_step() {
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
 }
 
-#[test]
-fn empty_case_list_is_not_an_error() {
+#[tokio::test]
+async fn empty_case_list_is_not_an_error() {
     let (svc, _p, _s) = service();
     let page = svc.cases(&CaseFilter::default()).unwrap();
     assert_eq!(page.total, 0);

@@ -291,7 +291,7 @@ async fn muted_members_group_frames_are_dropped() {
     let env = next_text(&fan_c, "post-mute frame").await.unwrap();
     assert!(matches!(&env.body, MsgBody::Text(t) if t == "解禁了"));
     assert!(
-        !stack.relations.is_muted(&group, &loud).unwrap(),
+        !stack.relations.is_muted(&group, &loud).await.unwrap(),
         "expiry is time-based"
     );
 }
@@ -396,11 +396,11 @@ async fn redpackets_from_muted_members_are_also_gated() {
     let group = stack
         .relations
         .create_group(&owner, "rp", std::slice::from_ref(&loud))
-        .unwrap();
+        .await.unwrap();
     stack
         .relations
         .set_member_mute(&group, &owner, &loud, wxlike_core::types::now_ms() + 5_000)
-        .unwrap();
+        .await.unwrap();
 
     let loud_c = Client::connect(stack.quic_addr, "localhost", &loud_tok)
         .await

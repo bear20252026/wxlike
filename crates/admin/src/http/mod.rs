@@ -407,8 +407,8 @@ impl axum::extract::FromRef<AdminSessionState> for Arc<dyn wxlike_api::SessionRe
 mod tests {
     use super::*;
 
-    #[test]
-    fn constant_time_compare_matches_only_equal_strings() {
+    #[tokio::test]
+    async fn constant_time_compare_matches_only_equal_strings() {
         assert!(auth::constant_time_eq("abc123", "abc123"));
         assert!(!auth::constant_time_eq("abc123", "abc124"));
         assert!(!auth::constant_time_eq("abc123", "abc12"));

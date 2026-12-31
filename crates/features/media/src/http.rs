@@ -57,8 +57,9 @@ pub struct StaticBearer {
     pub user_id: String,
 }
 
+#[async_trait::async_trait]
 impl SessionResolver for StaticBearer {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
         // 令牌已由共享的 `wxlike_api::bearer_token`（底层 `wxlike_types::Bearer`）
         // 解析；这里只做常量时间比对，避免计时侧信道。
         if constant_time_eq(token.as_bytes(), self.token.as_bytes()) {
@@ -277,7 +278,7 @@ async fn download(
     headers: HeaderMap,
 ) -> std::result::Result<Response, wxlike_api::ApiError> {
     ids::validate_object_id(&id).map_err(map_err)?;
-    let caller = optional_user_caller(&state, &headers)?;
+    let caller = optional_user_caller(&state, &headers).await?;
     let object = resolve_download(&state, &id, &query, caller.as_deref())?;
     let range = parse_range(
         headers.get(RANGE).and_then(|v| v.to_str().ok()),
@@ -292,14 +293,14 @@ async fn download(
 /// - 无头/非法 Bearer、`Ok(None)`、Admin 受众 → `None`（匿名 caller，绝不降级成某个用户）；
 /// - resolver 后端故障 → 503，**不**降级成匿名（fail-closed：存储/会话故障时不能把
 ///   私有对象当公开分享放行）。
-fn optional_user_caller(
+async fn optional_user_caller(
     state: &AppState,
     headers: &HeaderMap,
 ) -> std::result::Result<Option<String>, wxlike_api::ApiError> {
     let Some(token) = wxlike_api::bearer_token(headers) else {
         return Ok(None);
     };
-    match state.resolver.resolve(token) {
+    match state.resolver.resolve(token).await {
         Ok(Some(info)) if info.audience == ApiAudience::User => Ok(Some(info.user_id)),
         Ok(_) => Ok(None),
         Err(AuthError::Backend(_)) => Err(wxlike_api::ApiError::unavailable(

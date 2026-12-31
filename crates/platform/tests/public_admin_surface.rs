@@ -88,7 +88,7 @@ async fn register_and_login(app: &Router, name: &str) -> (String, String) {
     (user_id, body["token"].as_str().unwrap().to_string())
 }
 
-fn admin_session(path: &str, user_id: &str) -> String {
+async fn admin_session(path: &str, user_id: &str) -> String {
     let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch("PRAGMA busy_timeout = 5000;").unwrap();
     let reg = wxlike_identity::device::Registration {
@@ -105,7 +105,7 @@ fn admin_session(path: &str, user_id: &str) -> String {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
-    .unwrap();
+    .await.unwrap();
     session::open(
         &conn,
         user_id,
@@ -115,7 +115,7 @@ fn admin_session(path: &str, user_id: &str) -> String {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
-    .unwrap()
+    .await.unwrap()
     .access_token
 }
 
@@ -124,7 +124,7 @@ async fn every_legacy_public_admin_route_is_404_and_user_routes_remain() {
     let (app, path) = file_platform();
     let (_victim_id, victim_token) = register_and_login(&app, "public-admin-victim").await;
     let (operator_id, _operator_token) = register_and_login(&app, "public-admin-operator").await;
-    let admin_token = admin_session(&path, &operator_id);
+    let admin_token = admin_session(&path, &operator_id).await;
 
     let retired: &[(&str, &str)] = &[
         ("POST", "/api/admin/identity/users/u1/suspend"),

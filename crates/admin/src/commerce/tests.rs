@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::sync::Arc;
 
 use wxlike_commerce::{Currency, Money};
@@ -71,8 +73,8 @@ fn seed(
     order.id
 }
 
-#[test]
-fn payout_details_are_masked() {
+#[tokio::test]
+async fn payout_details_are_masked() {
     assert_eq!(mask_payout("6222 0000 1234 5678"), "****5678");
     assert_eq!(mask_payout("123"), "***");
     let (svc, _d, _s, _h) = service();
@@ -83,8 +85,8 @@ fn payout_details_are_masked() {
         .contains("6222000012345678"));
 }
 
-#[test]
-fn merchant_scope_hides_other_peoples_orders() {
+#[tokio::test]
+async fn merchant_scope_hides_other_peoples_orders() {
     let (svc, domain, _s, _h) = service();
     let o1 = seed(&svc, &domain, "m1", 1_000);
     let _o2 = seed(&svc, &domain, "m2", 2_000);
@@ -164,8 +166,8 @@ fn refund_dual_approval_uses_real_commerce_and_idempotent() {
     domain.verify_books().unwrap();
 }
 
-#[test]
-fn cumulative_refunds_cannot_exceed_the_order() {
+#[tokio::test]
+async fn cumulative_refunds_cannot_exceed_the_order() {
     let (svc, domain, _s, _h) = service();
     let order = seed(&svc, &domain, "m1", 10_000);
     svc.request_refund(&RequestRefundInput {
@@ -194,8 +196,8 @@ fn cumulative_refunds_cannot_exceed_the_order() {
     assert!(err.to_string().contains("累计退款"), "{err}");
 }
 
-#[test]
-fn refund_request_is_idempotent() {
+#[tokio::test]
+async fn refund_request_is_idempotent() {
     let (svc, domain, _s, _h) = service();
     let order = seed(&svc, &domain, "m1", 5_000);
     let a = svc
@@ -226,8 +228,8 @@ fn refund_request_is_idempotent() {
     assert_eq!(svc.refunds().unwrap().len(), 1);
 }
 
-#[test]
-fn csv_export_blocks_formula_injection() {
+#[tokio::test]
+async fn csv_export_blocks_formula_injection() {
     let (svc, domain, store, _h) = service();
     open_step_up(&store, "ops");
     let order = seed(&svc, &domain, "m1", 1_000);
@@ -250,8 +252,8 @@ fn csv_export_blocks_formula_injection() {
     assert_eq!(csv_cell("=cmd|'/c calc'!A1"), "'=cmd|'/c calc'!A1");
 }
 
-#[test]
-fn export_without_step_up_is_refused() {
+#[tokio::test]
+async fn export_without_step_up_is_refused() {
     let (svc, domain, _s, _h) = service();
     let _ = seed(&svc, &domain, "m1", 1_000);
     let err = svc
@@ -266,8 +268,8 @@ fn export_without_step_up_is_refused() {
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
 }
 
-#[test]
-fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
+#[tokio::test]
+async fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
     let (svc, domain, store, handle) = service();
     open_step_up(&store, "ops");
     handle.set_statement(vec![wxlike_commerce::ProviderStatementRow {
@@ -288,8 +290,8 @@ fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
     domain.verify_books().unwrap();
 }
 
-#[test]
-fn card_redeem_cannot_cross_merchants() {
+#[tokio::test]
+async fn card_redeem_cannot_cross_merchants() {
     let (svc, domain, _s, _h) = service();
     let o1 = seed(&svc, &domain, "m1", 1_000);
     let o2 = seed(&svc, &domain, "m2", 1_000);
@@ -310,8 +312,8 @@ fn card_redeem_cannot_cross_merchants() {
         .is_err());
 }
 
-#[test]
-fn no_parallel_admin_g14_tables_in_sqlite_migration() {
+#[tokio::test]
+async fn no_parallel_admin_g14_tables_in_sqlite_migration() {
     let store = Store::open_memory().unwrap();
     let conn = store.lock();
     let mut stmt = conn

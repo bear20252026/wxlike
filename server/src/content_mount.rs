@@ -365,14 +365,14 @@ impl ContentReportPort for PlatformReportAdapter {
     ) -> wxlike_content::Result<serde_json::Value> {
         let reason = wxlike_report::Reason::parse(reason)
             .ok_or_else(|| ContentError::BadInput("unknown report reason".into()))?;
-        let ticket = ReportDesk::create_report(
+        let ticket = crate::legacy_sync::block_on_platform(ReportDesk::create_report(
             self.platform.as_ref(),
             reporter,
             target_kind,
             target_id,
             reason,
             detail,
-        )
+        ))
         .map_err(|e| ContentError::Internal(format!("举报工单创建失败: {e}")))?;
         Ok(serde_json::json!({
             "ticket_id": ticket.id,
@@ -397,7 +397,7 @@ pub(crate) struct PlatformRelationGraph {
 impl RelationGraph for PlatformRelationGraph {
     fn is_friend(&self, a: &str, b: &str) -> bool {
         // 好友专属内容：关系查询失败时保守隐藏（fail-closed），不把存储故障当成"是好友"。
-        match self.platform.are_friends(a, b) {
+        match crate::legacy_sync::block_on_platform(self.platform.are_friends(a, b)) {
             Ok(is_friend) => is_friend,
             Err(err) => {
                 tracing::warn!("content relation is_friend 查询失败，按非好友隐藏: {err}");
@@ -409,7 +409,7 @@ impl RelationGraph for PlatformRelationGraph {
     fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
         // 分组可见性：经关系事实端口取该好友的分组标签。查询失败或无分组均返回 None
         // （content 可见性里 None != 受众分组，天然保守隐藏）。
-        match self.platform.rel_friend_group(owner, friend) {
+        match crate::legacy_sync::block_on_platform(self.platform.rel_friend_group(owner, friend)) {
             Ok(group) => group,
             Err(err) => {
                 tracing::warn!("content relation friend_group 查询失败，按无分组处理: {err}");
@@ -422,8 +422,8 @@ impl RelationGraph for PlatformRelationGraph {
         // 双向拉黑是安全闸门：任一方向查询失败都按"已拉黑"拒绝可见性（fail-closed），
         // 不能像旧实现那样 .unwrap_or(false) 在存储故障时放行被拉黑者。
         blocked_either_decision(
-            self.platform.is_blocked(a, b),
-            self.platform.is_blocked(b, a),
+            crate::legacy_sync::block_on_platform(self.platform.is_blocked(a, b)),
+            crate::legacy_sync::block_on_platform(self.platform.is_blocked(b, a)),
         )
     }
 }
@@ -482,15 +482,15 @@ impl MediaGate for ContentMediaGate {
 mod relation_graph_tests {
     use super::blocked_either_decision;
 
-    #[test]
-    fn blocked_either_allows_only_when_both_directions_ok_and_unblocked() {
+    #[tokio::test]
+    async fn blocked_either_allows_only_when_both_directions_ok_and_unblocked() {
         assert!(!blocked_either_decision::<&str>(Ok(false), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(true), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(false), Ok(true)));
     }
 
-    #[test]
-    fn blocked_either_fails_closed_on_any_query_error() {
+    #[tokio::test]
+    async fn blocked_either_fails_closed_on_any_query_error() {
         // 变异守卫：旧实现 .unwrap_or(false) 会在存储故障时放行；故障必须按拉黑拒绝。
         assert!(blocked_either_decision::<&str>(Err("db down"), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(false), Err("db down")));
@@ -514,8 +514,8 @@ mod status_sweep_gate_tests {
         Arc::new(Platform::in_memory_with(opts).expect("in-memory platform"))
     }
 
-    #[test]
-    fn sweep_gate_is_closed_without_configured_admin_token() {
+    #[tokio::test]
+    async fn sweep_gate_is_closed_without_configured_admin_token() {
         let platform = platform_with_token(None);
         // 未配置 admin token：无 header 与任意 token 都必须 403（fail-closed）。
         let no_header = HeaderMap::new();
@@ -527,8 +527,8 @@ mod status_sweep_gate_tests {
         assert!(status_sweep_admin_gate(&platform, &guess).is_some());
     }
 
-    #[test]
-    fn sweep_gate_accepts_only_correct_admin_token() {
+    #[tokio::test]
+    async fn sweep_gate_accepts_only_correct_admin_token() {
         let platform = platform_with_token(Some("secret-token"));
 
         let mut wrong = HeaderMap::new();

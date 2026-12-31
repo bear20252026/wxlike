@@ -35,8 +35,8 @@ fn pg_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-#[test]
-fn sqlite_profile_maps_to_sqlite_backend() {
+#[tokio::test]
+async fn sqlite_profile_maps_to_sqlite_backend() {
     let profile = StorageProfile::parse(None, None, None).expect("default sqlite profile");
     assert_eq!(
         message_backend_from_profile(profile).expect("map"),
@@ -44,8 +44,8 @@ fn sqlite_profile_maps_to_sqlite_backend() {
     );
 }
 
-#[test]
-fn postgres_profile_maps_to_postgres_backend() {
+#[tokio::test]
+async fn postgres_profile_maps_to_postgres_backend() {
     let profile =
         StorageProfile::parse(Some("postgres"), Some("postgres://u:p@h/db"), None).unwrap();
     let backend = message_backend_from_profile(profile).expect("map");
@@ -57,8 +57,8 @@ fn postgres_profile_maps_to_postgres_backend() {
     );
 }
 
-#[test]
-fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
+#[tokio::test]
+async fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
     let backend = MessageBackend::Postgres {
         url: "postgres://u:p@h/db".to_string(),
     };
@@ -93,8 +93,8 @@ fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
         .expect("SQLite 在 opt-in 下同样放行");
 }
 
-#[test]
-fn postgres_partial_opt_in_value_parses_explicit_flags() {
+#[tokio::test]
+async fn postgres_partial_opt_in_value_parses_explicit_flags() {
     // 默认关闭；无法识别的值 fail-closed，不把拼写错误当成显式同意。
     assert!(!pg_partial_opt_in_value(None));
     assert!(!pg_partial_opt_in_value(Some("")));
@@ -109,8 +109,8 @@ fn postgres_partial_opt_in_value_parses_explicit_flags() {
     assert!(pg_partial_opt_in_value(Some(" 1 ")));
 }
 
-#[test]
-fn postgres_missing_url_is_rejected_by_profile_parse() {
+#[tokio::test]
+async fn postgres_missing_url_is_rejected_by_profile_parse() {
     assert!(StorageProfile::parse(Some("postgres"), None, None).is_err());
 }
 

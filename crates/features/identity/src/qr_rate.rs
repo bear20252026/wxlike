@@ -276,15 +276,18 @@ mod tests {
                     conn.busy_timeout(std::time::Duration::from_secs(10))
                         .unwrap();
                     let exec = SqliteExec(&conn);
-                    count_and_check_with(
-                        &exec,
-                        "device:race",
-                        1_000_000,
-                        QR_CREATE_LIMIT,
-                        QR_CREATE_WINDOW_MS,
-                    ).await
-                    .unwrap()
-                    .count
+                    crate::test_block_on(async {
+                        count_and_check_with(
+                            &exec,
+                            "device:race",
+                            1_000_000,
+                            QR_CREATE_LIMIT,
+                            QR_CREATE_WINDOW_MS,
+                        )
+                        .await
+                        .unwrap()
+                        .count
+                    })
                 })
             })
             .collect();

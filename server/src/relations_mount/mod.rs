@@ -22,7 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
-use wxlike_platform::{ApiError, Platform, PlatformError, PlatformState, RelationFacts};
+use wxlike_platform::{ApiError, Platform, PlatformState, RelationFacts};
 
 use domain::groups::GroupCacheEntry;
 
@@ -108,106 +108,108 @@ impl std::ops::Deref for RelationsService {
 /// `domain` 模块是 crate 内可见（`pub(crate) mod domain`），外部测试 crate 无法
 /// 直接调用其 `pub fn`；经此 trait 在本 crate 内委托，保证外部集成测试与
 /// `Stack.relations` 拿到的是同一套服务方法。
+#[async_trait::async_trait]
 pub trait RelationsServiceApi {
-    fn create_group(
+    async fn create_group(
         &self,
         owner: &str,
         name: &str,
         member_ids: &[String],
     ) -> wxlike_platform::Result<String>;
-    fn add_members(
+    async fn add_members(
         &self,
         group_id: &str,
         actor: &str,
         user_ids: &[String],
     ) -> wxlike_platform::Result<usize>;
-    fn remove_member(
+    async fn remove_member(
         &self,
         group_id: &str,
         actor: &str,
         target: &str,
     ) -> wxlike_platform::Result<()>;
-    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()>;
-    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>>;
+    async fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()>;
+    async fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>>;
     fn group_cache_len(&self) -> usize;
-    fn decide_join_request(
+    async fn decide_join_request(
         &self,
         group: &str,
         actor: &str,
         user: &str,
         approve: bool,
     ) -> wxlike_platform::Result<()>;
-    fn group_header(
+    async fn group_header(
         &self,
         group_id: &str,
     ) -> wxlike_platform::Result<Option<(String, String, String, i64)>>;
-    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool>;
-    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String>;
+    async fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool>;
+    async fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String>;
 }
 
+#[async_trait::async_trait]
 impl RelationsServiceApi for RelationsService {
-    fn create_group(
+    async fn create_group(
         &self,
         owner: &str,
         name: &str,
         member_ids: &[String],
     ) -> wxlike_platform::Result<String> {
-        self.create_group(owner, name, member_ids)
+        self.create_group(owner, name, member_ids).await
     }
 
-    fn add_members(
+    async fn add_members(
         &self,
         group_id: &str,
         actor: &str,
         user_ids: &[String],
     ) -> wxlike_platform::Result<usize> {
-        self.add_members(group_id, actor, user_ids)
+        self.add_members(group_id, actor, user_ids).await
     }
 
-    fn remove_member(
+    async fn remove_member(
         &self,
         group_id: &str,
         actor: &str,
         target: &str,
     ) -> wxlike_platform::Result<()> {
-        self.remove_member(group_id, actor, target)
+        self.remove_member(group_id, actor, target).await
     }
 
-    fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {
-        self.leave_group(group_id, actor)
+    async fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {
+        self.leave_group(group_id, actor).await
     }
 
-    fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>> {
-        self.cached_members(group_id)
+    async fn cached_members(&self, group_id: &str) -> wxlike_platform::Result<Option<Vec<String>>> {
+        self.cached_members(group_id).await
     }
 
     fn group_cache_len(&self) -> usize {
         self.group_cache_len()
     }
 
-    fn decide_join_request(
+    async fn decide_join_request(
         &self,
         group: &str,
         actor: &str,
         user: &str,
         approve: bool,
     ) -> wxlike_platform::Result<()> {
-        self.decide_join_request(group, actor, user, approve)
+        self.decide_join_request(group, actor, user, approve).await
     }
 
-    fn group_header(
+    async fn group_header(
         &self,
         group_id: &str,
     ) -> wxlike_platform::Result<Option<(String, String, String, i64)>> {
-        self.group_header(group_id)
+        self.group_header(group_id).await
     }
 
-    fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool> {
-        self.is_member(group_id, user_id)
+    async fn is_member(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<bool> {
+        self.is_member(group_id, user_id).await
     }
 
-    fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String> {
-        self.role_of(group_id, user_id)
+    async fn role_of(&self, group_id: &str, user_id: &str) -> wxlike_platform::Result<String> {
+        self.role_of(group_id, user_id).await
     }
 }
 
@@ -244,39 +246,3 @@ pub fn assemble(platform: &PlatformState) -> (Router, Arc<RelationsService>) {
     (router, service)
 }
 
-/// 把返回 [`PlatformError`] 的同步服务调用移到阻塞池（ADR-28）。
-///
-/// 闭包持有 `Arc<RelationsService>`（`'static` + `Send`），事务在闭包内完整
-/// 完成；阻塞任务本身 panic/取消才折成 500，业务错误原样透传。
-pub(crate) async fn offload<T, F>(state: &RelationsState, f: F) -> Result<T, PlatformError>
-where
-    F: FnOnce(&RelationsService) -> Result<T, PlatformError> + Send + 'static,
-    T: Send + 'static,
-{
-    let service = Arc::clone(&state.service);
-    let ran = tokio::task::spawn_blocking(move || f(&service)).await;
-    match ran {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(err)) => Err(err),
-        Err(join) => Err(PlatformError::Internal(format!(
-            "relations blocking task failed: {join}"
-        ))),
-    }
-}
-
-/// `offload` 的 `ApiError` 版本：给返回 `ApiError` 的 HTTP 处理器用。
-pub(crate) async fn offload_api<T, F>(state: &RelationsState, f: F) -> Result<T, ApiError>
-where
-    F: FnOnce(&RelationsService) -> Result<T, ApiError> + Send + 'static,
-    T: Send + 'static,
-{
-    let service = Arc::clone(&state.service);
-    let ran = tokio::task::spawn_blocking(move || f(&service)).await;
-    match ran {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(err)) => Err(err),
-        Err(join) => Err(ApiError::from(PlatformError::Internal(format!(
-            "relations blocking task failed: {join}"
-        )))),
-    }
-}

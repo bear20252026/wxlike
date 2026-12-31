@@ -4,13 +4,13 @@
 use super::*;
 
 /// 批准之后设备必须以批准者的名义存在，并且会话挂在这台设备上。
-#[test]
-fn exchange_adopts_the_device_for_the_account_that_approved_it() {
+#[tokio::test]
+async fn exchange_adopts_the_device_for_the_account_that_approved_it() {
     let conn = db();
-    let (id, _) = to_approved(&conn, "phone-1");
+    let (id, _) = to_approved(&conn, "phone-1").await;
     assert!(
         device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV)
-            .unwrap()
+            .await.unwrap()
             .is_none(),
         "批准之前不该有设备行"
     );
@@ -23,9 +23,9 @@ fn exchange_adopts_the_device_for_the_account_that_approved_it() {
         "1.2.3.4",
         1_400,
     )
-    .expect("exchange");
+    .await.expect("exchange");
     let row = device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV)
-        .unwrap()
+        .await.unwrap()
         .expect("兑换要登记设备");
     assert_eq!(row.user_id, "phone-1", "设备归属必须是批准这次登录的账号");
     assert_eq!(row.platform, "desktop", "bind 上报的平台要如实带过去");
@@ -35,7 +35,7 @@ fn exchange_adopts_the_device_for_the_account_that_approved_it() {
         Audience::User,
         1_500,
     )
-    .unwrap();
+    .await.unwrap();
     assert_eq!(
         (ctx.user_id.as_str(), ctx.device_id.as_str()),
         ("phone-1", DEV)
@@ -44,8 +44,8 @@ fn exchange_adopts_the_device_for_the_account_that_approved_it() {
 
 /// 攻击路径：攻击者先拿同一个 device_id 注册成自己的设备，等受害者扫码批准。
 /// 绝不能因此把受害者的会话挂到攻击者的设备行上。
-#[test]
-fn another_accounts_device_id_is_not_hijacked() {
+#[tokio::test]
+async fn another_accounts_device_id_is_not_hijacked() {
     let conn = db();
     device::register_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -57,9 +57,9 @@ fn another_accounts_device_id_is_not_hijacked() {
         },
         1_000,
     )
-    .expect("attacker registers the id first");
+    .await.expect("attacker registers the id first");
 
-    let (id, _) = to_approved(&conn, "victim");
+    let (id, _) = to_approved(&conn, "victim").await;
     let err = qr_login::exchange_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &id,
@@ -68,13 +68,13 @@ fn another_accounts_device_id_is_not_hijacked() {
         "ip",
         1_400,
     )
-    .expect_err("已属于别人的 device_id 不能被抢用");
+    .await.expect_err("已属于别人的 device_id 不能被抢用");
     assert!(matches!(err, IdError::NotFound(_)), "实际: {err}");
 
     // 归属没有被动过，也没有产生任何会话。
     assert_eq!(
         device::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), DEV)
-            .unwrap()
+            .await.unwrap()
             .unwrap()
             .user_id,
         "attacker"
@@ -93,15 +93,15 @@ fn another_accounts_device_id_is_not_hijacked() {
             Audience::User,
             "ip",
             1_500
-        ),
+        ).await,
         Err(IdError::Conflict(_))
     ));
 }
 
-#[test]
-fn qr_happy_path_issues_exactly_one_session() {
+#[tokio::test]
+async fn qr_happy_path_issues_exactly_one_session() {
     let conn = db();
-    let (id, _) = to_approved(&conn, "phone-1");
+    let (id, _) = to_approved(&conn, "phone-1").await;
     assert_eq!(
         qr_login::poll_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -109,7 +109,7 @@ fn qr_happy_path_issues_exactly_one_session() {
             VERIFIER,
             1_300
         )
-        .unwrap(),
+        .await.unwrap(),
         qr_login::PollState::Approved
     );
 
@@ -121,14 +121,14 @@ fn qr_happy_path_issues_exactly_one_session() {
         "1.2.3.4",
         1_400,
     )
-    .expect("exchange");
+    .await.expect("exchange");
     let ctx = session::authenticate_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &grant.access_token,
         Audience::User,
         1_500,
     )
-    .unwrap();
+    .await.unwrap();
     assert_eq!(
         ctx.user_id, "phone-1",
         "会话属于批准它的那个账号，不是扫码提示里的人"
@@ -143,7 +143,7 @@ fn qr_happy_path_issues_exactly_one_session() {
             Audience::User,
             "ip",
             1_600
-        ),
+        ).await,
         Err(IdError::Conflict(_))
     ));
     assert_eq!(
@@ -154,10 +154,10 @@ fn qr_happy_path_issues_exactly_one_session() {
     );
 }
 
-#[test]
-fn qr_intermediate_states_are_not_a_session() {
+#[tokio::test]
+async fn qr_intermediate_states_are_not_a_session() {
     let conn = db();
-    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).unwrap();
+    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).await.unwrap();
     device::register_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         "u",
@@ -168,7 +168,7 @@ fn qr_intermediate_states_are_not_a_session() {
         },
         1_000,
     )
-    .unwrap();
+    .await.unwrap();
 
     // 没绑定设备的码：扫不了。
     assert!(matches!(
@@ -177,7 +177,7 @@ fn qr_intermediate_states_are_not_a_session() {
             &t.secret,
             "phone-1",
             1_100
-        ),
+        ).await,
         Err(IdError::Conflict(_))
     ));
     qr_login::bind_with(
@@ -193,7 +193,7 @@ fn qr_intermediate_states_are_not_a_session() {
             now: 1_000,
         },
     )
-    .unwrap();
+    .await.unwrap();
 
     // 已绑定：仍然扫不了批准、换不了会话。
     assert!(matches!(
@@ -202,7 +202,7 @@ fn qr_intermediate_states_are_not_a_session() {
             &t.id,
             "phone-1",
             1_100
-        ),
+        ).await,
         Err(IdError::Conflict(_))
     ));
     assert!(matches!(
@@ -213,7 +213,7 @@ fn qr_intermediate_states_are_not_a_session() {
             Audience::User,
             "ip",
             1_100
-        ),
+        ).await,
         Err(IdError::Conflict(_))
     ));
 
@@ -224,7 +224,7 @@ fn qr_intermediate_states_are_not_a_session() {
         "phone-1",
         1_200,
     )
-    .unwrap();
+    .await.unwrap();
     let err = qr_login::exchange_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &t.id,
@@ -233,7 +233,7 @@ fn qr_intermediate_states_are_not_a_session() {
         "ip",
         1_300,
     )
-    .expect_err("scanned 不等于 approved");
+    .await.expect_err("scanned 不等于 approved");
     assert!(matches!(err, IdError::Conflict(_)), "实际: {err}");
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
@@ -243,13 +243,13 @@ fn qr_intermediate_states_are_not_a_session() {
 }
 
 /// #684 3B-2b：扫码兑换在真实 PostgreSQL 上采用批准者设备并只开一条会话的 parity。
-#[test]
-fn postgres_qr_exchange_adopts_device_and_single_use() {
-    let Some(()) = pg::with_pg(|exec| {
+#[tokio::test]
+async fn postgres_qr_exchange_adopts_device_and_single_use() {
+    let Some(()) = pg::with_pg(|exec| Box::pin(async move {
         let user = pg::unique_tag("pg-exch");
         let dev = format!("{user}-dev");
-        pg::seed_user(exec, &user, 1_000);
-        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).expect("create on pg");
+        pg::seed_user(exec, &user, 1_000).await;
+        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).await.expect("create on pg");
         wxlike_identity::qr_login::bind_with(
             exec,
             &wxlike_identity::qr_login::QrBindInput {
@@ -263,11 +263,11 @@ fn postgres_qr_exchange_adopts_device_and_single_use() {
                 now: 1_000,
             },
         )
-        .expect("bind on pg");
+        .await.expect("bind on pg");
         wxlike_identity::qr_login::scan_with(exec, &ticket.secret, &user, 1_100)
-            .expect("scan on pg");
+            .await.expect("scan on pg");
         wxlike_identity::qr_login::approve_with(exec, &ticket.id, &user, 1_200)
-            .expect("approve on pg");
+            .await.expect("approve on pg");
         let grant = wxlike_identity::qr_login::exchange_with(
             exec,
             &ticket.id,
@@ -276,10 +276,10 @@ fn postgres_qr_exchange_adopts_device_and_single_use() {
             "127.0.0.1",
             1_300,
         )
-        .expect("exchange on pg");
+        .await.expect("exchange on pg");
         assert!(!grant.access_token.is_empty());
         let device = wxlike_identity::device::get_with(exec, &dev)
-            .expect("device query")
+            .await.expect("device query")
             .expect("device adopted on pg");
         assert_eq!(device.user_id, user);
         // 同一挑战只能兑换一次。
@@ -291,9 +291,9 @@ fn postgres_qr_exchange_adopts_device_and_single_use() {
             "127.0.0.1",
             1_400
         )
-        .is_err());
-        pg::cleanup_user(exec, &user);
-    }) else {
+        .await.is_err());
+        pg::cleanup_user(exec, &user).await;
+    })).await else {
         return;
     };
 }

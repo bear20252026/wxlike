@@ -33,56 +33,8 @@ pub(crate) fn mail_port<T>(
     r.map_err(|e| PlatformError::Mail(e.to_string()))
 }
 
-/// 同步领域入口等待异步信箱端口的受控桥。
-///
-/// 仅用于仍为同步签名、且生产调用方已位于 `spawn_blocking` 的历史领域方法
-/// （成员快照刷新等）；async 路径应直接 `.await` 端口。多线程 runtime 下在
-/// 作用域线程经同一 runtime 的 `Handle::block_on` 驱动（不新建长期 runtime），
-/// current-thread/无 runtime 的测试上下文使用临时 current-thread runtime。
-pub fn block_on_message_port<F, T>(future: F) -> Result<T>
-where
-    F: std::future::Future<Output = std::result::Result<T, wxlike_message::MessageStorePortError>>
-        + Send,
-    T: Send,
-{
-    fn map<T>(r: std::result::Result<T, wxlike_message::MessageStorePortError>) -> Result<T> {
-        mail_port(r)
-    }
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
-            let out = std::thread::scope(|scope| {
-                scope
-                    .spawn(|| handle.block_on(future))
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            });
-            map(out)
-        }
-        Ok(_) => std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .map_err(|e| {
-                            PlatformError::Internal(format!("mailbox helper runtime: {e}"))
-                        })
-                        .and_then(|rt| map(rt.block_on(future)))
-                })
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        }),
-        Err(_) => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| PlatformError::Internal(format!("mailbox helper runtime: {e}")))
-            .and_then(|rt| map(rt.block_on(future))),
-    }
-}
-
 /// 待写入信箱的成员快照任务：在阻塞线程里收集好属主与成员名单，
-/// 由 async 请求路径直接 `.await` 端口执行，不再经 [`block_on_message_port`]
-/// 同步桥在阻塞池里再套一层 `Handle::block_on`。
+/// 由 async 请求路径直接 `.await` 端口执行。
 ///
 /// 快照任务只持有可跨线程移动的 `Arc<dyn MessageStorePort>` 与已归集数据；
 /// 不持有 `StorageConnection` 锁守卫，因此不会跨 `await` 持锁。
@@ -119,14 +71,6 @@ impl PendingMemberSnapshot {
         )
     }
 
-    /// 同步领域方法等待快照写入。调用方必须已位于阻塞池/非 async 上下文中，
-    /// 与 [`block_on_message_port`] 的约束相同。
-    pub fn apply_blocking(self) -> Result<()> {
-        block_on_message_port(
-            self.store
-                .reset_member_snapshot((self.owner_type, &self.owner_id), &self.member_ids),
-        )
-    }
 }
 
 /// 直聊 id 的两半；不是恰好 `d-a~b` 形状就返回 `None`。
@@ -168,21 +112,21 @@ pub enum SyncView {
 
 impl Platform {
     /// 会话 → 属主类型。direct 由 id 推导，其余查 `conv_owner`。
-    pub(crate) fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
+    pub(crate) async fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
         let c = self.db().acquire();
-        owner_kind_on_port(&c, conv)
+        owner_kind_on_port(&c, conv).await
     }
 
     /// 登记会话属主（建群 / 建频道时调用）。幂等。
     /// #684 3B-2f：关系域建群路径迁入 server 后仍需登记属主，提升为 `pub`。
-    pub(crate) fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
+    pub(crate) async fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
         let name = match kind {
             wxlike_message::OwnerType::Direct => "direct",
             wxlike_message::OwnerType::Group => "group",
             wxlike_message::OwnerType::Channel => "channel",
         };
         let c = self.db().acquire();
-        set_owner_kind_row(&c, conv, name)?;
+        set_owner_kind_row(&c, conv, name).await?;
         Ok(())
     }
 
@@ -192,7 +136,7 @@ impl Platform {
     /// （经 `ConversationAccess` 门面）都调它。#683 前它住在已删除的
     /// `domain/media.rs`（媒体下载授权复用），旧媒体 REST 面删除后迁到会话读域
     /// `domain/read.rs`，避免这条通用授权方法随 media 模块一起消失。
-    pub(crate) fn may_read_conv(&self, user_id: &str, conv_id: &str) -> bool {
+    pub(crate) async fn may_read_conv(&self, user_id: &str, conv_id: &str) -> bool {
         if let Some(rest) = conv_id.strip_prefix("d-") {
             let mut parts = rest.split('~');
             let (Some(a), Some(b), None) = (parts.next(), parts.next(), parts.next()) else {
@@ -201,7 +145,7 @@ impl Platform {
             return a == user_id || b == user_id;
         }
         // #684 3B-2f：群成员判定经关系事实端口（server RelationsService 注入）。
-        self.rel_is_group_member(conv_id, user_id).unwrap_or(false)
+        self.rel_is_group_member(conv_id, user_id).await.unwrap_or(false)
     }
 
     /// 调用者是不是这个会话的参与者（AUTHZ-012 / #230）。
@@ -284,7 +228,7 @@ impl Platform {
         client_version: u64,
     ) -> Result<SyncView> {
         self.assert_conv_participant(user_id, conv).await?;
-        let owner = self.owner_kind_of(conv)?;
+        let owner = self.owner_kind_of(conv).await?;
         let store = self
             .message_port()
             .ok_or(PlatformError::Mail("mailbox unavailable".into()))?;
@@ -301,15 +245,15 @@ impl Platform {
 }
 
 /// 在已借出的 [`StorageConnection`] 上解析会话属主类型（ADR-28 端口版）。
-fn owner_kind_on_port(
-    port: &StorageConnection<'_>,
+async fn owner_kind_on_port(
+    port: &StorageConnection,
     conv: &str,
 ) -> Result<wxlike_message::OwnerType> {
     use wxlike_message::OwnerType;
     if conv.starts_with("d-") {
         return Ok(OwnerType::Direct);
     }
-    let kind = owner_kind(port, conv)?;
+    let kind = owner_kind(port, conv).await?;
     match kind.as_deref() {
         Some("group") => Ok(OwnerType::Group),
         Some("channel") => Ok(OwnerType::Channel),
@@ -324,12 +268,12 @@ fn owner_kind_on_port(
 /// 群聊查 `group_members`；频道查有效角色（专属行优先、否则继承社区角色）。
 /// 查库错误直接传播（#657：不再用 `.ok()` 把 DB 错误吞成 403）；无权限仍 fail-closed。
 async fn participant_on_port(
-    port: &StorageConnection<'_>,
+    port: &StorageConnection,
     user_id: &str,
     conv: &str,
 ) -> Result<wxlike_message::OwnerType> {
     use wxlike_message::OwnerType;
-    let owner = owner_kind_on_port(port, conv)?;
+    let owner = owner_kind_on_port(port, conv).await?;
     let allowed = match owner {
         OwnerType::Direct => {
             direct_participants(conv).is_some_and(|(a, b)| a == user_id || b == user_id)
@@ -345,7 +289,7 @@ async fn participant_on_port(
                 .map_err(crate::error::PlatformError::from)?
                 .is_some()
         }
-        OwnerType::Channel => channel_participant_on_port(port, conv, user_id)?,
+        OwnerType::Channel => channel_participant_on_port(port, conv, user_id).await?,
     };
     if allowed {
         Ok(owner)
@@ -356,21 +300,21 @@ async fn participant_on_port(
 
 /// 频道参与者判定：与 `Platform::effective_channel_role` 同序——专属角色行
 /// （解析失败视为无行）优先，否则继承社区角色；频道缺失 / 无角色均为非成员。
-fn channel_participant_on_port(
-    port: &StorageConnection<'_>,
+async fn channel_participant_on_port(
+    port: &StorageConnection,
     channel: &str,
     user_id: &str,
 ) -> Result<bool> {
     if let Some(role_str) =
-        crate::domain::repo::communities::channel_role_raw(port, channel, user_id)?
+        crate::domain::repo::communities::channel_role_raw(port, channel, user_id).await?
     {
         if crate::domain::communities::ChannelRole::parse(&role_str).is_some() {
             return Ok(true);
         }
     }
-    let Some(community) = crate::domain::repo::communities::channel_community(port, channel)?
+    let Some(community) = crate::domain::repo::communities::channel_community(port, channel).await?
     else {
         return Ok(false);
     };
-    Ok(crate::domain::repo::communities::community_role(port, &community, user_id)?.is_some())
+    Ok(crate::domain::repo::communities::community_role(port, &community, user_id).await?.is_some())
 }

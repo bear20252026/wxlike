@@ -22,12 +22,12 @@ pub(crate) struct RefreshBody {
 ///
 /// 平台已在事务内吊销整条 sid 链；这里的本地同步仅为让同 sid 旧 access 在门内立即失效，
 /// 任何一步失败都不改变 401 结论（调用方以 `let _ =` 丢弃结果）。
-fn sync_replayed_sid_blocking(app: Shared, sid: String) -> Result<()> {
+async fn sync_replayed_sid_blocking(app: Shared, sid: String) -> Result<()> {
     if let Some(target) = app.accounts.session_by_sid(&sid)? {
         app.accounts.delete_sessions_by_sid(&sid)?;
         if let Some(uid) = target.platform_user_id.as_deref() {
             if let Some(iss) = app.session_issuer() {
-                let _ = iss.revoke_sid_chain(uid, &sid);
+                let _ = iss.revoke_sid_chain(uid, &sid).await;
             }
         }
     }
@@ -99,9 +99,7 @@ pub(in crate::http) async fn refresh(
 
     // 只读预读：平台 scoped 方法把"audience 不符"与"无效/过期"都归为 Unauthorized，
     // 这里先按链上真实 audience 区分，且不消费该 refresh。
-    let chain_issuer = issuer.clone();
-    let chain_token = refresh_token.clone();
-    let info = offload(move || chain_issuer.refresh_chain(&chain_token)).await?;
+    let info = issuer.refresh_chain(&refresh_token).await?;
     let Some(info) = info else {
         return Err(AdminError::RefreshInvalid);
     };
@@ -113,9 +111,7 @@ pub(in crate::http) async fn refresh(
     }
 
     // 真实旋转（平台侧一次性条件更新 + 同 sid 续链，重放由平台事务吊销整链）。
-    let rotate_issuer = issuer.clone();
-    let rotate_token = refresh_token.clone();
-    let rotated = offload(move || rotate_issuer.rotate(&rotate_token)).await;
+    let rotated = issuer.rotate(&refresh_token).await;
     let pair = match rotated {
         Ok(pair) => pair,
         Err(AdminError::RefreshReplayed(sid)) => {
@@ -123,7 +119,7 @@ pub(in crate::http) async fn refresh(
             // 保证同 sid 的旧 access 在门内也立即失效（best-effort，不改变 401 结论）。
             let sync_app = app.clone();
             let sync_sid = sid.clone();
-            let _ = offload(move || sync_replayed_sid_blocking(sync_app, sync_sid)).await;
+            let _ = sync_replayed_sid_blocking(sync_app, sync_sid).await;
             tracing::warn!(sid = %sid, "admin refresh 重放，已同步吊销本地桥接与台账");
             return Err(AdminError::RefreshReplayed(sid));
         }

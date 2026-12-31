@@ -75,63 +75,46 @@ impl Platform {
         // 持有 clone 出来的 Db 与 owned 参数），不在 tokio worker 上跑 SQL。
         // 事务体抽到模块级同步 helper `insert_thread_with_subs`：async fn 原文
         // 不直接出现同步事务调用（#656 守卫规则 1 扫描 async fn 函数体原文）。
-        let db = self.db().clone();
-        let insert_id = id.clone();
-        let insert_channel = channel.to_owned();
-        let insert_title = title.to_owned();
-        let insert_actor = actor.to_owned();
-        let inserted = tokio::task::spawn_blocking(move || {
-            insert_thread_with_subs(
-                &db,
-                &insert_id,
-                &insert_channel,
-                root_seq,
-                &insert_title,
-                &insert_actor,
-                now,
-            )
-        })
-        .await;
-        crate::storage::join_blocking(inserted)?;
+        insert_thread_with_subs(self.db(), &id, channel, root_seq, title, actor, now).await?;
         Ok(id)
     }
 
-    pub(crate) fn list_threads(&self, channel: &str, user: &str) -> Result<Vec<ThreadRow>> {
+    pub(crate) async fn list_threads(&self, channel: &str, user: &str) -> Result<Vec<ThreadRow>> {
         let channel = validate::id(channel)?;
-        let Some(community) = self.channel_community(channel)? else {
+        let Some(community) = self.channel_community(channel).await? else {
             return Err(PlatformError::NotFound);
         };
-        self.require_member(&community, user)?;
+        self.require_member(&community, user).await?;
         let c = self.db().acquire();
-        repo_list_threads(&c, channel)
+        repo_list_threads(&c, channel).await
     }
 
     /// 社区内**全部**话题（跨频道），带回复数与"我是否订阅"。
     ///
     /// 这是 C4 的 `/api/community/{id}/threads`：客户端只需要一个入口就能把
     /// "社区里正在讨论什么"列出来，不必先枚举频道再逐个问。
-    pub(crate) fn community_threads(
+    pub(crate) async fn community_threads(
         &self,
         community: &str,
         user: &str,
         limit: usize,
     ) -> Result<Vec<CommunityThreadRow>> {
         let community = validate::id(community)?;
-        self.require_member(community, user)?;
+        self.require_member(community, user).await?;
         let limit = limit.clamp(1, 200) as i64;
         let c = self.db().acquire();
-        repo_community_threads(&c, community, user, limit)
+        repo_community_threads(&c, community, user, limit).await
     }
 
-    fn thread_community(&self, thread: &str) -> Result<String> {
+    async fn thread_community(&self, thread: &str) -> Result<String> {
         let c = self.db().acquire();
-        repo_thread_community(&c, thread)?.ok_or(PlatformError::NotFound)
+        repo_thread_community(&c, thread).await?.ok_or(PlatformError::NotFound)
     }
 
     /// 话题属于哪个频道：推送要挂回频道会话，客户端才认得这条信封。
-    fn thread_channel(&self, thread: &str) -> Result<String> {
+    async fn thread_channel(&self, thread: &str) -> Result<String> {
         let c = self.db().acquire();
-        repo_thread_channel(&c, thread)?.ok_or(PlatformError::NotFound)
+        repo_thread_channel(&c, thread).await?.ok_or(PlatformError::NotFound)
     }
 
     /// 话题内回复的**写入部分**：落话题自持序列（绝不写频道信箱，不变式 3），
@@ -142,7 +125,7 @@ impl Platform {
     /// 同步 SQL 全程占住 await 上下文。现在签名回到同步，写与读仍在**同一次
     /// 阻塞执行**里按原顺序跑完（`offload`），扇出留给 handler 在 async 侧做。
     /// 返回 `(seq, channel, 扇出名单)`。
-    pub(crate) fn post_thread_reply(
+    pub(crate) async fn post_thread_reply(
         &self,
         thread: &str,
         actor: &str,
@@ -150,8 +133,8 @@ impl Platform {
     ) -> Result<(i64, String, Vec<String>)> {
         let thread = validate::id(thread)?;
         let actor = validate::id(actor)?;
-        let channel = self.thread_channel(thread)?;
-        self.require_in_channel(&channel, actor, crate::domain::perms::Perm::PostMessage)?;
+        let channel = self.thread_channel(thread).await?;
+        self.require_in_channel(&channel, actor, crate::domain::perms::Perm::PostMessage).await?;
         if text.is_empty() || text.chars().count() > 5_000 {
             return Err(PlatformError::BadInput("text required"));
         }
@@ -163,10 +146,10 @@ impl Platform {
                 actor,
                 text,
                 wxlike_core::types::now_ms() as i64,
-            )?
+            ).await?
         };
         let to: Vec<String> = {
-            let roster = self.thread_fanout(thread)?;
+            let roster = self.thread_fanout(thread).await?;
             roster.into_iter().filter(|u| u.as_str() != actor).collect()
         };
         Ok((seq, channel.to_string(), to))
@@ -176,14 +159,14 @@ impl Platform {
     ///
     /// 信箱的 `MessageStore::members` 回答"谁拥有这个会话"，这一层回答"其中谁
     /// 要被打扰"——退订或静音只把推送拿掉，**读**话题与频道时间线都不受影响。
-    pub(crate) fn thread_fanout(&self, thread: &str) -> Result<Vec<String>> {
+    pub(crate) async fn thread_fanout(&self, thread: &str) -> Result<Vec<String>> {
         let thread = validate::id(thread)?;
-        let community = self.thread_community(thread)?;
+        let community = self.thread_community(thread).await?;
         let c = self.db().acquire();
-        repo_thread_fanout(&c, thread, &community)
+        repo_thread_fanout(&c, thread, &community).await
     }
 
-    pub(crate) fn fetch_thread_messages(
+    pub(crate) async fn fetch_thread_messages(
         &self,
         thread: &str,
         user: &str,
@@ -191,20 +174,20 @@ impl Platform {
         limit: usize,
     ) -> Result<Vec<(i64, String, String, i64)>> {
         let thread = validate::id(thread)?;
-        let community = self.thread_community(thread)?;
-        self.require_member(&community, user)?;
+        let community = self.thread_community(thread).await?;
+        self.require_member(&community, user).await?;
         let limit = limit.clamp(1, 200) as i64;
         let c = self.db().acquire();
-        repo_fetch_thread_messages(&c, thread, after_seq, limit)
+        repo_fetch_thread_messages(&c, thread, after_seq, limit).await
     }
 
-    pub(crate) fn subscribe_thread(&self, thread: &str, user: &str) -> Result<()> {
-        self.set_thread_subscription(thread, user, false)
+    pub(crate) async fn subscribe_thread(&self, thread: &str, user: &str) -> Result<()> {
+        self.set_thread_subscription(thread, user, false).await
     }
 
     /// 订阅 / 改静音状态。静音的人**仍在订阅名单里**（他要在话题列表里看得见
     /// 这条话题），只是从推送扇出名单里掉出去。
-    pub(crate) fn set_thread_subscription(
+    pub(crate) async fn set_thread_subscription(
         &self,
         thread: &str,
         user: &str,
@@ -212,31 +195,31 @@ impl Platform {
     ) -> Result<()> {
         let thread = validate::id(thread)?;
         let user = validate::id(user)?;
-        let community = self.thread_community(thread)?;
-        self.require_member(&community, user)?;
+        let community = self.thread_community(thread).await?;
+        self.require_member(&community, user).await?;
         let c = self.db().acquire();
-        repo_upsert_thread_sub(&c, thread, user, muted)
+        repo_upsert_thread_sub(&c, thread, user, muted).await
     }
 
-    pub(crate) fn unsubscribe_thread(&self, thread: &str, user: &str) -> Result<()> {
+    pub(crate) async fn unsubscribe_thread(&self, thread: &str, user: &str) -> Result<()> {
         let thread = validate::id(thread)?;
-        let community = self.thread_community(thread)?;
-        self.require_member(&community, user)?;
+        let community = self.thread_community(thread).await?;
+        self.require_member(&community, user).await?;
         let c = self.db().acquire();
-        repo_delete_thread_sub(&c, thread, user)?;
+        repo_delete_thread_sub(&c, thread, user).await?;
         Ok(())
     }
 
     /// 订阅名单（含静音标记）——推送用的是 `Platform::thread_fanout`。
-    pub(crate) fn thread_subscribers(
+    pub(crate) async fn thread_subscribers(
         &self,
         thread: &str,
         user: &str,
     ) -> Result<Vec<ThreadSubscription>> {
-        let community = self.thread_community(thread)?;
-        self.require_member(&community, user)?;
+        let community = self.thread_community(thread).await?;
+        self.require_member(&community, user).await?;
         let c = self.db().acquire();
-        repo_thread_subscribers(&c, thread)
+        repo_thread_subscribers(&c, thread).await
     }
 }
 
@@ -250,7 +233,7 @@ impl Platform {
 ///
 /// 参数为普通 owned/借用数据，配合 clone 出来的 [`crate::db::Db`] 可整体移入
 /// `'static` 阻塞闭包；事务语义、返回值与错误传播与原内联实现完全一致。
-fn insert_thread_with_subs(
+async fn insert_thread_with_subs(
     db: &crate::db::Db,
     id: &str,
     channel: &str,
@@ -259,7 +242,7 @@ fn insert_thread_with_subs(
     actor: &str,
     now: i64,
 ) -> Result<()> {
-    db.with_tx(|c| repo_insert_thread(c, id, channel, root_seq, title, actor, now))
+    db.with_tx(move |c| async move { repo_insert_thread(&c, id, channel, root_seq, title, actor, now).await }).await
 }
 
 #[cfg(test)]
@@ -268,8 +251,8 @@ mod security_tests {
     use crate::Platform;
 
     /// #654：话题标题必须非空、有界、无控制字符（纯函数边界钉死）。
-    #[test]
-    fn thread_title_validation_rejects_empty_oversized_and_control_chars() {
+    #[tokio::test]
+    async fn thread_title_validation_rejects_empty_oversized_and_control_chars() {
         assert!(validate_thread_title("").is_err());
         assert!(validate_thread_title("   \n\t ").is_err());
         assert!(validate_thread_title(&"题".repeat(201)).is_err());
@@ -284,11 +267,11 @@ mod security_tests {
     #[tokio::test]
     async fn create_thread_empty_title_rejected_on_real_path() {
         let p = Platform::in_memory().unwrap();
-        let owner = p.register("owner", "pw").unwrap();
-        let community = p.create_community(&owner, "社群", 10).unwrap();
+        let owner = p.register("owner", "pw").await.unwrap();
+        let community = p.create_community(&owner, "社群", 10).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
-            .unwrap();
+            .await.unwrap();
         assert!(p.create_thread(&channel, &owner, 1, "   ").await.is_err());
         assert!(p.create_thread(&channel, &owner, 1, "").await.is_err());
     }

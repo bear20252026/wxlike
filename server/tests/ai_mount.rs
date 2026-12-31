@@ -221,7 +221,7 @@ async fn recognition_without_provider_fails_honestly() {
     assert!(body["removed"].is_u64());
 
     // 吊销会话 → 同一个 token 立刻 401。
-    stack.platform.revoke_session(&token).unwrap();
+    stack.platform.revoke_session(&token).await.unwrap();
     let (status, _) = send(
         &app,
         request("POST", "/api/v1/recognition/jobs", Some(&token), Some(ocr)),

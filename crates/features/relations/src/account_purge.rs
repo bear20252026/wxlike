@@ -135,7 +135,6 @@ pub async fn purge_account_relations_labels_via<E: RelExec + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
     use crate::testing::db;
     use rusqlite::{params, Connection};
 
@@ -554,9 +553,29 @@ mod tests {
         group_deletes: std::cell::RefCell<Vec<Vec<String>>>,
     }
 
-    #[async_trait(?Send)]
+    fn ready<T>(
+        fut: std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<T>> + Send + '_>,
+        >,
+    ) -> Result<T> {
+        use std::task::{Context, Poll};
+        let waker = std::task::Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut fut = fut;
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("SQLite RelExec future 应同步 ready"),
+        }
+    }
+
     impl<'a> RelExec for RecordingExec<'a> {
-        async fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
+        fn exec<'b>(
+            &'b self,
+            sql: &'b str,
+            params: &'b [RelParam],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<usize>> + Send + 'b>,
+        > {
             if sql.contains("DELETE FROM group_members") {
                 let texts: Vec<String> = params
                     .iter()
@@ -567,31 +586,54 @@ mod tests {
                     .collect();
                 self.group_deletes.borrow_mut().push(texts);
             }
-            self.conn.exec(sql, params).await
+            let res = ready(self.conn.exec(sql, params));
+            Box::pin(std::future::ready(res))
         }
-        async fn query(
-            &self,
-            sql: &str,
-            params: &[RelParam],
-            kinds: &[crate::exec::RelKind],
-        ) -> Result<Option<Vec<crate::exec::RelValue>>> {
-            self.conn.query(sql, params, kinds).await
+
+        fn query<'b>(
+            &'b self,
+            sql: &'b str,
+            params: &'b [RelParam],
+            kinds: &'b [crate::exec::RelKind],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Option<Vec<crate::exec::RelValue>>>,
+                    > + Send
+                    + 'b,
+            >,
+        > {
+            let res = ready(self.conn.query(sql, params, kinds));
+            Box::pin(std::future::ready(res))
         }
-        async fn query_many(
-            &self,
-            sql: &str,
-            params: &[RelParam],
-            kinds: &[crate::exec::RelKind],
-        ) -> Result<Vec<Vec<crate::exec::RelValue>>> {
-            self.conn.query_many(sql, params, kinds).await
+
+        fn query_many<'b>(
+            &'b self,
+            sql: &'b str,
+            params: &'b [RelParam],
+            kinds: &'b [crate::exec::RelKind],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Vec<Vec<crate::exec::RelValue>>>,
+                    > + Send
+                    + 'b,
+            >,
+        > {
+            let res = ready(self.conn.query_many(sql, params, kinds));
+            Box::pin(std::future::ready(res))
         }
-        async fn insert_returning(
-            &self,
-            sql: &str,
-            params: &[RelParam],
-            returning_col: &str,
-        ) -> Result<i64> {
-            self.conn.insert_returning(sql, params, returning_col).await
+
+        fn insert_returning<'b>(
+            &'b self,
+            sql: &'b str,
+            params: &'b [RelParam],
+            returning_col: &'b str,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<i64>> + Send + 'b>,
+        > {
+            let res = ready(self.conn.insert_returning(sql, params, returning_col));
+            Box::pin(std::future::ready(res))
         }
     }
 

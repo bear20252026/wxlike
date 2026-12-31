@@ -108,7 +108,7 @@ impl Platform {
         )
         .await
         .map_err(PlatformError::from)?;
-        pending.finish(&self.governance).map_err(id_err)
+        pending.finish(&self.governance).await.map_err(id_err)
     }
 
     /// 解封（可逆，留痕）。
@@ -127,7 +127,7 @@ impl Platform {
         )
         .await
         .map_err(PlatformError::from)?;
-        pending.finish(&self.governance).map_err(id_err)
+        pending.finish(&self.governance).await.map_err(id_err)
     }
 
     /// 撤销设备：同事务作废该设备的会话/刷新链/step-up。
@@ -297,7 +297,7 @@ impl Platform {
             &format!("admin.privacy.{kind}.start"),
             target,
             &format!("trace={trace} reason={reason}"),
-        );
+        ).await;
         Ok(view)
     }
 

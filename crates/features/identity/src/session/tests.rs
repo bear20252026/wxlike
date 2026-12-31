@@ -4,7 +4,7 @@ use super::*;
 use crate::testing::db;
 use rusqlite::params;
 
-fn device(conn: &Connection, user: &str, id: &str, now: i64) {
+async fn device(conn: &Connection, user: &str, id: &str, now: i64) {
     let reg = crate::device::Registration {
         platform: "android".into(),
         ..Default::default()
@@ -15,7 +15,7 @@ fn device(conn: &Connection, user: &str, id: &str, now: i64) {
 #[tokio::test]
 async fn open_authenticate_logout_roundtrip() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
     let grant = open_default(
         &conn,
         "u1",
@@ -24,7 +24,7 @@ async fn open_authenticate_logout_roundtrip() {
         "1.2.3.4",
         1_000,
     )
-    .expect("grant");
+    .await.expect("grant");
     assert_eq!(grant.audience, Audience::User);
     assert!(!grant.audit_label().contains(&grant.access_token));
 
@@ -56,8 +56,8 @@ async fn open_authenticate_logout_roundtrip() {
 #[tokio::test]
 async fn audience_is_not_interchangeable() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let user_grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let user_grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
     assert!(matches!(
         authenticate_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -68,7 +68,7 @@ async fn audience_is_not_interchangeable() {
         Err(IdError::Unauthorized("wrong audience"))
     ));
     let admin_grant =
-        open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_000).unwrap();
+        open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_000).await.unwrap();
     assert!(matches!(
         authenticate_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -83,8 +83,8 @@ async fn audience_is_not_interchangeable() {
 #[tokio::test]
 async fn expired_token_is_rejected_and_purged() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let grant = open(&conn, "u1", "dev-aaaa1111", Audience::User, 10, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let grant = open(&conn, "u1", "dev-aaaa1111", Audience::User, 10, "", 1_000).await.unwrap();
     assert!(matches!(
         authenticate_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -102,9 +102,9 @@ async fn expired_token_is_rejected_and_purged() {
 #[tokio::test]
 async fn revoked_device_loses_api_access() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
-    let out = crate::device::revoke(&conn, "u1", "dev-aaaa1111", 1_100).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
+    let out = crate::device::revoke(&conn, "u1", "dev-aaaa1111", 1_100).await.unwrap();
     assert_eq!(out.sessions, 1);
     assert!(matches!(
         authenticate_with(
@@ -121,7 +121,7 @@ async fn revoked_device_loses_api_access() {
 async fn unknown_device_cannot_open() {
     let conn = db();
     assert!(matches!(
-        open_default(&conn, "u1", "dev-missing0", Audience::User, "", 1_000),
+        open_default(&conn, "u1", "dev-missing0", Audience::User, "", 1_000).await,
         Err(IdError::NotFound(_))
     ));
 }
@@ -130,9 +130,9 @@ async fn unknown_device_cannot_open() {
 async fn serial_rotation_invalidates_every_issued_token() {
     // 上游 `serial_num`：换一次序列号 = 作废之前签发的**全部**令牌。
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
-    let b = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_001).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
+    let b = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_001).await.unwrap();
     assert_eq!(
         current_serial_with(&crate::sqlport::SqliteExec(&conn)).await.unwrap(),
         0
@@ -153,7 +153,7 @@ async fn serial_rotation_invalidates_every_issued_token() {
             Err(IdError::Unauthorized("invalid or expired token"))
         ));
     }
-    let fresh = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_100).unwrap();
+    let fresh = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_100).await.unwrap();
     authenticate_with(
         &crate::sqlport::SqliteExec(&conn),
         &fresh.access_token,
@@ -180,13 +180,17 @@ async fn concurrent_serial_rotations_return_each_distinct_serial() {
         for _ in 0..2 {
             handles.push(scope.spawn(|| {
                 let conn = file.connect().unwrap();
-                let mut out = Vec::new();
-                for i in 0..10 {
-                    out.push(
-                        rotate_serial_with(&crate::sqlport::SqliteExec(&conn), 1_000 + i).await.unwrap(),
-                    );
-                }
-                out
+                crate::test_block_on(async {
+                    let mut out = Vec::new();
+                    for i in 0..10 {
+                        out.push(
+                            rotate_serial_with(&crate::sqlport::SqliteExec(&conn), 1_000 + i)
+                                .await
+                                .unwrap(),
+                        );
+                    }
+                    out
+                })
             }));
         }
         for handle in handles {
@@ -210,8 +214,8 @@ async fn concurrent_serial_rotations_return_each_distinct_serial() {
 #[tokio::test]
 async fn admin_audience_needs_root_level_and_is_not_reachable_with_user_token() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let user = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let user = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
     let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &user.sid).await
         .unwrap()
         .expect("sidecar row");
@@ -241,7 +245,7 @@ async fn admin_audience_needs_root_level_and_is_not_reachable_with_user_token() 
         ).await,
         Err(IdError::Unauthorized(_))
     ));
-    let admin = open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_100).unwrap();
+    let admin = open_default(&conn, "u1", "dev-aaaa1111", Audience::Admin, "", 1_100).await.unwrap();
     let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &admin.sid).await
         .unwrap()
         .expect("sidecar row");
@@ -258,13 +262,13 @@ async fn admin_audience_needs_root_level_and_is_not_reachable_with_user_token() 
 #[tokio::test]
 async fn lifetime_zero_falls_back_and_negative_is_refused() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
     // 0 = 没表态 → 用 ACCESS_TTL_MS（上游 GenSecret 的同一条）。
-    let dflt = open(&conn, "u1", "dev-aaaa1111", Audience::User, 0, "", 1_000).unwrap();
+    let dflt = open(&conn, "u1", "dev-aaaa1111", Audience::User, 0, "", 1_000).await.unwrap();
     assert_eq!(dflt.expires_at, 1_000 + ACCESS_TTL_MS);
     // 负数 = 签一枚已经死的令牌 → 直接拒。
     assert!(matches!(
-        open(&conn, "u1", "dev-aaaa1111", Audience::User, -1, "", 1_000),
+        open(&conn, "u1", "dev-aaaa1111", Audience::User, -1, "", 1_000).await,
         Err(IdError::Expired)
     ));
 }
@@ -272,7 +276,7 @@ async fn lifetime_zero_falls_back_and_negative_is_refused() {
 #[tokio::test]
 async fn temp_session_carries_no_login_flag_and_cannot_rotate() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
     let temp = open_temp(
         &conn,
         "u1",
@@ -282,7 +286,7 @@ async fn temp_session_carries_no_login_flag_and_cannot_rotate() {
         "",
         1_000,
     )
-    .unwrap();
+    .await.unwrap();
     let rec = token_record_with(&crate::sqlport::SqliteExec(&conn), &temp.sid).await
         .unwrap()
         .expect("sidecar row");
@@ -311,8 +315,8 @@ async fn temp_session_carries_no_login_flag_and_cannot_rotate() {
 #[tokio::test]
 async fn corrupt_sidecar_fields_fail_closed() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
     conn.execute(
         "UPDATE identity_session_meta SET auth_level = 'roo' WHERE sid = ?1",
         params![grant.sid],
@@ -338,8 +342,8 @@ async fn missing_token_sidecar_fails_closed() {
     // H-34: an access token whose sidecar row disappeared must not
     // authenticate just because the legacy table has no extra constraint.
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    let grant = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
     conn.execute(
         "DELETE FROM identity_session_meta WHERE sid = ?1",
         params![grant.sid],
@@ -359,9 +363,9 @@ async fn missing_token_sidecar_fails_closed() {
 #[tokio::test]
 async fn token_sidecar_must_belong_to_the_same_user() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    device(&conn, "u2", "dev-bbbb2222", 1_000);
-    let grant = open_default(&conn, "u2", "dev-bbbb2222", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    device(&conn, "u2", "dev-bbbb2222", 1_000).await;
+    let grant = open_default(&conn, "u2", "dev-bbbb2222", Audience::User, "", 1_000).await.unwrap();
     conn.execute(
         "UPDATE identity_session_meta SET user_id = 'u1' WHERE sid = ?1",
         params![grant.sid],
@@ -413,10 +417,10 @@ async fn debug_output_redacts_tokens() {
 #[tokio::test]
 async fn logout_all_revokes_every_session() {
     let conn = db();
-    device(&conn, "u1", "dev-aaaa1111", 1_000);
-    device(&conn, "u1", "dev-bbbb2222", 1_000);
-    let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).unwrap();
-    let b = open_default(&conn, "u1", "dev-bbbb2222", Audience::User, "", 1_000).unwrap();
+    device(&conn, "u1", "dev-aaaa1111", 1_000).await;
+    device(&conn, "u1", "dev-bbbb2222", 1_000).await;
+    let a = open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000).await.unwrap();
+    let b = open_default(&conn, "u1", "dev-bbbb2222", Audience::User, "", 1_000).await.unwrap();
     assert_eq!(
         logout_all_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_100).await.unwrap(),
         2

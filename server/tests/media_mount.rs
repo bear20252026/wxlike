@@ -124,7 +124,7 @@ async fn authenticated_request_reaches_the_media_handler() {
     assert_eq!(caps["max_chunk_bytes"], 8 * 1024 * 1024);
 
     // 退出登录（吊销 session）→ 同一个 token 立刻失效。
-    stack.platform.revoke_session(&token).unwrap();
+    stack.platform.revoke_session(&token).await.unwrap();
     let (status, body) = send(
         &app,
         request("GET", "/api/v1/media/capabilities", Some(&token), None),

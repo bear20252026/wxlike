@@ -19,7 +19,7 @@ const MAX_IDEM_KEY_LEN: usize = 128;
 
 impl OrderService {
     pub async fn create(&self, session: &str, request: CreateOrderRequest) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         self.validate_create_input(&request)?;
         let (quote, card) = self.validated_quote(&actor, &request).await?;
         let Some(card) = card else {

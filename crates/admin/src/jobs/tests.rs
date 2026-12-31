@@ -48,8 +48,8 @@ fn services() -> (
     )
 }
 
-#[test]
-fn retry_resumes_the_same_job_instead_of_creating_a_new_one() {
+#[tokio::test]
+async fn retry_resumes_the_same_job_instead_of_creating_a_new_one() {
     let (jobs, _p, _port, _store, _pv) = services();
     let job = jobs.enqueue("transcode", "media_1").unwrap();
     jobs.finish(&job.id, false, "worker crashed").unwrap();
@@ -67,8 +67,8 @@ fn retry_resumes_the_same_job_instead_of_creating_a_new_one() {
     assert_eq!(again.attempts, 1);
 }
 
-#[test]
-fn succeeded_jobs_cannot_be_retried() {
+#[tokio::test]
+async fn succeeded_jobs_cannot_be_retried() {
     let (jobs, _p, _port, _s, _pv) = services();
     let job = jobs.enqueue("push", "msg_1").unwrap();
     jobs.finish(&job.id, true, "").unwrap();
@@ -78,8 +78,8 @@ fn succeeded_jobs_cannot_be_retried() {
     assert!(err.to_string().contains("只有 failed/cancelled"), "{err}");
 }
 
-#[test]
-fn cancel_is_terminal_and_idempotent() {
+#[tokio::test]
+async fn cancel_is_terminal_and_idempotent() {
     let (jobs, _p, _port, _s, _pv) = services();
     let job = jobs.enqueue("sync", "batch_9").unwrap();
     let cancelled = jobs.cancel("ops", Role::Moderator, "t1", &job.id).unwrap();
@@ -107,15 +107,15 @@ fn cancel_is_terminal_and_idempotent() {
     );
 }
 
-#[test]
-fn unknown_job_kind_is_refused() {
+#[tokio::test]
+async fn unknown_job_kind_is_refused() {
     let (jobs, _p, _port, _s, _pv) = services();
     let err = jobs.enqueue("rm -rf /", "x").unwrap_err();
     assert!(err.to_string().contains("未知作业类型"), "{err}");
 }
 
-#[test]
-fn empty_job_list_is_not_an_error() {
+#[tokio::test]
+async fn empty_job_list_is_not_an_error() {
     let (jobs, _p, _port, _s, _pv) = services();
     let page = jobs.list(&JobFilter::default()).unwrap();
     assert_eq!(page.total, 0);
@@ -438,8 +438,8 @@ async fn health_summary_goes_not_ok_when_an_audit_write_was_lost() {
     assert!(summary.exposed.contains("留痕写入失败数"));
 }
 
-#[test]
-fn rate_limiter_allows_burst_then_refuses_with_wait_hint() {
+#[tokio::test]
+async fn rate_limiter_allows_burst_then_refuses_with_wait_hint() {
     let limiter = RateLimiter::new(2, 1.0);
     let t0 = 1_000_000;
     assert!(limiter.check_at("ops", t0).is_ok());
@@ -453,8 +453,8 @@ fn rate_limiter_allows_burst_then_refuses_with_wait_hint() {
     assert!(limiter.check_at("ops", t0 + 1_000).is_ok());
 }
 
-#[test]
-fn job_state_helpers_match_the_public_contract() {
+#[tokio::test]
+async fn job_state_helpers_match_the_public_contract() {
     assert!(JobState::Failed.retryable());
     assert!(JobState::Cancelled.retryable());
     assert!(!JobState::Succeeded.retryable());

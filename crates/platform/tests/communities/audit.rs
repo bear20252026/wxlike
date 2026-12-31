@@ -11,8 +11,8 @@ async fn audit_log_separates_from_run_logs_and_self_reads() {
     let (bob, bob_tok) = signup(&app, "bob").await;
 
     // 审计动作：注册端点内部记录 + 钱包操作审计
-    p.audit(&alice, "wallet.transfer", &bob, "100");
-    p.audit(&bob, "redpacket.create", "", "50");
+    p.audit(&alice, "wallet.transfer", &bob, "100").await;
+    p.audit(&bob, "redpacket.create", "", "50").await;
 
     // 自查：actor 只看到自己的审计条目（运行日志在 tracing/Loki，不在此）
     let (st, body) = call(&app, req("GET", "/api/audit/self", None, Some(&alice_tok))).await;

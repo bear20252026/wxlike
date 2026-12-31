@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::validate;
@@ -74,9 +73,9 @@ async fn livekit_token(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let me = authed.user_id.clone();
     let device = body.device_id;
-    let issued = offload(&platform, move |p| {
-        p.issue_livekit_token(&conv, &me, &device)
-    })
+    let issued = async { let p = &platform; 
+        p.issue_livekit_token(&conv, &me, &device).await
+     }
     .await?;
     Ok(Json(serde_json::json!({
         "url": issued.url,
@@ -96,7 +95,7 @@ async fn state(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let me = authed.user_id.clone();
     let conv_for_task = conv.clone();
-    let view = offload(&platform, move |p| p.call_state(&conv_for_task, &me)).await?;
+    let view = async { let p = &platform; p.call_state(&conv_for_task, &me).await }.await?;
     match view {
         Some(view) => Ok(Json(serde_json::json!({
             "conv_id": view.conv_id,
@@ -129,7 +128,7 @@ async fn start(
             .unwrap_or(DEFAULT_CAPACITY)
     };
     let me = authed.user_id.clone();
-    offload(&platform, move |p| p.start_call(&conv, &me, capacity)).await?;
+    async { let p = &platform; p.start_call(&conv, &me, capacity).await }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -139,7 +138,7 @@ async fn join(
     Path(conv): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let me = authed.user_id.clone();
-    offload(&platform, move |p| p.join_call(&conv, &me)).await?;
+    async { let p = &platform; p.join_call(&conv, &me).await }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -149,7 +148,7 @@ async fn leave(
     Path(conv): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let me = authed.user_id.clone();
-    offload(&platform, move |p| p.leave_call(&conv, &me)).await?;
+    async { let p = &platform; p.leave_call(&conv, &me) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -171,9 +170,9 @@ async fn mute(
     };
     let me = authed.user_id.clone();
     let muted = body.muted;
-    offload(&platform, move |p| {
+    async { let p = &platform; 
         p.mute_in_call(&conv, &me, &target, track, muted)
-    })
+     }
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -191,9 +190,9 @@ async fn mute_all(
     };
     let me = authed.user_id.clone();
     let muted = body.muted;
-    let affected = offload(&platform, move |p| {
+    let affected = async { let p = &platform; 
         p.mute_all_in_call(&conv, &me, track, muted)
-    })
+     }
     .await?;
     Ok(Json(serde_json::json!({ "affected": affected })))
 }
@@ -206,7 +205,7 @@ async fn kick(
 ) -> std::result::Result<StatusCode, ApiError> {
     let target = require_body_target(&body)?;
     let me = authed.user_id.clone();
-    offload(&platform, move |p| p.kick_from_call(&conv, &me, &target)).await?;
+    async { let p = &platform; p.kick_from_call(&conv, &me, &target) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -218,7 +217,7 @@ async fn lock(
 ) -> std::result::Result<StatusCode, ApiError> {
     let me = authed.user_id.clone();
     let value = body.value;
-    offload(&platform, move |p| p.lock_call(&conv, &me, value)).await?;
+    async { let p = &platform; p.lock_call(&conv, &me, value) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -230,7 +229,7 @@ async fn record(
 ) -> std::result::Result<StatusCode, ApiError> {
     let me = authed.user_id.clone();
     let value = body.value;
-    offload(&platform, move |p| p.record_call(&conv, &me, value)).await?;
+    async { let p = &platform; p.record_call(&conv, &me, value) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -242,7 +241,7 @@ async fn hand(
 ) -> std::result::Result<StatusCode, ApiError> {
     let me = authed.user_id.clone();
     let value = body.value;
-    offload(&platform, move |p| p.hand_in_call(&conv, &me, value)).await?;
+    async { let p = &platform; p.hand_in_call(&conv, &me, value) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -254,7 +253,7 @@ async fn transfer(
 ) -> std::result::Result<StatusCode, ApiError> {
     let target = require_body_target(&body)?;
     let me = authed.user_id.clone();
-    offload(&platform, move |p| p.transfer_call(&conv, &me, &target)).await?;
+    async { let p = &platform; p.transfer_call(&conv, &me, &target) }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -269,9 +268,9 @@ async fn post_signal(
     signal.from = me.clone();
     let pushed = signal.clone();
     let (conv_key, actor_key) = (conv.clone(), me.clone());
-    let dropped = offload(&platform, move |p| {
+    let dropped = async { let p = &platform; 
         p.post_call_signal(&conv_key, &actor_key, signal)
-    })
+     }
     .await?;
     emit_room_signal(&platform, &conv, &me, &pushed).await;
     Ok(Json(serde_json::json!({ "dropped": dropped })))
@@ -311,7 +310,7 @@ async fn take_signals(
     Path(conv): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let me = authed.user_id.clone();
-    let signals = offload(&platform, move |p| p.take_call_signals(&conv, &me)).await?;
+    let signals = async { let p = &platform; p.take_call_signals(&conv, &me) }.await?;
     Ok(Json(serde_json::json!({ "signals": signals })))
 }
 
@@ -325,6 +324,6 @@ async fn egress(
     let max_bps = q
         .estimate_bps
         .unwrap_or(wxlike_rtc::sfu::DEFAULT_MAX_EGRESS_BPS);
-    let plan = offload(&platform, move |p| p.call_egress(&conv, &me, max_bps)).await?;
+    let plan = async { let p = &platform; p.call_egress(&conv, &me, max_bps) }.await?;
     Ok(Json(plan))
 }

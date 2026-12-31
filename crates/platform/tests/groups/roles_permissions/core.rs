@@ -213,30 +213,30 @@ async fn the_owner_row_cannot_be_removed() {
 #[tokio::test]
 async fn domain_layer_permissions() {
     let (state, _app, _rec) = mk_app().await;
-    let alice = state.register("alice", "pw").unwrap();
-    let bob = state.register("bob", "pw").unwrap();
-    let carol = state.register("carol", "pw").unwrap();
+    let alice = state.register("alice", "pw").await.unwrap();
+    let bob = state.register("bob", "pw").await.unwrap();
+    let carol = state.register("carol", "pw").await.unwrap();
     let id = state
         .create_group(&alice, "g", &[bob.clone(), carol.clone()])
-        .unwrap();
+        .await.unwrap();
 
     assert!(
-        state.remove_member(&id, &bob, &carol).is_err(),
+        state.remove_member(&id, &bob, &carol).await.is_err(),
         "member cannot kick"
     );
-    assert!(state.is_member(&id, &carol).unwrap(), "target still in");
+    assert!(state.is_member(&id, &carol).await.unwrap(), "target still in");
     assert!(
         state
             .add_members(&id, &bob, std::slice::from_ref(&carol))
-            .is_err(),
+            .await.is_err(),
         "member cannot invite"
     );
-    state.remove_member(&id, &alice, &carol).unwrap();
-    assert!(!state.is_member(&id, &carol).unwrap());
-    assert_eq!(state.role_of(&id, &alice).unwrap(), "owner");
-    assert!(state.role_of(&id, &carol).is_err(), "removed has no role");
-    assert_eq!(state.group_header(&id).unwrap().unwrap().1, "g");
-    assert!(state.group_header("nosuchgroup").unwrap().is_none());
+    state.remove_member(&id, &alice, &carol).await.unwrap();
+    assert!(!state.is_member(&id, &carol).await.unwrap());
+    assert_eq!(state.role_of(&id, &alice).await.unwrap(), "owner");
+    assert!(state.role_of(&id, &carol).await.is_err(), "removed has no role");
+    assert_eq!(state.group_header(&id).await.unwrap().unwrap().1, "g");
+    assert!(state.group_header("nosuchgroup").await.unwrap().is_none());
 }
 
 /// 群成员列表只对成员开放：非成员拿 403，而不是空数组。

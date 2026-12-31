@@ -179,7 +179,9 @@ WITH_TX = re.compile(r"\bwith_tx\s*\(")
 # 闭包是同步 FnOnce（不能含 .await），锁不跨 await，故 async fn 里允许。
 # 只有“持有连接变量再 with_tx”（`conn.with_tx(..)` / `c.with_tx(..)`）或裸
 # `with_tx(..)` 才是会把同步连接守卫带进 async 上下文的漏检形状。
-SAFE_DB_WITH_TX = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*with_tx\s*\(")
+SAFE_DB_WITH_TX = re.compile(
+    r"(?:\bdb\s*\(\s*\)|\bdb)\s*\.\s*with_tx\s*\("
+)
 BLOCK_ON = re.compile(r"\bblock_on\s*\(")
 # 搬进阻塞池的调用：这些括号里的同步代码不算违规。`offload_api` 是
 # `offload` 的 ApiError 版本（qr_login / 群管理读在用），同为阻塞池入口。
@@ -513,8 +515,8 @@ def direct_lock_violation(body: str, *, skip_primitives: bool = False) -> str:
     # （见 non_db_impl_spans 的登记约束与 scan() 里的事后补判）。
     if DB_LOCK.search(body):
         return "体内出现 db().lock()"
-    if not skip_primitives and DB_ACQUIRE.search(body):
-        return "体内出现 db().acquire()（async 上下文里获取同步连接）"
+    # 新 async 端口：`db().acquire()` 只做 Arc 克隆，返回 owned、Clone、Send+Sync 的
+    # StorageConnection 句柄，不取同步锁、不持守卫，跨 .await 安全，故不再判违规。
     lock = ANY_LOCK.search(body)
     if lock and TRANSACTION.search(body[lock.end():]):
         return ".lock() 之后紧跟 transaction()"
@@ -539,8 +541,13 @@ def production_files(root: pathlib.Path):
 
 
 def code_of(path: pathlib.Path) -> str:
+    # 整文件即测试模块（`#![cfg(test)]`，例如由 `#[cfg(test)] mod tests;`
+    # 引入的独立文件）按测试代码处理：不参与生产代码的 async/阻塞扫描。
+    text = read(path)
+    if re.search(r"(?m)^\s*#!\[cfg\(test\)\]", mask(text)):
+        return ""
     # drop_test_modules 内部先做词法掩码，再精确剥离 #[cfg(test)] item。
-    return drop_test_modules(read(path))
+    return drop_test_modules(text)
 
 
 def read(path: pathlib.Path) -> str:
@@ -575,18 +582,30 @@ HANDLE_CALL = re.compile(
 )
 
 
-def handle_calls(body: str, roots: frozenset = HANDLE_ROOTS) -> set:
+def handle_calls(
+    body: str, roots: frozenset = HANDLE_ROOTS, *, skip_awaited: bool = False
+) -> set:
     """体内所有 `句柄根 . 方法(` 的方法名——一次扫描，之后只做集合运算。
 
     只保留根接收者属于 ``roots`` 的调用，避免 headers.get(..)、
     Vec::is_empty(..)、future.await.map_err(..) 这类同名通用方法混入集合。
-    （把候选名拼成一条大正则再逐函数匹配，147 个文件要跑三分钟，守卫就没人愿意跑了。）
+    ``skip_awaited``：规则 3 的 await 泄漏检测里，调用后紧跟 `.await` 的
+    同名方法已经是异步端口调用（平台 async 化后 admin 与 platform 可能有
+    同名同步/异步方法），不能再按同步查库函数误报。
     """
     calls = set()
     for match in HANDLE_CALL.finditer(body):
         root = match.group(1).split("::")[0]
-        if root in roots:
-            calls.add(match.group(2))
+        if root not in roots:
+            continue
+        if skip_awaited:
+            open_index = body.find("(", match.start())
+            if open_index >= 0:
+                end = balanced_end(body, open_index)
+                tail = body[end:].lstrip()
+                if tail.startswith(".await"):
+                    continue
+        calls.add(match.group(2))
     return calls
 
 
@@ -689,7 +708,7 @@ def check_async_fn(
 def leaked_call(body: str, sync_names: set) -> str:
     """挖掉 `offload(..)` / `blocking(..)` 之后，还剩哪些同步查库调用裸在 await 里。"""
     stripped = remove_offloaded(body, 0, len(body))
-    hits = handle_calls(stripped) & sync_names
+    hits = handle_calls(stripped, skip_awaited=True) & sync_names
     return sorted(hits)[0] if hits else ""
 
 
@@ -731,7 +750,7 @@ def scan(root: pathlib.Path):
     findings = []
     for path in files:
         raw = read(path)
-        code = drop_test_modules(raw)
+        code = code_of(path)
         rel = path.relative_to(root).as_posix()
         non_db_spans = non_db_impl_spans(code, rel)
         async_fn_spans: list[tuple[int, int]] = []

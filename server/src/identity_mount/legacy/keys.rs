@@ -16,7 +16,7 @@ use wxlike_risk::Action;
 
 use crate::mount_common::actor_or_response;
 
-use super::super::support::{platform_call_api, IdentityState};
+use super::super::support::IdentityState;
 
 pub(super) fn routes() -> Router<IdentityState> {
     Router::new()
@@ -35,10 +35,10 @@ async fn publish(
     };
     let bundle: PreKeyBundle = serde_json::from_slice(&body)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid prekey bundle body"))?;
-    platform_call_api(&s.platform, move |p| {
-        p.publish_keys(&me, &bundle).map_err(ApiError::from)
-    })
-    .await?;
+    s.platform
+        .publish_keys(&me, &bundle)
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -47,10 +47,7 @@ async fn own(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Respo
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
-    let bundle: PreKeyBundle = platform_call_api(&s.platform, move |p| {
-        p.own_keys(&me).map_err(ApiError::from)
-    })
-    .await?;
+    let bundle: PreKeyBundle = s.platform.own_keys(&me).await.map_err(ApiError::from)?;
     Ok(Json(bundle).into_response())
 }
 
@@ -64,23 +61,33 @@ async fn claim(
         Err(resp) => return Ok(*resp),
     };
     let target = user_id;
-    let claimed: Option<PreKeyBundle> = platform_call_api(&s.platform, move |p| {
-        if me != target && !p.may_claim_keys_of(&me, &target).map_err(ApiError::from)? {
-            // 404 而非 403：不确认"这个用户存在"，与 moments 的陌生人策略同款。
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such user"));
-        }
-        let risk_key = format!("{me}:{target}");
-        p.risk_gate(Action::ClaimKeys, &risk_key, None)
+    if me != target
+        && !s
+            .platform
+            .may_claim_keys_of(&me, &target)
+            .await
+            .map_err(ApiError::from)?
+    {
+        // 404 而非 403：不确认"这个用户存在"，与 moments 的陌生人策略同款。
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such user"));
+    }
+    let risk_key = format!("{me}:{target}");
+    s.platform
+        .risk_gate(Action::ClaimKeys, &risk_key, None)
+        .await
+        .map_err(ApiError::from)?;
+    let claimed = s
+        .platform
+        .claim_key(&target)
+        .await
+        .map_err(ApiError::from)?;
+    // 成功的认领才计数：失败重试不该吃掉正常用户的配额。
+    if claimed.is_some() {
+        s.platform
+            .risk_record(Action::ClaimKeys, &risk_key)
+            .await
             .map_err(ApiError::from)?;
-        let claimed = p.claim_key(&target).map_err(ApiError::from)?;
-        // 成功的认领才计数：失败重试不该吃掉正常用户的配额。
-        if claimed.is_some() {
-            p.risk_record(Action::ClaimKeys, &risk_key)
-                .map_err(ApiError::from)?;
-        }
-        Ok(claimed)
-    })
-    .await?;
+    }
     match claimed {
         Some(bundle) => Ok(Json(bundle).into_response()),
         None => Err(ApiError::new(StatusCode::NOT_FOUND, "no such user")),

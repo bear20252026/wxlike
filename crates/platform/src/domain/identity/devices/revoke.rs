@@ -27,7 +27,7 @@ impl Platform {
         }
 
         // 2) sid 兜底（sid 长度上限 32，超长不尝试，避免把畸形串当 sid）。
-        if id.len() <= 32 && self.revoke_session_by_sid(user_id, id)? {
+        if id.len() <= 32 && self.revoke_session_by_sid(user_id, id).await? {
             self.revoke_refresh_of_sid(id).await?;
             return Ok(1);
         }
@@ -36,7 +36,7 @@ impl Platform {
         if let Some(platform) = id.strip_prefix("push:") {
             if !platform.is_empty() {
                 let c = self.db().acquire();
-                return devices_repo::delete(&c, user_id, platform);
+                return devices_repo::delete(&c, user_id, platform).await;
             }
         }
 

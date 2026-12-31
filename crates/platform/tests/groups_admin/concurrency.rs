@@ -19,6 +19,10 @@ use rusqlite::OptionalExtension as _;
 use serde_json::Value;
 use wxlike_platform::PlatformState;
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+}
+
 const MAX_MEMBERS: i64 = 1_000;
 
 // ---------------------------------------------------------------------------
@@ -153,7 +157,7 @@ async fn setup_group() -> (PlatformState, axum::Router, String, String, String) 
     let state = platform();
     let app = app(state.clone());
     let (owner, owner_tok) = signup(&app, "owner").await;
-    let gid = state.create_group(&owner, "并发测试群", &[]).unwrap();
+    let gid = state.create_group(&owner, "并发测试群", &[]).await.unwrap();
     (state, app, gid, owner, owner_tok)
 }
 
@@ -169,13 +173,13 @@ async fn decide_approve_then_reject_is_409_and_keeps_member() {
 
     state
         .decide_join_request(&gid, &owner, "cand", true)
-        .unwrap();
+        .await.unwrap();
     assert_eq!(member_count(&state, &gid), 2, "批准后成员行存在");
 
     // 已 approved 再 reject：明确 409，不得把申请改成 rejected 而成员仍在。
     let err = state
         .decide_join_request(&gid, &owner, "cand", false)
-        .unwrap_err();
+        .await.unwrap_err();
     assert!(format!("{err:?}").contains("Blocked"), "got {err:?}");
     assert_eq!(
         join_request_status(&state, &gid, "cand").as_deref(),
@@ -188,7 +192,7 @@ async fn decide_approve_then_reject_is_409_and_keeps_member() {
     // 重复 approve 幂等：不报错、成员不重复。
     state
         .decide_join_request(&gid, &owner, "cand", true)
-        .unwrap();
+        .await.unwrap();
     assert_eq!(member_count(&state, &gid), 2);
 }
 
@@ -200,7 +204,7 @@ async fn decide_reject_then_admin_approve_recovers() {
 
     state
         .decide_join_request(&gid, &owner, "cand", false)
-        .unwrap();
+        .await.unwrap();
     assert_eq!(
         join_request_status(&state, &gid, "cand").as_deref(),
         Some("rejected")
@@ -210,7 +214,7 @@ async fn decide_reject_then_admin_approve_recovers() {
     // 管理员显式重新批准 rejected：允许（用户自行 token 入群仍被拒，见任务 2）。
     state
         .decide_join_request(&gid, &owner, "cand", true)
-        .unwrap();
+        .await.unwrap();
     assert_eq!(
         join_request_status(&state, &gid, "cand").as_deref(),
         Some("approved")
@@ -231,7 +235,7 @@ async fn decide_concurrent_approve_reject_terminal_state_is_consistent() {
     let o1 = owner.clone();
     let h1 = thread::spawn(move || {
         b1.wait();
-        s1.decide_join_request(&g1, &o1, "cand", true)
+        block_on(s1.decide_join_request(&g1, &o1, "cand", true))
     });
     let s2 = state.clone();
     let b2 = barrier.clone();
@@ -239,7 +243,7 @@ async fn decide_concurrent_approve_reject_terminal_state_is_consistent() {
     let o2 = owner.clone();
     let h2 = thread::spawn(move || {
         b2.wait();
-        s2.decide_join_request(&g2, &o2, "cand", false)
+        block_on(s2.decide_join_request(&g2, &o2, "cand", false))
     });
     let r1 = h1.join().unwrap();
     let r2 = h2.join().unwrap();
@@ -289,7 +293,7 @@ async fn token_join_rejected_never_reopens_pending() {
     // 管理员驳回。
     state
         .decide_join_request(&gid, &owner, &cand, false)
-        .unwrap();
+        .await.unwrap();
     assert_eq!(
         join_request_status(&state, &gid, &cand).as_deref(),
         Some("rejected")
@@ -388,7 +392,7 @@ async fn add_members_concurrent_never_exceeds_cap() {
         let o = owner.clone();
         handles.push(thread::spawn(move || {
             b.wait();
-            s.add_members(&g, &o, &[uid])
+            block_on(s.add_members(&g, &o, &[uid]))
         }));
     }
     let mut ok = 0usize;
@@ -425,7 +429,7 @@ async fn add_members_oversized_batch_rolls_back_whole() {
     for u in &ids {
         seed_user(&state, u);
     }
-    let err = state.add_members(&gid, &owner, &ids).unwrap_err();
+    let err = state.add_members(&gid, &owner, &ids).await.unwrap_err();
     assert!(format!("{err:?}").contains("group member limit exceeded"));
     assert_eq!(member_count(&state, &gid), 999, "超限批次不得半批落库");
 }
@@ -445,7 +449,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
     // admin 合法加人成功（验证合法 owner/admin 的行为与返回类型不变）。
     let added = state
         .add_members(&gid, "a1", &["newu".to_string()])
-        .unwrap();
+        .await.unwrap();
     assert_eq!(added, 1);
     assert!(member_exists(&state, &gid, "newu"));
 
@@ -461,7 +465,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
     }
     let err = state
         .add_members(&gid, "a1", &["newu2".to_string()])
-        .unwrap_err();
+        .await.unwrap_err();
     assert!(
         format!("{err:?}").contains("Forbidden"),
         "demoted admin must be Forbidden: {err:?}"
@@ -474,7 +478,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
     // 普通成员 actor 同样 403。
     let err = state
         .add_members(&gid, "m1", &["newu3".to_string()])
-        .unwrap_err();
+        .await.unwrap_err();
     assert!(
         format!("{err:?}").contains("Forbidden"),
         "plain member must be Forbidden: {err:?}"
@@ -492,7 +496,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
     }
     let err = state
         .add_members(&gid, "a1", &["newu4".to_string()])
-        .unwrap_err();
+        .await.unwrap_err();
     assert!(
         format!("{err:?}").contains("Forbidden"),
         "removed actor must be Forbidden: {err:?}"
@@ -520,7 +524,7 @@ async fn remove_member_concurrent_last_two_admins_keeps_one() {
     let o1 = owner.clone();
     let h1 = thread::spawn(move || {
         b1.wait();
-        s1.remove_member(&g1, &o1, "adm1")
+        block_on(s1.remove_member(&g1, &o1, "adm1"))
     });
     let s2 = state.clone();
     let b2 = barrier.clone();
@@ -528,7 +532,7 @@ async fn remove_member_concurrent_last_two_admins_keeps_one() {
     let o2 = owner.clone();
     let h2 = thread::spawn(move || {
         b2.wait();
-        s2.remove_member(&g2, &o2, "adm2")
+        block_on(s2.remove_member(&g2, &o2, "adm2"))
     });
     let r1 = h1.join().unwrap();
     let r2 = h2.join().unwrap();
@@ -567,28 +571,28 @@ async fn remove_member_permission_matrix() {
     seed_member(&state, &gid, "selfleave", "member");
 
     // admin 不能移除另一个 admin（403）。
-    let err = state.remove_member(&gid, "a1", "a2").unwrap_err();
+    let err = state.remove_member(&gid, "a1", "a2").await.unwrap_err();
     assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
 
     // owner 先删 a2，再删 a1 时 a1 是最后一名 admin → 拒绝。
-    state.remove_member(&gid, &owner, "a2").unwrap();
-    let err = state.remove_member(&gid, &owner, "a1").unwrap_err();
+    state.remove_member(&gid, &owner, "a2").await.unwrap();
+    let err = state.remove_member(&gid, &owner, "a1").await.unwrap_err();
     assert!(format!("{err:?}").contains("last admin"), "got {err:?}");
 
     // 普通成员不能踢人（403）。
-    let err = state.remove_member(&gid, "m1", "m2").unwrap_err();
+    let err = state.remove_member(&gid, "m1", "m2").await.unwrap_err();
     assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
 
     // 非成员 actor → 404（不泄露存在性）。
-    let err = state.remove_member(&gid, "outsider", "m1").unwrap_err();
+    let err = state.remove_member(&gid, "outsider", "m1").await.unwrap_err();
     assert!(format!("{err:?}").contains("NotFound"), "got {err:?}");
 
     // 目标不存在 → 404。
-    let err = state.remove_member(&gid, &owner, "ghost").unwrap_err();
+    let err = state.remove_member(&gid, &owner, "ghost").await.unwrap_err();
     assert!(format!("{err:?}").contains("NotFound"), "got {err:?}");
 
     // 成员移除自己 = 退群：走 leave_group，成功且成员行删除。
-    state.remove_member(&gid, "selfleave", "selfleave").unwrap();
+    state.remove_member(&gid, "selfleave", "selfleave").await.unwrap();
     // 初始 6 人（owner/a1/a2/m1/m2/selfleave）；a2 与 selfleave 各删 1 → 4。
     assert_eq!(member_count(&state, &gid), 4);
 }
@@ -600,10 +604,10 @@ async fn missing_group_decide_and_leave_return_forbidden() {
     // 群不存在：decide_join_request 旧 assert_manager 语义为 403（而非 404）。
     let err = state
         .decide_join_request("nosuchgroup", "owner", "cand", true)
-        .unwrap_err();
+        .await.unwrap_err();
     assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
 
     // 群不存在：leave_group 旧 role_of 语义为 403（而非 404）。
-    let err = state.leave_group("nosuchgroup", "owner").unwrap_err();
+    let err = state.leave_group("nosuchgroup", "owner").await.unwrap_err();
     assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
 }

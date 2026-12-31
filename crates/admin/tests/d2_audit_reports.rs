@@ -139,7 +139,7 @@ async fn audit_filters_combine_and_narrow() {
     let dir = TempDir::create("d2-filters");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let s = seed(&p);
+    let s = seed(&p).await;
     let app = app_for(&db, &dir.join("adminx.db"));
     let router = app.router();
 
@@ -286,7 +286,7 @@ async fn audit_rejects_bad_parameters_instead_of_returning_empty() {
     let dir = TempDir::create("d2-bad-params");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    seed(&p);
+    seed(&p).await;
     let app = app_for(&db, &dir.join("adminx.db"));
     let router = app.router();
 
@@ -349,7 +349,7 @@ async fn audit_sql_injection_shaped_input_stays_inert() {
     let dir = TempDir::create("d2-injection");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    seed(&p);
+    seed(&p).await;
     let app = app_for(&db, &dir.join("adminx.db"));
     let router = app.router();
     // 值只会进绑定，不会进 SQL 形状
@@ -391,7 +391,7 @@ async fn report_queue_defaults_to_unfinished_and_carries_the_state_machine() {
     let dir = TempDir::create("d2-reports");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let s = seed(&p);
+    let s = seed(&p).await;
     // 再制造一张已结案的：open → triage → close
     let closed = p
         .create_report(
@@ -401,9 +401,9 @@ async fn report_queue_defaults_to_unfinished_and_carries_the_state_machine() {
             wxlike_report::Reason::Abuse,
             "骂人",
         )
-        .unwrap();
-    p.triage_report(&closed.id, "ops", "看过了").unwrap();
-    p.close_report(&closed.id, "ops", "已处理").unwrap();
+        .await.unwrap();
+    p.triage_report(&closed.id, "ops", "看过了").await.unwrap();
+    p.close_report(&closed.id, "ops", "已处理").await.unwrap();
 
     let app = app_for(&db, &dir.join("adminx.db"));
     let router = app.router();
@@ -476,7 +476,7 @@ async fn overdue_follows_the_configured_sla_not_a_hardcoded_number() {
     let dir = TempDir::create("d2-sla");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let s = seed(&p);
+    let s = seed(&p).await;
     drop(p);
 
     for (sla, expect) in [(0u64, true), (365 * 86_400_000, false)] {
@@ -518,7 +518,7 @@ async fn report_detail_validates_its_id_and_404s_cleanly() {
     let dir = TempDir::create("d2-report-detail");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let s = seed(&p);
+    let s = seed(&p).await;
     let app = app_for(&db, &dir.join("adminx.db"));
     let router = app.router();
 
@@ -562,7 +562,7 @@ async fn session_token_can_read_the_search_surface_too() {
     let dir = TempDir::create("d2-session-read");
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    seed(&p);
+    seed(&p).await;
     let app = app_for(&db, &dir.join("adminx.db"));
     let token = login(&app, "auditor", Role::Viewer);
     let router = app.router();

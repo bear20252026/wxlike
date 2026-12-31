@@ -499,22 +499,22 @@ mod tests {
     use crate::testing::db;
     use rusqlite::Connection;
 
-    fn seed_group(conn: &Connection, id: &str) {
-        insert_group_row_via(conn, id, "管理群", "u1", 1_000).unwrap();
+    async fn seed_group(conn: &Connection, id: &str) {
+        insert_group_row_via(conn, id, "管理群", "u1", 1_000).await.unwrap();
     }
 
-    #[test]
-    fn announcement_upsert_and_read_roundtrip() {
+    #[tokio::test]
+    async fn announcement_upsert_and_read_roundtrip() {
         let conn = db();
-        seed_group(&conn, "g1");
-        assert_eq!(group_announcement_via(&conn, "g1").unwrap(), None);
+        seed_group(&conn, "g1").await;
+        assert_eq!(group_announcement_via(&conn, "g1").await.unwrap(), None);
 
         assert_eq!(
-            upsert_group_announcement_via(&conn, "g1", "第一版", "m1", "u1", 1_000).unwrap(),
+            upsert_group_announcement_via(&conn, "g1", "第一版", "m1", "u1", 1_000).await.unwrap(),
             1
         );
         let a = group_announcement_via(&conn, "g1")
-            .unwrap()
+            .await.unwrap()
             .expect("announcement");
         assert_eq!(a.text, "第一版");
         assert_eq!(a.media_id, "m1");
@@ -522,9 +522,9 @@ mod tests {
         assert_eq!(a.updated_at, 1_000);
 
         // 同主键 UPSERT：更新而非新增。
-        upsert_group_announcement_via(&conn, "g1", "第二版", "", "u2", 2_000).unwrap();
+        upsert_group_announcement_via(&conn, "g1", "第二版", "", "u2", 2_000).await.unwrap();
         let a = group_announcement_via(&conn, "g1")
-            .unwrap()
+            .await.unwrap()
             .expect("announcement");
         assert_eq!(a.text, "第二版");
         assert_eq!(a.media_id, "");
@@ -532,95 +532,95 @@ mod tests {
         assert_eq!(a.updated_at, 2_000);
     }
 
-    #[test]
-    fn member_mute_upsert_delete_and_expiry_read() {
+    #[tokio::test]
+    async fn member_mute_upsert_delete_and_expiry_read() {
         let conn = db();
-        seed_group(&conn, "g1");
+        seed_group(&conn, "g1").await;
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
             None
         );
 
-        upsert_group_member_mute_via(&conn, "g1", "u2", 5_000).unwrap();
+        upsert_group_member_mute_via(&conn, "g1", "u2", 5_000).await.unwrap();
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
             Some(5_000)
         );
 
         // 重复 UPSERT 覆盖截止时间。
-        upsert_group_member_mute_via(&conn, "g1", "u2", 9_000).unwrap();
+        upsert_group_member_mute_via(&conn, "g1", "u2", 9_000).await.unwrap();
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
             Some(9_000)
         );
 
         // 删除命中 1 行；重复删除 0 行。
-        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").unwrap(), 1);
-        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").unwrap(), 0);
+        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").await.unwrap(), 1);
+        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").await.unwrap(), 0);
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
             None
         );
     }
 
-    #[test]
-    fn all_muted_and_approval_switches_persist_0_1() {
+    #[tokio::test]
+    async fn all_muted_and_approval_switches_persist_0_1() {
         let conn = db();
-        seed_group(&conn, "g1");
+        seed_group(&conn, "g1").await;
 
         // 规范 schema 补列默认 0；群不存在返回 None（平台补 NotFound）。
-        assert_eq!(group_all_muted_via(&conn, "g1").unwrap(), Some(0));
-        assert_eq!(group_join_approval_via(&conn, "g1").unwrap(), Some(0));
-        assert_eq!(group_all_muted_via(&conn, "missing").unwrap(), None);
-        assert_eq!(group_join_approval_via(&conn, "missing").unwrap(), None);
+        assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(0));
+        assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(0));
+        assert_eq!(group_all_muted_via(&conn, "missing").await.unwrap(), None);
+        assert_eq!(group_join_approval_via(&conn, "missing").await.unwrap(), None);
 
-        set_group_all_muted_via(&conn, "g1", true).unwrap();
-        assert_eq!(group_all_muted_via(&conn, "g1").unwrap(), Some(1));
-        set_group_all_muted_via(&conn, "g1", false).unwrap();
-        assert_eq!(group_all_muted_via(&conn, "g1").unwrap(), Some(0));
+        set_group_all_muted_via(&conn, "g1", true).await.unwrap();
+        assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(1));
+        set_group_all_muted_via(&conn, "g1", false).await.unwrap();
+        assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(0));
 
-        set_group_join_approval_via(&conn, "g1", true).unwrap();
-        assert_eq!(group_join_approval_via(&conn, "g1").unwrap(), Some(1));
-        set_group_join_approval_via(&conn, "g1", false).unwrap();
-        assert_eq!(group_join_approval_via(&conn, "g1").unwrap(), Some(0));
+        set_group_join_approval_via(&conn, "g1", true).await.unwrap();
+        assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(1));
+        set_group_join_approval_via(&conn, "g1", false).await.unwrap();
+        assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(0));
     }
 
-    #[test]
-    fn invite_token_insert_and_lookup() {
+    #[tokio::test]
+    async fn invite_token_insert_and_lookup() {
         let conn = db();
-        seed_group(&conn, "g1");
-        assert_eq!(group_invite_via(&conn, "nope").unwrap(), None);
+        seed_group(&conn, "g1").await;
+        assert_eq!(group_invite_via(&conn, "nope").await.unwrap(), None);
 
-        insert_group_invite_via(&conn, "tok1", "g1", "u1", 9_999).unwrap();
-        let inv = group_invite_via(&conn, "tok1").unwrap().expect("invite");
+        insert_group_invite_via(&conn, "tok1", "g1", "u1", 9_999).await.unwrap();
+        let inv = group_invite_via(&conn, "tok1").await.unwrap().expect("invite");
         assert_eq!(inv.group_id, "g1");
         assert_eq!(inv.expires_at, 9_999);
     }
 
-    #[test]
-    fn join_request_state_machine_and_pending_list_order() {
+    #[tokio::test]
+    async fn join_request_state_machine_and_pending_list_order() {
         let conn = db();
-        seed_group(&conn, "g1");
+        seed_group(&conn, "g1").await;
 
         // 初始无申请。
         assert_eq!(
-            group_join_request_status_via(&conn, "g1", "u2").unwrap(),
+            group_join_request_status_via(&conn, "g1", "u2").await.unwrap(),
             None
         );
-        assert!(group_join_requests_via(&conn, "g1").unwrap().is_empty());
+        assert!(group_join_requests_via(&conn, "g1").await.unwrap().is_empty());
 
-        upsert_group_join_request_via(&conn, "g1", "u2", 1_000).unwrap();
-        upsert_group_join_request_via(&conn, "g1", "u3", 1_200).unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u2", 1_000).await.unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u3", 1_200).await.unwrap();
         // 重复提交重置为 pending 并刷新时间。
-        upsert_group_join_request_via(&conn, "g1", "u2", 1_500).unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u2", 1_500).await.unwrap();
 
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u2")
-                .unwrap()
+                .await.unwrap()
                 .as_deref(),
             Some("pending")
         );
-        let pending = group_join_requests_via(&conn, "g1").unwrap();
+        let pending = group_join_requests_via(&conn, "g1").await.unwrap();
         // SQL 口径 `ORDER BY requested_at`（ASC）：u3=1200 在前，u2 刷新到 1500 在后。
         assert_eq!(
             pending
@@ -634,14 +634,14 @@ mod tests {
         assert_eq!(pending[1].requested_at, 1_500);
 
         // 批准后不再出现在 pending 列表；状态可读。
-        update_group_join_request_status_via(&conn, "g1", "u2", "approved").unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u2", "approved").await.unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u2")
-                .unwrap()
+                .await.unwrap()
                 .as_deref(),
             Some("approved")
         );
-        let pending = group_join_requests_via(&conn, "g1").unwrap();
+        let pending = group_join_requests_via(&conn, "g1").await.unwrap();
         assert_eq!(
             pending
                 .iter()
@@ -651,41 +651,41 @@ mod tests {
         );
 
         // 管理员可从 rejected 重新批准（无条件 UPDATE）。
-        update_group_join_request_status_via(&conn, "g1", "u3", "rejected").unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u3", "rejected").await.unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u3")
-                .unwrap()
+                .await.unwrap()
                 .as_deref(),
             Some("rejected")
         );
-        update_group_join_request_status_via(&conn, "g1", "u3", "approved").unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u3", "approved").await.unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u3")
-                .unwrap()
+                .await.unwrap()
                 .as_deref(),
             Some("approved")
         );
     }
 
-    #[test]
-    fn mentions_are_idempotent_and_incremental_ordered() {
+    #[tokio::test]
+    async fn mentions_are_idempotent_and_incremental_ordered() {
         let conn = db();
-        seed_group(&conn, "g1");
+        seed_group(&conn, "g1").await;
 
         // 同一 (message, mentioned) 重复落库：第二次 0 行（主键 DO NOTHING）。
         assert_eq!(
-            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).unwrap(),
+            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).await.unwrap(),
             1
         );
         assert_eq!(
-            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).unwrap(),
+            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).await.unwrap(),
             0
         );
-        insert_group_mention_via(&conn, "g1", "m2", "u1", "u2", 1_100).unwrap();
-        insert_group_mention_via(&conn, "g1", "m3", "u1", "u3", 1_200).unwrap();
+        insert_group_mention_via(&conn, "g1", "m2", "u1", "u2", 1_100).await.unwrap();
+        insert_group_mention_via(&conn, "g1", "m3", "u1", "u3", 1_200).await.unwrap();
 
         // 只拉发给 u2 的、since 严格大于 0，按 created_at ASC, message_id ASC。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 100).unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 100).await.unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].message_id, "m1");
         assert_eq!(got[1].message_id, "m2");
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(got[0].sender_id, "u1");
 
         // 游标严格大于：since=1_000 只留 m2。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 1_000, 100).unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 1_000, 100).await.unwrap();
         assert_eq!(
             got.iter()
                 .map(|m| m.message_id.as_str())
@@ -702,12 +702,12 @@ mod tests {
         );
 
         // limit 夹紧由调用方负责；这里验证 LIMIT 生效。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 1).unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 1).await.unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].message_id, "m1");
 
         // u3 只收到 m3（按 mentioned_user_id 隔离）。
-        let u3 = group_mentions_for_user_via(&conn, "g1", "u3", 0, 100).unwrap();
+        let u3 = group_mentions_for_user_via(&conn, "g1", "u3", 0, 100).await.unwrap();
         assert_eq!(u3.len(), 1);
         assert_eq!(u3[0].message_id, "m3");
     }

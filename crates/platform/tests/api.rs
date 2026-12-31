@@ -200,12 +200,12 @@ async fn expired_token_is_401() {
         "expired session must not auth"
     );
     assert!(
-        platform.lookup_token(&stale).unwrap().is_none(),
+        platform.lookup_token(&stale).await.unwrap().is_none(),
         "expired row is garbage-collected on lookup"
     );
 
     // the same user can still get a live session
-    let fresh = platform.create_session(&uid, 60_000).unwrap();
+    let fresh = platform.create_session(&uid, 60_000).await.unwrap();
     let (status, _) = call(app, req("GET", "/api/me", None, Some(&fresh))).await;
     assert_eq!(status, StatusCode::OK);
 }
@@ -418,8 +418,8 @@ async fn malformed_json_is_400_not_a_panic() {
     assert!(status.is_client_error(), "empty body: {status}");
 }
 
-#[test]
-fn production_defaults_match_contract() {
+#[tokio::test]
+async fn production_defaults_match_contract() {
     let d = PlatformOptions::default();
     // AR-3/H-3: legacy PBKDF2 floor raised to the OWASP baseline; new
     // registrations hash with argon2id outright (see users.rs::register).
@@ -440,11 +440,11 @@ async fn futures_join(handles: Vec<tokio::task::JoinHandle<StatusCode>>) -> Vec<
 
 /// AR-3/H-2（第四轮审计）：会话令牌不得明文入库。列里存的必须是摘要，
 /// 拿走 SQLite 文件（备份/快照/容器卷）拿不到任何可用凭证。
-#[test]
-fn session_tokens_are_stored_as_digests() {
+#[tokio::test]
+async fn session_tokens_are_stored_as_digests() {
     let p = wxlike_platform::Platform::in_memory().unwrap();
-    let uid = p.register("alice", "pw").unwrap();
-    let token = p.create_session(&uid, 60_000).unwrap();
+    let uid = p.register("alice", "pw").await.unwrap();
+    let token = p.create_session(&uid, 60_000).await.unwrap();
     let stored: String = {
         let c = p.db().lock().expect("db lock");
         c.query_row("SELECT token FROM sessions LIMIT 1", [], |r| r.get(0))
@@ -458,7 +458,7 @@ fn session_tokens_are_stored_as_digests() {
     assert_eq!(stored.len(), 64, "sha256 hex");
     // 摘要仍是有效的查找键：登录态照常工作
     assert_eq!(
-        p.lookup_token(&token).unwrap().as_deref(),
+        p.lookup_token(&token).await.unwrap().as_deref(),
         Some(uid.as_str())
     );
 }

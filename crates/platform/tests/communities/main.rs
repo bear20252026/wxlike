@@ -82,15 +82,15 @@ async fn ctx() -> Ctx {
     let bob = signup(&app, "bob").await;
     let carol = signup(&app, "carol").await;
     let stranger = signup(&app, "stranger").await;
-    let community = p.create_community(&alice.0, "Zone C 社区", 100).unwrap();
-    p.join_community(&community, &bob.0).unwrap();
-    p.join_community(&community, &carol.0).unwrap();
+    let community = p.create_community(&alice.0, "Zone C 社区", 100).await.unwrap();
+    p.join_community(&community, &bob.0).await.unwrap();
+    p.join_community(&community, &carol.0).await.unwrap();
     let text = p
         .create_channel(&community, &alice.0, "综合", "text")
-        .unwrap();
+        .await.unwrap();
     let announce = p
         .create_channel(&community, &alice.0, "公告", "announce")
-        .unwrap();
+        .await.unwrap();
     Ctx {
         p,
         app,

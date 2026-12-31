@@ -247,7 +247,7 @@ async fn nearby_read_surface_respects_opt_in_and_coarse_grid() {
     );
 
     // 吊销会话 → 同一个 token 立刻 401（鉴权只有一条路）。
-    stack.platform.revoke_session(&alice).unwrap();
+    stack.platform.revoke_session(&alice).await.unwrap();
     let (status, _) = send(
         &app,
         request(

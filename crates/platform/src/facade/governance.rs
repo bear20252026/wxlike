@@ -4,10 +4,12 @@ use crate::error::Result;
 use crate::Platform;
 
 /// Governance 门面的管理面鉴权切片：管理令牌是否有效。
+#[async_trait::async_trait]
 pub trait AdminAccess {
     fn admin_ok(&self, presented: Option<&str>) -> bool;
 }
 
+#[async_trait::async_trait]
 impl AdminAccess for Platform {
     fn admin_ok(&self, presented: Option<&str>) -> bool {
         Platform::admin_ok(self, presented)
@@ -15,33 +17,35 @@ impl AdminAccess for Platform {
 }
 
 /// Governance 门面的审核队列切片。
+#[async_trait::async_trait]
 pub trait ModerationDesk {
-    fn set_moderation_mode(&self, mode: wxlike_moderation::Mode);
-    fn moderation_mode(&self) -> wxlike_moderation::Mode;
-    fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>>;
-    fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>>;
-    fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool>;
+    async fn set_moderation_mode(&self, mode: wxlike_moderation::Mode);
+    async fn moderation_mode(&self) -> wxlike_moderation::Mode;
+    async fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>>;
+    async fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>>;
+    async fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool>;
 }
 
+#[async_trait::async_trait]
 impl ModerationDesk for Platform {
-    fn set_moderation_mode(&self, mode: wxlike_moderation::Mode) {
+    async fn set_moderation_mode(&self, mode: wxlike_moderation::Mode) {
         Platform::set_moderation_mode(self, mode)
     }
 
-    fn moderation_mode(&self) -> wxlike_moderation::Mode {
+    async fn moderation_mode(&self) -> wxlike_moderation::Mode {
         Platform::moderation_mode(self)
     }
 
-    fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>> {
-        Platform::moderation_queue(self, limit)
+    async fn moderation_queue(&self, limit: usize) -> Result<Vec<crate::QueuedItem>> {
+        Platform::moderation_queue(self, limit).await
     }
 
-    fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>> {
-        Platform::release_moderated(self, id, actor)
+    async fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<crate::QueuedItem>> {
+        Platform::release_moderated(self, id, actor).await
     }
 
-    fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool> {
-        Platform::reject_moderated(self, id, actor)
+    async fn reject_moderated(&self, id: &str, actor: &str) -> Result<bool> {
+        Platform::reject_moderated(self, id, actor).await
     }
 }
 
@@ -49,24 +53,27 @@ impl ModerationDesk for Platform {
 ///
 /// admin 的运维面是最大的调用方（56 处），但它只需要"记一笔"和"看自己的"，
 /// 不需要认识 `Platform` 的其余方法。
+#[async_trait::async_trait]
 pub trait AuditTrail {
-    fn audit(&self, actor: &str, action: &str, target: &str, detail: &str);
-    fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>>;
+    async fn audit(&self, actor: &str, action: &str, target: &str, detail: &str);
+    async fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>>;
 }
 
+#[async_trait::async_trait]
 impl AuditTrail for Platform {
-    fn audit(&self, actor: &str, action: &str, target: &str, detail: &str) {
-        Platform::audit(self, actor, action, target, detail)
+    async fn audit(&self, actor: &str, action: &str, target: &str, detail: &str) {
+        Platform::audit(self, actor, action, target, detail).await
     }
 
-    fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>> {
-        Platform::audit_of(self, actor, limit)
+    async fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>> {
+        Platform::audit_of(self, actor, limit).await
     }
 }
 
 /// Governance 门面的举报工单切片。
+#[async_trait::async_trait]
 pub trait ReportDesk {
-    fn create_report(
+    async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -74,24 +81,25 @@ pub trait ReportDesk {
         reason: wxlike_report::Reason,
         detail: &str,
     ) -> Result<wxlike_report::Ticket>;
-    fn report(&self, id: &str) -> Result<Option<wxlike_report::Ticket>>;
-    fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<wxlike_report::Ticket>>;
-    fn report_queue(&self, state: Option<&str>, limit: usize)
+    async fn report(&self, id: &str) -> Result<Option<wxlike_report::Ticket>>;
+    async fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<wxlike_report::Ticket>>;
+    async fn report_queue(&self, state: Option<&str>, limit: usize)
         -> Result<Vec<wxlike_report::Ticket>>;
-    fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
-    fn act_on_report(
+    async fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
+    async fn act_on_report(
         &self,
         id: &str,
         actor: &str,
         action: wxlike_report::Action,
         note: &str,
     ) -> Result<wxlike_report::Ticket>;
-    fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
-    fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
+    async fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
+    async fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
 }
 
+#[async_trait::async_trait]
 impl ReportDesk for Platform {
-    fn create_report(
+    async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -99,44 +107,44 @@ impl ReportDesk for Platform {
         reason: wxlike_report::Reason,
         detail: &str,
     ) -> Result<wxlike_report::Ticket> {
-        Platform::create_report(self, reporter, target_kind, target_id, reason, detail)
+        Platform::create_report(self, reporter, target_kind, target_id, reason, detail).await
     }
 
-    fn report(&self, id: &str) -> Result<Option<wxlike_report::Ticket>> {
-        Platform::report(self, id)
+    async fn report(&self, id: &str) -> Result<Option<wxlike_report::Ticket>> {
+        Platform::report(self, id).await
     }
 
-    fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<wxlike_report::Ticket>> {
-        Platform::reports_by(self, reporter, limit)
+    async fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<wxlike_report::Ticket>> {
+        Platform::reports_by(self, reporter, limit).await
     }
 
-    fn report_queue(
+    async fn report_queue(
         &self,
         state: Option<&str>,
         limit: usize,
     ) -> Result<Vec<wxlike_report::Ticket>> {
-        Platform::report_queue(self, state, limit)
+        Platform::report_queue(self, state, limit).await
     }
 
-    fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
-        Platform::triage_report(self, id, actor, note)
+    async fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+        Platform::triage_report(self, id, actor, note).await
     }
 
-    fn act_on_report(
+    async fn act_on_report(
         &self,
         id: &str,
         actor: &str,
         action: wxlike_report::Action,
         note: &str,
     ) -> Result<wxlike_report::Ticket> {
-        Platform::act_on_report(self, id, actor, action, note)
+        Platform::act_on_report(self, id, actor, action, note).await
     }
 
-    fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
-        Platform::close_report(self, id, actor, note)
+    async fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+        Platform::close_report(self, id, actor, note).await
     }
 
-    fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
-        Platform::reject_report(self, id, actor, note)
+    async fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+        Platform::reject_report(self, id, actor, note).await
     }
 }

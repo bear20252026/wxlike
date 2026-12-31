@@ -31,7 +31,7 @@ pub fn file_db(tag: &str) -> FileDb {
 }
 
 /// 造一台设备（真实注册流程）。
-pub fn add_device(conn: &Connection, user: &str, device_id: &str) -> device::DeviceRow {
+pub async fn add_device(conn: &Connection, user: &str, device_id: &str) -> device::DeviceRow {
     let reg = Registration {
         platform: "desktop".to_string(),
         label: "本机".to_string(),
@@ -46,19 +46,21 @@ pub fn add_device(conn: &Connection, user: &str, device_id: &str) -> device::Dev
         &reg,
         1_000,
     )
+    .await
     .expect("register device")
 }
 
 /// 造一台设备并开一个会话，返回访问令牌与刷新令牌。
-pub fn login(
+pub async fn login(
     conn: &Connection,
     user: &str,
     device_id: &str,
     audience: Audience,
 ) -> (String, String) {
-    add_device(conn, user, device_id);
+    add_device(conn, user, device_id).await;
     let grant =
         wxlike_identity::session::open_default(conn, user, device_id, audience, "1.2.3.4", 1_000)
+            .await
             .expect("open session");
     (grant.access_token, grant.refresh_token)
 }
@@ -85,14 +87,14 @@ pub fn setup<T>(db: &FileDb, f: impl Fn(&Connection) -> Result<T, IdError>) -> T
 /// 事务与提交，返回可提交的 `RotateOutcome`）；这里在测试里包一层事务并把
 /// `RotateOutcome` 转成 `Result<Rotated>`，仅为减少样板。它走的是
 /// `SqliteExec`（真实 SQLite），**不是 PG 驱动**；PG 验收（S5–S6）尚未完成。
-pub fn rotate_refresh(
+pub async fn rotate_refresh(
     conn: &Connection,
     raw: &str,
     now: i64,
 ) -> wxlike_identity::Result<wxlike_identity::refresh::Rotated> {
     use wxlike_identity::sqlport::SqliteExec;
     let tx = conn.unchecked_transaction().expect("rotate tx");
-    let outcome = wxlike_identity::refresh::rotate_outcome_with(&SqliteExec(&tx), raw, now)?;
+    let outcome = wxlike_identity::refresh::rotate_outcome_with(&SqliteExec(&tx), raw, now).await?;
     tx.commit().expect("rotate commit");
     outcome.into_result()
 }

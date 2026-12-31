@@ -609,8 +609,8 @@ async fn runtime_routes_are_mounted_in_the_real_stack() {
 }
 
 /// 直接驱动域 crate 的对照基准：证明挂载行为与域内核一致（非 mock）。
-#[test]
-fn domain_baseline_launch_matches_the_mount() {
+#[tokio::test]
+async fn domain_baseline_launch_matches_the_mount() {
     let page = Page {
         id: 1,
         manifest: dpage::Manifest {

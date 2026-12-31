@@ -47,6 +47,7 @@ pub mod mini_pg;
 /// wxlike-miniapps / wxlike-container / wxlike-dpage，收口「测而未接」。
 pub mod mini_runtime;
 /// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
+mod legacy_sync;
 mod mount_common;
 mod platform_sessions;
 /// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。

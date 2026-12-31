@@ -18,10 +18,10 @@ use common::{app, call, platform, req, signup};
 async fn seeded_channel(state: &wxlike_platform::PlatformState, alice: &str) -> (String, String) {
     let cid = state
         .create_community(alice, "team", 100)
-        .expect("community");
+        .await.expect("community");
     let ch = state
         .create_channel(&cid, alice, "general", "text")
-        .expect("channel");
+        .await.expect("channel");
     for i in 0..2 {
         state
             .send_channel_message(&ch, alice, "text", &format!("m{i}"))
@@ -39,7 +39,7 @@ async fn archive_toggle_is_per_user_and_isolated() {
     let (bob, tb) = signup(&app, "bob").await;
 
     let (cid, ch) = seeded_channel(&state, &alice).await;
-    state.join_community(&cid, &bob).expect("bob joins");
+    state.join_community(&cid, &bob).await.expect("bob joins");
 
     // alice 归档。
     let (status, body) = call(

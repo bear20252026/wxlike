@@ -10,30 +10,30 @@ use crate::domain::status::{
 };
 
 /// 好友 id 集合（状态变更事件的收件人）。
-pub(in crate::domain) fn friend_ids_for(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn friend_ids_for(
+    c: &StorageConnection,
     user: &str,
 ) -> Result<Vec<String>> {
     let stmt = c.prepare("SELECT friend_id FROM friends WHERE user_id = ?1")?;
-    let it = stmt.query_map(params![user], |r| r.get::<_, String>(0))?;
+    let it = stmt.query_map(params![user], |r| r.get::<_, String>(0)).await?;
     it.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 /// 背景草稿被消费后清行，避免留下“未使用”的引用。
-pub(in crate::domain) fn delete_background_draft(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn delete_background_draft(
+    c: &StorageConnection,
     owner: &str,
     media_id: &str,
 ) -> Result<usize> {
     c.execute(
         "DELETE FROM status_background_drafts WHERE owner = ?1 AND media_id = ?2",
         params![owner, media_id],
-    )
+    ).await
 }
 
 /// 单条状态软清除；影响行数由 domain 判断是否 NotFound。
-pub(in crate::domain) fn mark_cleared(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn mark_cleared(
+    c: &StorageConnection,
     id: &str,
     owner: &str,
     now: i64,
@@ -42,7 +42,7 @@ pub(in crate::domain) fn mark_cleared(
         "UPDATE statuses SET cleared_at = ?1, updated_at = ?1
          WHERE id = ?2 AND owner = ?3 AND cleared_at IS NULL",
         params![now, id, owner],
-    )
+    ).await
 }
 
 /// 好友 + 自己的可见状态聚合 feed；每人只留最新一条活跃状态，排序在 SQL 侧。
@@ -53,8 +53,8 @@ pub(in crate::domain) fn mark_cleared(
 /// 再逐条 `status_visible`/`status_row` 的 2N+1 次库访问。单条详情/点赞等
 /// 端点仍走 domain 的 `status_visible`，两条路径的可见性规则同源，由
 /// `tests/g05_content/status_scopes.rs` 的批量/单条对照测试锁定。
-pub(in crate::domain) fn feed_status_views(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn feed_status_views(
+    c: &StorageConnection,
     viewer: &str,
     now: i64,
 ) -> Result<Vec<StatusView>> {
@@ -94,16 +94,16 @@ pub(in crate::domain) fn feed_status_views(
         blocked = wxlike_relations::visibility::blocked_either_not_exists("?1", "s.owner"),
     );
     let stmt = c.prepare(&sql)?;
-    let it = stmt.query_map(params![viewer, now], |r: &StorageRow<'_>| {
+    let it = stmt.query_map(params![viewer, now], |r: &StorageRow| {
         feed_status_view_from_row(r, now)
-    })?;
+    }).await?;
     it.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 /// 把 [`feed_status_views`] 的一行（列序与 SELECT 一致）投影成 [`StatusView`]。
 ///
 /// 单独拆出，避免单函数的 `?` 决策点堆积到认知热点阈值以上。
-fn feed_status_view_from_row(r: &StorageRow<'_>, now: i64) -> Result<StatusView> {
+fn feed_status_view_from_row(r: &StorageRow, now: i64) -> Result<StatusView> {
     let expires_at: i64 = r.get(11)?;
     let reactions: i64 = r.get(12)?;
     let my_reaction: i64 = r.get(13)?;
@@ -134,8 +134,8 @@ pub(in crate::domain) struct StatusMetaRow {
     pub(crate) cleared_at: Option<i64>,
 }
 
-pub(in crate::domain) fn status_meta(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn status_meta(
+    c: &StorageConnection,
     id: &str,
 ) -> Result<Option<StatusMetaRow>> {
     c.query_row(
@@ -149,13 +149,13 @@ pub(in crate::domain) fn status_meta(
                 cleared_at: r.get(3)?,
             })
         },
-    )
+    ).await
     .optional()
 }
 
 /// 点赞/取消赞：先删后插，返回当前是否已点。
-pub(in crate::domain) fn toggle_reaction(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn toggle_reaction(
+    c: &StorageConnection,
     id: &str,
     user: &str,
     now: i64,
@@ -163,39 +163,39 @@ pub(in crate::domain) fn toggle_reaction(
     let removed = c.execute(
         "DELETE FROM status_reactions WHERE status_id = ?1 AND user_id = ?2",
         params![id, user],
-    )?;
+    ).await?;
     if removed > 0 {
         return Ok(false);
     }
     c.execute(
         "INSERT INTO status_reactions(status_id, user_id, created_at) VALUES(?1, ?2, ?3)",
         params![id, user, now],
-    )?;
+    ).await?;
     Ok(true)
 }
 
-pub(in crate::domain) fn status_owner(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn status_owner(
+    c: &StorageConnection,
     id: &str,
 ) -> Result<Option<String>> {
     c.query_row(
         "SELECT owner FROM statuses WHERE id = ?1",
         params![id],
         |r| r.get(0),
-    )
+    ).await
     .optional()
 }
 
-pub(in crate::domain) fn reaction_count(c: &StorageConnection<'_>, id: &str) -> Result<i64> {
+pub(in crate::domain) async fn reaction_count(c: &StorageConnection, id: &str) -> Result<i64> {
     c.query_row(
         "SELECT COUNT(*) FROM status_reactions WHERE status_id = ?1",
         params![id],
         |r| r.get(0),
-    )
+    ).await
 }
 
-pub(in crate::domain) fn upsert_background_draft(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn upsert_background_draft(
+    c: &StorageConnection,
     owner: &str,
     media_id: &str,
     now: i64,
@@ -206,12 +206,12 @@ pub(in crate::domain) fn upsert_background_draft(
          ON CONFLICT(owner) DO UPDATE SET media_id = excluded.media_id,
                                           updated_at = excluded.updated_at",
         params![owner, media_id, now],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn background_draft(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn background_draft(
+    c: &StorageConnection,
     owner: &str,
 ) -> Result<Option<BackgroundDraft>> {
     c.query_row(
@@ -224,21 +224,21 @@ pub(in crate::domain) fn background_draft(
                 updated_at: r.get(2)?,
             })
         },
-    )
+    ).await
     .optional()
 }
 
-pub(in crate::domain) fn delete_background(c: &StorageConnection<'_>, owner: &str) -> Result<()> {
+pub(in crate::domain) async fn delete_background(c: &StorageConnection, owner: &str) -> Result<()> {
     c.execute(
         "DELETE FROM status_background_drafts WHERE owner = ?1",
         params![owner],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 到期候选（id, owner）；清除与审计由 domain 在同一事务里推进。
-pub(in crate::domain) fn expired_statuses(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn expired_statuses(
+    c: &StorageConnection,
     now: i64,
 ) -> Result<Vec<(String, String)>> {
     let stmt = c.prepare(
@@ -248,22 +248,22 @@ pub(in crate::domain) fn expired_statuses(
     let rows = stmt
         .query_map(params![now], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?
+        }).await?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
 
-pub(in crate::domain) fn mark_expired(c: &StorageConnection<'_>, id: &str, now: i64) -> Result<()> {
+pub(in crate::domain) async fn mark_expired(c: &StorageConnection, id: &str, now: i64) -> Result<()> {
     c.execute(
         "UPDATE statuses SET cleared_at = ?1 WHERE id = ?2 AND cleared_at IS NULL",
         params![now, id],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 事务内写状态行 + 内容索引 + 媒体引用（删状态/到期清扫用同一索引约定）。
-pub(in crate::domain) fn insert_status_indexed(
-    tx: &StorageConnection<'_>,
+pub(in crate::domain) async fn insert_status_indexed(
+    tx: &StorageConnection,
     s: StatusInsert<'_>,
 ) -> Result<()> {
     tx.execute(
@@ -281,28 +281,28 @@ pub(in crate::domain) fn insert_status_indexed(
             s.now,
             s.expires_at
         ],
-    )?;
+    ).await?;
     // #682 PR2.4：旧 content_index 全文索引/媒体引用仓储已删除；旧 platform status
     // 只写 statuses 表。检索索引由新 wxlike_content 内容面负责。
     Ok(())
 }
 
-pub(in crate::domain) fn clear_owner(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn clear_owner(
+    conn: &StorageConnection,
     owner: &str,
     now: i64,
 ) -> Result<usize> {
     let ids: Vec<String> = {
         let stmt =
             conn.prepare("SELECT id FROM statuses WHERE owner = ?1 AND cleared_at IS NULL")?;
-        let it = stmt.query_map(params![owner], |r| r.get::<_, String>(0))?;
+        let it = stmt.query_map(params![owner], |r| r.get::<_, String>(0)).await?;
         it.collect::<std::result::Result<Vec<_>, _>>()?
     };
     for id in &ids {
         conn.execute(
             "UPDATE statuses SET cleared_at = ?1, updated_at = ?1 WHERE id = ?2",
             params![now, id],
-        )?;
+        ).await?;
         // #682 PR2.4：旧 content_index/favorites 仓储已删除（见 insert_status 注释）。
     }
     Ok(ids.len())
@@ -313,8 +313,8 @@ pub(in crate::domain) fn clear_owner(
 /// #683：图片（状态背景 / 图片状态）的存在、属主与 MIME 校验已移到
 /// [`crate::domain::media_port::MediaAssetPort::verify_image`]，由 domain 层在
 /// 事务外经注入端口调用；旧 platform `media` 表查询已随四文件删除。
-pub(in crate::domain) fn check_video_media(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn check_video_media(
+    c: &StorageConnection,
     media_id: &str,
 ) -> Result<()> {
     let state: Option<String> = c
@@ -323,15 +323,15 @@ pub(in crate::domain) fn check_video_media(
             params![media_id],
             |r| r.get(0),
         )
-        .optional()?;
+        .await.optional()?;
     if state.as_deref() != Some("succeeded") {
         return Err(PlatformError::BadInput("status video is not playable"));
     }
     Ok(())
 }
 
-pub(in crate::domain) fn status_row(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn status_row(
+    c: &StorageConnection,
     viewer: &str,
     id: &str,
 ) -> Result<Option<StatusView>> {
@@ -362,7 +362,7 @@ pub(in crate::domain) fn status_row(
                 })
             },
         )
-        .optional()?;
+        .await.optional()?;
     let Some(row) = row else {
         return Ok(None);
     };
@@ -370,7 +370,7 @@ pub(in crate::domain) fn status_row(
         "SELECT COUNT(*) FROM status_reactions WHERE status_id = ?1 AND user_id = ?2",
         params![row.id, viewer],
         |r| r.get(0),
-    )?;
+    ).await?;
     Ok(Some(StatusView {
         id: row.id,
         owner: row.owner,
@@ -409,17 +409,17 @@ mod status_feed_tests {
         Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db")
     }
 
-    fn seed_user(conn: &StorageConnection<'_>, id: &str, name: &str) {
+    async fn seed_user(conn: &StorageConnection, id: &str, name: &str) {
         conn.execute(
             "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, created_at) \
              VALUES(?1, ?2, 'salt', 'hash', 1, ?3)",
             params![id, name, NOW],
         )
-        .expect("seed user");
+        .await.expect("seed user");
     }
 
-    fn seed_status(
-        conn: &StorageConnection<'_>,
+    async fn seed_status(
+        conn: &StorageConnection,
         id: &str,
         owner: &str,
         audience: &str,
@@ -442,29 +442,29 @@ mod status_feed_tests {
                 cleared_at
             ],
         )
-        .expect("seed status");
+        .await.expect("seed status");
     }
 
-    fn seed_friend(conn: &StorageConnection<'_>, user_id: &str, friend_id: &str) {
+    async fn seed_friend(conn: &StorageConnection, user_id: &str, friend_id: &str) {
         conn.execute(
             "INSERT INTO friends(user_id, friend_id, remark, source, starred, created_at) \
              VALUES(?1, ?2, '', '', 0, ?3)",
             params![user_id, friend_id, NOW],
         )
-        .expect("seed friend");
+        .await.expect("seed friend");
     }
 
-    fn seed_block(conn: &StorageConnection<'_>, user_id: &str, blocked_id: &str) {
+    async fn seed_block(conn: &StorageConnection, user_id: &str, blocked_id: &str) {
         conn.execute(
             "INSERT INTO blocks(user_id, blocked_id, created_at) VALUES(?1, ?2, ?3)",
             params![user_id, blocked_id, NOW],
         )
-        .expect("seed block");
+        .await.expect("seed block");
     }
 
-    fn feed_ids(conn: &StorageConnection<'_>, viewer: &str) -> Vec<String> {
+    async fn feed_ids(conn: &StorageConnection, viewer: &str) -> Vec<String> {
         let mut ids: Vec<String> = feed_status_views(conn, viewer, NOW)
-            .expect("feed")
+            .await.expect("feed")
             .into_iter()
             .map(|v| v.id)
             .collect();
@@ -472,8 +472,8 @@ mod status_feed_tests {
         ids
     }
 
-    #[test]
-    fn feed_audience_whitelist_fails_closed_and_self_sees_own_private() {
+    #[tokio::test]
+    async fn feed_audience_whitelist_fails_closed_and_self_sees_own_private() {
         let db = open_sqlite();
         let conn = db.acquire();
         for (id, name) in [
@@ -482,89 +482,89 @@ mod status_feed_tests {
             ("u-carol", "carol"),
             ("u-dave", "dave"),
         ] {
-            seed_user(&conn, id, name);
+            seed_user(&conn, id, name).await;
         }
         // 三个作者都把 bob 列为好友（作者→查看者方向）。
-        seed_friend(&conn, "u-alice", "u-bob");
-        seed_friend(&conn, "u-carol", "u-bob");
-        seed_friend(&conn, "u-dave", "u-bob");
+        seed_friend(&conn, "u-alice", "u-bob").await;
+        seed_friend(&conn, "u-carol", "u-bob").await;
+        seed_friend(&conn, "u-dave", "u-bob").await;
         // private 与未知 audience 必须 fail-closed；friends 合法可见。
-        seed_status(&conn, "s-alice-priv", "u-alice", "private", NOW - 3_000, ACTIVE_EXPIRES, None);
-        seed_status(&conn, "s-carol-unknown", "u-carol", "weird", NOW - 2_000, ACTIVE_EXPIRES, None);
-        seed_status(&conn, "s-dave-friends", "u-dave", "friends", NOW - 1_000, ACTIVE_EXPIRES, None);
+        seed_status(&conn, "s-alice-priv", "u-alice", "private", NOW - 3_000, ACTIVE_EXPIRES, None).await;
+        seed_status(&conn, "s-carol-unknown", "u-carol", "weird", NOW - 2_000, ACTIVE_EXPIRES, None).await;
+        seed_status(&conn, "s-dave-friends", "u-dave", "friends", NOW - 1_000, ACTIVE_EXPIRES, None).await;
         // bob 自己的 private 状态：本人分支无视 audience，必须可见。
-        seed_status(&conn, "s-bob-priv", "u-bob", "private", NOW - 500, ACTIVE_EXPIRES, None);
+        seed_status(&conn, "s-bob-priv", "u-bob", "private", NOW - 500, ACTIVE_EXPIRES, None).await;
 
         assert_eq!(
-            feed_ids(&conn, "u-bob"),
+            feed_ids(&conn, "u-bob").await,
             vec!["s-bob-priv".to_string(), "s-dave-friends".to_string()],
             "private/未知 audience 对好友不可见；本人可见自己的 private"
         );
     }
 
-    #[test]
-    fn feed_friend_direction_matches_status_visible_author_to_viewer() {
+    #[tokio::test]
+    async fn feed_friend_direction_matches_status_visible_author_to_viewer() {
         let db = open_sqlite();
         let conn = db.acquire();
-        seed_user(&conn, "u-bob", "bob");
-        seed_user(&conn, "u-alice", "alice");
-        seed_status(&conn, "s-alice", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None);
+        seed_user(&conn, "u-bob", "bob").await;
+        seed_user(&conn, "u-alice", "alice").await;
+        seed_status(&conn, "s-alice", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None).await;
 
         // 仅作者→查看者方向（alice 把 bob 列为好友）：与 status_visible 的
         // are_friends(owner=alice, viewer=bob) 一致，feed 可见。
-        seed_friend(&conn, "u-alice", "u-bob");
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["s-alice".to_string()]);
+        seed_friend(&conn, "u-alice", "u-bob").await;
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["s-alice".to_string()]);
 
         // 反向只有 viewer→author 行（bob 把 alice 列为好友）：status_visible 判 false，
         // feed 也必须不可见，批量与单条同源。
-        conn.execute("DELETE FROM friends", params![]).expect("clear friends");
-        seed_friend(&conn, "u-bob", "u-alice");
+        conn.execute("DELETE FROM friends", params![]).await.expect("clear friends");
+        seed_friend(&conn, "u-bob", "u-alice").await;
         assert!(
-            feed_ids(&conn, "u-bob").is_empty(),
+            feed_ids(&conn, "u-bob").await.is_empty(),
             "viewer→owner 单向行不得放行作者 friends 受众"
         );
     }
 
-    #[test]
-    fn feed_block_is_bidirectional() {
+    #[tokio::test]
+    async fn feed_block_is_bidirectional() {
         let db = open_sqlite();
         let conn = db.acquire();
-        seed_user(&conn, "u-bob", "bob");
-        seed_user(&conn, "u-alice", "alice");
-        seed_friend(&conn, "u-alice", "u-bob");
-        seed_status(&conn, "s-alice", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None);
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["s-alice".to_string()]);
+        seed_user(&conn, "u-bob", "bob").await;
+        seed_user(&conn, "u-alice", "alice").await;
+        seed_friend(&conn, "u-alice", "u-bob").await;
+        seed_status(&conn, "s-alice", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None).await;
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["s-alice".to_string()]);
 
         // 查看者拉黑作者：不可见。
-        seed_block(&conn, "u-bob", "u-alice");
-        assert!(feed_ids(&conn, "u-bob").is_empty());
-        conn.execute("DELETE FROM blocks", params![]).expect("clear blocks");
+        seed_block(&conn, "u-bob", "u-alice").await;
+        assert!(feed_ids(&conn, "u-bob").await.is_empty());
+        conn.execute("DELETE FROM blocks", params![]).await.expect("clear blocks");
 
         // 作者拉黑查看者（反向）：同样不可见。
-        seed_block(&conn, "u-alice", "u-bob");
-        assert!(feed_ids(&conn, "u-bob").is_empty());
-        conn.execute("DELETE FROM blocks", params![]).expect("clear blocks");
+        seed_block(&conn, "u-alice", "u-bob").await;
+        assert!(feed_ids(&conn, "u-bob").await.is_empty());
+        conn.execute("DELETE FROM blocks", params![]).await.expect("clear blocks");
 
         // 解除后恢复。
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["s-alice".to_string()]);
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["s-alice".to_string()]);
     }
 
-    #[test]
-    fn feed_latest_per_owner_uses_deterministic_tie_break_and_ignores_inactive() {
+    #[tokio::test]
+    async fn feed_latest_per_owner_uses_deterministic_tie_break_and_ignores_inactive() {
         let db = open_sqlite();
         let conn = db.acquire();
-        seed_user(&conn, "u-bob", "bob");
-        seed_user(&conn, "u-alice", "alice");
-        seed_friend(&conn, "u-alice", "u-bob");
+        seed_user(&conn, "u-bob", "bob").await;
+        seed_user(&conn, "u-alice", "alice").await;
+        seed_friend(&conn, "u-alice", "u-bob").await;
 
         // 同 updated_at 平局：id 字典序更大者胜出（确定性，不依赖 rowid）。
-        seed_status(&conn, "a000000000000001", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None);
-        seed_status(&conn, "a000000000000002", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None);
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["a000000000000002".to_string()]);
+        seed_status(&conn, "a000000000000001", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None).await;
+        seed_status(&conn, "a000000000000002", "u-alice", "friends", NOW - 1_000, ACTIVE_EXPIRES, None).await;
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["a000000000000002".to_string()]);
 
         // 更新的一条胜出。
-        seed_status(&conn, "a000000000000003", "u-alice", "friends", NOW - 500, ACTIVE_EXPIRES, None);
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["a000000000000003".to_string()]);
+        seed_status(&conn, "a000000000000003", "u-alice", "friends", NOW - 500, ACTIVE_EXPIRES, None).await;
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["a000000000000003".to_string()]);
 
         // 过期/已清除的兄弟行不参与"最新一条"竞争：旧活跃行仍应出现。
         seed_status(
@@ -575,7 +575,7 @@ mod status_feed_tests {
             NOW - 9_000,
             NOW - 1,
             None,
-        );
+        ).await;
         seed_status(
             &conn,
             "a000000000000005",
@@ -584,12 +584,12 @@ mod status_feed_tests {
             NOW - 8_000,
             ACTIVE_EXPIRES,
             Some(NOW - 100),
-        );
-        assert_eq!(feed_ids(&conn, "u-bob"), vec!["a000000000000003".to_string()]);
+        ).await;
+        assert_eq!(feed_ids(&conn, "u-bob").await, vec!["a000000000000003".to_string()]);
     }
 
-    #[test]
-    fn postgres_status_feed_visibility_and_latest_per_owner() {
+    #[tokio::test]
+    async fn postgres_status_feed_visibility_and_latest_per_owner() {
         // 真实 PG 等价测试：无 WXLIKE_TEST_PG_URL 时静默 return（CI pg-integration job
         // 要求至少一个 postgres_ 测试真正连库，见 pg_platform_tests.sh）。
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
@@ -597,37 +597,34 @@ mod status_feed_tests {
         };
         let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
         let conn = db.acquire();
-        let cleanup = |c: &StorageConnection<'_>| {
-            for sql in [
-                "DELETE FROM status_reactions WHERE status_id LIKE 'pgstatus-%'",
-                "DELETE FROM statuses WHERE id LIKE 'pgstatus-%'",
-                "DELETE FROM friends WHERE user_id LIKE 'pgstatus-%' OR friend_id LIKE 'pgstatus-%'",
-                "DELETE FROM blocks WHERE user_id LIKE 'pgstatus-%' OR blocked_id LIKE 'pgstatus-%'",
-                "DELETE FROM users WHERE id LIKE 'pgstatus-%'",
-            ] {
-                c.execute(sql, params![]).expect("pg cleanup");
-            }
-        };
-        cleanup(&conn);
+        for sql in [
+            "DELETE FROM status_reactions WHERE status_id LIKE 'pgstatus-%'",
+            "DELETE FROM statuses WHERE id LIKE 'pgstatus-%'",
+            "DELETE FROM friends WHERE user_id LIKE 'pgstatus-%' OR friend_id LIKE 'pgstatus-%'",
+            "DELETE FROM blocks WHERE user_id LIKE 'pgstatus-%' OR blocked_id LIKE 'pgstatus-%'",
+            "DELETE FROM users WHERE id LIKE 'pgstatus-%'",
+        ] {
+            conn.execute(sql, params![]).await.expect("pg cleanup");
+        }
 
-        seed_user(&conn, "pgstatus-bob", "pg-bob");
-        seed_user(&conn, "pgstatus-alice", "pg-alice");
-        seed_user(&conn, "pgstatus-carol", "pg-carol");
-        seed_user(&conn, "pgstatus-dave", "pg-dave");
+        seed_user(&conn, "pgstatus-bob", "pg-bob").await;
+        seed_user(&conn, "pgstatus-alice", "pg-alice").await;
+        seed_user(&conn, "pgstatus-carol", "pg-carol").await;
+        seed_user(&conn, "pgstatus-dave", "pg-dave").await;
         // 作者→查看者方向好友行。
-        seed_friend(&conn, "pgstatus-alice", "pgstatus-bob");
-        seed_friend(&conn, "pgstatus-carol", "pgstatus-bob");
-        seed_friend(&conn, "pgstatus-dave", "pgstatus-bob");
+        seed_friend(&conn, "pgstatus-alice", "pgstatus-bob").await;
+        seed_friend(&conn, "pgstatus-carol", "pgstatus-bob").await;
+        seed_friend(&conn, "pgstatus-dave", "pgstatus-bob").await;
         // alice 最新一条是 private（旧 friends 条被"每人最新"压掉）：必须整体不可见。
-        seed_status(&conn, "pgstatus-a-old-friends", "pgstatus-alice", "friends", NOW - 3_000, ACTIVE_EXPIRES, None);
-        seed_status(&conn, "pgstatus-a-priv", "pgstatus-alice", "private", NOW - 100, ACTIVE_EXPIRES, None);
+        seed_status(&conn, "pgstatus-a-old-friends", "pgstatus-alice", "friends", NOW - 3_000, ACTIVE_EXPIRES, None).await;
+        seed_status(&conn, "pgstatus-a-priv", "pgstatus-alice", "private", NOW - 100, ACTIVE_EXPIRES, None).await;
         // carol 最新一条是未知 audience：fail-closed 排除。
-        seed_status(&conn, "pgstatus-c-unknown", "pgstatus-carol", "bogus", NOW - 100, ACTIVE_EXPIRES, None);
+        seed_status(&conn, "pgstatus-c-unknown", "pgstatus-carol", "bogus", NOW - 100, ACTIVE_EXPIRES, None).await;
         // dave 同 updated_at 平局两条，验证 PG 上 NOT EXISTS + id 平局打破可跑。
-        seed_status(&conn, "pgstatus-d-tie1", "pgstatus-dave", "friends", NOW - 500, ACTIVE_EXPIRES, None);
-        seed_status(&conn, "pgstatus-d-tie2", "pgstatus-dave", "friends", NOW - 500, ACTIVE_EXPIRES, None);
+        seed_status(&conn, "pgstatus-d-tie1", "pgstatus-dave", "friends", NOW - 500, ACTIVE_EXPIRES, None).await;
+        seed_status(&conn, "pgstatus-d-tie2", "pgstatus-dave", "friends", NOW - 500, ACTIVE_EXPIRES, None).await;
 
-        let ids = feed_ids(&conn, "pgstatus-bob");
+        let ids = feed_ids(&conn, "pgstatus-bob").await;
         assert_eq!(
             ids,
             vec!["pgstatus-d-tie2".to_string()],
@@ -635,8 +632,7 @@ mod status_feed_tests {
         );
 
         // 双向拉黑在 PG 上同样生效：拉黑唯一可见作者 dave 后 feed 为空。
-        seed_block(&conn, "pgstatus-bob", "pgstatus-dave");
-        assert!(feed_ids(&conn, "pgstatus-bob").is_empty());
-        cleanup(&conn);
+        seed_block(&conn, "pgstatus-bob", "pgstatus-dave").await;
+        assert!(feed_ids(&conn, "pgstatus-bob").await.is_empty());
     }
 }

@@ -155,25 +155,27 @@ impl AccountStore {
             .ok_or_else(|| AdminError::bad_input("还没生成 TOTP 密钥，先调 enroll"))?;
         let c = self.lock();
         let tx = c.unchecked_transaction()?;
-        let outcome = wxlike_platform::verify_and_consume_totp_step(&secret, code.trim(), |step| {
-            let n = action(&tx, step as i64)?;
-            Ok::<bool, AdminError>(n == 1)
-        });
+        let Some(step) = wxlike_platform::totp_verify_step(&secret, code.trim()) else {
+            tx.rollback()?;
+            self.record_totp_failure(name, now);
+            return Err(invalid_error);
+        };
+        let outcome: std::result::Result<u64, Option<AdminError>> =
+            match action(&tx, step as i64) {
+                Ok(n) if n == 1 => Ok(step),
+                Ok(_) => Err(None),
+                Err(err) => Err(Some(err)),
+            };
         let step = match outcome {
             Ok(step) => step,
-            Err(wxlike_platform::TotpConsumeError::InvalidCode) => {
-                tx.rollback()?;
-                self.record_totp_failure(name, now);
-                return Err(invalid_error);
-            }
-            Err(wxlike_platform::TotpConsumeError::Replayed) => {
+            Err(None) => {
                 tx.rollback()?;
                 self.record_totp_failure(name, now);
                 return Err(replay_error);
             }
-            Err(wxlike_platform::TotpConsumeError::Consume(e)) => {
+            Err(Some(err)) => {
                 tx.rollback()?;
-                return Err(e);
+                return Err(err);
             }
         };
         tx.commit()?;

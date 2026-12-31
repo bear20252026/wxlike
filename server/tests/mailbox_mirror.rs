@@ -126,7 +126,7 @@ fn mailbox_only(stack: &wxlike_server::Stack, env: &Envelope) {
         &hex::encode(env.msg_id),
         "{}",
     );
-    wxlike_platform::block_on_message_port(future).unwrap();
+    tokio::runtime::Runtime::new().unwrap().block_on(future).unwrap();
 }
 
 fn history_response(base: &str, conv: &str, token: &str) -> axum::http::Response<ureq::Body> {
@@ -406,7 +406,7 @@ async fn group_fans_out_from_mailbox_members() {
     let group = stack
         .relations
         .create_group(&alice, "team", std::slice::from_ref(&bob))
-        .expect("group");
+        .await.expect("group");
 
     // 成员快照已经写进信箱——步骤 5 的前提
     let snap = stack

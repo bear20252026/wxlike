@@ -134,8 +134,8 @@ const RELATIONS_MOUNT_MODULES: &[&str] = &[
     "server/src/relations_mount/http/relations.rs",
 ];
 
-#[test]
-fn relations_mount_routes_are_registered_in_authz_matrix() {
+#[tokio::test]
+async fn relations_mount_routes_are_registered_in_authz_matrix() {
     let root = repo_root();
     let matrix = load_matrix(&root);
     let registered = matrix_keys(&matrix);
@@ -171,8 +171,8 @@ fn relations_mount_routes_are_registered_in_authz_matrix() {
     }
 }
 
-#[test]
-fn group_rename_put_row_is_registered_with_manager_scope() {
+#[tokio::test]
+async fn group_rename_put_row_is_registered_with_manager_scope() {
     let root = repo_root();
     let matrix = load_matrix(&root);
     let row = matrix["routes"]

@@ -192,7 +192,7 @@ async fn faucet_fund(
     };
     // commerce 沙箱注资会为任意合法 owner 自动建钱包；入账前先确认平台用户
     // 存在，未知 user_id 保持 422（ops_gating 契约），不得把凭空 owner 注成余额。
-    let exists = match state.user_exists(user_id) {
+    let exists = match state.user_exists(user_id).await {
         Ok(exists) => exists,
         Err(err) => {
             return (
@@ -235,8 +235,8 @@ mod turn_tests {
     /// coturn REST 凭据推导的已知答案测试：HMAC-SHA1 向量来自 RFC 2202
     /// 案例 1（key/content 均为 0x0b 重复），base64 由 std 引擎算出——
     /// 换算法/编码会在这里当场爆掉，客户端与 coturn 才能对得上。
-    #[test]
-    fn turn_credentials_match_reference_hmac_vector() {
+    #[tokio::test]
+    async fn turn_credentials_match_reference_hmac_vector() {
         let secret = "\u{b}".repeat(20);
         // username 决定摘要输入；这里不复算 RFC 向量（那是裸字节输入），
         // 而是与独立实现比对
@@ -265,8 +265,8 @@ mod turn_tests {
     /// turn_routes 现在**始终挂载**：缺 secret 时端点在鉴权后回 501
     /// `TURN_NOT_CONFIGURED`（G09），不再"不挂路由"。环境变量分支无法在并行
     /// 测试里安全改 env，这里只验证纯函数层；501 分支由 code review 把关。
-    #[test]
-    fn turn_ttl_is_bounded() {
+    #[tokio::test]
+    async fn turn_ttl_is_bounded() {
         // 签发的过期时刻必须是 now + ttl，不得为 0 或负偏移
         let (username, _) = turn_rest_credentials("s", "u", 50_000, 3_600);
         assert!(username.starts_with("53600:"));

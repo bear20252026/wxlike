@@ -22,7 +22,7 @@ pub(crate) type ReportRow = TicketRecord;
 impl Platform {
     /// 创建工单（风控由调用方在路由层过闸：举报轰炸在 `recovery` 模块的
     /// `risk_gate` 里拦）。
-    pub(crate) fn create_report(
+    pub(crate) async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -41,14 +41,14 @@ impl Platform {
             wxlike_core::types::now_ms(),
         )
         .map_err(map_report_error)?;
-        self.save_report(&ticket)?;
-        self.audit(reporter, "report.create", &id, target_kind);
+        self.save_report(&ticket).await?;
+        self.audit(reporter, "report.create", &id, target_kind).await;
         Ok(ticket)
     }
 
-    pub(crate) fn report(&self, id: &str) -> Result<Option<Ticket>> {
+    pub(crate) async fn report(&self, id: &str) -> Result<Option<Ticket>> {
         let c = self.db().acquire();
-        let Some(record) = load(&c, id)? else {
+        let Some(record) = load(&c, id).await? else {
             return Ok(None);
         };
         Ok(Some(record.into_ticket().map_err(|err| {
@@ -58,14 +58,14 @@ impl Platform {
     }
 
     /// 举报人自己的工单，最新在前。
-    pub(crate) fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<Ticket>> {
+    pub(crate) async fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<Ticket>> {
         let ids: Vec<String> = {
             let c = self.db().acquire();
-            ids_by_reporter(&c, reporter, limit.clamp(1, 200) as i64)?
+            ids_by_reporter(&c, reporter, limit.clamp(1, 200) as i64).await?
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(t) = self.report(&id)? {
+            if let Some(t) = self.report(&id).await? {
                 out.push(t);
             }
         }
@@ -73,71 +73,71 @@ impl Platform {
     }
 
     /// 处置队列：按状态过滤（`open` / `triaged` / 空 = 全部未终结）。
-    pub(crate) fn report_queue(&self, state: Option<&str>, limit: usize) -> Result<Vec<Ticket>> {
+    pub(crate) async fn report_queue(&self, state: Option<&str>, limit: usize) -> Result<Vec<Ticket>> {
         let ids: Vec<String> = {
             let c = self.db().acquire();
             let limit = limit.clamp(1, 200) as i64;
             match state {
-                Some(s) => ids_by_state(&c, s, limit)?,
-                None => open_ids(&c, limit)?,
+                Some(s) => ids_by_state(&c, s, limit).await?,
+                None => open_ids(&c, limit).await?,
             }
         };
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(t) = self.report(&id)? {
+            if let Some(t) = self.report(&id).await? {
                 out.push(t);
             }
         }
         Ok(out)
     }
 
-    pub(crate) fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
-        let mut t = self.report(id)?.ok_or(PlatformError::NotFound)?;
+    pub(crate) async fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
+        let mut t = self.report(id).await?.ok_or(PlatformError::NotFound)?;
         t.triage(actor, note, wxlike_core::types::now_ms())
             .map_err(map_report_error)?;
-        self.save_report(&t)?;
+        self.save_report(&t).await?;
         Ok(t)
     }
 
-    pub(crate) fn act_on_report(
+    pub(crate) async fn act_on_report(
         &self,
         id: &str,
         actor: &str,
         action: Action,
         note: &str,
     ) -> Result<Ticket> {
-        let mut t = self.report(id)?.ok_or(PlatformError::NotFound)?;
+        let mut t = self.report(id).await?.ok_or(PlatformError::NotFound)?;
         t.act(actor, action, note, wxlike_core::types::now_ms())
             .map_err(map_report_error)?;
-        self.save_report(&t)?;
-        self.audit(actor, "report.action", id, &format!("{:?}", t.action));
+        self.save_report(&t).await?;
+        self.audit(actor, "report.action", id, &format!("{:?}", t.action)).await;
         Ok(t)
     }
 
-    pub(crate) fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
-        let mut t = self.report(id)?.ok_or(PlatformError::NotFound)?;
+    pub(crate) async fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
+        let mut t = self.report(id).await?.ok_or(PlatformError::NotFound)?;
         t.close(actor, note, wxlike_core::types::now_ms())
             .map_err(map_report_error)?;
-        self.save_report(&t)?;
+        self.save_report(&t).await?;
         Ok(t)
     }
 
-    pub(crate) fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
-        let mut t = self.report(id)?.ok_or(PlatformError::NotFound)?;
+    pub(crate) async fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<Ticket> {
+        let mut t = self.report(id).await?.ok_or(PlatformError::NotFound)?;
         t.reject(actor, note, wxlike_core::types::now_ms())
             .map_err(map_report_error)?;
-        self.save_report(&t)?;
+        self.save_report(&t).await?;
         Ok(t)
     }
 
-    fn save_report(&self, t: &Ticket) -> Result<()> {
+    async fn save_report(&self, t: &Ticket) -> Result<()> {
         let action = match &t.action {
             Some(a) => Some(serde_json::to_string(a)?),
             None => None,
         };
         let history = serde_json::to_string(&t.history)?;
         let c = self.db().acquire();
-        save_ticket(&c, t, action, history)
+        save_ticket(&c, t, action, history).await
     }
 }
 

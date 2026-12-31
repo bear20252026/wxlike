@@ -32,8 +32,8 @@ fn request_record_from(r: wxlike_relations::friend_read::FriendRequestRow) -> Re
 /// `users`、注销级联在 `repo/account.rs` 的 `"messages"` 清理桶、handler 侧还有
 /// `has_more`/`cursor` 编排），未纳入 relations 规范 schema；只下沉 SELECT 会造成
 /// 同表读写归属割裂，故 `log`/[`changes`]/[`changes_head`] 一并保留原样。
-pub(crate) fn log(
-    c: &StorageConnection<'_>,
+pub(crate) async fn log(
+    c: &StorageConnection,
     user: &str,
     subject: &str,
     kind: &str,
@@ -42,7 +42,8 @@ pub(crate) fn log(
     c.execute(
         "INSERT INTO contact_log(user_id, subject_id, kind, changed_at) VALUES(?1, ?2, ?3, ?4)",
         params![user, subject, kind, now],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -52,7 +53,7 @@ pub(crate) use wxlike_platform::domain::repo::users::user_exists;
 /// SQL 收敛到 [`wxlike_relations::friend_read::friend_request_by_pair_via`]（经
 /// `RelExec` 端口，SQLite/PG 同一份）；重复申请判定与双向通讯录日志仍在平台域层。
 pub(crate) async fn request_by_pair(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     from_uid: &str,
     to_uid: &str,
 ) -> Result<Option<(String, String)>> {
@@ -65,7 +66,7 @@ pub(crate) async fn request_by_pair(
 /// [`wxlike_relations::friend::insert_friend_request_via`]（经 `RelExec` 端口，
 /// SQLite/PG 同一份）；重复申请判定与双向通讯录日志仍在平台域层。
 pub(crate) async fn insert_request(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     id: &str,
     from_uid: &str,
     to_uid: &str,
@@ -81,7 +82,7 @@ pub(crate) async fn insert_request(
 /// 重开申请（平台口径：无条件置回 pending，不校验旧状态）。SQL 收敛到
 /// [`wxlike_relations::friend::reopen_friend_request_via`]。
 pub(crate) async fn reopen_request(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     id: &str,
     message: &str,
     now: i64,
@@ -96,7 +97,7 @@ pub(crate) async fn reopen_request(
 /// [`wxlike_relations::friend_read::friend_request_by_id_via`]；平台 `RequestRecord`
 /// 由 relations 中立行逐字段搬运，`status` 保留原文（含平台口径 `declined`）。
 pub(crate) async fn request_by_id(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     req_id: &str,
 ) -> Result<Option<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
@@ -108,7 +109,7 @@ pub(crate) async fn request_by_id(
 /// 条件接受申请：仅 pending 行被置为 accepted，返回是否命中（并发抢占由调用方
 /// 据 `false` 转 Conflict）。SQL 收敛到
 /// [`wxlike_relations::friend::accept_friend_request_via`]。
-pub(crate) async fn accept_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
+pub(crate) async fn accept_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
@@ -117,7 +118,7 @@ pub(crate) async fn accept_request(c: &StorageConnection<'_>, req_id: &str) -> R
 
 /// 条件拒绝申请：仅 pending 行被置为平台口径的 `declined`（非富命令的 `rejected`）。
 /// SQL 收敛到 [`wxlike_relations::friend::decline_friend_request_via`]。
-pub(crate) async fn decline_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
+pub(crate) async fn decline_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
@@ -127,7 +128,7 @@ pub(crate) async fn decline_request(c: &StorageConnection<'_>, req_id: &str) -> 
 /// 幂等写入单向好友行（`ON CONFLICT DO NOTHING`）；双向由接受流程调用两次。
 /// SQL 收敛到 [`wxlike_relations::friend::ensure_friend_via`]。
 pub(crate) async fn ensure_friend(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     user_id: &str,
     friend_id: &str,
     source: &str,
@@ -141,7 +142,7 @@ pub(crate) async fn ensure_friend(
 
 /// 收件箱：pending 申请，创建时间倒序（无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::incoming_friend_requests_via`]。
-pub(crate) async fn incoming_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
+pub(crate) async fn incoming_requests(c: &StorageConnection, me: &str) -> Result<Vec<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
@@ -150,7 +151,7 @@ pub(crate) async fn incoming_requests(c: &StorageConnection<'_>, me: &str) -> Re
 
 /// 发件箱：全部状态申请，创建时间倒序（无状态过滤、无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::outgoing_friend_requests_via`]。
-pub(crate) async fn outgoing_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
+pub(crate) async fn outgoing_requests(c: &StorageConnection, me: &str) -> Result<Vec<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
@@ -165,7 +166,7 @@ pub(crate) async fn outgoing_requests(c: &StorageConnection<'_>, me: &str) -> Re
 /// `tags` JSON 文本 `unwrap_or([])` 兜底与 12 列平台 [`FriendRecord`] 投影，
 /// 不是可逐字等价搬运的薄查询。若未来要下沉，需先在端口层引入方言/资料表抽象与
 /// 等价测试。下方 SQL 语义、参数顺序、`ORDER BY f.created_at` 与 NULL/空串映射保持不变。
-pub(crate) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<Vec<FriendRecord>> {
+pub(crate) async fn friends(c: &StorageConnection, me: &str) -> Result<Vec<FriendRecord>> {
     // 一次 JOIN 带出对方昵称/头像/签名/性别/地区，客户端无需再逐行调
     // GET /api/profile/{id}（消除 N+1）。LEFT JOIN 保证对方账号被注销时
     // 好友关系行仍返回，资料字段退化为空串。
@@ -195,7 +196,7 @@ pub(crate) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<Vec<FriendR
             gender: r.get(10)?,
             region: r.get(11)?,
         })
-    })?;
+    }).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
@@ -203,7 +204,7 @@ pub(crate) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<Vec<FriendR
 /// SQL 收敛到 [`wxlike_relations::friend_read::friend_exists_via`]。注意与
 /// [`wxlike_relations::friend::mutual_friends_via`]（双向 COUNT==2）区分：平台
 /// 移除好友前的方向预检、陌生人首条消息短路都用本函数。
-pub(crate) async fn are_friends(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<bool> {
+pub(crate) async fn are_friends(c: &StorageConnection, a: &str, b: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     wxlike_relations::friend_read::friend_exists_via(&exec, a, b).await.map_err(Into::into)
 }
@@ -211,7 +212,7 @@ pub(crate) async fn are_friends(c: &StorageConnection<'_>, a: &str, b: &str) -> 
 /// 更新某方向好友备注，返回是否命中（调用方据 `false` 转 NotFound）。
 /// SQL 收敛到 [`wxlike_relations::friend::set_friend_remark_via`]。
 pub(crate) async fn set_remark(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     me: &str,
     friend: &str,
     remark: &str,
@@ -225,7 +226,7 @@ pub(crate) async fn set_remark(
 /// 按方向删除好友行（单向；双向由移除流程调用两次，忽略行数）。
 /// SQL 收敛到 [`wxlike_relations::friend::delete_friend_via`]。
 pub(crate) async fn delete_friend(
-    c: &StorageConnection<'_>,
+    c: &StorageConnection,
     user_id: &str,
     friend_id: &str,
 ) -> Result<()> {
@@ -237,8 +238,8 @@ pub(crate) async fn delete_friend(
 
 /// 增量拉取 `seq > since` 的通讯录变更（`ORDER BY seq LIMIT ?3`）。
 /// 保留在平台 repo，原因见 [`log`]：`contact_log` 为平台同步专属表。
-pub(crate) fn changes(
-    c: &StorageConnection<'_>,
+pub(crate) async fn changes(
+    c: &StorageConnection,
     me: &str,
     since: i64,
     limit: i64,
@@ -253,18 +254,18 @@ pub(crate) fn changes(
             kind: r.get(2)?,
             changed_at: r.get(3)?,
         })
-    })?;
+    }).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 /// 当前最大变更序号（无记录时为 0），供客户端初始化游标。
 /// 保留在平台 repo，原因见 [`log`]。
-pub(crate) fn changes_head(c: &StorageConnection<'_>, me: &str) -> Result<i64> {
+pub(crate) async fn changes_head(c: &StorageConnection, me: &str) -> Result<i64> {
     let seq = c.query_row(
         "SELECT COALESCE(MAX(seq), 0) FROM contact_log WHERE user_id = ?1",
         params![me],
         |r| r.get(0),
-    )?;
+    ).await?;
     Ok(seq)
 }
 
@@ -284,7 +285,7 @@ mod pg_tests {
         Some(Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db"))
     }
 
-    fn cleanup(conn: &StorageConnection<'_>) {
+    async fn cleanup(conn: &StorageConnection) {
         for sql in [
             "DELETE FROM contact_log WHERE user_id LIKE ?1",
             "DELETE FROM friends WHERE user_id LIKE ?1 OR friend_id LIKE ?1",
@@ -292,30 +293,30 @@ mod pg_tests {
             "DELETE FROM identity_user WHERE user_id LIKE ?1",
         ] {
             conn.execute(sql, params![format!("{PREFIX}%")])
-                .expect("cleanup friends");
+                .await.expect("cleanup friends");
         }
     }
 
     /// 原生 PG 读写：contact_log 游标增量、friends 列表 JOIN identity_user 投影、
     /// 星标/标签/分组局部更新，以及好友申请按对查询/收件箱/接受。
-    #[test]
-    fn postgres_friends_changes_list_meta_and_request_flow() {
+    #[tokio::test]
+    async fn postgres_friends_changes_list_meta_and_request_flow() {
         let Some(db) = pg_db() else { return };
         let conn = db.acquire();
-        cleanup(&conn);
+        cleanup(&conn).await;
 
         let me = format!("{PREFIX}me");
         let pal = format!("{PREFIX}pal");
 
         // 通讯录变更日志：全局 IDENTITY seq，按用户过滤 + 游标增量。
-        log(&conn, &me, &pal, "friend.add", 100).expect("log add");
-        log(&conn, &me, "pgtest-fr-x", "friend.remove", 200).expect("log remove");
-        let head = changes_head(&conn, &me).expect("head");
+        log(&conn, &me, &pal, "friend.add", 100).await.expect("log add");
+        log(&conn, &me, "pgtest-fr-x", "friend.remove", 200).await.expect("log remove");
+        let head = changes_head(&conn, &me).await.expect("head");
         assert!(head > 0);
-        let all = changes(&conn, &me, 0, 10).expect("changes");
+        let all = changes(&conn, &me, 0, 10).await.expect("changes");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].subject_id, pal);
-        let since = changes(&conn, &me, all[0].seq, 10).expect("changes since");
+        let since = changes(&conn, &me, all[0].seq, 10).await.expect("changes since");
         assert_eq!(since.len(), 1);
         assert_eq!(since[0].kind, "friend.remove");
 
@@ -324,9 +325,9 @@ mod pg_tests {
             "INSERT INTO identity_user(user_id, name, pw_hash, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![pal, "PG 好友", "phc", 1_i64],
         )
-        .expect("seed pal");
-        ensure_friend(&conn, &me, &pal, "manual", 100).expect("ensure friend");
-        let list = friends(&conn, &me).expect("friends");
+        .await.expect("seed pal");
+        ensure_friend(&conn, &me, &pal, "manual", 100).await.expect("ensure friend");
+        let list = friends(&conn, &me).await.expect("friends");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].friend_id, pal);
         assert_eq!(list[0].nickname, "PG 好友");
@@ -342,8 +343,8 @@ mod pg_tests {
             Some(r#"["vip"]"#.to_string()),
             Some("同事".to_string()),
         )
-        .expect("patch meta");
-        let list2 = friends(&conn, &me).expect("friends2");
+        .await.expect("patch meta");
+        let list2 = friends(&conn, &me).await.expect("friends2");
         assert_eq!(list2.len(), 1);
         assert!(list2[0].starred);
         assert_eq!(list2[0].friend_group, "同事");
@@ -351,21 +352,21 @@ mod pg_tests {
 
         // 好友申请：按对查 pending、收件箱、条件接受。
         let req_id = format!("{PREFIX}req1");
-        insert_request(&conn, &req_id, &me, &pal, "hi", 300).expect("insert request");
+        insert_request(&conn, &req_id, &me, &pal, "hi", 300).await.expect("insert request");
         let pair = request_by_pair(&conn, &me, &pal)
-            .expect("pair")
+            .await.expect("pair")
             .expect("some");
         assert_eq!(pair.0, req_id);
         assert_eq!(pair.1, "pending");
-        let incoming = incoming_requests(&conn, &pal).expect("incoming");
+        let incoming = incoming_requests(&conn, &pal).await.expect("incoming");
         assert_eq!(incoming.len(), 1);
         assert_eq!(incoming[0].message, "hi");
-        assert!(accept_request(&conn, &req_id).expect("accept"));
+        assert!(accept_request(&conn, &req_id).await.expect("accept"));
         let pair_after = request_by_pair(&conn, &me, &pal)
-            .expect("pair after")
+            .await.expect("pair after")
             .expect("some");
         assert_eq!(pair_after.1, "accepted");
 
-        cleanup(&conn);
+        cleanup(&conn).await;
     }
 }

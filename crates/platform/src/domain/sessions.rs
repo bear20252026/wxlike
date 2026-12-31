@@ -21,7 +21,6 @@ use crate::Platform;
 use serde::Serialize;
 use wxlike_identity::refresh::{self, Rotated};
 use wxlike_identity::IdError;
-use wxlike_persistence::SessionsRepo;
 
 /// device_id 的长度上限（客户端生成串，超长按畸形拒绝）。
 const DEVICE_ID_MAX_LEN: usize = 64;
@@ -132,20 +131,20 @@ impl Platform {
     /// 公开面走 [`crate::facade::AccountSessions::find_user_id_by_phone`] trait 门面，
     /// 本 inherent 方法保持 `pub(crate)`，不增长 `impl Platform` 的 pub 方法面
     /// （`scripts/platform_surface_audit.py --max-pub 0`）。
-    pub(crate) fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+    pub(crate) async fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
         let c = self.db().acquire();
-        crate::domain::repo::users::find_id_by_phone(&c, phone)
+        crate::domain::repo::users::find_id_by_phone(&c, phone).await
     }
 
-    pub(crate) fn revoke_session(&self, token: &str) -> Result<()> {
+    pub(crate) async fn revoke_session(&self, token: &str) -> Result<()> {
         let token = crate::auth::token_digest(token);
         let c = self.db().acquire();
-        BackendSessionsRepo::new(&c)?.delete_by_token(&token)?;
+        BackendSessionsRepo::new(&c).delete_by_token(&token).await?;
         Ok(())
     }
 
     /// 该用户全部有效会话，最近活跃在前。过期行顺手清掉。
-    pub(crate) fn sessions_of(
+    pub(crate) async fn sessions_of(
         &self,
         user_id: &str,
         current_token: &str,
@@ -154,7 +153,7 @@ impl Platform {
         let digest = crate::auth::token_digest(current_token);
         let records = {
             let c = self.db().acquire();
-            BackendSessionsRepo::new(&c)?.list_for_user(user_id, now)?
+            BackendSessionsRepo::new(&c).list_for_user(user_id, now).await?
         };
         Ok(records
             .into_iter()
@@ -173,29 +172,29 @@ impl Platform {
 
     /// 按 sid 下线一台设备。返回是否命中（不存在/已过期 → false，不报错，
     /// 避免把 sid 变成存在性探测面）。
-    pub(crate) fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool> {
+    pub(crate) async fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool> {
         if sid.is_empty() || sid.len() > 32 {
             return Err(PlatformError::BadInput("sid malformed"));
         }
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c)?.revoke_by_sid(user_id, sid)?;
+        let n = BackendSessionsRepo::new(&c).revoke_by_sid(user_id, sid).await?;
         Ok(n > 0)
     }
 
     /// 下线除当前设备外的全部会话（"一键退出其他设备"）。
-    pub(crate) fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize> {
+    pub(crate) async fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize> {
         // keep 参数同样要以摘要比对，否则会把当前会话一并删掉（AR-3/H-2）
         let keep = crate::auth::token_digest(keep_token);
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c)?.revoke_others(user_id, &keep)?;
+        let n = BackendSessionsRepo::new(&c).revoke_others(user_id, &keep).await?;
         Ok(n)
     }
 
     /// 会话的 `sid`（刷新链按 sid 归组）。
-    pub(crate) fn session_sid(&self, token: &str) -> Result<Option<String>> {
+    pub(crate) async fn session_sid(&self, token: &str) -> Result<Option<String>> {
         let digest = crate::auth::token_digest(token);
         let c = self.db().acquire();
-        BackendSessionsRepo::new(&c)?.sid_by_token(&digest)
+        BackendSessionsRepo::new(&c).sid_by_token(&digest).await
     }
 
     /// 登录成功后签发首枚刷新令牌（与访问会话同 sid，便于一起撤销）。
@@ -245,8 +244,8 @@ impl Platform {
         let access =
             insert_session_on(&c, user_id, ttl_ms, device_id, device_name, ip, audience_str).await?;
         let digest = crate::auth::token_digest(&access);
-        let sid = BackendSessionsRepo::new(&c)?
-            .sid_by_token(&digest)?
+        let sid = BackendSessionsRepo::new(&c)
+            .sid_by_token(&digest).await?
             .ok_or_else(|| PlatformError::Internal("issued session missing sid".into()))?;
         let refresh = crate::domain::repo::sessions::issue_refresh_audience(
             &c, user_id, &sid, device_id, audience, now,
@@ -415,7 +414,7 @@ impl Platform {
         }
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c)?.delete_by_device(user_id, device_id)?;
+        let n = BackendSessionsRepo::new(&c).delete_by_device(user_id, device_id).await?;
         crate::domain::repo::sessions::revoke_device_refresh(&c, user_id, device_id, now)
             .await?;
         Ok(n)
@@ -429,11 +428,11 @@ impl Platform {
     }
 
     /// 记录活跃时间（登录、设备页访问、关键操作时调用）。
-    pub(crate) fn touch_session(&self, token: &str) -> Result<()> {
+    pub(crate) async fn touch_session(&self, token: &str) -> Result<()> {
         let token = crate::auth::token_digest(token);
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        BackendSessionsRepo::new(&c)?.touch(&token, now)?;
+        BackendSessionsRepo::new(&c).touch(&token, now).await?;
         Ok(())
     }
 }
@@ -461,25 +460,25 @@ pub(crate) fn cache_clear_envelope(user_id: &str, device_id: &str) -> wxlike_cor
 mod tests {
     use super::*;
 
-    #[test]
-    fn find_user_id_by_phone_resolves_active_account_only() {
+    #[tokio::test]
+    async fn find_user_id_by_phone_resolves_active_account_only() {
         let platform = Platform::in_memory().expect("in-memory platform");
-        let uid = platform.register("phone-user", "pw123456").unwrap();
+        let uid = platform.register("phone-user", "pw123456").await.unwrap();
         {
             let c = platform.db().acquire();
             c.execute(
                 "UPDATE users SET phone = ?1 WHERE id = ?2",
                 crate::storage::params!["+8613800138000", &uid],
             )
-            .unwrap();
+            .await.unwrap();
         }
         assert_eq!(
-            platform.find_user_id_by_phone("+8613800138000").unwrap(),
+            platform.find_user_id_by_phone("+8613800138000").await.unwrap(),
             Some(uid)
         );
         assert!(platform
             .find_user_id_by_phone("+8613800138999")
-            .unwrap()
+            .await.unwrap()
             .is_none());
     }
 }

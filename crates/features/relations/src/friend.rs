@@ -1055,8 +1055,8 @@ mod tests {
     use super::*;
     use crate::testing::db;
 
-    #[test]
-    fn duplicate_send_returns_the_same_row() {
+    #[tokio::test]
+    async fn duplicate_send_returns_the_same_row() {
         let conn = db();
         let a = send(&conn, "u1", "u2", "hi", 1_000).unwrap();
         let b = send(&conn, "u1", "u2", "hi again", 2_000).unwrap();
@@ -1070,8 +1070,8 @@ mod tests {
         assert_eq!(n, 1, "去重：同向重复申请不产生第二行");
     }
 
-    #[test]
-    fn reverse_request_auto_accepts() {
+    #[tokio::test]
+    async fn reverse_request_auto_accepts() {
         let conn = db();
         send(&conn, "u1", "u2", "", 1_000).unwrap();
         let out = send(&conn, "u2", "u1", "", 2_000).unwrap();
@@ -1083,8 +1083,8 @@ mod tests {
         assert_eq!(rows, 2, "好友关系是两行，各持备注/星标");
     }
 
-    #[test]
-    fn concurrent_accept_creates_one_pair() {
+    #[tokio::test]
+    async fn concurrent_accept_creates_one_pair() {
         let conn = db();
         let SendOutcome::Created(req) = send(&conn, "u1", "u2", "", 1_000).unwrap() else {
             panic!("created");
@@ -1101,8 +1101,8 @@ mod tests {
         assert_eq!(rows, 2);
     }
 
-    #[test]
-    fn only_addressee_can_accept() {
+    #[tokio::test]
+    async fn only_addressee_can_accept() {
         let conn = db();
         let SendOutcome::Created(req) = send(&conn, "u1", "u2", "", 1_000).unwrap() else {
             panic!("created");
@@ -1117,8 +1117,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn block_wins_over_everything() {
+    #[tokio::test]
+    async fn block_wins_over_everything() {
         let conn = db();
         let SendOutcome::Created(req) = send(&conn, "u1", "u2", "", 1_000).unwrap() else {
             panic!("created");
@@ -1139,8 +1139,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn block_removes_friendship_and_unblock_does_not_restore() {
+    #[tokio::test]
+    async fn block_removes_friendship_and_unblock_does_not_restore() {
         let conn = db();
         send(&conn, "u1", "u2", "", 1_000).unwrap();
         send(&conn, "u2", "u1", "", 1_100).unwrap();
@@ -1152,49 +1152,49 @@ mod tests {
         assert!(!is_blocked(&conn, "u1", "u2").unwrap());
     }
 
-    #[test]
-    fn blocked_either_via_is_symmetric_and_matches_connection_wrapper() {
+    #[tokio::test]
+    async fn blocked_either_via_is_symmetric_and_matches_connection_wrapper() {
         let conn = db();
         // 无拉黑：两个方向都为 false（RelExec 端口与 rusqlite 直连包装一致）。
-        assert!(!blocked_either_via(&conn, "u1", "u2").unwrap());
+        assert!(!blocked_either_via(&conn, "u1", "u2").await.unwrap());
         assert!(!blocked_either(&conn, "u1", "u2").unwrap());
 
         // u1 拉黑 u2：双向查询都命中，且不区分是哪一侧。
         block(&conn, "u1", "u2", 1_000).unwrap();
-        assert!(blocked_either_via(&conn, "u1", "u2").unwrap());
-        assert!(blocked_either_via(&conn, "u2", "u1").unwrap());
+        assert!(blocked_either_via(&conn, "u1", "u2").await.unwrap());
+        assert!(blocked_either_via(&conn, "u2", "u1").await.unwrap());
         assert!(blocked_either(&conn, "u2", "u1").unwrap());
 
         // 无关第三方不受影响。
-        assert!(!blocked_either_via(&conn, "u1", "u3").unwrap());
-        assert!(!blocked_either_via(&conn, "u3", "u2").unwrap());
+        assert!(!blocked_either_via(&conn, "u1", "u3").await.unwrap());
+        assert!(!blocked_either_via(&conn, "u3", "u2").await.unwrap());
     }
 
-    #[test]
-    fn is_blocked_via_is_directional_and_matches_wrapper() {
+    #[tokio::test]
+    async fn is_blocked_via_is_directional_and_matches_wrapper() {
         let conn = db();
         // 无拉黑：方向敏感查询两个方向都为 false（RelExec 端口与直连包装一致）。
-        assert!(!is_blocked_via(&conn, "u1", "u2").unwrap());
+        assert!(!is_blocked_via(&conn, "u1", "u2").await.unwrap());
         assert!(!is_blocked(&conn, "u1", "u2").unwrap());
 
         // u1 拉黑 u2：仅 u1→u2 命中，反向 u2→u1 不命中（不做双向合并）。
         block(&conn, "u1", "u2", 1_000).unwrap();
-        assert!(is_blocked_via(&conn, "u1", "u2").unwrap());
+        assert!(is_blocked_via(&conn, "u1", "u2").await.unwrap());
         assert!(is_blocked(&conn, "u1", "u2").unwrap());
-        assert!(!is_blocked_via(&conn, "u2", "u1").unwrap());
+        assert!(!is_blocked_via(&conn, "u2", "u1").await.unwrap());
         assert!(!is_blocked(&conn, "u2", "u1").unwrap());
 
         // 第三方不受影响。
-        assert!(!is_blocked_via(&conn, "u1", "u3").unwrap());
-        assert!(!is_blocked_via(&conn, "u3", "u2").unwrap());
+        assert!(!is_blocked_via(&conn, "u1", "u3").await.unwrap());
+        assert!(!is_blocked_via(&conn, "u3", "u2").await.unwrap());
     }
 
-    #[test]
-    fn blocked_ids_via_orders_by_created_at_and_isolates_users() {
+    #[tokio::test]
+    async fn blocked_ids_via_orders_by_created_at_and_isolates_users() {
         let conn = db();
 
         // 无拉黑：空列表。
-        assert!(blocked_ids_via(&conn, "u5").unwrap().is_empty());
+        assert!(blocked_ids_via(&conn, "u5").await.unwrap().is_empty());
 
         // 故意按乱序时间戳插入 u2@1000、u3@2000、u4@1500：结果必须按
         // created_at 升序（u2,u4,u3），而不是插入顺序或 rowid。
@@ -1202,65 +1202,65 @@ mod tests {
         block(&conn, "u1", "u3", 2_000).unwrap();
         block(&conn, "u1", "u4", 1_500).unwrap();
         assert_eq!(
-            blocked_ids_via(&conn, "u1").unwrap(),
+            blocked_ids_via(&conn, "u1").await.unwrap(),
             vec!["u2".to_string(), "u4".to_string(), "u3".to_string()]
         );
 
         // 用户隔离：u2 自己拉黑 u1，只返回 u2 的列表，不混入 u1 的拉黑集合。
         block(&conn, "u2", "u1", 3_000).unwrap();
         assert_eq!(
-            blocked_ids_via(&conn, "u2").unwrap(),
+            blocked_ids_via(&conn, "u2").await.unwrap(),
             vec!["u1".to_string()]
         );
         // u1 的列表不受 u2 拉黑影响，顺序保持不变。
         assert_eq!(
-            blocked_ids_via(&conn, "u1").unwrap(),
+            blocked_ids_via(&conn, "u1").await.unwrap(),
             vec!["u2".to_string(), "u4".to_string(), "u3".to_string()]
         );
     }
 
-    #[test]
-    fn block_write_via_is_idempotent_directional_and_deletes() {
+    #[tokio::test]
+    async fn block_write_via_is_idempotent_directional_and_deletes() {
         let conn = db();
         // 首次写入命中 1 行，方向判定为 true。
-        let n = insert_block_via(&conn, "u1", "u2", 1_000).unwrap();
+        let n = insert_block_via(&conn, "u1", "u2", 1_000).await.unwrap();
         assert_eq!(n, 1);
-        assert!(is_blocked_via(&conn, "u1", "u2").unwrap());
+        assert!(is_blocked_via(&conn, "u1", "u2").await.unwrap());
         // 重复拉黑走 INSERT OR IGNORE：0 行但 Ok（幂等，不触发唯一约束错误）。
-        let n = insert_block_via(&conn, "u1", "u2", 1_100).unwrap();
+        let n = insert_block_via(&conn, "u1", "u2", 1_100).await.unwrap();
         assert_eq!(n, 0);
-        assert!(is_blocked_via(&conn, "u1", "u2").unwrap());
+        assert!(is_blocked_via(&conn, "u1", "u2").await.unwrap());
         // 方向隔离：反向未被拉黑。
-        assert!(!is_blocked_via(&conn, "u2", "u1").unwrap());
+        assert!(!is_blocked_via(&conn, "u2", "u1").await.unwrap());
 
         // 按方向删除命中 1 行，之后判定为 false；重复删除返回 0 且 Ok。
-        let n = delete_block_via(&conn, "u1", "u2").unwrap();
+        let n = delete_block_via(&conn, "u1", "u2").await.unwrap();
         assert_eq!(n, 1);
-        assert!(!is_blocked_via(&conn, "u1", "u2").unwrap());
-        let n = delete_block_via(&conn, "u1", "u2").unwrap();
+        assert!(!is_blocked_via(&conn, "u1", "u2").await.unwrap());
+        let n = delete_block_via(&conn, "u1", "u2").await.unwrap();
         assert_eq!(n, 0);
     }
 
-    #[test]
-    fn friend_request_write_vias_match_platform_state_machine() {
+    #[tokio::test]
+    async fn friend_request_write_vias_match_platform_state_machine() {
         let conn = db();
 
         // 新建 pending 申请：命中 1 行，load 可读出 pending 与附言。
-        let n = insert_friend_request_via(&conn, "r1", "u1", "u2", "你好", 1_000).unwrap();
+        let n = insert_friend_request_via(&conn, "r1", "u1", "u2", "你好", 1_000).await.unwrap();
         assert_eq!(n, 1);
         let req = load(&conn, "r1").unwrap().unwrap();
         assert_eq!(req.status, Status::Pending);
         assert_eq!(req.message, "你好");
 
         // 条件接受：首次命中 1 行，重复接受 0 行（pending 已被抢占）。
-        assert_eq!(accept_friend_request_via(&conn, "r1").unwrap(), 1);
-        assert_eq!(accept_friend_request_via(&conn, "r1").unwrap(), 0);
+        assert_eq!(accept_friend_request_via(&conn, "r1").await.unwrap(), 1);
+        assert_eq!(accept_friend_request_via(&conn, "r1").await.unwrap(), 0);
         assert_eq!(load(&conn, "r1").unwrap().unwrap().status, Status::Accepted);
 
         // 拒绝走平台字面量 'declined'（富命令模型用 'rejected'，薄 via 不转换）。
-        insert_friend_request_via(&conn, "r2", "u1", "u3", "", 1_100).unwrap();
-        assert_eq!(decline_friend_request_via(&conn, "r2").unwrap(), 1);
-        assert_eq!(decline_friend_request_via(&conn, "r2").unwrap(), 0);
+        insert_friend_request_via(&conn, "r2", "u1", "u3", "", 1_100).await.unwrap();
+        assert_eq!(decline_friend_request_via(&conn, "r2").await.unwrap(), 1);
+        assert_eq!(decline_friend_request_via(&conn, "r2").await.unwrap(), 0);
         let status: String = conn
             .query_row(
                 "SELECT status FROM friend_requests WHERE id = ?1",
@@ -1272,7 +1272,7 @@ mod tests {
 
         // 平台 reopen 无旧状态守卫：declined 行也被无条件置回 pending 并更新附言/时间。
         assert_eq!(
-            reopen_friend_request_via(&conn, "r2", "再申请", 1_200).unwrap(),
+            reopen_friend_request_via(&conn, "r2", "再申请", 1_200).await.unwrap(),
             1
         );
         let req = load(&conn, "r2").unwrap().unwrap();
@@ -1282,11 +1282,11 @@ mod tests {
 
         // ensure_friend 单向幂等：首次 1 行，重复 0 行；薄 via 不自动写反向。
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_300).unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_300).await.unwrap(),
             1
         );
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_400).unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_400).await.unwrap(),
             0
         );
         let friend_count = |a: &str, b: &str| -> i64 {
@@ -1301,7 +1301,7 @@ mod tests {
         assert_eq!(friend_count("u2", "u1"), 0, "双向由平台接受流程调用两次");
 
         // 备注按方向更新；不存在的方向命中 0 行。
-        assert_eq!(set_friend_remark_via(&conn, "老板", "u1", "u2").unwrap(), 1);
+        assert_eq!(set_friend_remark_via(&conn, "老板", "u1", "u2").await.unwrap(), 1);
         let remark: String = conn
             .query_row(
                 "SELECT remark FROM friends WHERE user_id = 'u1' AND friend_id = 'u2'",
@@ -1310,16 +1310,16 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remark, "老板");
-        assert_eq!(set_friend_remark_via(&conn, "x", "u9", "u8").unwrap(), 0);
+        assert_eq!(set_friend_remark_via(&conn, "x", "u9", "u8").await.unwrap(), 0);
 
         // 单向删除：命中 1 行，重复删除 0 行。
-        assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 1);
-        assert_eq!(delete_friend_via(&conn, "u1", "u2").unwrap(), 0);
+        assert_eq!(delete_friend_via(&conn, "u1", "u2").await.unwrap(), 1);
+        assert_eq!(delete_friend_via(&conn, "u1", "u2").await.unwrap(), 0);
         assert_eq!(friend_count("u1", "u2"), 0);
     }
 
-    #[test]
-    fn friend_meta_patch_via_coalesces_partial_fields_and_reports_zero_rows() {
+    #[tokio::test]
+    async fn friend_meta_patch_via_coalesces_partial_fields_and_reports_zero_rows() {
         let conn = db();
         // 平台 friends 表的成员私有元数据列（relations 富模型用 friend_tag 表，
         // 薄 via 直接执行平台口径 SQL）；测试库补出同名列以模拟平台形状。
@@ -1329,14 +1329,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_000).unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_000).await.unwrap(),
             1
         );
 
         // 全量覆盖：星标 / 标签 JSON / 分组同时写入。
         assert_eq!(
             patch_friend_meta_via(&conn, "u1", "u2", Some(1), Some("[\"同事\"]"), Some("工作"))
-                .unwrap(),
+                .await.unwrap(),
             1
         );
         let read_meta = || {
@@ -1361,7 +1361,7 @@ mod tests {
 
         // 局部 PATCH：starred/tags 传 None（SQL NULL）由 COALESCE 保留，仅改分组。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u1", "u2", None, None, Some("新组")).unwrap(),
+            patch_friend_meta_via(&conn, "u1", "u2", None, None, Some("新组")).await.unwrap(),
             1
         );
         assert_eq!(
@@ -1371,7 +1371,7 @@ mod tests {
 
         // 仅改星标为 0：tags/分组保留（COALESCE 区分 None 与显式 0）。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u1", "u2", Some(0), None, None).unwrap(),
+            patch_friend_meta_via(&conn, "u1", "u2", Some(0), None, None).await.unwrap(),
             1
         );
         assert_eq!(
@@ -1381,19 +1381,19 @@ mod tests {
 
         // 不存在的方向命中 0 行（平台据此 ensure_updated 转 NotFound）。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u9", "u8", Some(1), None, None).unwrap(),
+            patch_friend_meta_via(&conn, "u9", "u8", Some(1), None, None).await.unwrap(),
             0
         );
         // 方向隔离：反向无好友行同样 0 行，不影响 u1→u2。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u2", "u1", Some(1), None, None).unwrap(),
+            patch_friend_meta_via(&conn, "u2", "u1", Some(1), None, None).await.unwrap(),
             0
         );
         assert_eq!(read_meta().0, 0);
     }
 
-    #[test]
-    fn already_friends_is_not_an_error() {
+    #[tokio::test]
+    async fn already_friends_is_not_an_error() {
         let conn = db();
         send(&conn, "u1", "u2", "", 1_000).unwrap();
         send(&conn, "u2", "u1", "", 1_100).unwrap();
@@ -1403,8 +1403,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reapply_after_reject_reuses_the_row() {
+    #[tokio::test]
+    async fn reapply_after_reject_reuses_the_row() {
         let conn = db();
         let SendOutcome::Created(first) = send(&conn, "u1", "u2", "one", 1_000).unwrap() else {
             panic!("created");
@@ -1418,8 +1418,8 @@ mod tests {
         assert_eq!(again.message, "two");
     }
 
-    #[test]
-    fn cancel_and_remove_and_lists() {
+    #[tokio::test]
+    async fn cancel_and_remove_and_lists() {
         let conn = db();
         assert!(incoming(&conn, "u2", 50).unwrap().is_empty());
         let SendOutcome::Created(req) = send(&conn, "u1", "u2", "", 1_000).unwrap() else {
@@ -1435,8 +1435,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn rejects_bad_input() {
+    #[tokio::test]
+    async fn rejects_bad_input() {
         let conn = db();
         assert!(matches!(
             send(&conn, "u1", "u1", "", 1_000),

@@ -53,8 +53,8 @@ fn status_of(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> u16 
     }
 }
 
-#[test]
-fn non_loopback_admin_bind_is_rejected() {
+#[tokio::test]
+async fn non_loopback_admin_bind_is_rejected() {
     for bad in ["0.0.0.0:8090", "[::]:8090", "192.168.1.10:8090"] {
         let addr: std::net::SocketAddr = bad.parse().unwrap();
         let err = validate_loopback(addr).expect_err("非回环 admin 监听必须拒绝");

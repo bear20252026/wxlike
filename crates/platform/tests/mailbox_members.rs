@@ -36,7 +36,7 @@ async fn create_group_seeds_the_mailbox_snapshot() {
     let (p, alice, bob) = setup().await;
     let g = p
         .create_group(&alice, "team", std::slice::from_ref(&bob))
-        .expect("group");
+        .await.expect("group");
     let mut got = members(&p, &g).await;
     got.sort();
     let mut want = vec![alice.clone(), bob.clone()];
@@ -47,18 +47,18 @@ async fn create_group_seeds_the_mailbox_snapshot() {
 #[tokio::test]
 async fn add_and_remove_keep_the_snapshot_in_sync() {
     let (p, alice, bob) = setup().await;
-    let g = p.create_group(&alice, "team", &[]).expect("group");
+    let g = p.create_group(&alice, "team", &[]).await.expect("group");
     assert_eq!(members(&p, &g).await, vec![alice.clone()], "只有群主");
 
     p.add_members(&g, &alice, std::slice::from_ref(&bob))
-        .expect("add");
+        .await.expect("add");
     let after_add = members(&p, &g).await;
     assert!(
         after_add.contains(&bob),
         "拉人后必须出现在快照里：{after_add:?}"
     );
 
-    p.remove_member(&g, &alice, &bob).expect("remove");
+    p.remove_member(&g, &alice, &bob).await.expect("remove");
     let after_remove = members(&p, &g).await;
     assert!(
         !after_remove.contains(&bob),
@@ -71,10 +71,10 @@ async fn leaving_removes_the_member_from_the_snapshot() {
     let (p, alice, bob) = setup().await;
     let g = p
         .create_group(&alice, "team", std::slice::from_ref(&bob))
-        .expect("group");
+        .await.expect("group");
     assert!(members(&p, &g).await.contains(&bob));
 
-    p.leave_group(&g, &bob).expect("leave");
+    p.leave_group(&g, &bob).await.expect("leave");
     let after_leave = members(&p, &g).await;
     assert!(
         !after_leave.contains(&bob),
@@ -400,7 +400,7 @@ async fn account_deletion_resets_group_and_channel_mailbox_snapshots() {
     assert!(channel_members.contains(&bob));
 
     common::inject_zero_funds_gate(&p);
-    p.schedule_deletion(&bob).expect("schedule deletion");
+    p.schedule_deletion(&bob).await.expect("schedule deletion");
     assert_eq!(p.run_account_jobs().await.expect("run deletion"), 1);
 
     assert_eq!(members(&p, &group).await, vec![alice.clone()]);
@@ -420,11 +420,11 @@ async fn deleting_channel_clears_its_mailbox_snapshot() {
     let router = app(p.clone());
     let (alice, alice_tok) = signup(&router, "alice").await;
     let (bob, _) = signup(&router, "bob").await;
-    let community = p.create_community(&alice, "圈", 10).expect("community");
-    p.join_community(&community, &bob).expect("join community");
+    let community = p.create_community(&alice, "圈", 10).await.expect("community");
+    p.join_community(&community, &bob).await.expect("join community");
     let channel = p
         .create_channel(&community, &alice, "综合", "text")
-        .expect("channel");
+        .await.expect("channel");
     let mut before = p
         .message_port()
         .expect("mailbox")

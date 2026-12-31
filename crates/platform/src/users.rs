@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::{Authed, OptionalAuthed};
-use crate::db::{offload, offload_api};
 use crate::error::{ApiError, PlatformError};
 use crate::extract::{ApiJson, PeerAddr};
 use crate::validate;
@@ -57,8 +56,8 @@ async fn register(
         captcha
             .as_ref()
             .map(|(id, answer)| (id.as_str(), answer.as_str())),
-    )?;
-    let user_id = platform.register(&name, &password)?;
+    ).await?;
+    let user_id = platform.register(&name, &password).await?;
     platform.risk_record(wxlike_risk::Action::Register, &register_key)?;
     let token = platform
         .create_session_for_device(
@@ -94,19 +93,20 @@ async fn totp_enable(
     let actor = authed.user_id.clone();
     let code = body.code;
     let password = body.password;
-    let secret = offload_api(&platform, move |p| {
-        if p.totp_enabled(&actor)? {
-            if !p.confirm_identity(&actor, &code, &password)? {
-                p.audit(&actor, "user.2fa.re_enroll", &actor, "denied");
+    let secret = async { let p = &platform; 
+        if p.totp_enabled(&actor).await? {
+            if !p.confirm_identity(&actor, &code, &password).await? {
+                p.audit(&actor, "user.2fa.re_enroll", &actor, "denied").await;
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "re-enrolling 2FA requires the current code or password",
                 ));
             }
-            p.audit(&actor, "user.2fa.re_enroll", &actor, "ok");
+            p.audit(&actor, "user.2fa.re_enroll", &actor, "ok").await;
         }
-        p.totp_enable(&actor).map_err(ApiError::from)
-    })
+        p.totp_enable(&actor).await.map_err(ApiError::from)
+
+     }
     .await?;
     Ok(Json(serde_json::json!({ "secret": secret })))
 }
@@ -123,7 +123,7 @@ async fn totp_confirm(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let code = body.code;
-    offload(&platform, move |p| p.totp_confirm(&actor, &code)).await?;
+    async { let p = &platform; p.totp_confirm(&actor, &code).await }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -134,7 +134,7 @@ async fn totp_disable(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let code = body.code;
-    offload(&platform, move |p| p.totp_disable(&actor, &code)).await?;
+    async { let p = &platform; p.totp_disable(&actor, &code).await }.await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -179,7 +179,7 @@ async fn login(
 }
 
 /// 登录失败：账号键与来源键都记，再留审计；返回 `Ok` 让调用方决定 HTTP 错误。
-fn login_failed(
+async fn login_failed(
     p: &crate::Platform,
     attempt: &LoginAttempt,
     reason: &str,
@@ -188,12 +188,12 @@ fn login_failed(
     if let Some(c) = attempt.client.as_deref() {
         p.risk_record(wxlike_risk::Action::Login, c)?;
     }
-    p.audit(&attempt.name, "user.login", "", reason);
+    p.audit(&attempt.name, "user.login", "", reason).await;
     Ok(())
 }
 
 /// 登录前置风控：账号键 + 来源键都过闸，验证码按需带上。
-fn login_risk_gate(
+async fn login_risk_gate(
     p: &crate::Platform,
     attempt: &LoginAttempt,
 ) -> std::result::Result<(), ApiError> {
@@ -207,7 +207,7 @@ fn login_risk_gate(
             .captcha
             .as_ref()
             .map(|(id, answer)| (id.as_str(), answer.as_str())),
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -219,17 +219,17 @@ async fn login_inner(
     p: &crate::Platform,
     attempt: LoginAttempt,
 ) -> std::result::Result<AuthReply, ApiError> {
-    login_risk_gate(p, &attempt)?;
-    let verified = p.verify_credentials(&attempt.name, &attempt.password)?;
+    login_risk_gate(p, &attempt).await?;
+    let verified = p.verify_credentials(&attempt.name, &attempt.password).await?;
     let Some(user_id) = verified else {
-        login_failed(p, &attempt, "failed")?;
+        login_failed(p, &attempt, "failed").await?;
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid credentials",
         ));
     };
-    if let Err(err) = p.totp_check_login(&user_id, attempt.totp_code.as_deref()) {
-        login_failed(p, &attempt, "totp_failed")?;
+    if let Err(err) = p.totp_check_login(&user_id, attempt.totp_code.as_deref()).await {
+        login_failed(p, &attempt, "totp_failed").await?;
         return Err(err.into());
     }
     p.risk_clear(wxlike_risk::Action::Login, &attempt.account_key)?;
@@ -245,7 +245,7 @@ async fn login_inner(
             attempt.client.as_deref().unwrap_or(""),
         )
         .await?;
-    p.audit(&user_id, "user.login", &user_id, "ok");
+    p.audit(&user_id, "user.login", &user_id, "ok").await;
     Ok(auth_reply(p, user_id, token, &attempt.device_id).await)
 }
 
@@ -254,7 +254,7 @@ async fn me(
     authed: Authed,
 ) -> std::result::Result<Json<Profile>, ApiError> {
     let actor = authed.user_id.clone();
-    let profile = offload(&platform, move |p| p.profile_of(&actor)).await?;
+    let profile = async { let p = &platform; p.profile_of(&actor).await }.await?;
     Ok(Json(profile))
 }
 
@@ -274,12 +274,12 @@ async fn update_profile(
         ));
     }
     let actor = authed.user_id.clone();
-    let profile = offload(&platform, move |p| {
-        let profile = p.update_profile(&actor, &patch)?;
+    let profile = async { let p = &platform; 
+        let profile = p.update_profile(&actor, &patch).await?;
         // 审计记**改了哪些字段**，不记改成什么：昵称/签名/头像路径都是个人数据。
-        p.audit(&actor, "profile.update", "profile", &changed.join(","));
-        Ok(profile)
-    })
+        p.audit(&actor, "profile.update", "profile", &changed.join(",")).await;
+        Ok::<_, crate::PlatformError>(profile)
+     }
     .await?;
     Ok(Json(profile))
 }
@@ -304,8 +304,8 @@ async fn set_avatar(
 ) -> std::result::Result<Json<Profile>, ApiError> {
     let actor = authed.user_id.clone();
     let media_id = body.media_id;
-    let profile = offload_api(&platform, move |p| {
-        p.set_avatar(&actor, &media_id).map_err(|e| match e {
+    let profile = async { let p = &platform; 
+        p.set_avatar(&actor, &media_id).await.map_err(|e| match e {
             PlatformError::NotFound => ApiError::with_code(
                 StatusCode::NOT_FOUND,
                 "媒体不存在或已被删除",
@@ -323,7 +323,7 @@ async fn set_avatar(
             ),
             other => ApiError::from(other),
         })
-    })
+     }
     .await?;
     Ok(Json(profile))
 }
@@ -341,10 +341,10 @@ async fn public_profile(
 ) -> std::result::Result<Json<ProfileView>, ApiError> {
     let user_id = validate::id(&user_id)?.to_string();
     let viewer = authed.map(|a| a.user_id);
-    let view = offload_api(&platform, move |p| {
+    let view = async { let p = &platform; 
         p.profile_view(viewer.as_deref(), &user_id)
-            .map_err(ApiError::from)
-    })
+            .await.map_err(ApiError::from)
+     }
     .await?;
     Ok(Json(view))
 }
@@ -358,6 +358,6 @@ async fn logout(
     // P2-1：原子登出——同事务删 sessions + identity_session_meta +
     // refresh 链 + step-up，避免只删 access 行导致旧 refresh 仍可续期。
     platform.logout_current_session(&actor, &token).await?;
-    platform.audit(&actor, "user.logout", "", "");
+    platform.audit(&actor, "user.logout", "", "").await;
     Ok(StatusCode::NO_CONTENT)
 }

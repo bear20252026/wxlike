@@ -29,9 +29,9 @@ const VERIFIER: &str = "verifier-abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123456789"
 /// 桌面在扫码之前**没有账号**，所以这里故意不注册设备行：设备归属是兑换时才
 /// 对齐到批准者的（见 `qr_login::adopt_device`）。提前用别的账号注册同一台设备，
 /// 属于下面 `another_accounts_device_id_is_not_hijacked` 那条攻击用例。
-fn to_approved(conn: &rusqlite::Connection, scanner: &str) -> (String, String) {
+async fn to_approved(conn: &rusqlite::Connection, scanner: &str) -> (String, String) {
     let t =
-        qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(conn), 1_000).expect("create");
+        qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(conn), 1_000).await.expect("create");
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(conn),
         &qr_login::QrBindInput {
@@ -45,21 +45,21 @@ fn to_approved(conn: &rusqlite::Connection, scanner: &str) -> (String, String) {
             now: 1_000,
         },
     )
-    .expect("bind");
+    .await.expect("bind");
     qr_login::scan_with(
         &wxlike_identity::sqlport::SqliteExec(conn),
         &t.secret,
         scanner,
         1_100,
     )
-    .expect("scan");
+    .await.expect("scan");
     qr_login::approve_with(
         &wxlike_identity::sqlport::SqliteExec(conn),
         &t.id,
         scanner,
         1_200,
     )
-    .expect("approve");
+    .await.expect("approve");
     (t.id, t.secret)
 }
 

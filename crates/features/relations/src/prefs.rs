@@ -133,8 +133,8 @@ mod tests {
         friend::send(conn, b, a, "", 1_100).unwrap();
     }
 
-    #[test]
-    fn prefs_are_per_user_and_private() {
+    #[tokio::test]
+    async fn prefs_are_per_user_and_private() {
         let conn = db();
         befriend(&conn, "u1", "u2");
         set_remark(&conn, "u1", "u2", "老板").unwrap();
@@ -152,8 +152,8 @@ mod tests {
         assert!(theirs.tags.is_empty());
     }
 
-    #[test]
-    fn tags_replace_and_dedupe() {
+    #[tokio::test]
+    async fn tags_replace_and_dedupe() {
         let conn = db();
         befriend(&conn, "u1", "u2");
         set_tags(&conn, "u1", "u2", &["a".into(), "a".into(), "b".into()]).unwrap();
@@ -162,8 +162,8 @@ mod tests {
         assert!(get(&conn, "u1", "u2").unwrap().unwrap().tags.is_empty());
     }
 
-    #[test]
-    fn rejects_non_friends_and_bad_input() {
+    #[tokio::test]
+    async fn rejects_non_friends_and_bad_input() {
         let conn = db();
         assert!(matches!(
             set_remark(&conn, "u1", "u2", "x"),
@@ -186,8 +186,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn list_returns_every_friend() {
+    #[tokio::test]
+    async fn list_returns_every_friend() {
         let conn = db();
         befriend(&conn, "u1", "u2");
         befriend(&conn, "u1", "u3");

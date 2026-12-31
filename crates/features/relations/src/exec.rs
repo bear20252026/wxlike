@@ -8,7 +8,9 @@
 //! 自带的 [`Connection`] 适配器仅用于域内 SQLite 直连测试，同步调用在 async
 //! 方法体内就地返回 ready future，不跨 `.await` 持有连接。
 
-use async_trait::async_trait;
+use std::future::Future;
+use std::pin::Pin;
+
 use rusqlite::Connection;
 
 use crate::{RelError, Result};
@@ -86,83 +88,111 @@ impl RelValue {
 
 /// 异步 SQL 端口：关系治理的全部 SQL 都走这里。
 ///
-/// 不设 `Send + Sync` 超界：域内 SQLite 直连测试适配器持有 `&Connection`，
-/// 而 rusqlite `Connection` 不是 `Sync`；平台生产适配器按需自身满足跨线程语义。
-#[async_trait(?Send)]
+/// 返回的 future 必须是 `Send`。平台适配器走 owned `StorageConnection`
+/// （PG 原生 `sqlx` `.await`、SQLite `spawn_blocking`）；域内测试的
+/// [`Connection`] 适配器在方法调用当下同步完成查询，再返回不捕获连接的
+/// ready future，不给生产执行器引入阻塞路径。
 pub trait RelExec {
-    async fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize>;
-    async fn query(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Option<Vec<RelValue>>>;
-    async fn query_many(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Vec<Vec<RelValue>>>;
+    fn exec<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+    ) -> Pin<Box<dyn Future<Output = Result<usize>> + Send + 'a>>;
+
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<RelValue>>>> + Send + 'a>>;
+
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<RelValue>>>> + Send + 'a>>;
+
     /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
     /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
-    async fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        returning_col: &str,
-    ) -> Result<i64>;
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        returning_col: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
 }
 
-#[async_trait(?Send)]
 impl RelExec for Connection {
-    async fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        Ok(Connection::execute(
-            self,
-            sql,
-            rusqlite::params_from_iter(values.iter()),
-        )?)
+    fn exec<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+    ) -> Pin<Box<dyn Future<Output = Result<usize>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            Ok(Connection::execute(
+                self,
+                sql,
+                rusqlite::params_from_iter(values.iter()),
+            )?)
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    async fn query(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Option<Vec<RelValue>>> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        let mut stmt = self.prepare(sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-        Ok(Some(read_row(row, kinds)?))
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<RelValue>>>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            let mut stmt = self.prepare(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            Ok(Some(read_row(row, kinds)?))
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    async fn query_many(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Vec<Vec<RelValue>>> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        let mut stmt = self.prepare(sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(read_row(row, kinds)?);
-        }
-        Ok(out)
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<RelValue>>>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            let mut stmt = self.prepare(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(read_row(row, kinds)?);
+            }
+            Ok(out)
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    async fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        _returning_col: &str,
-    ) -> Result<i64> {
-        self.exec(sql, params).await?;
-        Ok(self.last_insert_rowid())
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        _returning_col: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            Connection::execute(self, sql, rusqlite::params_from_iter(values.iter()))?;
+            Ok(self.last_insert_rowid())
+        })();
+        Box::pin(std::future::ready(res))
     }
 }
 

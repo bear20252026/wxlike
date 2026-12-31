@@ -34,8 +34,8 @@ fn meta_count(conn: &Connection, sid: &str) -> i64 {
     .expect("count meta")
 }
 
-#[test]
-fn deleting_the_last_session_token_removes_the_sidecar() {
+#[tokio::test]
+async fn deleting_the_last_session_token_removes_the_sidecar() {
     let conn = Connection::open_in_memory().expect("memory db");
     migrate(&conn).expect("migrate");
 
@@ -47,8 +47,8 @@ fn deleting_the_last_session_token_removes_the_sidecar() {
     assert_eq!(meta_count(&conn, "sid-1"), 0);
 }
 
-#[test]
-fn a_shared_sid_keeps_the_sidecar_until_the_last_token_goes() {
+#[tokio::test]
+async fn a_shared_sid_keeps_the_sidecar_until_the_last_token_goes() {
     let conn = Connection::open_in_memory().expect("memory db");
     migrate(&conn).expect("migrate");
 

@@ -13,13 +13,13 @@ use serde_json::{json, Value};
 use wxlike_api::client_ip::TrustedClientIp;
 use wxlike_identity::qr_login::{self, PollState};
 use wxlike_identity::qr_rate;
-use wxlike_identity::sqlport::SqlExec;
+use wxlike_platform::storage::sql_port::StorageSqlExec;
 use wxlike_platform::{AccountSessions, SessionDevice, SessionPair};
 
 use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::support::{
-    db_value, id_error_response, now_ms, platform_call, require_str, IdentityState,
+    db_value, id_error_response, now_ms, require_str, IdentityState,
     QR_CREATE_DEFAULT_TTL_MS,
 };
 
@@ -129,14 +129,14 @@ fn quota_json(q: &qr_rate::QrCreateQuota) -> Value {
 /// #636 P1：真实连接 IP 桶**永远**参与计数；请求体里的 `device_id` 只能额外
 /// 加一个设备桶，**不能替代** IP 桶——否则未鉴权调用方每次随机伪造 device_id
 /// 即可绕过限流并持续膨胀 counter/qr 表。任一桶超限即拒绝。
-fn create_quota_blocking(
-    exec: &dyn SqlExec,
+async fn create_quota_blocking(
+    exec: &StorageSqlExec<'_>,
     ip: &str,
     device_id: Option<&str>,
     now: i64,
 ) -> Result<Value, Response> {
     // 建票路径顺带限量清理过期桶（≤100 行）；清理失败不阻断，计数本身失败会 503。
-    let _ = qr_rate::sweep_expired_with(exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT);
+    let _ = qr_rate::sweep_expired_with(exec, now, qr_rate::QR_CREATE_SWEEP_LIMIT).await;
     // IP 桶是不可被请求体替换的独立兜底桶（键前缀 `ip:`）。
     let ip_key = qr_rate::normalize_key(None, ip);
     let ip_quota = qr_rate::count_and_check_with(
@@ -146,6 +146,7 @@ fn create_quota_blocking(
         qr_rate::QR_CREATE_LIMIT,
         qr_rate::QR_CREATE_WINDOW_MS,
     )
+    .await
     .map_err(|e| {
         tracing::warn!(%e, "qr create rate counter unavailable");
         err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
@@ -163,6 +164,7 @@ fn create_quota_blocking(
             qr_rate::QR_CREATE_LIMIT,
             qr_rate::QR_CREATE_WINDOW_MS,
         )
+        .await
         .map_err(|e| {
             tracing::warn!(%e, "qr create rate counter unavailable");
             err_response(StatusCode::SERVICE_UNAVAILABLE, "RATE_LIMIT_UNAVAILABLE")
@@ -248,10 +250,9 @@ async fn issue_exchange_pair(
     session_device: SessionDevice,
     ttl_ms: u64,
 ) -> Result<SessionPair, wxlike_platform::PlatformError> {
-    platform_call(&s.platform, move |p| {
-        p.issue_session_pair_with_device(&user_id, "user", ttl_ms, Some(&session_device))
-    })
-    .await
+    s.platform
+        .issue_session_pair_with_device(&user_id, "user", ttl_ms, Some(&session_device))
+        .await
 }
 
 /// `POST /api/qr/login`（公开）：PKCE 扫码流建票入口。
@@ -278,9 +279,9 @@ pub(super) async fn qr_create(
     // 限流：真实连接 IP 桶永远参与；请求体 device_id 只作额外设备桶，不能替代 IP。
     let now = now_ms();
     // 多实例共享存储原子计数（UPSERT ... RETURNING count）；失败 fail-closed 回 503。
-    let quota = match db_value(&s.platform, move |exec| {
-        create_quota_blocking(exec, &ip, device_id.as_deref(), now)
-    })
+    let quota = match db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
+        create_quota_blocking(&exec, &ip, device_id.as_deref(), now).await
+    } })
     .await
     {
         Ok(v) => v,
@@ -290,11 +291,12 @@ pub(super) async fn qr_create(
         return rejected;
     }
     let ttl_ms = resolve_qr_create_ttl();
-    let ticket = match db_value(&s.platform, move |exec| {
-        qr_login::create_with_ttl(exec, now, ttl_ms)
+    let ticket = match db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
+        qr_login::create_with_ttl(&exec, now, ttl_ms)
+            .await
             .map(|t| qr_create_response(&t))
             .map_err(|e| id_error_response(&e))
-    })
+    } })
     .await
     {
         Ok(v) => v,
@@ -324,8 +326,8 @@ pub(super) async fn qr_scan(
         Err(response) => return *response,
     };
     let secret = secret.to_string();
-    let result = db_value(&s.platform, move |exec| {
-        match qr_login::scan_with(exec, &secret, &scanner, now_ms()) {
+    let result = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
+        match qr_login::scan_with(&exec, &secret, &scanner, now_ms()).await {
             Ok(view) => Ok(json!({
                 "challenge_id": view.challenge_id,
                 "platform": view.platform,
@@ -334,7 +336,7 @@ pub(super) async fn qr_scan(
             })),
             Err(e) => Err(id_error_response(&e)),
         }
-    })
+    } })
     .await;
     json_ok(result)
 }
@@ -374,17 +376,17 @@ async fn qr_decide(
         return err_response(StatusCode::BAD_REQUEST, "BAD_INPUT");
     }
     let id = id.to_string();
-    let result = db_value(&s.platform, move |exec| {
+    let result = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
         let res = if approve {
-            qr_login::approve_with(exec, &id, &actor, now_ms())
+            qr_login::approve_with(&exec, &id, &actor, now_ms()).await
         } else {
-            qr_login::reject_with(exec, &id, &actor, now_ms())
+            qr_login::reject_with(&exec, &id, &actor, now_ms()).await
         };
         match res {
             Ok(()) => Ok(json!({ "ok": true })),
             Err(e) => Err(id_error_response(&e)),
         }
-    })
+    } })
     .await;
     json_ok(result)
 }
@@ -442,24 +444,29 @@ async fn qr_bind_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response {
     let ip_hint = ip_hint.to_string();
     let result = db_value(
         &s.platform,
-        move |exec| match qr_login::bind_with_secret_with(
-            exec,
-            &qr_login::QrBindInput {
-                id: &id,
-                secret: &secret,
-                verifier: &verifier,
-                device_id: &device_id,
-                platform: &platform,
-                label: &label,
-                ip_hint: &ip_hint,
-                now: now_ms(),
-            },
-        ) {
-            Ok(outcome) => Ok(json!({
-                "bound": true,
-                "already_bound": !outcome.newly_bound,
-            })),
-            Err(e) => Err(qr_bind_error_response(&e)),
+        move |conn| async move {
+            let exec = StorageSqlExec(&conn);
+            match qr_login::bind_with_secret_with(
+                &exec,
+                &qr_login::QrBindInput {
+                    id: &id,
+                    secret: &secret,
+                    verifier: &verifier,
+                    device_id: &device_id,
+                    platform: &platform,
+                    label: &label,
+                    ip_hint: &ip_hint,
+                    now: now_ms(),
+                },
+            )
+            .await
+            {
+                Ok(outcome) => Ok(json!({
+                    "bound": true,
+                    "already_bound": !outcome.newly_bound,
+                })),
+                Err(e) => Err(qr_bind_error_response(&e)),
+            }
         },
     )
     .await;
@@ -510,12 +517,12 @@ async fn qr_refresh_inner(s: &IdentityState, id: &str, body: &Bytes) -> Response
     };
     let id = id.to_string();
     let verifier = verifier.to_string();
-    let result = db_value(&s.platform, move |exec| {
-        match qr_login::refresh_with(exec, &id, &verifier, now_ms()) {
+    let result = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
+        match qr_login::refresh_with(&exec, &id, &verifier, now_ms()).await {
             Ok(ticket) => Ok(qr_refresh_response(&ticket)),
             Err(e) => Err(id_error_response(&e)),
         }
-    })
+    } })
     .await;
     json_ok(result)
 }
@@ -535,12 +542,12 @@ pub(super) async fn qr_poll(
     };
     let id = id.to_string();
     let verifier = verifier.to_string();
-    let result = db_value(&s.platform, move |exec| {
-        match qr_login::poll_with(exec, &id, &verifier, now_ms()) {
+    let result = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
+        match qr_login::poll_with(&exec, &id, &verifier, now_ms()).await {
             Ok(state) => Ok(qr_state_json(state)),
             Err(e) => Err(id_error_response(&e)),
         }
-    })
+    } })
     .await;
     json_ok(result)
 }
@@ -570,13 +577,15 @@ pub(super) async fn qr_exchange(
     // 闭包结束即提交/释放锁。
     let claim = match db_value(
         &s.platform,
-        move |exec| match qr_login::consume_exchange_with_device(
-            exec,
+        move |conn| async move { let exec = StorageSqlExec(&conn); match qr_login::consume_exchange_with_device(
+            &exec,
             &id,
             &verifier,
             now_ms(),
             Some(&device),
-        ) {
+        )
+        .await
+        {
             Ok(claim) => Ok(json!({
                 "user_id": claim.user_id,
                 "device_id": claim.device_id,
@@ -585,8 +594,8 @@ pub(super) async fn qr_exchange(
                 "ip_hint": claim.ip_hint,
             })),
             Err(e) => Err(qr_exchange_error_response(&e)),
-        },
-    )
+        }
+     })
     .await
     {
         Ok(v) => v,

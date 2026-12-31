@@ -4,8 +4,8 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-pub(in crate::domain) fn set(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn set(
+    conn: &StorageConnection,
     user: &str,
     conv: &str,
     level: &str,
@@ -17,12 +17,12 @@ pub(in crate::domain) fn set(
          ON CONFLICT(user_id, conv_id) DO UPDATE SET
            level = excluded.level, keywords = excluded.keywords",
         params![user, conv, level, keywords],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn get(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn get(
+    conn: &StorageConnection,
     user: &str,
     conv: &str,
 ) -> Result<Option<(String, String)>> {
@@ -33,11 +33,11 @@ pub(in crate::domain) fn get(
             params![user, conv],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()
+        .await.optional()
 }
 
-pub(in crate::domain) fn list(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn list(
+    conn: &StorageConnection,
     user: &str,
 ) -> Result<Vec<(String, String, String)>> {
     let stmt = conn.prepare(
@@ -50,6 +50,6 @@ pub(in crate::domain) fn list(
             r.get::<_, String>(1)?,
             r.get::<_, String>(2)?,
         ))
-    })?;
+    }).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }

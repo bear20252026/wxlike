@@ -21,7 +21,7 @@ use wxlike_risk::Action;
 
 use crate::mount_common::actor_or_response;
 
-use super::super::support::{platform_call_api, IdentityState};
+use super::super::support::IdentityState;
 
 pub(super) fn routes() -> Router<IdentityState> {
     Router::new()
@@ -32,8 +32,7 @@ pub(super) fn routes() -> Router<IdentityState> {
 
 /// 公开人机挑战：`{challenge_id, question, expires_in_ms}`。
 async fn issue_captcha(State(s): State<IdentityState>) -> Result<Response, ApiError> {
-    let (challenge_id, question) =
-        platform_call_api(&s.platform, |p| p.issue_captcha().map_err(ApiError::from)).await?;
+    let (challenge_id, question) = s.platform.issue_captcha().await.map_err(ApiError::from)?;
     Ok(Json(json!({
         "challenge_id": challenge_id,
         "question": question,
@@ -51,16 +50,21 @@ async fn issue_recovery(
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
-    let code: String = platform_call_api(&s.platform, move |p| {
-        if p.totp_enabled(&me).map_err(ApiError::from)? {
-            return Err(ApiError::new(
-                StatusCode::PRECONDITION_REQUIRED,
-                "totp code required to issue a recovery code",
-            ));
-        }
-        p.issue_recovery_code(&me).map_err(ApiError::from)
-    })
-    .await?;
+    if s.platform
+        .totp_enabled(&me)
+        .await
+        .map_err(ApiError::from)?
+    {
+        return Err(ApiError::new(
+            StatusCode::PRECONDITION_REQUIRED,
+            "totp code required to issue a recovery code",
+        ));
+    }
+    let code: String = s
+        .platform
+        .issue_recovery_code(&me)
+        .await
+        .map_err(ApiError::from)?;
     Ok(Json(json!({
         "recovery_code": code,
         "expires_in_ms": RECOVERY_TTL_MS,
@@ -72,23 +76,32 @@ async fn issue_recovery(
 async fn reset(State(s): State<IdentityState>, body: Bytes) -> Result<Response, ApiError> {
     let reg: ResetBody = serde_json::from_slice(&body)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid recovery reset body"))?;
-    let status: StatusCode = platform_call_api(&s.platform, move |p| {
-        let key = format!("recovery:{}", reg.name);
-        p.risk_gate(Action::Login, &key, reg.captcha())
-            .map_err(ApiError::from)?;
-        // 失败要计数、成功要清空（issue #19）：`?` 让失败直接返回而不记录是旧 bug，
-        // 这里显式 match，保证无效恢复码可被限流、重置成功才清账。
-        match p.reset_password_with_code(&reg.name, &reg.recovery_code, &reg.new_password) {
-            Ok(_) => {
-                p.risk_clear(Action::Login, &key).map_err(ApiError::from)?;
-                Ok(StatusCode::NO_CONTENT)
-            }
-            Err(err) => {
-                p.risk_record(Action::Login, &key).map_err(ApiError::from)?;
-                Err(ApiError::from(err))
-            }
+    let key = format!("recovery:{}", reg.name);
+    s.platform
+        .risk_gate(Action::Login, &key, reg.captcha())
+        .await
+        .map_err(ApiError::from)?;
+    // 失败要计数、成功要清空（issue #19）：`?` 让失败直接返回而不记录是旧 bug，
+    // 这里显式 match，保证无效恢复码可被限流、重置成功才清账。
+    let status = match s
+        .platform
+        .reset_password_with_code(&reg.name, &reg.recovery_code, &reg.new_password)
+        .await
+    {
+        Ok(_) => {
+            s.platform
+                .risk_clear(Action::Login, &key)
+                .await
+                .map_err(ApiError::from)?;
+            StatusCode::NO_CONTENT
         }
-    })
-    .await?;
+        Err(err) => {
+            s.platform
+                .risk_record(Action::Login, &key)
+                .await
+                .map_err(ApiError::from)?;
+            return Err(ApiError::from(err));
+        }
+    };
     Ok(status.into_response())
 }

@@ -14,7 +14,11 @@
 //! 前置条件：PG 库已按 `ci/jobs/build/pg_platform_tests.sh` 迁移到最新 schema
 //! （G02/G05 等），`Db::open_profile(Postgres)` 会校验必需对象。
 
+use std::future::Future;
+use std::pin::Pin;
+
 use wxlike_identity::sqlport::{SqlExec, SqlParam};
+use wxlike_platform::storage::sql_port::StorageSqlExec;
 use wxlike_platform::storage::StorageProfile;
 use wxlike_platform::Db;
 
@@ -35,13 +39,19 @@ pub fn open_db() -> Db {
 ///
 /// 闭包内全部走 `&dyn SqlExec`，与 SQLite 测试里的 `SqliteExec(&conn)` 同一端口。
 /// 闭包返回值 `T` 会被原样带回（测试通常返回 `()`）。
-pub fn with_pg<T>(f: impl for<'a> FnOnce(&'a (dyn SqlExec + 'a)) -> T) -> Option<T> {
+pub async fn with_pg<T: 'static>(
+    f: impl for<'a> FnOnce(
+        &'a StorageSqlExec<'a>,
+    ) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+) -> Option<T> {
     // 必须先确认 env 存在再连库：缺 `WXLIKE_TEST_PG_URL` 时在此静默返回 `None`，
     // 由调用方 early-return 跳过；绝不能走到 `open_db()` 内的 expect 而在无 PG 的
     // 主测试 job 里 panic。
     pg_url()?;
     let db = open_db();
-    Some(db.with_identity_exec(|exec| f(exec)))
+    let conn = db.acquire();
+    let exec = StorageSqlExec(&conn);
+    Some(f(&exec).await)
 }
 
 /// 生成进程内唯一的测试前缀，避免持久 PG 上重复运行互相干扰。
@@ -56,7 +66,7 @@ pub fn unique_tag(prefix: &str) -> String {
 
 /// 种 identity 根账户行（`identity_device` / `identity_refresh` 等外键指向它）。
 /// 重复运行时唯一 tag 保证不冲突；`ON CONFLICT` 仅为防御性幂等。
-pub fn seed_user(exec: &dyn SqlExec, user_id: &str, now: i64) {
+pub async fn seed_user<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) {
     exec.exec(
         "INSERT INTO identity_user(user_id, name, pw_hash, created_at) \
          VALUES(?1, ?2, ?3, ?4) \
@@ -68,6 +78,7 @@ pub fn seed_user(exec: &dyn SqlExec, user_id: &str, now: i64) {
             SqlParam::Int(now),
         ],
     )
+    .await
     .expect("seed identity_user on pg");
 }
 
@@ -75,7 +86,7 @@ pub fn seed_user(exec: &dyn SqlExec, user_id: &str, now: i64) {
 ///
 /// 唯一 tag 已保证不与其它运行冲突，这里只做回收；某张表在目标 schema 上不存在或
 /// 约束顺序不同都不应让测试失败，因此错误被显式忽略（测试内的尽力清理，而非 CI 容错）。
-pub fn cleanup_user(exec: &dyn SqlExec, user_id: &str) {
+pub async fn cleanup_user<E: SqlExec + ?Sized>(exec: &E, user_id: &str) {
     let uid = SqlParam::Text(user_id.to_string());
     for sql in [
         "DELETE FROM identity_refresh WHERE user_id = ?1",
@@ -88,6 +99,6 @@ pub fn cleanup_user(exec: &dyn SqlExec, user_id: &str) {
         "DELETE FROM identity_job WHERE user_id = ?1",
         "DELETE FROM identity_user WHERE user_id = ?1",
     ] {
-        let _ = exec.exec(sql, std::slice::from_ref(&uid));
+        let _ = exec.exec(sql, std::slice::from_ref(&uid)).await;
     }
 }

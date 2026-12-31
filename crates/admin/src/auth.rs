@@ -774,8 +774,8 @@ impl StepUp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn end_user_tokens_are_refused_with_a_different_reason_than_bad_tokens() {
+    #[tokio::test]
+    async fn end_user_tokens_are_refused_with_a_different_reason_than_bad_tokens() {
         assert_eq!(
             audience_of("wxu_abc", "ops-secret", false),
             Audience::EndUser
@@ -816,8 +816,8 @@ mod tests {
         assert!(body.contains("admin"), "{body}");
     }
 
-    #[test]
-    fn read_only_role_cannot_write_anything() {
+    #[tokio::test]
+    async fn read_only_role_cannot_write_anything() {
         for resource in Resource::ALL {
             assert!(
                 permits(Role::Viewer, *resource, Action::Read) || *resource == Resource::Privacy
@@ -833,8 +833,8 @@ mod tests {
         assert!(err.to_string().contains("moderator"), "{err}");
     }
 
-    #[test]
-    fn duty_separation_between_review_and_signing() {
+    #[tokio::test]
+    async fn duty_separation_between_review_and_signing() {
         // 发布岗能进审核队列、能配服务卡片
         assert!(permits(Role::Publisher, Resource::Content, Action::Write));
         assert!(permits(Role::Publisher, Resource::Service, Action::Write));
@@ -882,8 +882,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn new_roles_get_no_legacy_write_capability() {
+    #[tokio::test]
+    async fn new_roles_get_no_legacy_write_capability() {
         use crate::auth::Capability;
         for role in [Role::Publisher, Role::Finance] {
             assert!(role.allows(Capability::Read));
@@ -898,8 +898,8 @@ mod tests {
         assert_eq!(Role::parse("Publisher"), Some(Role::Publisher));
     }
 
-    #[test]
-    fn every_step_up_action_is_also_a_matrix_entry() {
+    #[tokio::test]
+    async fn every_step_up_action_is_also_a_matrix_entry() {
         // 敏感动作必须至少有一个角色能做，否则这条动作是死代码
         for action in [
             Action::Destructive,
@@ -919,8 +919,8 @@ mod tests {
         assert!(!Action::Read.needs_step_up());
     }
 
-    #[test]
-    fn step_up_window_expires_and_must_be_renewed() {
+    #[tokio::test]
+    async fn step_up_window_expires_and_must_be_renewed() {
         let store = Store::open_memory().unwrap();
         let step = StepUp::with_ttl(store.clone(), 1_000);
         let action = Action::SignPackage;
@@ -954,8 +954,8 @@ mod tests {
         assert!(step.require("ops", action).is_ok());
     }
 
-    #[test]
-    fn empty_code_never_opens_a_window() {
+    #[tokio::test]
+    async fn empty_code_never_opens_a_window() {
         let store = Store::open_memory().unwrap();
         let tmp = crate::tmp::TmpDir::create("auth-stepup");
         let accounts = AccountStore::open(&tmp.join("adminx.db")).unwrap();
@@ -965,8 +965,8 @@ mod tests {
         assert!(step.state("ops").unwrap().is_none());
     }
 
-    #[test]
-    fn step_up_window_is_bound_to_the_session_not_just_account() {
+    #[tokio::test]
+    async fn step_up_window_is_bound_to_the_session_not_just_account() {
         let store = Store::open_memory().unwrap();
         let step = StepUp::with_ttl(store.clone(), 60_000);
         let action = Action::SignPackage;
@@ -1004,8 +1004,8 @@ mod tests {
     /// 分隔符是任意空白、头值两端 OWS 不算凭据。以前这里断言
     /// `"bearer abc"` 为 `None`，那是把当时的实现当成了规范——小写
     /// scheme 是合法的，拒绝它只是"这个客户端换个写法就 401"。
-    #[test]
-    fn bearer_only_accepts_a_non_empty_bearer_scheme() {
+    #[tokio::test]
+    async fn bearer_only_accepts_a_non_empty_bearer_scheme() {
         let mut h = HeaderMap::new();
         assert_eq!(bearer(&h), None);
         for (raw, want) in [
@@ -1028,8 +1028,8 @@ mod tests {
 
     /// 公开面只能靠"精确等于"，不能靠前缀像。这条用例的意义在于：
     /// 有人把判定改成 `starts_with` 时，这里必须立刻红。
-    #[test]
-    fn public_surface_is_exact_and_privacy_download_only_by_shape() {
+    #[tokio::test]
+    async fn public_surface_is_exact_and_privacy_download_only_by_shape() {
         for p in [
             "/",
             "/health",
@@ -1373,8 +1373,8 @@ pub fn authorize(
 mod ops_catalog_tests {
     use super::*;
 
-    #[test]
-    fn catalog_ids_are_unique_and_paths_are_in_process_direct_desks() {
+    #[tokio::test]
+    async fn catalog_ids_are_unique_and_paths_are_in_process_direct_desks() {
         let mut seen = std::collections::HashSet::new();
         for op in OPS {
             assert!(seen.insert(op.id), "操作 id 重复: {}", op.id);
@@ -1393,8 +1393,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn viewer_can_only_read() {
+    #[tokio::test]
+    async fn viewer_can_only_read() {
         assert!(Role::Viewer.allows(Capability::Read));
         assert!(!Role::Viewer.allows(Capability::Write));
         assert!(!Role::Viewer.allows(Capability::Destructive));
@@ -1406,16 +1406,16 @@ mod ops_catalog_tests {
         assert!(Capability::Write < Capability::Destructive);
     }
 
-    #[test]
-    fn unknown_op_is_reported_before_permissions() {
+    #[tokio::test]
+    async fn unknown_op_is_reported_before_permissions() {
         let err = authorize("report.not_in_catalog", Role::Superadmin, true, true).unwrap_err();
         assert!(matches!(err, Deny::UnknownOp(_)), "{err:?}");
         // 消息里要给出"怎么列目录"
         assert!(err.to_string().contains("/api/ops"));
     }
 
-    #[test]
-    fn role_denial_names_the_role_and_the_missing_level() {
+    #[tokio::test]
+    async fn role_denial_names_the_role_and_the_missing_level() {
         let err = authorize("report.triage", Role::Viewer, true, true).unwrap_err();
         assert!(matches!(err, Deny::RoleLacks { .. }), "{err:?}");
         let msg = err.to_string();
@@ -1425,8 +1425,8 @@ mod ops_catalog_tests {
     }
 
     /// 指路必须给**角色名**，不是能力名：`--role destructive` 是一条建不出号的命令。
-    #[test]
-    fn role_denial_points_at_the_role_that_actually_grants_it() {
+    #[tokio::test]
+    async fn role_denial_points_at_the_role_that_actually_grants_it() {
         for (op_id, want_role) in [
             ("report.triage", "moderator"),
             ("report.act", "superadmin"),
@@ -1447,8 +1447,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn every_write_needs_mfa_even_for_superadmin() {
+    #[tokio::test]
+    async fn every_write_needs_mfa_even_for_superadmin() {
         // D3 验收面：没有 MFA 的管理员不能执行任何写操作
         for op in OPS {
             let target = op.needs_target;
@@ -1464,8 +1464,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn moderator_can_triage_but_not_punish_or_switch_mode() {
+    #[tokio::test]
+    async fn moderator_can_triage_but_not_punish_or_switch_mode() {
         assert!(authorize("report.triage", Role::Moderator, true, true).is_ok());
         assert!(authorize("report.close", Role::Moderator, true, true).is_ok());
         for op in ["report.act", "moderation.reject", "moderation.mode"] {
@@ -1474,8 +1474,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn target_is_mandatory_for_object_scoped_ops() {
+    #[tokio::test]
+    async fn target_is_mandatory_for_object_scoped_ops() {
         let err = authorize("report.triage", Role::Moderator, true, false).unwrap_err();
         assert!(matches!(err, Deny::MissingTarget(_)), "{err:?}");
         assert!(err.to_string().contains("{id}"), "{err}");
@@ -1483,8 +1483,8 @@ mod ops_catalog_tests {
         assert!(authorize("moderation.mode", Role::Superadmin, true, false).is_ok());
     }
 
-    #[test]
-    fn role_and_mode_parse_reject_unknown_words() {
+    #[tokio::test]
+    async fn role_and_mode_parse_reject_unknown_words() {
         assert_eq!(Role::parse("  SuperAdmin "), Some(Role::Superadmin));
         assert_eq!(Role::parse("root"), None);
         assert_eq!(Role::parse("admin"), None, "平台里有群 admin 角色，别混");

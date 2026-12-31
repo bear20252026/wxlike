@@ -16,7 +16,6 @@ use wxlike_platform::validate;
 use wxlike_platform::{AccountRecovery, Platform};
 // `find_id_by_name` 是 wxlike-persistence `UsersRepo` trait 的方法；
 // `BackendUsersRepo` 实现了它，但 trait 必须在作用域内才能调用。
-use wxlike_persistence::UsersRepo;
 
 use crate::relations_mount::repo::friends::{
     accept_request, are_friends, changes, changes_head, decline_request, delete_friend,
@@ -101,21 +100,21 @@ pub struct ChangeRow {
     pub changed_at: i64,
 }
 
-pub(crate) fn display_name(p: &Platform, user_id: &str) -> String {
-    p.profile_of(user_id).map(|x| x.name).unwrap_or_default()
+pub(crate) async fn display_name(p: &Platform, user_id: &str) -> String {
+    p.profile_of(user_id).await.map(|x| x.name).unwrap_or_default()
 }
 
 impl crate::relations_mount::RelationsService {
     /// Creates (or reuses) the pending request from `from_uid` to `to_uid`.
     /// Returns `(request_id, recipient_id)`.
-    pub(crate) fn send_friend_request(
+    pub(crate) async fn send_friend_request(
         &self,
         from_uid: &str,
         to_uid: &str,
         message: &str,
     ) -> Result<(String, String)> {
         // P3 ADR-24: 拉黑是好友申请的前置闸门
-        if self.is_blocked(from_uid, to_uid)? {
+        if self.is_blocked(from_uid, to_uid).await? {
             return Err(PlatformError::Forbidden);
         }
         let from_uid = validate::id(from_uid)?.to_string();
@@ -128,28 +127,28 @@ impl crate::relations_mount::RelationsService {
         let now = wxlike_core::types::now_ms() as i64;
         // 申请行 + 双向 contact_log 必须在同一事务内提交（#635 P1-5）：
         // 任一日志写失败都回滚申请，避免"有申请无日志"或半条申请。
-        self.db().with_tx(|c| {
-            if !user_exists(c, &to_uid)? {
+        self.db().with_tx( move |c| async move {
+            if !user_exists(&c, &to_uid).await? {
                 return Err(PlatformError::NotFound);
             }
-            if let Some((existing_id, status)) = request_by_pair(c, &from_uid, &to_uid)? {
+            if let Some((existing_id, status)) = request_by_pair(&c, &from_uid, &to_uid).await? {
                 // Re-adding someone you already added: idempotent for the caller but
                 // never a second inbox entry.
                 if status == "pending" || status == "accepted" {
                     return Err(PlatformError::Conflict("request".into()));
                 }
-                reopen_request(c, &existing_id, &message, now)?;
-                log(c, &to_uid, &from_uid, "request", now)?;
-                log(c, &from_uid, &to_uid, "request", now)?;
+                reopen_request(&c, &existing_id, &message, now).await?;
+                log(&c, &to_uid, &from_uid, "request", now).await?;
+                log(&c, &from_uid, &to_uid, "request", now).await?;
                 return Ok((existing_id, to_uid.clone()));
             }
-            insert_request(c, &id, &from_uid, &to_uid, &message, now)?;
+            insert_request(&c, &id, &from_uid, &to_uid, &message, now).await?;
             // Both sides log it: the sender's other devices need to learn that a
             // request exists, not just the recipient.
-            log(c, &to_uid, &from_uid, "request", now)?;
-            log(c, &from_uid, &to_uid, "request", now)?;
+            log(&c, &to_uid, &from_uid, "request", now).await?;
+            log(&c, &from_uid, &to_uid, "request", now).await?;
             Ok((id.clone(), to_uid.clone()))
-        })
+        }).await
     }
 
     /// 把加好友请求里的三种目标（`user_id` / WxLike 号 `handle` / 手机号
@@ -167,7 +166,7 @@ impl crate::relations_mount::RelationsService {
     ///
     /// 本方法只做解析；真正的申请落库仍由 [`Self::send_friend_request`] 完成，
     /// 后者会再做拉黑/自己/重复申请等校验。
-    pub(crate) fn resolve_friend_target(
+    pub(crate) async fn resolve_friend_target(
         &self,
         me: &str,
         user_id: Option<&str>,
@@ -184,7 +183,9 @@ impl crate::relations_mount::RelationsService {
         if let Some(uid) = user_id {
             let uid = validate::id(uid).map_err(|_| FriendTargetError::BadFormat("user_id"))?;
             let c = self.db().acquire();
-            let exists = user_exists(&c, uid).map_err(|_| FriendTargetError::Internal)?;
+            let exists = user_exists(&c, uid)
+                .await
+                .map_err(|_| FriendTargetError::Internal)?;
             if !exists {
                 return Err(FriendTargetError::NotFound);
             }
@@ -193,9 +194,10 @@ impl crate::relations_mount::RelationsService {
         if let Some(h) = handle {
             let h = validate::handle(h).map_err(|_| FriendTargetError::BadFormat("handle"))?;
             let c = self.db().acquire();
-            let repo = BackendUsersRepo::new(&c).map_err(|_| FriendTargetError::Internal)?;
+            let repo = BackendUsersRepo::new(&c);
             let found = repo
                 .find_id_by_name(h, false, None)
+                .await
                 .map_err(|_| FriendTargetError::Internal)?;
             return found.ok_or(FriendTargetError::NotFound);
         }
@@ -209,7 +211,7 @@ impl crate::relations_mount::RelationsService {
         // 限流闸门在查库之前：Throttle/Deny（FriendRequest 动作不发 captcha
         // 挑战）统一翻译成 429 退避，明确拒绝枚举。
         let key = format!("phone-lookup:{me}");
-        if let Err(err) = self.risk_gate(wxlike_risk::Action::FriendRequest, &key, None) {
+        if let Err(err) = self.risk_gate(wxlike_risk::Action::FriendRequest, &key, None).await {
             let retry_after_ms = match err {
                 PlatformError::RateLimited { retry_after_ms } => retry_after_ms,
                 _ => 60_000,
@@ -218,21 +220,22 @@ impl crate::relations_mount::RelationsService {
         }
         let c = self.db().acquire();
         let found = users_repo::find_id_by_phone(&c, &normalized)
+            .await
             .map_err(|_| FriendTargetError::Internal)?;
         // 命中/未命中都记一次：枚举者无法通过"只刷未命中"规避计数。
         let _ = self.risk_record(wxlike_risk::Action::FriendRequest, &key);
         found.ok_or(FriendTargetError::NotFound)
     }
 
-    pub(crate) fn load_request(&self, req_id: &str) -> Result<RequestRow> {
+    pub(crate) async fn load_request(&self, req_id: &str) -> Result<RequestRow> {
         let c = self.db().acquire();
-        request_by_id(&c, req_id)?.ok_or(PlatformError::NotFound)
+        request_by_id(&c, req_id).await?.ok_or(PlatformError::NotFound)
     }
 
     /// Only the recipient of a pending request may accept it, and the
     /// friendship rows + both contact-log entries commit atomically.
-    pub(crate) fn accept_request(&self, me: &str, req_id: &str) -> Result<RequestRow> {
-        let req = self.load_request(req_id)?;
+    pub(crate) async fn accept_request(&self, me: &str, req_id: &str) -> Result<RequestRow> {
+        let req = self.load_request(req_id).await?;
         if req.to_uid != me {
             return Err(PlatformError::Forbidden);
         }
@@ -240,8 +243,8 @@ impl crate::relations_mount::RelationsService {
             return Err(PlatformError::Conflict("request".into()));
         }
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| -> Result<RequestRow> {
-            if !accept_request(conn, req_id)? {
+        self.db().with_tx( move |conn| async move {
+            if !accept_request(&conn, req_id).await? {
                 // lost a race with a concurrent accept/decline
                 return Err(PlatformError::Conflict("request".into()));
             }
@@ -249,15 +252,15 @@ impl crate::relations_mount::RelationsService {
                 (req.from_uid.as_str(), req.to_uid.as_str()),
                 (req.to_uid.as_str(), req.from_uid.as_str()),
             ] {
-                ensure_friend(conn, a, b, req_id, now)?;
-                log(conn, a, b, "accepted", now)?;
+                ensure_friend(&conn, a, b, req_id, now).await?;
+                log(&conn, a, b, "accepted", now).await?;
             }
             Ok(req)
-        })
+        }).await
     }
 
-    pub(crate) fn decline_request(&self, me: &str, req_id: &str) -> Result<RequestRow> {
-        let req = self.load_request(req_id)?;
+    pub(crate) async fn decline_request(&self, me: &str, req_id: &str) -> Result<RequestRow> {
+        let req = self.load_request(req_id).await?;
         if req.to_uid != me {
             return Err(PlatformError::Forbidden);
         }
@@ -265,71 +268,71 @@ impl crate::relations_mount::RelationsService {
             return Err(PlatformError::Conflict("request".into()));
         }
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| -> Result<RequestRow> {
+        self.db().with_tx( move |conn| async move {
             // #340: the verdict rides on the write itself, like accept above —
             // the pre-check reads outside the lock, so two concurrent declines
             // can both pass it; only the conditional UPDATE picks one winner.
-            if !decline_request(conn, req_id)? {
+            if !decline_request(&conn, req_id).await? {
                 // lost a race with a concurrent accept/decline
                 return Err(PlatformError::Conflict("request".into()));
             }
-            log(conn, &req.from_uid, &req.to_uid, "declined", now)?;
-            log(conn, &req.to_uid, &req.from_uid, "declined", now)?;
+            log(&conn, &req.from_uid, &req.to_uid, "declined", now).await?;
+            log(&conn, &req.to_uid, &req.from_uid, "declined", now).await?;
             Ok(req)
-        })
+        }).await
     }
 
-    pub(crate) fn incoming_requests(&self, me: &str) -> Result<Vec<RequestRow>> {
+    pub(crate) async fn incoming_requests(&self, me: &str) -> Result<Vec<RequestRow>> {
         // The inbox is the pending queue: answered requests (accepted/declined)
         // leave it, which is what makes "decline empties the inbox" observable.
-        incoming_requests(&self.db().acquire(), me)
+        incoming_requests(&self.db().acquire(), me).await
     }
 
-    pub(crate) fn outgoing_requests(&self, me: &str) -> Result<Vec<RequestRow>> {
+    pub(crate) async fn outgoing_requests(&self, me: &str) -> Result<Vec<RequestRow>> {
         // Outgoing keeps every status so the sender can see who declined.
-        outgoing_requests(&self.db().acquire(), me)
+        outgoing_requests(&self.db().acquire(), me).await
     }
 
-    pub(crate) fn friends(&self, me: &str) -> Result<Vec<FriendRow>> {
-        friends(&self.db().acquire(), me)
+    pub(crate) async fn friends(&self, me: &str) -> Result<Vec<FriendRow>> {
+        friends(&self.db().acquire(), me).await
     }
 
-    pub(crate) fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
-        are_friends(&self.db().acquire(), a, b)
+    pub(crate) async fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
+        are_friends(&self.db().acquire(), a, b).await
     }
 
-    pub(crate) fn set_remark(&self, me: &str, friend: &str, remark: &str) -> Result<()> {
+    pub(crate) async fn set_remark(&self, me: &str, friend: &str, remark: &str) -> Result<()> {
         let friend = validate::id(friend)?.to_string();
         let remark = validate::remark(remark)?.to_string();
-        if !set_remark(&self.db().acquire(), me, &friend, &remark)? {
+        if !set_remark(&self.db().acquire(), me, &friend, &remark).await? {
             return Err(PlatformError::NotFound);
         }
         Ok(())
     }
 
     /// Mutual removal: both rows and both log entries in one transaction.
-    pub(crate) fn remove_friend(&self, me: &str, other: &str) -> Result<()> {
+    pub(crate) async fn remove_friend(&self, me: &str, other: &str) -> Result<()> {
         let other = validate::id(other)?.to_string();
         let now = wxlike_core::types::now_ms() as i64;
         {
             let c = self.db().acquire();
-            if !are_friends(&c, me, &other)? {
+            if !are_friends(&c, me, &other).await? {
                 return Err(PlatformError::NotFound);
             }
         }
-        self.db().with_tx(|conn| -> Result<()> {
-            delete_friend(conn, me, &other)?;
-            delete_friend(conn, &other, me)?;
+        self.db().with_tx( move |conn| async move {
+            delete_friend(&conn, me, &other).await?;
+            delete_friend(&conn, &other, me).await?;
             for (a, b) in [(me, other.as_str()), (other.as_str(), me)] {
-                log(conn, a, b, "removed", now)?;
+                log(&conn, a, b, "removed", now).await?;
             }
             Ok(())
-        })
+        }).await
     }
 
     /// Incremental address-book sync: everything for `me` after `since`.
-    pub(crate) fn changes(&self, me: &str, since: i64, limit: i64) -> Result<Vec<ChangeRow>> {
-        Ok(changes(&self.db().acquire(), me, since, limit)?
+    pub(crate) async fn changes(&self, me: &str, since: i64, limit: i64) -> Result<Vec<ChangeRow>> {
+        Ok(changes(&self.db().acquire(), me, since, limit).await?
             .into_iter()
             .map(|c| ChangeRow {
                 seq: c.seq,
@@ -341,8 +344,8 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// Highest log sequence, for the client to store as its next cursor.
-    pub(crate) fn changes_head(&self, me: &str) -> Result<i64> {
-        changes_head(&self.db().acquire(), me)
+    pub(crate) async fn changes_head(&self, me: &str) -> Result<i64> {
+        changes_head(&self.db().acquire(), me).await
     }
 }
 
@@ -356,8 +359,8 @@ mod mobile_target_tests {
     ///
     /// 放在领域层直调，避开 HTTP 中间件按 user_id 键的另一道桶，只验证
     /// 手机号专用限流本身。
-    #[test]
-    fn phone_lookup_is_throttled_on_the_dedicated_user_key() {
+    #[tokio::test]
+    async fn phone_lookup_is_throttled_on_the_dedicated_user_key() {
         let p = crate::relations_mount::RelationsService::new(std::sync::Arc::new(
             Platform::in_memory().expect("in-memory platform"),
         ));
@@ -367,7 +370,7 @@ mod mobile_target_tests {
         let threshold = p.risk().config().friend_request_throttle_at;
         let mut limited = false;
         for _ in 0..(threshold + 5) {
-            match p.resolve_friend_target("alice", None, None, Some("13900000000")) {
+            match p.resolve_friend_target("alice", None, None, Some("13900000000")).await {
                 Ok(_) => {}
                 Err(FriendTargetError::NotFound) => {}
                 Err(FriendTargetError::RateLimited { .. }) => {
@@ -381,17 +384,17 @@ mod mobile_target_tests {
     }
 
     /// 三种目标互斥：一个都不给 / 给多个都归 Required（handler 映射 400）。
-    #[test]
-    fn target_must_be_exactly_one() {
+    #[tokio::test]
+    async fn target_must_be_exactly_one() {
         let p = crate::relations_mount::RelationsService::new(std::sync::Arc::new(
             Platform::in_memory().expect("in-memory platform"),
         ));
         assert!(matches!(
-            p.resolve_friend_target("alice", None, None, None),
+            p.resolve_friend_target("alice", None, None, None).await,
             Err(FriendTargetError::Required)
         ));
         assert!(matches!(
-            p.resolve_friend_target("alice", Some("u"), Some("h"), None),
+            p.resolve_friend_target("alice", Some("u"), Some("h"), None).await,
             Err(FriendTargetError::Required)
         ));
     }

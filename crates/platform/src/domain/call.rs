@@ -205,7 +205,7 @@ impl Platform {
     }
 
     /// 会话成员判定：直聊按 `d-a~b`、群按成员表、频道按社群成员表。
-    pub(crate) fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool> {
+    pub(crate) async fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool> {
         let conv = validate::conv(conv)?;
         if let Some(rest) = conv.strip_prefix("d-") {
             let (a, b) = rest
@@ -214,18 +214,18 @@ impl Platform {
             return Ok(a == user || b == user);
         }
         // #684 3B-2f：群成员缓存经关系事实端口（server RelationsService 注入）。
-        if let Some(members) = self.rel_cached_group_members(conv)? {
+        if let Some(members) = self.rel_cached_group_members(conv).await? {
             return Ok(members.iter().any(|m| m == user));
         }
         // 频道：先看是不是频道，再按社群成员判定
-        if let Some(community) = self.channel_community(conv)? {
-            return Ok(self.require_member(&community, user).is_ok());
+        if let Some(community) = self.channel_community(conv).await? {
+            return Ok(self.require_member(&community, user).await.is_ok());
         }
         Err(PlatformError::NotFound)
     }
 
-    fn require_call_member(&self, conv: &str, user: &str) -> Result<()> {
-        if self.conv_member_allowed(conv, user)? {
+    async fn require_call_member(&self, conv: &str, user: &str) -> Result<()> {
+        if self.conv_member_allowed(conv, user).await? {
             Ok(())
         } else {
             Err(PlatformError::Forbidden)
@@ -238,8 +238,8 @@ impl Platform {
         f(room)
     }
 
-    pub(crate) fn call_state(&self, conv: &str, user: &str) -> Result<Option<CallView>> {
-        self.require_call_member(conv, user)?;
+    pub(crate) async fn call_state(&self, conv: &str, user: &str) -> Result<Option<CallView>> {
+        self.require_call_member(conv, user).await?;
         // 借用检查：先把需要的数据复制出来，再构造视图
         let mut guard = self.calls.lock();
         let Some(room) = guard.get_mut(conv) else {
@@ -260,36 +260,37 @@ impl Platform {
         }))
     }
 
-    pub(crate) fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()> {
-        self.require_call_member(conv, user)?;
+    pub(crate) async fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()> {
+        self.require_call_member(conv, user).await?;
         let conv = validate::conv(conv)?.to_string();
-        let mut guard = self.calls.lock();
-        if guard.contains_key(&conv) {
-            return Err(PlatformError::Conflict("call already in progress".into()));
+        {
+            let mut guard = self.calls.lock();
+            if guard.contains_key(&conv) {
+                return Err(PlatformError::Conflict("call already in progress".into()));
+            }
+            let id = crate::auth::random_hex(8);
+            let want = self.rtc_gate.active();
+            let room = Room::through_gate(
+                &self.rtc_gate,
+                &id,
+                &conv,
+                user,
+                capacity,
+                wxlike_core::types::now_ms(),
+                want,
+            )
+            .map_err(|e| match e {
+                CreateError::Room(re) => map_room_error(re),
+                CreateError::Engine(err) => PlatformError::Internal(format!("rtc engine: {err}")),
+            })?;
+            guard.insert(conv.clone(), room);
         }
-        let id = crate::auth::random_hex(8);
-        let want = self.rtc_gate.active();
-        let room = Room::through_gate(
-            &self.rtc_gate,
-            &id,
-            &conv,
-            user,
-            capacity,
-            wxlike_core::types::now_ms(),
-            want,
-        )
-        .map_err(|e| match e {
-            CreateError::Room(re) => map_room_error(re),
-            CreateError::Engine(err) => PlatformError::Internal(format!("rtc engine: {err}")),
-        })?;
-        guard.insert(conv.clone(), room);
-        drop(guard);
-        self.audit(user, "call.start", &conv, "");
+        self.audit(user, "call.start", &conv, "").await;
         Ok(())
     }
 
-    pub(crate) fn join_call(&self, conv: &str, user: &str) -> Result<()> {
-        self.require_call_member(conv, user)?;
+    pub(crate) async fn join_call(&self, conv: &str, user: &str) -> Result<()> {
+        self.require_call_member(conv, user).await?;
         let conv = validate::conv(conv)?.to_string();
         let mut guard = self.calls.lock();
         let room = guard.get_mut(&conv).ok_or(PlatformError::NotFound)?;
@@ -410,13 +411,13 @@ impl Platform {
     /// 签发 LiveKit 入房凭证：先校验会话成员，再让房间状态机落设备席位并
     /// 通过 `prepare_access` 的六道裁决，最后才由服务端签发器出 JWT。
     /// str0m 房间或未配置 LiveKit 时明确拒绝，不混用两套引擎。
-    pub(crate) fn issue_livekit_token(
+    pub(crate) async fn issue_livekit_token(
         &self,
         conv: &str,
         user: &str,
         raw_device: &str,
     ) -> Result<LiveKitTokenView> {
-        self.require_call_member(conv, user)?;
+        self.require_call_member(conv, user).await?;
         let device = validate_device(raw_device)?;
         if self.rtc_gate.active() != MediaEngine::LiveKit {
             return Err(PlatformError::Blocked("rtc engine is str0m"));

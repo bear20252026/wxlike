@@ -13,8 +13,8 @@ fn ticket() -> qr_login::Ticket {
     }
 }
 
-#[test]
-fn create_response_carries_unified_qr_content_and_legacy_aliases() {
+#[tokio::test]
+async fn create_response_carries_unified_qr_content_and_legacy_aliases() {
     let v = qr_create_response(&ticket());
     assert_eq!(
         v["qr_content"].as_str(),
@@ -33,8 +33,8 @@ fn create_response_carries_unified_qr_content_and_legacy_aliases() {
     );
 }
 
-#[test]
-fn refresh_response_carries_qr_content_and_aliases() {
+#[tokio::test]
+async fn refresh_response_carries_qr_content_and_aliases() {
     let v = qr_refresh_response(&ticket());
     assert_eq!(
         v["qr_content"].as_str(),

@@ -52,45 +52,45 @@ fn solve(question: &str) -> String {
 // 对账
 // ---------------------------------------------------------------------------
 
-#[test]
-fn recovery_code_resets_password_and_revokes_sessions() {
+#[tokio::test]
+async fn recovery_code_resets_password_and_revokes_sessions() {
     let p = Platform::in_memory().unwrap();
-    let uid = p.register("alice", "pw").unwrap();
-    let token = p.create_session(&uid, 60_000).unwrap();
-    assert!(p.lookup_token(&token).unwrap().is_some());
+    let uid = p.register("alice", "pw").await.unwrap();
+    let token = p.create_session(&uid, 60_000).await.unwrap();
+    assert!(p.lookup_token(&token).await.unwrap().is_some());
 
-    let code = p.issue_recovery_code(&uid).unwrap();
-    assert!(p.has_recovery_code(&uid).unwrap());
+    let code = p.issue_recovery_code(&uid).await.unwrap();
+    assert!(p.has_recovery_code(&uid).await.unwrap());
 
     // 错误恢复码不能重置
     assert!(p
         .reset_password_with_code("alice", "0000-0000-0000-0000", "newpw")
-        .is_err());
+        .await.is_err());
 
-    let reset_uid = p.reset_password_with_code("alice", &code, "newpw").unwrap();
+    let reset_uid = p.reset_password_with_code("alice", &code, "newpw").await.unwrap();
     assert_eq!(reset_uid, uid);
 
     // 旧会话被吊销、旧密码失效、新密码可用
-    assert!(p.lookup_token(&token).unwrap().is_none());
-    assert_eq!(p.verify_credentials("alice", "pw").unwrap(), None);
+    assert!(p.lookup_token(&token).await.unwrap().is_none());
+    assert_eq!(p.verify_credentials("alice", "pw").await.unwrap(), None);
     assert_eq!(
-        p.verify_credentials("alice", "newpw").unwrap(),
+        p.verify_credentials("alice", "newpw").await.unwrap(),
         Some(uid.clone())
     );
     // 恢复码已作废
-    assert!(p.reset_password_with_code("alice", &code, "third").is_err());
-    assert!(!p.has_recovery_code(&uid).unwrap());
+    assert!(p.reset_password_with_code("alice", &code, "third").await.is_err());
+    assert!(!p.has_recovery_code(&uid).await.unwrap());
 }
 
-#[test]
-fn captcha_is_single_use_and_wrong_answer_rejected() {
+#[tokio::test]
+async fn captcha_is_single_use_and_wrong_answer_rejected() {
     let p = Platform::in_memory().unwrap();
-    let (id, question) = p.issue_captcha().unwrap();
+    let (id, question) = p.issue_captcha().await.unwrap();
     let answer = solve(&question);
 
-    assert!(p.solve_captcha(&id, "99999").is_err(), "错答案必须拒绝");
-    assert!(p.solve_captcha(&id, &answer).is_ok());
-    assert!(p.solve_captcha(&id, &answer).is_err(), "同一题不能二次使用");
+    assert!(p.solve_captcha(&id, "99999").await.is_err(), "错答案必须拒绝");
+    assert!(p.solve_captcha(&id, &answer).await.is_ok());
+    assert!(p.solve_captcha(&id, &answer).await.is_err(), "同一题不能二次使用");
 }
 
 /// issue #19：共享出口（同一 IP）上注册几个账号**不该**触发人机校验。
@@ -131,18 +131,18 @@ async fn shared_egress_does_not_get_challenged() {
 // 设备管理
 // ---------------------------------------------------------------------------
 
-#[test]
-fn sessions_list_marks_current_and_revokes_other() {
+#[tokio::test]
+async fn sessions_list_marks_current_and_revokes_other() {
     let p = Platform::in_memory().unwrap();
-    let uid = p.register("alice", "pw").unwrap();
+    let uid = p.register("alice", "pw").await.unwrap();
     let phone = p
         .create_session_for_device(&uid, 60_000, "dev-phone", "Pixel", "10.0.0.1")
-        .unwrap();
+        .await.unwrap();
     let desk = p
         .create_session_for_device(&uid, 60_000, "dev-desk", "ThinkPad", "10.0.0.2")
-        .unwrap();
+        .await.unwrap();
 
-    let list = p.sessions_of(&uid, &phone).unwrap();
+    let list = p.sessions_of(&uid, &phone).await.unwrap();
     assert_eq!(list.len(), 2);
     let current: Vec<_> = list.iter().filter(|s| s.current).collect();
     assert_eq!(current.len(), 1);
@@ -154,143 +154,143 @@ fn sessions_list_marks_current_and_revokes_other() {
         .find(|s| s.device_id == "dev-desk")
         .map(|s| s.sid.clone())
         .unwrap();
-    assert!(p.revoke_session_by_sid(&uid, &sid).unwrap());
-    assert!(p.lookup_token(&desk).unwrap().is_none());
-    assert!(p.lookup_token(&phone).unwrap().is_some());
+    assert!(p.revoke_session_by_sid(&uid, &sid).await.unwrap());
+    assert!(p.lookup_token(&desk).await.unwrap().is_none());
+    assert!(p.lookup_token(&phone).await.unwrap().is_some());
     // 再踢一次不报错（幂等语义：不存在即未命中）
-    assert!(!p.revoke_session_by_sid(&uid, &sid).unwrap());
+    assert!(!p.revoke_session_by_sid(&uid, &sid).await.unwrap());
 }
 
-#[test]
-fn revoke_others_keeps_current_session() {
+#[tokio::test]
+async fn revoke_others_keeps_current_session() {
     let p = Platform::in_memory().unwrap();
-    let uid = p.register("alice", "pw").unwrap();
-    let keep = p.create_session(&uid, 60_000).unwrap();
-    let a = p.create_session(&uid, 60_000).unwrap();
-    let b = p.create_session(&uid, 60_000).unwrap();
+    let uid = p.register("alice", "pw").await.unwrap();
+    let keep = p.create_session(&uid, 60_000).await.unwrap();
+    let a = p.create_session(&uid, 60_000).await.unwrap();
+    let b = p.create_session(&uid, 60_000).await.unwrap();
 
-    let n = p.revoke_other_sessions(&uid, &keep).unwrap();
+    let n = p.revoke_other_sessions(&uid, &keep).await.unwrap();
     assert_eq!(n, 2);
-    assert!(p.lookup_token(&keep).unwrap().is_some());
-    assert!(p.lookup_token(&a).unwrap().is_none());
-    assert!(p.lookup_token(&b).unwrap().is_none());
+    assert!(p.lookup_token(&keep).await.unwrap().is_some());
+    assert!(p.lookup_token(&a).await.unwrap().is_none());
+    assert!(p.lookup_token(&b).await.unwrap().is_none());
 }
 
 // ---------------------------------------------------------------------------
 // 秘密聊天
 // ---------------------------------------------------------------------------
 
-#[test]
-fn safety_number_is_symmetric_and_changes_with_identity() {
+#[tokio::test]
+async fn safety_number_is_symmetric_and_changes_with_identity() {
     let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    let b = p.register("bob", "pw").unwrap();
+    let a = p.register("alice", "pw").await.unwrap();
+    let b = p.register("bob", "pw").await.unwrap();
 
     let dev_a = Device::new();
     let dev_b = Device::new();
-    p.publish_keys(&a, &dev_a.bundle(&a)).unwrap();
-    p.publish_keys(&b, &dev_b.bundle(&b)).unwrap();
+    p.publish_keys(&a, &dev_a.bundle(&a)).await.unwrap();
+    p.publish_keys(&b, &dev_b.bundle(&b)).await.unwrap();
 
-    let ab = p.safety_number(&a, &b).unwrap();
-    let ba = p.safety_number(&b, &a).unwrap();
+    let ab = p.safety_number(&a, &b).await.unwrap();
+    let ba = p.safety_number(&b, &a).await.unwrap();
     assert_eq!(ab, ba, "安全码必须顺序无关");
     assert_eq!(ab.len(), 60);
     assert!(ab.chars().all(|c| c.is_ascii_digit()));
 
     // 核对一次
-    let identity = p.public_identity(&b).unwrap().unwrap();
-    p.verify_peer(&a, &b, &identity).unwrap();
-    assert!(p.verification_of(&a, &b).unwrap().is_some());
+    let identity = p.public_identity(&b).await.unwrap().unwrap();
+    p.verify_peer(&a, &b, &identity).await.unwrap();
+    assert!(p.verification_of(&a, &b).await.unwrap().is_some());
 
     // bob 换设备 → 安全码变化，旧核对自动失效
     let dev_b2 = Device::new();
-    p.publish_keys(&b, &dev_b2.bundle(&b)).unwrap();
-    let ab2 = p.safety_number(&a, &b).unwrap();
+    p.publish_keys(&b, &dev_b2.bundle(&b)).await.unwrap();
+    let ab2 = p.safety_number(&a, &b).await.unwrap();
     assert_ne!(ab, ab2);
-    assert!(p.verification_of(&a, &b).unwrap().is_none());
+    assert!(p.verification_of(&a, &b).await.unwrap().is_none());
     // 拿旧公钥冒充核对必须被拒
-    assert!(p.verify_peer(&a, &b, &identity).is_err());
+    assert!(p.verify_peer(&a, &b, &identity).await.is_err());
 }
 
-#[test]
-fn secret_chat_ttl_validation_and_membership() {
+#[tokio::test]
+async fn secret_chat_ttl_validation_and_membership() {
     let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    let b = p.register("bob", "pw").unwrap();
+    let a = p.register("alice", "pw").await.unwrap();
+    let b = p.register("bob", "pw").await.unwrap();
     let conv = wxlike_platform::direct_conv_id(&a, &b);
 
-    let st = p.set_secret_chat(&a, &conv, true, 60 * 60 * 1000).unwrap();
+    let st = p.set_secret_chat(&a, &conv, true, 60 * 60 * 1000).await.unwrap();
     assert!(st.enabled);
-    assert_eq!(p.secret_state(&conv).unwrap().ttl_ms, 60 * 60 * 1000);
-    assert!(p.is_secret_conv(&conv).unwrap());
+    assert_eq!(p.secret_state(&conv).await.unwrap().ttl_ms, 60 * 60 * 1000);
+    assert!(p.is_secret_conv(&conv).await.unwrap());
 
     // 非法 TTL
-    assert!(p.set_secret_chat(&a, &conv, true, 1234).is_err());
+    assert!(p.set_secret_chat(&a, &conv, true, 1234).await.is_err());
     // 非参与者
-    let c = p.register("carol", "pw").unwrap();
-    assert!(p.set_secret_chat(&c, &conv, true, 0).is_err());
+    let c = p.register("carol", "pw").await.unwrap();
+    assert!(p.set_secret_chat(&c, &conv, true, 0).await.is_err());
     // 群会话不允许开秘密模式
-    assert!(p.set_secret_chat(&a, "g-123", true, 0).is_err());
+    assert!(p.set_secret_chat(&a, "g-123", true, 0).await.is_err());
 
-    p.set_secret_chat(&a, &conv, false, 0).unwrap();
-    assert!(!p.is_secret_conv(&conv).unwrap());
+    p.set_secret_chat(&a, &conv, false, 0).await.unwrap();
+    assert!(!p.is_secret_conv(&conv).await.unwrap());
 }
 
 // ---------------------------------------------------------------------------
 // 审核 / 举报
 // ---------------------------------------------------------------------------
 
-#[test]
-fn pre_review_holds_and_release_returns_text() {
+#[tokio::test]
+async fn pre_review_holds_and_release_returns_text() {
     let p = Platform::in_memory().unwrap();
     let v = p
         .moderate_for_send("alice", "d-a~b", "加我微信 带你刷单")
-        .unwrap();
+        .await.unwrap();
     assert_eq!(v.decision.outcome, wxlike_moderation::Outcome::Hold);
     let queued = v.queued_id.expect("挂起必须入队");
 
-    let queue = p.moderation_queue(10).unwrap();
+    let queue = p.moderation_queue(10).await.unwrap();
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].sender, "alice");
 
-    let released = p.release_moderated(&queued, "mod1").unwrap().unwrap();
+    let released = p.release_moderated(&queued, "mod1").await.unwrap().unwrap();
     assert_eq!(released.text, "加我微信 带你刷单");
-    assert!(p.moderation_queue(10).unwrap().is_empty());
+    assert!(p.moderation_queue(10).await.unwrap().is_empty());
 }
 
-#[test]
-fn post_review_publishes_flagged_and_hard_block_never_publishes() {
+#[tokio::test]
+async fn post_review_publishes_flagged_and_hard_block_never_publishes() {
     let p = Platform::in_memory().unwrap();
-    p.set_moderation_mode(wxlike_moderation::Mode::PostReview);
+    p.set_moderation_mode(wxlike_moderation::Mode::PostReview).await;
 
-    let soft = p.moderate_for_send("alice", "d-a~b", "傻逼").unwrap();
+    let soft = p.moderate_for_send("alice", "d-a~b", "傻逼").await.unwrap();
     assert_eq!(
         soft.decision.outcome,
         wxlike_moderation::Outcome::PublishFlagged
     );
     assert!(soft.queued_id.is_none(), "先发后审不进挂起队列");
 
-    let hard = p.moderate_for_send("alice", "d-a~b", "裸聊").unwrap();
+    let hard = p.moderate_for_send("alice", "d-a~b", "裸聊").await.unwrap();
     assert_eq!(hard.decision.outcome, wxlike_moderation::Outcome::Reject);
 }
 
-#[test]
-fn report_lifecycle_and_illegal_transition() {
+#[tokio::test]
+async fn report_lifecycle_and_illegal_transition() {
     let p = Platform::in_memory().unwrap();
-    let a = p.register("alice", "pw").unwrap();
-    let target = p.register("bob", "pw").unwrap();
+    let a = p.register("alice", "pw").await.unwrap();
+    let target = p.register("bob", "pw").await.unwrap();
 
     let t = p
         .create_report(&a, "user", &target, wxlike_report::Reason::Spam, "刷屏")
-        .unwrap();
+        .await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Open);
 
     // 未分诊直接处置必须失败
     assert!(p
         .act_on_report(&t.id, "mod1", wxlike_report::Action::Warn, "直接处罚")
-        .is_err());
+        .await.is_err());
 
-    let t = p.triage_report(&t.id, "mod1", "受理").unwrap();
+    let t = p.triage_report(&t.id, "mod1", "受理").await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Triaged);
     let t = p
         .act_on_report(
@@ -301,18 +301,18 @@ fn report_lifecycle_and_illegal_transition() {
             },
             "禁言 1 小时",
         )
-        .unwrap();
+        .await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Actioned);
-    let t = p.close_report(&t.id, "mod1", "已通知").unwrap();
+    let t = p.close_report(&t.id, "mod1", "已通知").await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Closed);
     assert_eq!(t.history.len(), 3);
 
     // 终态后不可再流转
-    assert!(p.reject_report(&t.id, "mod1", "改判").is_err());
+    assert!(p.reject_report(&t.id, "mod1", "改判").await.is_err());
     // 举报人自查能看到
-    assert_eq!(p.reports_by(&a, 10).unwrap().len(), 1);
+    assert_eq!(p.reports_by(&a, 10).await.unwrap().len(), 1);
     // 队列只剩未终结工单
-    assert!(p.report_queue(None, 10).unwrap().is_empty());
+    assert!(p.report_queue(None, 10).await.unwrap().is_empty());
 }
 
 /// 旧 `POST /api/admin/moderation/{id}/reject` 已从公网 router 退役；管理端
@@ -330,7 +330,7 @@ async fn admin_moderation_reject_route_is_retired_and_direct_desk_works() {
     let p = Platform::in_memory_with(opts).unwrap();
     let v = p
         .moderate_for_send("alice", "d-a~b", "加我微信 带你刷单")
-        .unwrap();
+        .await.unwrap();
     assert_eq!(v.decision.outcome, wxlike_moderation::Outcome::Hold);
     let queued = v.queued_id.expect("挂起必须入队");
     let state = p.shared();
@@ -347,22 +347,22 @@ async fn admin_moderation_reject_route_is_retired_and_direct_desk_works() {
     .await;
     assert_eq!(st, StatusCode::NOT_FOUND, "带旧令牌也不能进公网管理面");
     assert_eq!(
-        state.moderation_queue(10).unwrap().len(),
+        state.moderation_queue(10).await.unwrap().len(),
         1,
         "被拦下不能动队列"
     );
 
     // 直调拒绝：清队列；同一 id 再拒绝返回 false。
     assert!(
-        state.reject_moderated(&queued, "mod-alice").unwrap(),
+        state.reject_moderated(&queued, "mod-alice").await.unwrap(),
         "首次拒绝应命中"
     );
     assert!(
-        state.moderation_queue(10).unwrap().is_empty(),
+        state.moderation_queue(10).await.unwrap().is_empty(),
         "拒绝后队列应为空"
     );
     assert!(
-        !state.reject_moderated(&queued, "mod-alice").unwrap(),
+        !state.reject_moderated(&queued, "mod-alice").await.unwrap(),
         "已拒绝的 id 再拒绝应返回 false"
     );
 }
@@ -400,7 +400,7 @@ async fn re_enrolling_2fa_requires_the_current_factor() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT, "confirm 失败：{body}");
-    assert!(state.totp_enabled(&uid).unwrap(), "2FA 应当已启用");
+    assert!(state.totp_enabled(&uid).await.unwrap(), "2FA 应当已启用");
 
     // 关键断言：已启用 + 不带任何凭据 → 拒绝，且**不改变**启用状态
     let (st, body) = call(
@@ -414,7 +414,7 @@ async fn re_enrolling_2fa_requires_the_current_factor() {
         "只有 Bearer 就能重新 enroll 等于绕过 2FA：{body}"
     );
     assert!(
-        state.totp_enabled(&uid).unwrap(),
+        state.totp_enabled(&uid).await.unwrap(),
         "被拒之后启用状态不能变（不能先清再报错）"
     );
 

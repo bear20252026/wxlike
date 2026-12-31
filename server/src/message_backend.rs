@@ -296,8 +296,8 @@ pub async fn open_message_port_shared(
 mod tests {
     use super::*;
 
-    #[test]
-    fn default_profile_maps_to_sqlite() {
+    #[tokio::test]
+    async fn default_profile_maps_to_sqlite() {
         let profile = StorageProfile::parse(None, None, None).expect("default sqlite profile");
         assert_eq!(
             message_backend_from_profile(profile).expect("map"),
@@ -305,8 +305,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn explicit_sqlite_maps_to_sqlite() {
+    #[tokio::test]
+    async fn explicit_sqlite_maps_to_sqlite() {
         let profile = StorageProfile::parse(Some("SQLite"), None, Some("/tmp/x.db")).unwrap();
         assert_eq!(
             message_backend_from_profile(profile).unwrap(),
@@ -314,8 +314,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn postgres_profile_maps_to_postgres_with_url() {
+    #[tokio::test]
+    async fn postgres_profile_maps_to_postgres_with_url() {
         let profile =
             StorageProfile::parse(Some("postgres"), Some("postgres://u:p@h/db"), None).unwrap();
         let backend = message_backend_from_profile(profile).unwrap();
@@ -327,18 +327,18 @@ mod tests {
         );
     }
 
-    #[test]
-    fn postgres_without_url_is_rejected_by_profile_parse() {
+    #[tokio::test]
+    async fn postgres_without_url_is_rejected_by_profile_parse() {
         assert!(StorageProfile::parse(Some("postgres"), None, None).is_err());
     }
 
-    #[test]
-    fn unknown_dialect_is_rejected_by_profile_parse() {
+    #[tokio::test]
+    async fn unknown_dialect_is_rejected_by_profile_parse() {
         assert!(StorageProfile::parse(Some("sqlte"), None, None).is_err());
     }
 
-    #[test]
-    fn pg_stack_blockers_are_honest_and_non_empty() {
+    #[tokio::test]
+    async fn pg_stack_blockers_are_honest_and_non_empty() {
         // #652 CRITICAL 1：禁止通过空列表宣称 PG 全栈就绪。台账必须覆盖剩余真实缺口。
         let blockers = pg_stack_blockers();
         assert!(
@@ -405,8 +405,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn guard_default_denies_postgres_but_always_allows_sqlite() {
+    #[tokio::test]
+    async fn guard_default_denies_postgres_but_always_allows_sqlite() {
         let pg = MessageBackend::Postgres {
             url: "postgres://u:p@h/db".into(),
         };
@@ -428,8 +428,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn guard_explicit_opt_in_allows_partial_postgres_with_warning() {
+    #[tokio::test]
+    async fn guard_explicit_opt_in_allows_partial_postgres_with_warning() {
         let pg = MessageBackend::Postgres {
             url: "postgres://u:p@h/db".into(),
         };
@@ -438,8 +438,8 @@ mod tests {
             .expect("显式 opt-in 后允许受控部分 PG 启动");
     }
 
-    #[test]
-    fn pg_partial_opt_in_value_parses_explicit_values() {
+    #[tokio::test]
+    async fn pg_partial_opt_in_value_parses_explicit_values() {
         assert!(!pg_partial_opt_in_value(None));
         assert!(!pg_partial_opt_in_value(Some("")));
         assert!(!pg_partial_opt_in_value(Some("0")));
@@ -459,8 +459,8 @@ mod tests {
         assert!(pg_partial_opt_in_value(Some(" Yes ")));
     }
 
-    #[test]
-    fn sqlite_read_port_holds_the_same_shared_arc() {
+    #[tokio::test]
+    async fn sqlite_read_port_holds_the_same_shared_arc() {
         let store = Arc::new(MessageStore::open(None).expect("open in-memory sqlite mailbox"));
         let port: Arc<dyn MessageStorePort> = sqlite_read_port(store.clone());
         // 原始 `store` 与端口包装各持一份 Arc（同源分配）；drop 端口后回到 1。

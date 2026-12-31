@@ -19,11 +19,11 @@ use std::sync::Arc;
 use tower::ServiceExt as _;
 use wxlike_admin::auth::Role;
 
-fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
+async fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
     let dir = TempDir::create(tag);
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    seed(&p);
+    seed(&p).await;
     // 平台实例必须活到只读打开之后：WAL 的 -shm 还在，才走严格的只读路径
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
     assert_eq!(read.open_mode(), "read_only", "平台在线时应走严格只读");
@@ -44,7 +44,7 @@ fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
 
 #[tokio::test]
 async fn health_is_public_and_declares_the_read_only_boundary() {
-    let (_dir, app) = app_with("d1-health");
+    let (_dir, app) = app_with("d1-health").await;
     let router = app.router();
     let (status, body) = call(&router, req("GET", "/health", None, None)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -63,7 +63,7 @@ async fn health_is_public_and_declares_the_read_only_boundary() {
 
 #[tokio::test]
 async fn reads_require_a_credential_and_reject_a_wrong_one() {
-    let (_dir, app) = app_with("d1-auth");
+    let (_dir, app) = app_with("d1-auth").await;
     let router = app.router();
     for path in [
         "/api/stats",
@@ -107,7 +107,7 @@ async fn reads_require_a_credential_and_reject_a_wrong_one() {
 
 #[tokio::test]
 async fn dashboard_and_lists_come_from_the_real_platform_db() {
-    let (_dir, app) = app_with("d1-data");
+    let (_dir, app) = app_with("d1-data").await;
     let router = app.router();
     let (_, stats) = call(&router, req("GET", "/api/stats", None, Some(ADMIN_TOKEN))).await;
     assert_eq!(stats["users_total"], json!(4), "alice bob carol dave");
@@ -171,7 +171,7 @@ async fn dashboard_and_lists_come_from_the_real_platform_db() {
 
 #[tokio::test]
 async fn no_write_route_exists_on_the_read_surface() {
-    let (_dir, app) = app_with("d1-no-write");
+    let (_dir, app) = app_with("d1-no-write").await;
     let router = app.router();
     // 读面上的每个路径，非 GET 一律 405 —— "只读"是路由表决定的，不是态度
     for (path, methods) in [
@@ -213,7 +213,7 @@ async fn a_full_read_battery_leaves_the_platform_db_bytes_untouched() {
     let db = dir.join("wxlike.db");
     let wal = dir.join("wxlike.db-wal");
     let p = platform(&db);
-    let seed_data = seed(&p);
+    let seed_data = seed(&p).await;
     // 先让平台彻底关完再取快照：SQLite 在最后一条连接关闭时会把 WAL 检查点
     // 合并回主库，主文件*必然*变。那不是你写进去的，是它自己收的尾——
     // 在平台还开着的时候取基线，会得到一个假的"后台改库了"。
@@ -276,7 +276,7 @@ async fn a_full_read_battery_leaves_the_platform_db_bytes_untouched() {
 async fn every_path_the_page_calls_is_registered() {
     // 页面调的每个路径都真存在。这条防的是"后端改名、前端不知道"——
     // 那种 bug 表现为面板一块空白，而不是报错，是最难发现的一类。
-    let (_dir, app) = app_with("d1-wiring");
+    let (_dir, app) = app_with("d1-wiring").await;
     let router = app.router();
     let id = {
         let (_, queue) = call(&router, req("GET", "/api/reports", None, Some(ADMIN_TOKEN))).await;
@@ -335,7 +335,7 @@ async fn every_path_the_page_calls_is_registered() {
 
 #[tokio::test]
 async fn root_is_api_only_with_security_headers_and_no_data_leak() {
-    let (_dir, app) = app_with("d1-page");
+    let (_dir, app) = app_with("d1-page").await;
     let resp = app
         .router()
         .oneshot(req("GET", "/", None, None))
@@ -403,8 +403,8 @@ fn isolate_data_dir(cmd: &mut std::process::Command, dir: &TempDir) {
 
 /// 卡的验收面：**真进程**缺令牌时拒绝启动。
 /// 这条必须用子进程测：拒绝发生在配置解析阶段，`oneshot` 那套永远碰不到。
-#[test]
-fn binary_refuses_to_start_without_the_admin_token() {
+#[tokio::test]
+async fn binary_refuses_to_start_without_the_admin_token() {
     let exe = env!("CARGO_BIN_EXE_wxlike-admin");
     let dir = TempDir::create("d1-no-token");
     let mut cmd = std::process::Command::new(exe);
@@ -427,14 +427,14 @@ fn binary_refuses_to_start_without_the_admin_token() {
     );
 }
 
-#[test]
-fn binary_check_reports_the_resolved_config_without_binding() {
+#[tokio::test]
+async fn binary_check_reports_the_resolved_config_without_binding() {
     let exe = env!("CARGO_BIN_EXE_wxlike-admin");
     let dir = TempDir::create("d1-check");
     let db = dir.join("wxlike.db");
     {
         let p = platform(&db);
-        seed(&p);
+        seed(&p).await;
     }
     let before = std::fs::read(&db).expect("读取平台库基线");
 
@@ -477,8 +477,8 @@ fn binary_check_reports_the_resolved_config_without_binding() {
     );
 }
 
-#[test]
-fn binary_check_fails_loudly_when_the_platform_db_is_wrong() {
+#[tokio::test]
+async fn binary_check_fails_loudly_when_the_platform_db_is_wrong() {
     // WXLIKE_DB 指到一个不存在的文件：必须失败，而不是起一个空看板
     let exe = env!("CARGO_BIN_EXE_wxlike-admin");
     let dir = TempDir::create("d1-check-bad");

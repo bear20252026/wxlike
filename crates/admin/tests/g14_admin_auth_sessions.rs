@@ -20,11 +20,11 @@ use common::{call, cfg, platform, req, seed, TempDir, ADMIN_TOKEN, PW};
 
 /// 装配一个"平台会话句柄已挂、admin 会话归属用户已配"的 adminx。
 /// 返回 (临时目录, 平台状态, adminx App, 平台归属用户 id)。
-fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
+async fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let dir = TempDir::create(tag);
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let seed = seed(&p);
+    let seed = seed(&p).await;
     let read = wxlike_admin::PlatformRead::open(&db).expect("只读打开平台库");
     let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
     let mut config = cfg(
@@ -53,7 +53,7 @@ async fn http_login(router: &axum::Router, username: &str, password: &str) -> (S
 
 #[tokio::test]
 async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
-    let (_dir, p, app, _alice) = setup("login-pair");
+    let (_dir, p, app, _alice) = setup("login-pair").await;
     let router = app.router();
     app.accounts().add("ops", PW, Role::Superadmin).unwrap();
 
@@ -120,10 +120,10 @@ async fn login_without_platform_issuer_falls_back_to_local_session() {
 
 #[tokio::test]
 async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
-    let (_dir, p, app, alice) = setup("refresh-user");
+    let (_dir, p, app, alice) = setup("refresh-user").await;
     let router = app.router();
     // 直接经平台门面签发一枚 user 链 refresh。
-    let user_pair = p.issue_session_pair(&alice, "user", 60_000).unwrap();
+    let user_pair = p.issue_session_pair(&alice, "user", 60_000).await.unwrap();
 
     let (status, body) = call(
         &router,
@@ -139,7 +139,7 @@ async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
     assert_eq!(body["code"], json!("AUDIENCE_MISMATCH"));
 
     // 只读预读不消费：该 user refresh 仍可在平台 user 链正常旋转（adminx 不得误消费对方链）。
-    let user_rotate = p.rotate_session_refresh(&user_pair.refresh_token);
+    let user_rotate = p.rotate_session_refresh(&user_pair.refresh_token).await;
     assert!(
         user_rotate.is_ok(),
         "user 链 refresh 不应被 adminx 预读消费: {user_rotate:?}"
@@ -148,7 +148,7 @@ async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
 
 #[tokio::test]
 async fn refresh_unknown_token_is_invalid() {
-    let (_dir, _p, app, _alice) = setup("refresh-unknown");
+    let (_dir, _p, app, _alice) = setup("refresh-unknown").await;
     let router = app.router();
     let (status, body) = call(
         &router,
@@ -179,7 +179,7 @@ async fn refresh_unknown_token_is_invalid() {
 
 #[tokio::test]
 async fn refresh_admin_rotation_issues_new_pair_same_sid() {
-    let (_dir, _p, app, _alice) = setup("refresh-rotate");
+    let (_dir, _p, app, _alice) = setup("refresh-rotate").await;
     let router = app.router();
     app.accounts().add("ops", PW, Role::Superadmin).unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
@@ -227,7 +227,7 @@ async fn refresh_admin_rotation_issues_new_pair_same_sid() {
 
 #[tokio::test]
 async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
-    let (dir, p, app, _alice) = setup("refresh-replay");
+    let (dir, p, app, _alice) = setup("refresh-replay").await;
     let router = app.router();
     app.accounts().add("ops", PW, Role::Superadmin).unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
@@ -314,7 +314,7 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
 
 #[tokio::test]
 async fn refresh_concurrent_only_one_succeeds() {
-    let (_dir, _p, app, _alice) = setup("refresh-concurrent");
+    let (_dir, _p, app, _alice) = setup("refresh-concurrent").await;
     let router = app.router();
     app.accounts().add("ops", PW, Role::Superadmin).unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
@@ -371,7 +371,7 @@ async fn refresh_concurrent_only_one_succeeds() {
 
 #[tokio::test]
 async fn revoke_explicit_idempotent_404_and_403() {
-    let (_dir, _p, app, _alice) = setup("revoke-authz");
+    let (_dir, _p, app, _alice) = setup("revoke-authz").await;
     let router = app.router();
     app.accounts().add("boss", PW, Role::Superadmin).unwrap();
     app.accounts().add("boss2", PW, Role::Superadmin).unwrap();

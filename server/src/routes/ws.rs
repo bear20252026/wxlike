@@ -137,8 +137,8 @@ pub(crate) fn ws_routes(handle: HubHandle) -> Router {
 mod tests {
     use super::*;
 
-    #[test]
-    fn revoked_decision_fails_closed_on_db_error() {
+    #[tokio::test]
+    async fn revoked_decision_fails_closed_on_db_error() {
         // 查到有效会话 → 不吊销。
         assert!(!revoked_decision::<&str>(Ok(Some("user-1".to_string()))));
         // 会话不存在/已过期 → 吊销。
@@ -147,8 +147,8 @@ mod tests {
         assert!(revoked_decision::<&str>(Err("database unavailable")));
     }
 
-    #[test]
-    fn origin_policy_allows_absent_and_exact_whitelisted_only() {
+    #[tokio::test]
+    async fn origin_policy_allows_absent_and_exact_whitelisted_only() {
         let allowed = vec!["https://app.example.com".to_string()];
         // 无 Origin（原生/服务端客户端）放行，身份仍由 Hello token 兜底。
         assert!(origin_allowed(None, &allowed));

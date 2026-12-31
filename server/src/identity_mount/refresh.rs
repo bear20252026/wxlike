@@ -13,7 +13,7 @@ use wxlike_platform::AccountSessions;
 use crate::mount_common::{err_response, parse_json};
 
 use super::qr::session_pair_response;
-use super::support::{platform_call, require_str, IdentityState};
+use super::support::{require_str, IdentityState};
 
 /// `POST /api/auth/refresh`（公开）：refresh_token 旋转签发新 access+refresh。
 pub(super) async fn auth_refresh(State(s): State<IdentityState>, body: Bytes) -> Response {
@@ -24,10 +24,7 @@ pub(super) async fn auth_refresh(State(s): State<IdentityState>, body: Bytes) ->
         return err_response(StatusCode::UNAUTHORIZED, "REFRESH_INVALID");
     };
     let refresh_token = refresh_token.to_string();
-    let pair = match platform_call(&s.platform, move |p| {
-        p.rotate_session_refresh(&refresh_token)
-    })
-    .await
+    let pair = match s.platform.rotate_session_refresh(&refresh_token).await
     {
         Ok(pair) => pair,
         Err(wxlike_platform::PlatformError::Unauthorized) => {

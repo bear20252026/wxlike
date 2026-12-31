@@ -170,7 +170,7 @@ async fn stranger_message_lands_in_inbox_and_accept_grants_direct_send() {
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["state"], "queued");
-    assert!(!p.are_friends(&mallory, &alice).unwrap());
+    assert!(!p.are_friends(&mallory, &alice).await.unwrap());
 
     // alice's inbox shows it; accepting flips the state
     let (st, body) = call(
@@ -198,8 +198,8 @@ async fn stranger_message_lands_in_inbox_and_accept_grants_direct_send() {
     assert_eq!(st, StatusCode::NO_CONTENT);
 
     // 接受→正常会话：accepted 许可成立（hub 发送端据此放行直发）
-    assert!(p.stranger_accepted(&mallory, &alice).unwrap());
-    assert!(!p.stranger_accepted(&alice, &mallory).unwrap(), "单向许可");
+    assert!(p.stranger_accepted(&mallory, &alice).await.unwrap());
+    assert!(!p.stranger_accepted(&alice, &mallory).await.unwrap(), "单向许可");
 
     // outbox shows the accepted state
     let (st, body) = call(
@@ -305,7 +305,7 @@ async fn decline_closes_only_that_request() {
 
     // declined: no direct-send permission, and re-request creates a fresh
     // pending row (decline != block)
-    assert!(!p.stranger_accepted(&zoe, &alice).unwrap());
+    assert!(!p.stranger_accepted(&zoe, &alice).await.unwrap());
     let (st, _) = call(
         &app,
         req(

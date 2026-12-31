@@ -33,14 +33,14 @@ use wxlike_platform::{AccountSessions, Platform};
 /// `SqliteSessionsRepo::insert` 对 `device_name` 不做校验/归一化，列定义为
 /// `TEXT NOT NULL DEFAULT ''`。这里经公开门面 `create_session_for_device`
 /// 走完整真实写入链，再用同库连接断言落库值与门面读面。
-#[test]
-fn empty_device_name_is_persisted_verbatim_as_empty_text() {
+#[tokio::test]
+async fn empty_device_name_is_persisted_verbatim_as_empty_text() {
     let p = Platform::in_memory().expect("in-memory platform");
-    let uid = p.register("alice", "pw123456").expect("register");
+    let uid = p.register("alice", "pw123456").await.expect("register");
 
     let token = p
         .create_session_for_device(&uid, 60_000, "dev-1", "", "127.0.0.1")
-        .expect("create session with empty device_name");
+        .await.expect("create session with empty device_name");
 
     // 先释放 `db()` 守卫，再走门面（同一 std Mutex 不可重入）。
     let (device_name, name_is_null, device_id) = {
@@ -66,7 +66,7 @@ fn empty_device_name_is_persisted_verbatim_as_empty_text() {
     assert_eq!(name_is_null, 0, "NOT NULL 列的空值落 '' 而非 SQL NULL");
     assert_eq!(device_id, "dev-1");
 
-    let rows = p.sessions_of(&uid, &token).expect("sessions_of");
+    let rows = p.sessions_of(&uid, &token).await.expect("sessions_of");
     let current = rows.iter().find(|r| r.current).expect("current session");
     assert_eq!(
         current.device_name, "",
@@ -75,13 +75,13 @@ fn empty_device_name_is_persisted_verbatim_as_empty_text() {
 }
 
 /// 契约 2：空 `device_id` 同样原样落 `''`（为两层 Option 的“内层空”打底）。
-#[test]
-fn empty_device_id_is_persisted_verbatim_and_not_null() {
+#[tokio::test]
+async fn empty_device_id_is_persisted_verbatim_and_not_null() {
     let p = Platform::in_memory().expect("in-memory platform");
-    let uid = p.register("bob", "pw123456").expect("register");
+    let uid = p.register("bob", "pw123456").await.expect("register");
 
     p.create_session_for_device(&uid, 60_000, "", "phone", "127.0.0.1")
-        .expect("create session with empty device_id");
+        .await.expect("create session with empty device_id");
 
     let (device_id, is_null) = {
         let conn = p.db().lock().expect("db lock");
@@ -113,9 +113,9 @@ async fn revoked_session_token_is_rejected_when_patching_preferences() {
     let (_uid, token) = common::signup(&app, "carol").await;
 
     // 撤销走 `delete_by_token` 真实路径，sessions 行消失（外层 None 的数据前提）。
-    state.revoke_session(&token).expect("revoke session");
+    state.revoke_session(&token).await.expect("revoke session");
     assert_eq!(
-        state.lookup_token(&token).expect("lookup"),
+        state.lookup_token(&token).await.expect("lookup"),
         None,
         "撤销后 token 必须解析为空"
     );
@@ -148,12 +148,12 @@ async fn revoked_session_token_is_rejected_when_patching_preferences() {
 async fn existing_session_with_empty_device_id_is_accepted_as_empty_device() {
     let state = common::platform();
     let app = common::app(state.clone());
-    let uid = state.register("dave", "pw123456").expect("register");
+    let uid = state.register("dave", "pw123456").await.expect("register");
 
     // 门面签发一条 device_id 为空串的会话（repo insert 原样落 ''）。
     let token = state
         .create_session_for_device(&uid, 60_000, "", "phone", "127.0.0.1")
-        .expect("session with empty device_id");
+        .await.expect("session with empty device_id");
 
     let (status, body) = common::call(
         &app,
@@ -187,16 +187,16 @@ async fn existing_session_with_empty_device_id_is_accepted_as_empty_device() {
 /// 契约 5：`list_for_user` 的过期清理在 `expires_at <= now` 闭区间生效——
 /// `ttl_ms = 0` 签发的会话 `expires_at == created_at`，列表读取时必须被真删，
 /// 而不是仅从返回列表里过滤掉。
-#[test]
-fn list_for_user_purges_expired_sessions_at_inclusive_boundary() {
+#[tokio::test]
+async fn list_for_user_purges_expired_sessions_at_inclusive_boundary() {
     let p = Platform::in_memory().expect("in-memory platform");
-    let uid = p.register("erin", "pw123456").expect("register");
+    let uid = p.register("erin", "pw123456").await.expect("register");
 
     let token = p
         .create_session_for_device(&uid, 0, "dev-1", "phone", "127.0.0.1")
-        .expect("create already-expired session");
+        .await.expect("create already-expired session");
 
-    let rows = p.sessions_of(&uid, &token).expect("sessions_of");
+    let rows = p.sessions_of(&uid, &token).await.expect("sessions_of");
     assert!(
         rows.is_empty(),
         "过期会话应被 list_for_user 顺手删除（expires_at <= now），实际返回 {rows:?}"

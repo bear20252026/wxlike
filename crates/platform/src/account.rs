@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
 use crate::error::{ApiError, PlatformError};
 use crate::extract::ApiJson;
 use axum::extract::{Path, Query, State};
@@ -113,7 +112,7 @@ async fn put_preferences(
         "preferences.patch",
         "preferences",
         &keys.join(","),
-    );
+    ).await;
     let value = platform.preferences_document(&authed.user_id, None).await?;
     Ok(Json(value))
 }
@@ -161,7 +160,7 @@ async fn step_up_grant(
     if body.password.is_empty() && body.totp_code.is_empty() {
         let me = authed.user_id.clone();
         let purpose = body.purpose.clone();
-        platform.audit(&me, "account.step_up", &purpose, "missing_credentials");
+        platform.audit(&me, "account.step_up", &purpose, "missing_credentials").await;
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "password or totp_code required",
@@ -176,19 +175,19 @@ async fn step_up_grant(
     let password = body.password;
     let totp_code = body.totp_code;
     platform.step_up_gate(&me).await?;
-    if !platform.confirm_identity(&me, &totp_code, &password)? {
+    if !platform.confirm_identity(&me, &totp_code, &password).await? {
         platform.step_up_denied(&me).await;
-        platform.audit(&me, "account.step_up", &purpose_for_task, "denied");
+        platform.audit(&me, "account.step_up", &purpose_for_task, "denied").await;
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid credentials",
         ));
     }
     platform.step_up_passed(&me).await;
-    let sid = platform.account_sid(&token)?;
+    let sid = platform.account_sid(&token).await?;
     let expires_at = platform.grant_step_up(&me, &sid, &purpose_for_task).await?;
     // 审计只记"给哪张用途发了证"。口令一个字节都不进审计，也不进日志。
-    platform.audit(&me, "account.step_up", &purpose_for_task, "granted");
+    platform.audit(&me, "account.step_up", &purpose_for_task, "granted").await;
     Ok(Json(
         json!({ "purpose": purpose, "expires_at": expires_at }),
     ))
@@ -203,7 +202,7 @@ async fn request_export(
         .take_step_up(&authed, PURPOSE_EXPORT, &body.step_up_purpose)
         .await?;
     let job = platform.request_export_job(&authed.user_id).await?;
-    platform.audit(&authed.user_id, "account.export.requested", &job.id, "");
+    platform.audit(&authed.user_id, "account.export.requested", &job.id, "").await;
     Ok((StatusCode::ACCEPTED, Json(JobReply::of(&job))))
 }
 
@@ -224,7 +223,7 @@ async fn create_link(
 ) -> std::result::Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
     let (raw, expires_in_ms) = platform.create_export_link(&me, &job_id).await?;
-    platform.audit(&me, "account.export.link", &job_id, "");
+    platform.audit(&me, "account.export.link", &job_id, "").await;
     Ok(Json(json!({
         "download_token": raw,
         "url": format!("/api/account/export/download/{raw}"),
@@ -268,7 +267,7 @@ async fn cancel_job(
 ) -> std::result::Result<Json<JobReply>, ApiError> {
     let me = authed.user_id.clone();
     let job = platform.cancel_account_job(&me, &job_id).await?;
-    platform.audit(&me, "account.job.cancel", &job.id, job.kind.as_str());
+    platform.audit(&me, "account.job.cancel", &job.id, job.kind.as_str()).await;
     Ok(Json(JobReply::of(&job)))
 }
 
@@ -294,7 +293,7 @@ async fn delete_account(
         "account.delete",
         &job.id,
         &format!("revoked_sessions={revoked}"),
-    );
+    ).await;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({

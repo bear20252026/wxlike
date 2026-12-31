@@ -8,20 +8,6 @@
 pub(in crate::domain) mod account_jobs;
 pub(in crate::domain) mod preferences;
 
-macro_rules! forward_backend {
-    ($(fn $name:ident($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty;)*) => {
-        $(
-            fn $name(&self, $($arg: $ty),*) -> Result<$ret> {
-                match self {
-                    Self::Sqlite(repo) => repo.$name($($arg),*),
-                    Self::Postgres(repo) => repo.$name($($arg),*),
-                }
-            }
-        )*
-    };
-}
-pub(in crate::domain) use forward_backend;
-
 crate::domain::repo_modules! {
     account,
     audit,

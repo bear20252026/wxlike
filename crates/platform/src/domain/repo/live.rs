@@ -28,8 +28,8 @@ pub(in crate::domain) struct LiveStreamAuth {
     pub state: String,
 }
 
-pub(in crate::domain) fn live_state_for_stream(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn live_state_for_stream(
+    c: &StorageConnection,
     stream_key: &str,
 ) -> Result<Option<LiveStreamAuth>> {
     let row = c
@@ -43,12 +43,12 @@ pub(in crate::domain) fn live_state_for_stream(
                 })
             },
         )
-        .optional()?;
+        .await.optional()?;
     Ok(row)
 }
 
-pub(in crate::domain) fn active_session_exists(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn active_session_exists(
+    c: &StorageConnection,
     channel: &str,
 ) -> Result<bool> {
     let id = c
@@ -57,12 +57,12 @@ pub(in crate::domain) fn active_session_exists(
             params![channel],
             |r| r.get::<_, String>(0),
         )
-        .optional()?;
+        .await.optional()?;
     Ok(id.is_some())
 }
 
-pub(in crate::domain) fn insert_live_session(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn insert_live_session(
+    c: &StorageConnection,
     id: &str,
     channel: &str,
     host: &str,
@@ -75,12 +75,12 @@ pub(in crate::domain) fn insert_live_session(
                                started_at, ended_at, viewers, peak_viewers)
          VALUES(?1, ?2, ?3, ?4, 'live', ?5, ?6, NULL, 0, 0)",
         params![id, channel, host, stream_key, i64::from(recording), now],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn active_session_ref(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn active_session_ref(
+    c: &StorageConnection,
     channel: &str,
 ) -> Result<Option<LiveSessionRef>> {
     let row = c
@@ -94,28 +94,28 @@ pub(in crate::domain) fn active_session_ref(
                 })
             },
         )
-        .optional()?;
+        .await.optional()?;
     Ok(row)
 }
 
-pub(in crate::domain) fn end_live_session(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn end_live_session(
+    c: &StorageConnection,
     id: &str,
     now: i64,
 ) -> Result<()> {
     c.execute(
         "UPDATE live_sessions SET state = 'ended', ended_at = ?2 WHERE id = ?1",
         params![id, now],
-    )?;
+    ).await?;
     c.execute(
         "DELETE FROM live_viewers WHERE session_id = ?1",
         params![id],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn active_live_snapshot(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn active_live_snapshot(
+    c: &StorageConnection,
     channel: &str,
 ) -> Result<Option<LiveSnapshot>> {
     let row = c
@@ -131,12 +131,12 @@ pub(in crate::domain) fn active_live_snapshot(
                 })
             },
         )
-        .optional()?;
+        .await.optional()?;
     Ok(row)
 }
 
-pub(in crate::domain) fn active_session_id(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn active_session_id(
+    c: &StorageConnection,
     channel: &str,
 ) -> Result<Option<String>> {
     let id = c
@@ -145,12 +145,12 @@ pub(in crate::domain) fn active_session_id(
             params![channel],
             |r| r.get::<_, String>(0),
         )
-        .optional()?;
+        .await.optional()?;
     Ok(id)
 }
 
-pub(in crate::domain) fn insert_viewer(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn insert_viewer(
+    c: &StorageConnection,
     session: &str,
     user: &str,
     now: i64,
@@ -159,13 +159,13 @@ pub(in crate::domain) fn insert_viewer(
         "INSERT INTO live_viewers(session_id, user_id, joined_at) VALUES(?1, ?2, ?3)
          ON CONFLICT(session_id, user_id) DO NOTHING",
         params![session, user, now],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 重算观众数并同步峰值，返回当前观众数。
-pub(in crate::domain) fn refresh_viewer_counts(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn refresh_viewer_counts(
+    c: &StorageConnection,
     session: &str,
 ) -> Result<i64> {
     c.execute(
@@ -173,35 +173,35 @@ pub(in crate::domain) fn refresh_viewer_counts(
             peak_viewers = MAX(peak_viewers, (SELECT COUNT(*) FROM live_viewers WHERE session_id = ?1))
          WHERE id = ?1",
         params![session],
-    )?;
+    ).await?;
     let viewers = c.query_row(
         "SELECT viewers FROM live_sessions WHERE id = ?1",
         params![session],
         |r| r.get(0),
-    )?;
+    ).await?;
     Ok(viewers)
 }
 
-pub(in crate::domain) fn delete_viewer(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn delete_viewer(
+    c: &StorageConnection,
     session: &str,
     user: &str,
 ) -> Result<()> {
     c.execute(
         "DELETE FROM live_viewers WHERE session_id = ?1 AND user_id = ?2",
         params![session, user],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 弹幕收件人：当前在房且不含发送者自己。
-pub(in crate::domain) fn danmaku_recipients(
-    c: &StorageConnection<'_>,
+pub(in crate::domain) async fn danmaku_recipients(
+    c: &StorageConnection,
     session: &str,
     sender: &str,
 ) -> Result<Vec<String>> {
     let stmt =
         c.prepare("SELECT user_id FROM live_viewers WHERE session_id = ?1 AND user_id <> ?2")?;
-    let rows = stmt.query_map(params![session, sender], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![session, sender], |r| r.get::<_, String>(0)).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }

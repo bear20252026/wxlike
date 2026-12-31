@@ -85,8 +85,7 @@ impl Connection {
         schema: Option<&str>,
     ) -> Result<Self, Error> {
         let pool_for_acquire = pool.clone();
-        let mut conn = pool
-            .block_on(async move { pool_for_acquire.pool().acquire().await })
+        let mut conn = pool.shared().block_on(async move { pool_for_acquire.pool().acquire().await })
             .map_err(|e| Error::Pg(e.to_string()))?;
         let search_path = match schema {
             Some(schema)
@@ -103,7 +102,7 @@ impl Connection {
             format!("SET search_path TO {search_path}"),
             "SET default_transaction_read_only = on".to_string(),
         ] {
-            pool.block_on(sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn))
+            pool.shared().block_on(sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut *conn))
                 .map_err(|e| Error::Pg(e.to_string()))?;
         }
         Ok(Self::Pg(PgConn {
@@ -194,8 +193,7 @@ impl Connection {
 
     pub fn from_postgres_pool(pool: PostgresPool, schema: Option<&str>) -> Result<Self, Error> {
         let pool_for_acquire = pool.clone();
-        let mut conn = pool
-            .block_on(async move { pool_for_acquire.pool().acquire().await })
+        let mut conn = pool.shared().block_on(async move { pool_for_acquire.pool().acquire().await })
             .map_err(|e| Error::Pg(e.to_string()))?;
         let search_path = match schema {
             Some(schema)
@@ -208,7 +206,7 @@ impl Connection {
             }
             _ => "public".to_string(),
         };
-        pool.block_on(
+        pool.shared().block_on(
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SET search_path TO {search_path}"
             )))
@@ -309,7 +307,7 @@ impl Drop for Connection {
             Connection::Pg(pg) => {
                 let conn = pg.conn.lock().ok().and_then(|mut g| g.take());
                 if let Some(conn) = conn {
-                    pg.pool.block_on(async move { drop(conn) });
+                    pg.pool.shared().block_on(async move { drop(conn) });
                 }
             }
             #[cfg(feature = "sqlite-tests")]
@@ -335,8 +333,7 @@ impl PgConn {
         self.with_conn(|conn| {
             let query = bind_all(&sql, values);
             let done = self
-                .pool
-                .block_on(query.execute(&mut *conn))
+                .pool.shared().block_on(query.execute(&mut *conn))
                 .map_err(pg_error)?;
             Ok(done.rows_affected() as usize)
         })
@@ -345,8 +342,7 @@ impl PgConn {
     fn execute_batch(&self, sql: &str) -> Result<(), Error> {
         let sql = translate_sql(sql);
         self.with_conn(|conn| {
-            self.pool
-                .block_on(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *conn))
+            self.pool.shared().block_on(sqlx::raw_sql(sqlx::AssertSqlSafe(sql)).execute(&mut *conn))
                 .map(|_| ())
                 .map_err(pg_error)
         })
@@ -357,8 +353,7 @@ impl PgConn {
         self.with_conn(|conn| {
             let query = bind_all(&sql, values);
             let row = self
-                .pool
-                .block_on(query.fetch_optional(&mut *conn))
+                .pool.shared().block_on(query.fetch_optional(&mut *conn))
                 .map_err(pg_error)?;
             row.as_ref().map(Row::from_pg).transpose()
         })
@@ -369,8 +364,7 @@ impl PgConn {
         self.with_conn(|conn| {
             let query = bind_all(&sql, values);
             let rows = self
-                .pool
-                .block_on(query.fetch_all(&mut *conn))
+                .pool.shared().block_on(query.fetch_all(&mut *conn))
                 .map_err(pg_error)?;
             rows.iter().map(Row::from_pg).collect()
         })

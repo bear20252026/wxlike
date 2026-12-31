@@ -9,8 +9,8 @@
 
 use std::sync::{Arc, Barrier};
 
-#[test]
-fn postgres_execute_script_serializes_concurrent_startup_ddl() {
+#[tokio::test]
+async fn postgres_execute_script_serializes_concurrent_startup_ddl() {
     let Some(url) = std::env::var("WXLIKE_TEST_PG_URL")
         .ok()
         .filter(|s| !s.is_empty())

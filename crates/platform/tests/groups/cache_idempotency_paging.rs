@@ -6,32 +6,32 @@ use super::*;
 #[tokio::test]
 async fn membership_cache_invalidates_on_change() {
     let (state, _app, _rec) = mk_app().await;
-    let alice = state.register("alice", "pw").unwrap();
-    let bob = state.register("bob", "pw").unwrap();
-    let carol = state.register("carol", "pw").unwrap();
+    let alice = state.register("alice", "pw").await.unwrap();
+    let bob = state.register("bob", "pw").await.unwrap();
+    let carol = state.register("carol", "pw").await.unwrap();
     let id = state
         .create_group(&alice, "g", std::slice::from_ref(&bob))
-        .unwrap();
+        .await.unwrap();
 
-    let first = state.cached_members(&id).unwrap().unwrap();
+    let first = state.cached_members(&id).await.unwrap().unwrap();
     assert_eq!(first.len(), 2);
     assert_eq!(state.group_cache_len(), 1, "populate on first read");
 
     state
         .add_members(&id, &alice, std::slice::from_ref(&carol))
-        .unwrap();
-    let after = state.cached_members(&id).unwrap().unwrap();
+        .await.unwrap();
+    let after = state.cached_members(&id).await.unwrap().unwrap();
     assert_eq!(after.len(), 3, "cache dropped, not served stale");
     assert!(after.contains(&carol));
 
-    state.remove_member(&id, &alice, &carol).unwrap();
-    assert_eq!(state.cached_members(&id).unwrap().unwrap().len(), 2);
+    state.remove_member(&id, &alice, &carol).await.unwrap();
+    assert_eq!(state.cached_members(&id).await.unwrap().unwrap().len(), 2);
 
-    state.leave_group(&id, &bob).unwrap();
-    assert_eq!(state.cached_members(&id).unwrap().unwrap().len(), 1);
+    state.leave_group(&id, &bob).await.unwrap();
+    assert_eq!(state.cached_members(&id).await.unwrap().unwrap().len(), 1);
 
     // a conversation that is not a group stays "None", preserving DM semantics
-    assert_eq!(state.cached_members("not-a-group").unwrap(), None);
+    assert_eq!(state.cached_members("not-a-group").await.unwrap(), None);
 }
 
 /// 幂等重放：agent 重试建群时带同一个 `Idempotency-Key`，

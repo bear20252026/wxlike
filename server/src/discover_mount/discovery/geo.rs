@@ -29,9 +29,10 @@ impl PlatformNearbyRelations {
     }
 }
 
+#[async_trait::async_trait]
 impl NearbyRelation for PlatformNearbyRelations {
-    fn is_friend(&self, a: &str, b: &str) -> bool {
-        match self.platform.are_friends(a, b) {
+    async fn is_friend(&self, a: &str, b: &str) -> bool {
+        match self.platform.are_friends(a, b).await {
             Ok(is_friend) => is_friend,
             Err(err) => {
                 tracing::warn!("discovery nearby is_friend 查询失败，按非好友过滤: {err}");
@@ -40,10 +41,10 @@ impl NearbyRelation for PlatformNearbyRelations {
         }
     }
 
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         match (
-            self.platform.is_blocked(a, b),
-            self.platform.is_blocked(b, a),
+            self.platform.is_blocked(a, b).await,
+            self.platform.is_blocked(b, a).await,
         ) {
             (Ok(forward), Ok(reverse)) => forward || reverse,
             // 任一方向存储失败即 fail-closed：不能在故障时放行被拉黑者。

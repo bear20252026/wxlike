@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use async_trait::async_trait;
+
 use wxlike_discovery::clock::{Clock, ManualClock};
 use wxlike_discovery::geo::{
     Cell, DistanceBand, GeoConfig, GeoService, NearbyRelation, Visibility,
@@ -32,13 +34,14 @@ struct FakeRelations {
     blocked: HashSet<(String, String)>,
 }
 
+#[async_trait]
 impl NearbyRelation for FakeRelations {
-    fn is_friend(&self, a: &str, b: &str) -> bool {
+    async fn is_friend(&self, a: &str, b: &str) -> bool {
         self.friends.contains(&(a.to_owned(), b.to_owned()))
             || self.friends.contains(&(b.to_owned(), a.to_owned()))
     }
 
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         self.blocked.contains(&(a.to_owned(), b.to_owned()))
             || self.blocked.contains(&(b.to_owned(), a.to_owned()))
     }

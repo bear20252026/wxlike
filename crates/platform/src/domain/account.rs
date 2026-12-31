@@ -49,7 +49,6 @@ use wxlike_identity::preferences::{
     self, Job, JobKind, JobStatus, ServerPrefs, EXPORT_SCOPES, SERVER_KEYS,
 };
 use wxlike_identity::throttle;
-use wxlike_persistence::{SessionsRepo, UsersRepo};
 use wxlike_security::privacy::{
     self as privacy_rule, MapPrefs, NotifyKind, PrefSource, PrivacyPrefs, SearchKey, Viewer,
     Visibility,
@@ -223,8 +222,8 @@ impl Platform {
     /// `sessions.rs` 里用 `unwrap_or_default()` 兜出一个空 sid；step-up 的主键是
     /// `(user_id, sid, purpose)`，空 sid 的授权一旦签发，任何"同样取不到 sid"的
     /// 请求都能消费它——通行证就此与设备脱钩。本卡不复用那个兜底。
-    pub(crate) fn account_sid(&self, token: &str) -> Result<String> {
-        self.session_sid(token)?.ok_or(PlatformError::Unauthorized)
+    pub(crate) async fn account_sid(&self, token: &str) -> Result<String> {
+        self.session_sid(token).await?.ok_or(PlatformError::Unauthorized)
     }
 
     /// step-up 的口令闸门（固定窗口 + 封禁，规则本体在 `identity::throttle`）。
@@ -284,7 +283,7 @@ impl Platform {
         if provided != want {
             return Err(PlatformError::BadInput("step_up_purpose"));
         }
-        let sid = self.account_sid(&authed.token)?;
+        let sid = self.account_sid(&authed.token).await?;
         self.consume_step_up(&authed.user_id, &sid, want).await
     }
 
@@ -292,7 +291,7 @@ impl Platform {
     pub async fn request_export_job(&self, user_id: &str) -> Result<Job> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        if deleted_at(&c, user_id)?.is_some() {
+        if deleted_at(&c, user_id).await?.is_some() {
             return Err(PlatformError::Blocked("account scheduled for deletion"));
         }
         account_jobs::request_export(&c, user_id, now).await
@@ -416,8 +415,8 @@ impl Platform {
     pub async fn schedule_deletion(&self, user_id: &str) -> Result<(Job, usize)> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        if deleted_at(&c, user_id)?.is_some() {
-            if let Some(job) = open_delete_job(&c, user_id)? {
+        if deleted_at(&c, user_id).await?.is_some() {
+            if let Some(job) = open_delete_job(&c, user_id).await? {
                 tracing::warn!(
                     job = %job.id,
                     user = %user_id,
@@ -429,9 +428,9 @@ impl Platform {
             let job = account_jobs::request_delete(&c, user_id, now).await?;
             return Ok((job, 0));
         }
-        let revoked = BackendSessionsRepo::new(&c)?.count_for_user(user_id)? as usize;
+        let revoked = BackendSessionsRepo::new(&c).count_for_user(user_id).await? as usize;
         let job = account_jobs::request_delete(&c, user_id, now).await?;
-        let n = BackendUsersRepo::new(&c)?.mark_deleted(user_id, now)?;
+        let n = BackendUsersRepo::new(&c).mark_deleted(user_id, now).await?;
         if n != 1 {
             // 并发：另一个请求已经落了标记（作业是同一条，`find_open` 去重）。
             return Err(PlatformError::Blocked("account already scheduled"));
@@ -523,7 +522,7 @@ impl Platform {
         let message_port = self.message_port().cloned();
         let conn = self.db().acquire();
         // 没有标记绝不清理：一条凭空出现的 delete 作业不属于注销流程。
-        if deleted_at(&conn, &job.user_id)?.is_none() {
+        if deleted_at(&conn, &job.user_id).await?.is_none() {
             return Err(PlatformError::Blocked("deletion was never scheduled"));
         }
         let Some(funds_gate) = funds_gate else {
@@ -539,17 +538,17 @@ impl Platform {
         if funds_gate.locked_minor(&job.user_id)? != 0 {
             return Err(PlatformError::Blocked("redpacket escrow not settled"));
         }
-        let group_ids = group_ids_of_user(&conn, &job.user_id)?;
-        let community_ids = community_ids_of_user(&conn, &job.user_id)?;
+        let group_ids = group_ids_of_user(&conn, &job.user_id).await?;
+        let community_ids = community_ids_of_user(&conn, &job.user_id).await?;
         let counts = purge_rows(&conn, &job.user_id).await?;
-        anonymize_user(&conn, &job.user_id)?;
+        anonymize_user(&conn, &job.user_id).await?;
         // 成员关系被物理删除后，同一个连接上读出剩余名单，构造信箱快照任务：
         // 注销用户不能继续留在群/频道扇出名单里。任务在提交后异步 apply，
         // 不在事务里调用信箱端口（避免跨存储提交顺序与阻塞端口）。
         let mut snapshots = Vec::new();
         if let Some(store) = message_port {
             for group_id in group_ids {
-                let ids = group_member_ids(&conn, &group_id)?;
+                let ids = group_member_ids(&conn, &group_id).await?;
                 snapshots.push(PendingMemberSnapshot::new(
                     store.clone(),
                     wxlike_message::OwnerType::Group,
@@ -558,8 +557,8 @@ impl Platform {
                 ));
             }
             for community_id in community_ids {
-                let ids = repo_community_member_ids(&conn, &community_id)?;
-                for channel_id in repo_channel_ids(&conn, &community_id)? {
+                let ids = repo_community_member_ids(&conn, &community_id).await?;
+                for channel_id in repo_channel_ids(&conn, &community_id).await? {
                     snapshots.push(PendingMemberSnapshot::new(
                         store.clone(),
                         wxlike_message::OwnerType::Channel,
@@ -614,10 +613,10 @@ impl Platform {
 /// 因此可以作为一个阻塞任务搬进 `Db::blocking`，而不用在 await 上下文里
 /// 再取一次锁。
 async fn export_document_for(
-    port: &crate::storage::StorageConnection<'_>,
+    port: &crate::storage::StorageConnection,
     user_id: &str,
 ) -> Result<Vec<u8>> {
-    let profile = export_profile(port, user_id)?;
+    let profile = export_profile(port, user_id).await?;
     let Some(owner) = profile.first().cloned() else {
         // 本人行读不到 = 这份导出没有内容可言，必须失败，不能交空包。
         return Err(PlatformError::NotFound);
@@ -625,7 +624,7 @@ async fn export_document_for(
     let prefs = pref_repo::get(port, user_id).await?;
     let settings = json!({
         "preferences": prefs.values,
-        "legacy_user_settings": export_user_settings(port, user_id)?,
+        "legacy_user_settings": export_user_settings(port, user_id).await?,
         "privacy": privacy_view(&prefs),
     });
     let doc = json!({
@@ -633,9 +632,9 @@ async fn export_document_for(
         "exported_at_ms": wxlike_core::types::now_ms(),
         "scopes": EXPORT_SCOPES,
         "profile": owner,
-        "contacts": export_contacts(port, user_id)?,
-        "messages": export_messages(port, user_id)?,
-        "media_manifest": export_media(port, user_id)?,
+        "contacts": export_contacts(port, user_id).await?,
+        "messages": export_messages(port, user_id).await?,
+        "media_manifest": export_media(port, user_id).await?,
         "settings": settings,
     });
     Ok(serde_json::to_vec_pretty(&doc)?)

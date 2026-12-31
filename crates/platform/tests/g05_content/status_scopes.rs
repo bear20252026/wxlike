@@ -135,7 +135,7 @@ async fn statuses_audience_background_expiry_and_reactions() {
             params![sid],
         )
         .unwrap();
-    assert_eq!(st.sweep_expired_statuses().unwrap(), 1);
+    assert_eq!(st.sweep_expired_statuses().await.unwrap(), 1);
     let gone = ok(&app, req("GET", "/api/statuses", None, Some(&bt))).await;
     assert!(gone["items"].as_array().unwrap().is_empty());
     assert_eq!(

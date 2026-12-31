@@ -6,7 +6,7 @@ use rusqlite::params;
 
 const PEPPER: &[u8] = b"test-pepper-not-in-repo";
 
-fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
+async fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
     issue_with(
         &crate::sqlport::SqliteExec(conn),
         &IssueChallengeInput {
@@ -58,7 +58,7 @@ async fn normalizes_e164() {
 #[tokio::test]
 async fn happy_path_consumes_once() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(!format!("{c:?}").contains(&c.code), "Debug 不得打印验证码");
     let v = verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -87,7 +87,7 @@ async fn happy_path_consumes_once() {
 #[tokio::test]
 async fn wrong_code_expiry_and_attempt_cap() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(matches!(
         verify_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -156,7 +156,7 @@ async fn wrong_code_expiry_and_attempt_cap() {
 async fn attempts_are_counted_only_on_failure() {
     // 上游只在比对失配时 `count+1`。原实现是"进门先加"，输对了也扣一格。
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     for _ in 0..2 {
         assert!(verify_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -254,7 +254,7 @@ async fn budget_locks_the_credential_across_codes() {
 #[tokio::test]
 async fn success_retires_sibling_codes_of_the_same_credential() {
     let conn = db();
-    let a = issue_one(&conn, 1_000);
+    let a = issue_one(&conn, 1_000).await;
     let b = issue_with(
         &crate::sqlport::SqliteExec(&conn),
         &IssueChallengeInput {
@@ -293,7 +293,7 @@ async fn success_retires_sibling_codes_of_the_same_credential() {
 #[tokio::test]
 async fn issuing_sweeps_expired_rows() {
     let conn = db();
-    let stale = issue_one(&conn, 1_000);
+    let stale = issue_one(&conn, 1_000).await;
     let horizon = 1_000 + DEFAULT_TTL_MS + 1;
     let before: i64 = conn
         .query_row("SELECT COUNT(*) FROM identity_challenge", [], |r| r.get(0))
@@ -326,7 +326,7 @@ async fn issuing_sweeps_expired_rows() {
 #[tokio::test]
 async fn code_is_bound_to_device_and_purpose() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     // 同一个码换设备：摘要输入不同，必须对不上。
     let other = issue_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -355,9 +355,9 @@ async fn code_is_bound_to_device_and_purpose() {
 #[tokio::test]
 async fn resend_invalidates_old_code() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(matches!(
-        resend(&conn, &c.id, PEPPER, DEFAULT_LIMITS, 1_100),
+        resend(&conn, &c.id, PEPPER, DEFAULT_LIMITS, 1_100).await,
         Err(IdError::RateLimited { .. })
     ));
     let c2 = resend(
@@ -367,7 +367,7 @@ async fn resend_invalidates_old_code() {
         DEFAULT_LIMITS,
         1_000 + DEFAULT_RESEND_MS,
     )
-    .unwrap();
+    .await.unwrap();
     assert_ne!(c2.id, c.id);
     assert!(verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -391,7 +391,7 @@ async fn resend_invalidates_old_code() {
 async fn per_phone_rate_limit_blocks_sixth_sms() {
     let conn = db();
     for i in 0..crate::throttle::SMS_PHONE.max_attempts {
-        issue_one(&conn, 1_000 + i);
+        issue_one(&conn, 1_000 + i).await;
     }
     assert!(matches!(
         issue_with(

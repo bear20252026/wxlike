@@ -7,8 +7,8 @@
 use wxlike_admin::{AccountStore, AuditLog, PlatformRead, Store};
 use wxlike_platform::storage::PostgresPool;
 
-#[test]
-fn postgres_admin_schema_runtime_uses_shared_pool() {
+#[tokio::test]
+async fn postgres_admin_schema_runtime_uses_shared_pool() {
     let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
         eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
         return;
@@ -25,7 +25,7 @@ fn postgres_admin_schema_runtime_uses_shared_pool() {
     let read = PlatformRead::from_pool(pool.clone()).expect("read face from shared pool");
     assert_eq!(read.open_mode(), "query_only");
     assert_eq!(
-        read.missing_tables().expect("public schema shape"),
+        read.missing_tables().await.expect("public schema shape"),
         Vec::<String>::new(),
         "平台 public 表应由根迁移全部建好"
     );

@@ -4,13 +4,15 @@ use crate::error::Result;
 use crate::Platform;
 
 /// Messaging 门面的免打扰切片：hub 决策层查会话级通知规则。
+#[async_trait::async_trait]
 pub trait MessagingPrefs {
-    fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>>;
+    async fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>>;
 }
 
+#[async_trait::async_trait]
 impl MessagingPrefs for Platform {
-    fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>> {
-        Platform::notification_rule(self, user, conv)
+    async fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>> {
+        Platform::notification_rule(self, user, conv).await
     }
 }
 
@@ -35,10 +37,10 @@ pub trait MailboxRead {
         conv: &str,
         upto: Option<u64>,
     ) -> Result<crate::UnreadView>;
-    fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType>;
+    async fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType>;
 
     /// 设置会话归属类型（server 关系挂载在群创建后回填 owner_kind）。
-    fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()>;
+    async fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()>;
 }
 
 #[async_trait::async_trait]
@@ -65,11 +67,11 @@ impl MailboxRead for Platform {
         Platform::mark_conv_read(self, user_id, conv, upto).await
     }
 
-    fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
-        Platform::owner_kind_of(self, conv)
+    async fn owner_kind_of(&self, conv: &str) -> Result<wxlike_message::OwnerType> {
+        Platform::owner_kind_of(self, conv).await
     }
 
-    fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
-        Platform::set_owner_kind(self, conv, kind)
+    async fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
+        Platform::set_owner_kind(self, conv, kind).await
     }
 }

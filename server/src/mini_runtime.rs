@@ -636,8 +636,8 @@ pub fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow::Resu
 mod tests {
     use super::*;
 
-    #[test]
-    fn launch_requires_non_empty_signature_material() {
+    #[tokio::test]
+    async fn launch_requires_non_empty_signature_material() {
         // 缺 key_id / sig（或纯空白）一律 400，不允许无签名启动。
         assert!(launch_signature(None, Some("s")).is_err());
         assert!(launch_signature(Some("  "), Some("s")).is_err());
@@ -648,8 +648,8 @@ mod tests {
         assert_eq!(sig.sig, "abc");
     }
 
-    #[test]
-    fn launch_without_trust_root_is_refused_before_execution() {
+    #[tokio::test]
+    async fn launch_without_trust_root_is_refused_before_execution() {
         // 未配置 WXLIKE_MINI_TRUST：在解包/宿主执行之前诚实 501，而非放行。
         let sig = PackageSignature {
             key_id: "k".into(),
@@ -659,8 +659,8 @@ mod tests {
         assert_eq!(err.status, StatusCode::NOT_IMPLEMENTED);
     }
 
-    #[test]
-    fn runtime_budget_caps_memory_per_target() {
+    #[tokio::test]
+    async fn runtime_budget_caps_memory_per_target() {
         assert!(runtime_budget(DeviceTarget::Desktop).memory_bytes <= 64 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Web).memory_bytes <= 48 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Ios).memory_bytes <= 32 * 1024 * 1024);

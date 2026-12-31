@@ -35,7 +35,7 @@ async fn patch_is_field_level_and_syncs_incrementally() {
         "dev-a",
         1_000,
     )
-    .unwrap();
+    .await.unwrap();
     let after_first = head_seq_with(&crate::sqlport::SqliteExec(&conn), "u1").await.unwrap();
     patch(
         &conn,
@@ -44,7 +44,7 @@ async fn patch_is_field_level_and_syncs_incrementally() {
         "dev-b",
         2_000,
     )
-    .unwrap();
+    .await.unwrap();
     let delta = since_with(&crate::sqlport::SqliteExec(&conn), "u1", after_first, 100).await.unwrap();
     assert_eq!(delta.len(), 1);
     assert_eq!(delta[0].key, "privacy.discover_by_phone");
@@ -63,12 +63,12 @@ async fn patch_is_field_level_and_syncs_incrementally() {
 async fn patch_is_idempotent_and_validated() {
     let conn = db();
     let p = patch_of(&[("general.language", "zh-CN")]);
-    let a = patch(&conn, "u1", &p, "dev-a", 1_000).unwrap();
-    let b = patch(&conn, "u1", &p, "dev-a", 2_000).unwrap();
+    let a = patch(&conn, "u1", &p, "dev-a", 1_000).await.unwrap();
+    let b = patch(&conn, "u1", &p, "dev-a", 2_000).await.unwrap();
     assert_eq!(a.values, b.values);
     assert!(
         matches!(
-            patch(&conn, "u1", &patch_of(&[("theme", "dark")]), "dev-a", 3_000),
+            patch(&conn, "u1", &patch_of(&[("theme", "dark")]), "dev-a", 3_000).await,
             Err(IdError::BadInput("pref key"))
         ),
         "主题是本地偏好，不能走服务端通道"
@@ -80,7 +80,7 @@ async fn patch_is_idempotent_and_validated() {
             &patch_of(&[("notify.dm", "o\u{7}ff")]),
             "dev-a",
             3_000
-        ),
+        ).await,
         Err(IdError::BadInput("pref value"))
     ));
 }
@@ -173,7 +173,7 @@ async fn delete_revokes_every_session_first() {
         "",
         1_000,
     )
-    .unwrap();
+    .await.unwrap();
     crate::step_up::grant_default_with(
         &crate::sqlport::SqliteExec(&conn),
         "u1",
@@ -218,7 +218,7 @@ async fn fail_marks_reason() {
         1_200,
     ).await
     .unwrap();
-    let after = job_by_id(&conn, &job.id);
+    let after = job_by_id(&conn, &job.id).await;
     assert_eq!(after.status, JobStatus::Failed);
     assert!(after.error.contains("storage"));
 }
@@ -246,7 +246,7 @@ async fn cancel_only_stops_a_queued_export() {
         Err(IdError::Conflict("job already left the queue"))
     ));
     // 排队状态没被"复活"
-    assert_eq!(job_by_id(&conn, &job.id).status, JobStatus::Cancelled);
+    assert_eq!(job_by_id(&conn, &job.id).await.status, JobStatus::Cancelled);
     // 取消之后再申请是一条新作业（那条不算在排）
     let fresh = request_export_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_400).await.unwrap();
     assert_ne!(fresh.id, job.id);
@@ -261,7 +261,7 @@ async fn cancel_refuses_a_delete_because_revocation_is_irreversible() {
         Err(IdError::Conflict("deletion cannot be cancelled"))
     ));
     // 拒绝不改状态：它仍然在排，等 worker 清理
-    assert_eq!(job_by_id(&conn, &job.id).status, JobStatus::Queued);
+    assert_eq!(job_by_id(&conn, &job.id).await.status, JobStatus::Queued);
     // 已经 running 的导出同样不能取消（正在写产物）
     let exp = request_export_with(&crate::sqlport::SqliteExec(&conn), "u2", 1_500).await.unwrap();
     // 队首是上面那条 delete 作业（requested_at 更早），先领走它再领导出
@@ -287,7 +287,7 @@ async fn cancel_refuses_a_delete_because_revocation_is_irreversible() {
 async fn sync_cursor_is_exclusive_ascending_replayable_and_pageable() {
     let conn = db();
     let exec = crate::sqlport::SqliteExec(&conn);
-    patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).unwrap();
+    patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).await.unwrap();
     patch(
         &conn,
         "u1",
@@ -295,7 +295,7 @@ async fn sync_cursor_is_exclusive_ascending_replayable_and_pageable() {
         "d1",
         2_000,
     )
-    .unwrap();
+    .await.unwrap();
     patch(
         &conn,
         "u1",
@@ -303,7 +303,7 @@ async fn sync_cursor_is_exclusive_ascending_replayable_and_pageable() {
         "d2",
         3_000,
     )
-    .unwrap();
+    .await.unwrap();
 
     let all = since_with(&exec, "u1", 0, 100).await.unwrap();
     assert_eq!(all.len(), 3);
@@ -342,9 +342,9 @@ async fn sync_cursor_is_exclusive_ascending_replayable_and_pageable() {
 async fn same_key_update_advances_seq_and_replaces_value() {
     let conn = db();
     let exec = crate::sqlport::SqliteExec(&conn);
-    patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).unwrap();
+    patch(&conn, "u1", &patch_of(&[("notify.dm", "off")]), "d1", 1_000).await.unwrap();
     let first_head = head_seq_with(&exec, "u1").await.unwrap();
-    patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 2_000).unwrap();
+    patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 2_000).await.unwrap();
     let second_head = head_seq_with(&exec, "u1").await.unwrap();
     assert!(second_head > first_head, "值变更必须推进 seq");
 
@@ -361,7 +361,7 @@ async fn same_key_update_advances_seq_and_replaces_value() {
     // 对重复 patch 仍会重写一行并分配新 seq（值不变但产生一条变更流）；
     // 在线 `/api/preferences/sync` 的权威游标/幂等口径以 platform 实现为准，
     // 阶段二客户端不得把"重复提交产生的新 seq"误当成真实字段变更。
-    let repeated = patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 3_000).unwrap();
+    let repeated = patch(&conn, "u1", &patch_of(&[("notify.dm", "on")]), "d2", 3_000).await.unwrap();
     let merged = get_with(&exec, "u1").await.unwrap();
     assert_eq!(
         repeated.values.get("notify.dm").map(String::as_str),
@@ -370,7 +370,7 @@ async fn same_key_update_advances_seq_and_replaces_value() {
     assert!(merged.get_bool("notify.dm", false));
 }
 
-fn job_by_id(conn: &Connection, id: &str) -> Job {
+async fn job_by_id(conn: &Connection, id: &str) -> Job {
     job_with(&crate::sqlport::SqliteExec(conn), id).await
         .unwrap()
         .unwrap()

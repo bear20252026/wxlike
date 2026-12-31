@@ -220,7 +220,7 @@ async fn shutdown_signal() {
 
 async fn run(cfg: Config) -> anyhow::Result<()> {
     let app = wxlike_admin::App::open(&cfg)?;
-    let missing = app.read().missing_tables()?;
+    let missing = app.read().missing_tables().await?;
     if !missing.is_empty() {
         anyhow::bail!(
             "平台库缺表 {missing:?}：adminx 不建表也不改表（schema 归串行轨道），\n  \
@@ -292,7 +292,7 @@ fn early_command(args: &[String]) -> Option<ExitCode> {
 }
 
 /// `--check`：只解析配置并验证平台库/账号库状态，不绑定端口。
-fn check_config(cfg: &Config) -> ExitCode {
+async fn check_config(cfg: &Config) -> ExitCode {
     println!("wxlike-admin 配置自检（不绑定端口）");
     print!("{}", cfg.describe());
     // 自检也验一遍平台库能不能只读打开：路径写错要在部署时就发现
@@ -301,14 +301,14 @@ fn check_config(cfg: &Config) -> ExitCode {
         Err(err) => return die(&format!("平台库打不开: {err}")),
     };
     println!("  平台库可读      是（打开方式 {}）", read.open_mode());
-    report_table_state(&read);
+    report_table_state(&read).await;
     report_accounts(cfg);
     ExitCode::SUCCESS
 }
 
 /// 缺表要指名，不能只说"不全"。
-fn report_table_state(read: &wxlike_admin::PlatformRead) {
-    let missing = read.missing_tables().unwrap_or_default();
+async fn report_table_state(read: &wxlike_admin::PlatformRead) {
+    let missing = read.missing_tables().await.unwrap_or_default();
     if missing.is_empty() {
         println!("  表齐全          是");
     } else {
@@ -338,7 +338,7 @@ async fn main() -> ExitCode {
         Err(err) => return die(&format!("配置错误: {err}")),
     };
     if args.iter().any(|a| a == "--check") {
-        return check_config(&cfg);
+        return check_config(&cfg).await;
     }
     match run(cfg).await {
         Ok(()) => ExitCode::SUCCESS,

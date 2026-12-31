@@ -206,8 +206,8 @@ fn summary(g: &group::Group) -> serde_json::Value {
 
 /// 读群（含已解散/已冻结；治理要能对已冻结的群解冻）。
 #[cfg(test)]
-fn load(conn: &Connection, group_id: &str) -> Result<group::Group> {
-    load_with(conn, group_id)
+async fn load(conn: &Connection, group_id: &str) -> Result<group::Group> {
+    load_with(conn, group_id).await
 }
 
 /// 端口版读群（含已解散/已冻结；治理要能对已冻结的群解冻）。
@@ -644,64 +644,64 @@ mod tests {
         }
     }
 
-    #[test]
-    fn action_parse_is_closed_set() {
+    #[tokio::test]
+    async fn action_parse_is_closed_set() {
         assert_eq!(GroupAction::parse("freeze"), Some(GroupAction::Freeze));
         assert_eq!(GroupAction::parse("dissolve"), Some(GroupAction::Dissolve));
         assert_eq!(GroupAction::parse("nuke"), None);
     }
 
-    #[test]
-    fn group_view_reflects_server_state_after_governance() {
+    #[tokio::test]
+    async fn group_view_reflects_server_state_after_governance() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
-        let before = group_view_with(&conn, &id).unwrap();
+        let before = group_view_with(&conn, &id).await.unwrap();
         assert_eq!(before.state, "active");
         assert_eq!(before.owner_uid, "u1");
-        govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
-        let frozen = group_view_with(&conn, &id).unwrap();
+        govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
+        let frozen = group_view_with(&conn, &id).await.unwrap();
         assert_eq!(frozen.state, "frozen");
         assert_eq!(frozen.group_id, id);
     }
 
-    #[test]
-    fn freeze_then_unfreeze_roundtrip_and_idempotent() {
+    #[tokio::test]
+    async fn freeze_then_unfreeze_roundtrip_and_idempotent() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
-        let e = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
+        let e = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
         assert!(!e.already);
         assert_eq!(e.after["state"], "frozen");
         // 冻结后成员只读。
-        let g = load(&conn, &id).unwrap();
+        let g = load(&conn, &id).await.unwrap();
         let acs = group::member_acs(&conn, &id, "u2", &g).unwrap();
         assert!(acs.is_reader() && !acs.is_writer());
         // 幂等：再冻一次 already。
-        let again = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200).unwrap();
+        let again = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200).await.unwrap();
         assert!(again.already);
         // 解冻恢复。
-        let un = govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).unwrap();
+        let un = govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).await.unwrap();
         assert!(!un.already);
         assert_eq!(un.after["state"], "active");
-        let g = load(&conn, &id).unwrap();
+        let g = load(&conn, &id).await.unwrap();
         assert!(group::member_acs(&conn, &id, "u2", &g).unwrap().is_writer());
         // 幂等：再解一次 already。
         assert!(
             govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400)
-                .unwrap()
+                .await.unwrap()
                 .already
         );
     }
 
-    #[test]
-    fn transfer_changes_owner_and_is_idempotent() {
+    #[tokio::test]
+    async fn transfer_changes_owner_and_is_idempotent() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
         let mut c = cmd(&id, GroupAction::Transfer);
         c.new_owner = Some("u2".into());
-        let e = govern(&conn, &c, 1_100).unwrap();
+        let e = govern(&conn, &c, 1_100).await.unwrap();
         assert!(!e.already);
         assert_eq!(e.after["owner_uid"], "u2");
         assert_eq!(
@@ -713,63 +713,63 @@ mod tests {
             Some(group::Role::Admin)
         );
         // 幂等：转给同一个群主 already。
-        assert!(govern(&conn, &c, 1_200).unwrap().already);
+        assert!(govern(&conn, &c, 1_200).await.unwrap().already);
     }
 
-    #[test]
-    fn transfer_requires_member_and_new_owner() {
+    #[tokio::test]
+    async fn transfer_requires_member_and_new_owner() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
         let mut c = cmd(&id, GroupAction::Transfer);
         assert!(matches!(
-            govern(&conn, &c, 1_100),
+            govern(&conn, &c, 1_100).await,
             Err(RelError::BadInput(_))
         ));
         c.new_owner = Some("u9".into()); // 非成员
         assert!(matches!(
-            govern(&conn, &c, 1_100),
+            govern(&conn, &c, 1_100).await,
             Err(RelError::NotFound(_))
         ));
     }
 
-    #[test]
-    fn dissolve_is_terminal_and_idempotent() {
+    #[tokio::test]
+    async fn dissolve_is_terminal_and_idempotent() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
-        let e = govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100).unwrap();
+        let e = govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100).await.unwrap();
         assert!(!e.already);
         assert_eq!(e.after["state"], "dissolved");
         assert!(
             govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200)
-                .unwrap()
+                .await.unwrap()
                 .already
         );
         // 解散后不能再冻结/解冻/转让。
         assert!(matches!(
-            govern(&conn, &cmd(&id, GroupAction::Freeze), 1_300),
+            govern(&conn, &cmd(&id, GroupAction::Freeze), 1_300).await,
             Err(RelError::Conflict(_))
         ));
         assert!(matches!(
-            govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300),
+            govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).await,
             Err(RelError::Conflict(_))
         ));
     }
 
-    #[test]
-    fn reason_is_required_and_audited() {
+    #[tokio::test]
+    async fn reason_is_required_and_audited() {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
         let mut c = cmd(&id, GroupAction::Freeze);
         c.reason = "  ".into();
         assert!(matches!(
-            govern(&conn, &c, 1_100),
+            govern(&conn, &c, 1_100).await,
             Err(RelError::BadInput(_))
         ));
         c.reason = "群体违规".into();
-        govern(&conn, &c, 1_100).unwrap();
+        govern(&conn, &c, 1_100).await.unwrap();
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM group_governance_audit WHERE group_id = ?1 AND reason = '群体违规'",
@@ -780,12 +780,12 @@ mod tests {
         assert_eq!(n, 1);
     }
 
-    #[test]
-    fn unknown_group_is_not_found() {
+    #[tokio::test]
+    async fn unknown_group_is_not_found() {
         let conn = db();
         migrate(&conn).unwrap();
         assert!(matches!(
-            govern(&conn, &cmd("missing", GroupAction::Freeze), 1_100),
+            govern(&conn, &cmd("missing", GroupAction::Freeze), 1_100).await,
             Err(RelError::NotFound(_))
         ));
     }

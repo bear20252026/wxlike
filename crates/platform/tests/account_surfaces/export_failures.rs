@@ -277,7 +277,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     );
     let err = st
         .cancel_account_job(&uid2, &djob)
-        .expect_err("注销作业不可取消：凭证撤销没有回滚路径");
+        .await.expect_err("注销作业不可取消：凭证撤销没有回滚路径");
     assert!(
         err.to_string().contains("deletion cannot be cancelled"),
         "要给出可执行的理由: {err}"
@@ -544,7 +544,7 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     let _ = st.run_account_jobs().await;
 
     // 最小权限：导出文档取的是本人可见数据，凭据列一个都不进
-    let doc = String::from_utf8(st.export_document(&uid).unwrap()).unwrap();
+    let doc = String::from_utf8(st.export_document(&uid).await.unwrap()).unwrap();
     for banned in [
         "pw_hash",
         "pw_salt",
@@ -560,7 +560,7 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     );
 
     // 重复注销申请会打一条 warn（本卡唯一"看得见"的取消/拒绝日志路径）
-    st.schedule_deletion(&uid).unwrap();
+    st.schedule_deletion(&uid).await.unwrap();
     let _ = st.schedule_deletion(&uid);
 
     let lines = capture.0.lock().unwrap().join("\n");
@@ -572,7 +572,7 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     }
 
     // 审计表同样只有键名/字段名，没有值
-    let audit = st.audit_of(&uid, 50).unwrap();
+    let audit = st.audit_of(&uid, 50).await.unwrap();
     let rendered = format!("{audit:?}");
     for banned in [PREF_VALUE, PASSWORD, SIGNATURE] {
         assert!(

@@ -11,13 +11,13 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
     let path = dir.join("wxlike.db").to_str().unwrap().to_string();
 
     let p = Platform::open(Some(&path)).expect("open");
-    let owner = p.register("owner", "pw").unwrap();
-    let other = p.register("other", "pw").unwrap();
-    let community = p.create_community(&owner, "社群", 100).unwrap();
-    p.join_community(&community, &other).unwrap();
+    let owner = p.register("owner", "pw").await.unwrap();
+    let other = p.register("other", "pw").await.unwrap();
+    let community = p.create_community(&owner, "社群", 100).await.unwrap();
+    p.join_community(&community, &other).await.unwrap();
     let channel = p
         .create_channel(&community, &owner, "综合", "text")
-        .unwrap();
+        .await.unwrap();
 
     // 非法角色名被 CHECK 拦住：写坏的角色行比没有角色行更糟
     let err = p.db().lock().expect("db lock").execute(
@@ -29,8 +29,8 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
 
     // 覆盖行落库；老库补出来的 muted 列对既有订阅行取默认 0（=不静音）
     p.set_channel_role(&channel, &owner, &other, "guest")
-        .unwrap();
-    let roles = p.channel_roles(&channel, &owner).unwrap();
+        .await.unwrap();
+    let roles = p.channel_roles(&channel, &owner).await.unwrap();
     assert_eq!(roles.len(), 2);
     let guest = roles.iter().find(|r| r.user_id == other).unwrap();
     assert_eq!(guest.role, "guest");
@@ -72,7 +72,7 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
     drop(p);
     // 第二次打开：CREATE IF NOT EXISTS + ALTER 补列都要能重放
     let p2 = Platform::open(Some(&path)).expect("重开必须幂等");
-    let roles = p2.channel_roles(&channel, &owner).unwrap();
+    let roles = p2.channel_roles(&channel, &owner).await.unwrap();
     assert_eq!(
         roles.iter().find(|r| r.user_id == other).unwrap().role,
         "guest",
@@ -80,7 +80,7 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
     );
     assert_eq!(
         p2.effective_channel_role(&channel, &other)
-            .unwrap()
+            .await.unwrap()
             .unwrap()
             .as_str(),
         "guest"
@@ -95,7 +95,7 @@ async fn c2_channel_roles_gate_message_types_and_recall() {
     let c = ctx().await;
     // bob 在社区里提到管理员 → 频道里继承为 moderator；carol 压成 guest
     c.p.set_member_role(&c.community, &c.alice.0, &c.bob.0, "admin")
-        .unwrap();
+        .await.unwrap();
     let st = call(
         &c.app,
         req(
@@ -357,7 +357,7 @@ async fn c3_thread_mute_moves_fanout_not_reading() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert_eq!(c.p.thread_fanout(&thread).unwrap(), vec![c.alice.0.clone()]);
+    assert_eq!(c.p.thread_fanout(&thread).await.unwrap(), vec![c.alice.0.clone()]);
 }
 
 /// **C4**：社区级话题汇总 + 频道角色端点的 HTTP 契约。
@@ -366,12 +366,12 @@ async fn c4_community_thread_rollup_and_role_endpoints() {
     let c = ctx().await;
     let second =
         c.p.create_channel(&c.community, &c.alice.0, "招聘", "text")
-            .unwrap();
+            .await.unwrap();
     // 另一个社区，用来验证跨社区写入被挡住
-    let other = c.p.create_community(&c.alice.0, "隔壁社区", 100).unwrap();
+    let other = c.p.create_community(&c.alice.0, "隔壁社区", 100).await.unwrap();
     let foreign =
         c.p.create_channel(&other, &c.alice.0, "别的频道", "text")
-            .unwrap();
+            .await.unwrap();
 
     let mut ids = Vec::new();
     for ch in [&c.text, &second] {
@@ -553,7 +553,7 @@ async fn c4_community_thread_rollup_and_role_endpoints() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     let role =
         c.p.effective_channel_role(&c.text, &c.bob.0)
-            .unwrap()
+            .await.unwrap()
             .unwrap();
     assert_eq!(role.as_str(), "member", "撤掉覆盖 = 回到继承");
 }

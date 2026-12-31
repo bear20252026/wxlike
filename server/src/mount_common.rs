@@ -113,23 +113,23 @@ mod tests {
     use wxlike_platform::PlatformError;
 
     /// 缺凭据 / 无效会话（`Ok(None)`）必须是 401，不能与存储故障混淆。
-    #[test]
-    fn classify_invalid_credential_is_401() {
+    #[tokio::test]
+    async fn classify_invalid_credential_is_401() {
         let err = classify_actor_result(Ok(None)).expect_err("None 必须被拒绝");
         assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// 平台存储故障（`Err`）必须保真为 500，不能被旧 `actor_of` 折叠成 401（#636）。
-    #[test]
-    fn classify_storage_failure_is_500_not_401() {
+    #[tokio::test]
+    async fn classify_storage_failure_is_500_not_401() {
         let err = classify_actor_result(Err(PlatformError::Storage("db down".into())))
             .expect_err("存储故障必须返回错误响应");
         assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     /// 有效会话返回 actor，不产生错误响应。
-    #[test]
-    fn classify_valid_session_returns_actor() {
+    #[tokio::test]
+    async fn classify_valid_session_returns_actor() {
         let actor = classify_actor_result(Ok(Some("alice".to_string()))).expect("有效会话");
         assert_eq!(actor, "alice");
     }

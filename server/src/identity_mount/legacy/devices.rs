@@ -16,7 +16,7 @@ use wxlike_platform::{
 
 use crate::mount_common::actor_or_response;
 
-use super::super::support::{platform_call_api, IdentityState};
+use super::super::support::IdentityState;
 
 pub(super) fn routes() -> Router<IdentityState> {
     Router::new()
@@ -39,10 +39,10 @@ async fn register(
     };
     let reg: DeviceReg = serde_json::from_slice(&body)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid device registration body"))?;
-    platform_call_api(&s.platform, move |p| {
-        p.register_device(&me, &reg).map_err(ApiError::from)
-    })
-    .await?;
+    s.platform
+        .register_device(&me, &reg)
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -72,10 +72,11 @@ async fn remove(
         Err(resp) => return Ok(*resp),
     };
     let id = device_id;
-    let n = platform_call_api(&s.platform, move |p| {
-        p.revoke_device(&me, &id).map_err(ApiError::from)
-    })
-    .await?;
+    let n = s
+        .platform
+        .revoke_device(&me, &id)
+        .await
+        .map_err(ApiError::from)?;
     if n == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "device not found"));
     }

@@ -167,8 +167,8 @@ async fn friend_request_reaches_online_peer_through_hub() {
     assert_eq!(accepted.sender, bob);
 
     // and both sides now agree they are friends, straight from SQLite
-    assert!(relations_svc.are_friends(&alice, &bob).unwrap());
-    assert!(relations_svc.are_friends(&bob, &alice).unwrap());
+    assert!(relations_svc.are_friends(&alice, &bob).await.unwrap());
+    assert!(relations_svc.are_friends(&bob, &alice).await.unwrap());
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn friend_event_for_offline_peer_is_parked_not_dropped() {
     assert_eq!(got.kind, MsgKind::System);
     assert_eq!(got.sender, alice);
     assert_eq!(
-        relations_svc.friends(&alice).unwrap().len(),
+        relations_svc.friends(&alice).await.unwrap().len(),
         0,
         "request is not a friendship"
     );

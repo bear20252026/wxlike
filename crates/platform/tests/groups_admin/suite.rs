@@ -138,7 +138,7 @@ async fn member_mute_expires_and_owner_cannot_be_muted() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(p.is_muted(&group, &member).unwrap());
+    assert!(p.is_muted(&group, &member).await.unwrap());
 
     // owner 不可被禁言
     let (st, _) = call(
@@ -159,7 +159,7 @@ async fn member_mute_expires_and_owner_cannot_be_muted() {
     // 定时解除：2 秒后 is_muted 自然为 false（无 sweeper）
     std::thread::sleep(std::time::Duration::from_millis(2_200));
     assert!(
-        !p.is_muted(&group, &member).unwrap(),
+        !p.is_muted(&group, &member).await.unwrap(),
         "expiry is time-based"
     );
     let _ = member_tok;
@@ -181,10 +181,10 @@ async fn all_mute_hides_managers_from_muting() {
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    assert!(p.is_muted(&group, &member).unwrap(), "普通成员被全员禁言");
+    assert!(p.is_muted(&group, &member).await.unwrap(), "普通成员被全员禁言");
     assert!(
         !p.is_muted(&group, &owner_id_of(&app, &group, &owner_tok).await)
-            .unwrap(),
+            .await.unwrap(),
         "owner 不受全员禁言"
     );
 
@@ -200,7 +200,7 @@ async fn all_mute_hides_managers_from_muting() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(!p.is_muted(&group, &member).unwrap());
+    assert!(!p.is_muted(&group, &member).await.unwrap());
     let _ = member_tok;
 }
 
@@ -288,7 +288,7 @@ async fn invite_token_direct_join_and_expiry() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["state"], "joined");
     eprintln!("STEP: checking membership");
-    assert!(p.is_member(&group, &newbie).unwrap());
+    assert!(p.is_member(&group, &newbie).await.unwrap());
 
     // 过期 token：拒绝
     let (st, body2) = call(
@@ -362,7 +362,7 @@ async fn approval_flow_pends_then_approves() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["state"], "pending");
-    assert!(!p.is_member(&group, &candidate).unwrap(), "未批准不进群");
+    assert!(!p.is_member(&group, &candidate).await.unwrap(), "未批准不进群");
 
     // owner 审批 → 入群
     let (st, body) = call(
@@ -389,7 +389,7 @@ async fn approval_flow_pends_then_approves() {
     )
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    assert!(p.is_member(&group, &candidate).unwrap(), "批准后入群");
+    assert!(p.is_member(&group, &candidate).await.unwrap(), "批准后入群");
 }
 
 #[tokio::test]
@@ -559,7 +559,7 @@ async fn approve_is_idempotent() {
     let inv = make_invite(&app, &at, &gid).await;
     let (st, _) = join_with_invite(&app, &ct, &inv).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(!p.is_member(&gid, &carol).unwrap());
+    assert!(!p.is_member(&gid, &carol).await.unwrap());
 
     for _ in 0..2 {
         let (status, body) = call(
@@ -574,7 +574,7 @@ async fn approve_is_idempotent() {
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     }
-    assert!(p.is_member(&gid, &carol).unwrap());
+    assert!(p.is_member(&gid, &carol).await.unwrap());
 }
 
 #[tokio::test]
@@ -629,7 +629,7 @@ async fn rejected_user_cannot_self_join_even_when_approval_off() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = join_with_invite(&app, &ct, &inv).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!p.is_member(&gid, &carol).unwrap());
+    assert!(!p.is_member(&gid, &carol).await.unwrap());
 
     // 管理员显式重新批准 → 入群（管理员动作不受 rejected 自入限制）
     let (status, body) = call(
@@ -643,7 +643,7 @@ async fn rejected_user_cannot_self_join_even_when_approval_off() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-    assert!(p.is_member(&gid, &carol).unwrap());
+    assert!(p.is_member(&gid, &carol).await.unwrap());
 }
 
 #[tokio::test]
@@ -666,13 +666,13 @@ async fn pending_request_does_not_grant_membership() {
     let (st, body) = join_with_invite(&app, &ct, &inv).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["state"], json!("pending"));
-    assert!(!p.is_member(&gid, &carol).unwrap());
+    assert!(!p.is_member(&gid, &carol).await.unwrap());
 
     // 重复提交仍为 pending，不会直接成为成员
     let (st, body) = join_with_invite(&app, &ct, &inv).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["state"], json!("pending"));
-    assert!(!p.is_member(&gid, &carol).unwrap());
+    assert!(!p.is_member(&gid, &carol).await.unwrap());
 }
 
 #[tokio::test]
@@ -716,7 +716,7 @@ async fn cannot_reject_an_approved_request() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(p.is_member(&gid, &carol).unwrap());
+    assert!(p.is_member(&gid, &carol).await.unwrap());
 }
 
 #[tokio::test]

@@ -83,7 +83,7 @@ pub trait AdminOpsDesk: Send + Sync {
         job: &str,
     ) -> std::result::Result<Value, ApiError>;
     /// 设置审核模式（字符串 `pre_review` / `post_review`）。
-    fn moderation_mode_direct(
+    async fn moderation_mode_direct(
         &self,
         mode: &str,
         actor: &str,
@@ -231,7 +231,7 @@ impl AdminOpsDesk for Platform {
         json(Platform::admin_privacy_job(self, token, target, job).await?)
     }
 
-    fn moderation_mode_direct(
+    async fn moderation_mode_direct(
         &self,
         mode: &str,
         actor: &str,
@@ -246,7 +246,7 @@ impl AdminOpsDesk for Platform {
             }
         };
         Platform::set_moderation_mode(self, parsed);
-        Platform::audit(self, actor, "moderation.mode", "", mode);
+        Platform::audit(self, actor, "moderation.mode", "", mode).await;
         Ok(serde_json::json!({ "mode": mode }))
     }
 

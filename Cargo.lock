@@ -7031,6 +7031,7 @@ dependencies = [
 name = "wxlike-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "serde",
  "serde_json",
@@ -7328,6 +7329,7 @@ dependencies = [
 name = "wxlike-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "hex",
  "hmac 0.12.1",

@@ -126,11 +126,7 @@ impl wxlike_push::DeviceDirectory for PlatformDevices {
     async fn devices_of(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
         // 设备目录查询是同步 Platform 调用：移到 blocking pool，避免占 MqHub 的
         // Tokio worker（A3）。
-        let platform = self.0.clone();
-        let user_id = user_id.to_owned();
-        let rows = tokio::task::spawn_blocking(move || platform.devices_of(&user_id))
-            .await
-            .map_err(|err| anyhow::anyhow!("devices_of blocking task failed: {err}"))??;
+        let rows = self.0.devices_of(user_id).await?;
         Ok(rows
             .into_iter()
             .map(|d| (d.platform, d.device_token))
@@ -144,7 +140,7 @@ struct PlatformPolicy(PlatformState);
 
 /// P4 发送闸门同步主体：风控原子裁决 + 内容审核；在 blocking pool 上执行，
 /// 不占 MqHub 的 Tokio worker（A3）。失败语义保持 fail-open。
-fn send_gate_blocking(
+async fn send_gate_blocking(
     platform: &PlatformState,
     from: &str,
     conv: &str,
@@ -179,7 +175,7 @@ fn send_gate_blocking(
             }
         }
     }
-    match platform.moderate_for_send(from, conv, text) {
+    match platform.moderate_for_send(from, conv, text).await {
         Ok(v) => match v.decision.outcome {
             wxlike_moderation::Outcome::Publish | wxlike_moderation::Outcome::PublishFlagged => {
                 wxlike_net::SendGate::Allow
@@ -203,40 +199,20 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     async fn blocked(&self, from: &str, to: &str) -> bool {
         // 策略查询是同步 Platform/SQLite 调用：整段投 blocking pool，避免在
         // MqHub fanout/入站 async 任务里同步占 worker（A3）。
-        let platform = self.0.clone();
-        let from = from.to_owned();
-        let to = to.to_owned();
-        let from_task = from.clone();
-        let to_task = to.clone();
-        match tokio::task::spawn_blocking(move || platform.is_blocked(&from_task, &to_task)).await {
-            Ok(Ok(v)) => v,
-            Ok(Err(err)) => {
-                tracing::warn!(%from, %to, "policy blocked lookup failed (fail-open): {err}");
-                false
-            }
+        match self.0.is_blocked(from, to).await {
+            Ok(v) => v,
             Err(err) => {
-                tracing::warn!(%from, %to, "policy blocked blocking task failed (fail-open): {err}");
+                tracing::warn!(%from, %to, "policy blocked lookup failed (fail-open): {err}");
                 false
             }
         }
     }
 
     async fn muted(&self, group: &str, user: &str) -> bool {
-        let platform = self.0.clone();
-        let group = group.to_owned();
-        let user = user.to_owned();
-        let group_task = group.clone();
-        let user_task = user.clone();
-        match tokio::task::spawn_blocking(move || platform.rel_is_muted(&group_task, &user_task))
-            .await
-        {
-            Ok(Ok(v)) => v,
-            Ok(Err(err)) => {
-                tracing::warn!(%group, %user, "policy mute lookup failed (fail-open): {err}");
-                false
-            }
+        match self.0.rel_is_muted(group, user).await {
+            Ok(v) => v,
             Err(err) => {
-                tracing::warn!(%group, %user, "policy mute blocking task failed (fail-open): {err}");
+                tracing::warn!(%group, %user, "policy mute lookup failed (fail-open): {err}");
                 false
             }
         }
@@ -245,18 +221,11 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     /// AR-6（第四轮审计 #30）：秘密会话 TTL——hub 补发离线帧时丢弃已过期
     /// 消息，实时链路的服务端兜底与 HTTP 检索/搜索面同口径。
     async fn secret_ttl_ms(&self, conv_id: &str) -> Option<u64> {
-        let platform = self.0.clone();
-        let conv_id = conv_id.to_owned();
-        let conv_task = conv_id.clone();
-        match tokio::task::spawn_blocking(move || platform.secret_state(&conv_task)).await {
-            Ok(Ok(state)) if state.enabled => Some(state.ttl_ms),
-            Ok(Ok(_)) => None,
-            Ok(Err(err)) => {
-                tracing::warn!(%conv_id, "secret ttl lookup failed (fail-open): {err}");
-                None
-            }
+        match self.0.secret_state(conv_id).await {
+            Ok(state) if state.enabled => Some(state.ttl_ms),
+            Ok(_) => None,
             Err(err) => {
-                tracing::warn!(%conv_id, "secret ttl blocking task failed (fail-open): {err}");
+                tracing::warn!(%conv_id, "secret ttl lookup failed (fail-open): {err}");
                 None
             }
         }
@@ -267,48 +236,18 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     /// 失败语义是 **fail-open**：风控/审核查询出错时放行并记日志——拦截
     /// 增强不能变成可用性单点（与 P3 投递策略同一约定）。
     async fn send_gate(&self, from: &str, conv: &str, text: &str) -> wxlike_net::SendGate {
-        let platform = self.0.clone();
-        let from = from.to_owned();
-        let conv = conv.to_owned();
-        let text = text.to_owned();
-        let from_task = from.clone();
-        let conv_task = conv.clone();
-        match tokio::task::spawn_blocking(move || {
-            send_gate_blocking(&platform, &from_task, &conv_task, &text)
-        })
-        .await
-        {
-            Ok(gate) => gate,
-            Err(err) => {
-                tracing::warn!(%from, %conv, "send_gate blocking task failed (fail-open): {err}");
-                wxlike_net::SendGate::Allow
-            }
-        }
+        send_gate_blocking(&self.0, from, conv, text).await
     }
 
     async fn direct_allowed(&self, from: &str, to: &str) -> bool {
-        let platform = self.0.clone();
-        let from = from.to_owned();
-        let to = to.to_owned();
-        let from_task = from.clone();
-        let to_task = to.clone();
-        match tokio::task::spawn_blocking(move || {
-            if platform.are_friends(&from_task, &to_task).unwrap_or(false) {
-                return true;
-            }
-            // 不变式 9：非好友需对方接受过陌生人请求（接受→正常会话）
-            platform
-                .rel_stranger_accepted(&from_task, &to_task)
-                .unwrap_or(false)
-        })
-        .await
-        {
-            Ok(allowed) => allowed,
-            Err(err) => {
-                tracing::warn!(%from, %to, "direct_allowed blocking task failed (fail-open): {err}");
-                false
-            }
+        if self.0.are_friends(from, to).await.unwrap_or(false) {
+            return true;
         }
+        // 不变式 9：非好友需对方接受过陌生人请求（接受→正常会话）
+        self.0
+            .rel_stranger_accepted(from, to)
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -318,24 +257,16 @@ struct PlatformRules(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_push::MuteRuleDirectory for PlatformRules {
     async fn rule_of(&self, user: &str, conv: &str) -> Option<wxlike_push::MuteRule> {
-        let platform = self.0.clone();
-        let user = user.to_owned();
-        let conv = conv.to_owned();
-        let user_task = user.clone();
-        let conv_task = conv.clone();
-        match tokio::task::spawn_blocking(move || {
-            let raw = platform.notification_rule(&user_task, &conv_task).ok()??;
-            let level = wxlike_push::MuteLevel::parse(&raw.level)?;
-            Some(wxlike_push::MuteRule::new(level, &raw.keywords))
-        })
-        .await
-        {
-            Ok(rule) => rule,
+        let raw = match self.0.notification_rule(user, conv).await {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return None,
             Err(err) => {
-                tracing::warn!(%user, %conv, "mute rule blocking task failed (fail-open): {err}");
-                None
+                tracing::warn!(%user, %conv, "mute rule lookup failed (fail-open): {err}");
+                return None;
             }
-        }
+        };
+        let level = wxlike_push::MuteLevel::parse(&raw.level)?;
+        Some(wxlike_push::MuteRule::new(level, &raw.keywords))
     }
 }
 
@@ -348,11 +279,7 @@ impl wxlike_net::Membership for PlatformMembership {
     async fn members_of(&self, conv_id: &str) -> anyhow::Result<Option<Vec<String>>> {
         // 成员表是同步 Platform 查询；放到 blocking pool，避免 group fanout 的
         // async 入站路径占 Tokio worker（A3）。
-        let platform = self.0.clone();
-        let conv_id = conv_id.to_owned();
-        let members = tokio::task::spawn_blocking(move || platform.cached_group_members(&conv_id))
-            .await
-            .map_err(|err| anyhow::anyhow!("members_of blocking task failed: {err}"))??;
+        let members = self.0.cached_group_members(conv_id).await?;
         Ok(members)
     }
 }

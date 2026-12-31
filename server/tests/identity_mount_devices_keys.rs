@@ -287,7 +287,7 @@ async fn devices_register_list_sanitize_revoke_and_cross_user_404() {
     // 为 alice 签发一台带 device_id 的登录会话（模拟安卓设备）。
     let dev_tok = state
         .create_session_for_device(&alice, 60_000, "dev-alice-1", "android", "127.0.0.1")
-        .expect("device session");
+        .await.expect("device session");
 
     // 列表：含登录设备与推送占位，脱敏（无推送 token / 会话密钥字段）。
     let (status, body) = send(&app, "GET", "/api/devices", None, Some(&dev_tok)).await;
@@ -518,7 +518,7 @@ async fn keys_claim_risk_throttle_returns_429() {
     for _ in 0..35 {
         state
             .risk_record(Action::ClaimKeys, &risk_key)
-            .expect("risk record");
+            .await.expect("risk record");
     }
 
     let (status, body) = send(

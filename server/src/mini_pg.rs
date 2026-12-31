@@ -283,8 +283,8 @@ mod tests {
     // 生产模块不内嵌 PG 集成测试：env-gated 真实 PG 测试位于
     // `server/tests/postgres_mini_pg.rs`（由 pg_platform_tests.sh server 段自动发现），
     // 避免 wxlike-server 测试目标在无 PG 环境下误连。这里仅保留编译期类型检查。
-    #[test]
-    fn store_is_send_sync() {
+    #[tokio::test]
+    async fn store_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<super::MiniPgStore>();
     }

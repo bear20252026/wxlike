@@ -203,8 +203,8 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
 mod tests {
     use super::*;
 
-    #[test]
-    fn content_scopes_json_lists_all_four_scopes() {
+    #[tokio::test]
+    async fn content_scopes_json_lists_all_four_scopes() {
         let service = SearchService::new(Vec::new());
         let scopes = content_scopes_json(&service);
         // 空服务下四个 scope 都必须存在且为 false：

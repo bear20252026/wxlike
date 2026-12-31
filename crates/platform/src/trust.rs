@@ -6,7 +6,6 @@
 //! `/api/admin/moderation*`。
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::error::ApiError;
 use crate::extract::ApiJson;
 use crate::PlatformState;
@@ -30,6 +29,6 @@ async fn check(
     ApiJson(body): ApiJson<CheckBody>,
 ) -> std::result::Result<Json<Decision>, ApiError> {
     let text = body.text;
-    let decision = offload(&platform, move |p| Ok(p.moderate(&text))).await?;
+    let decision = async { let p = &platform; p.moderate(&text) }.await;
     Ok(Json(decision))
 }

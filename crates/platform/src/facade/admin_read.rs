@@ -7,15 +7,17 @@
 //! 2. PG 复用主进程共享池，强制会话默认只读。
 //! 3. 缺表显式报错，不返回全 0 看板；工单状态用 `wxlike-report` 的类型解码。
 
-use std::ops::Deref;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sqlx::pool::PoolConnection;
 use sqlx::Postgres;
+use tokio::sync::Mutex as TokioMutex;
 use wxlike_core::text::escape_like;
 use wxlike_report::{Ticket, TicketRecord};
 
@@ -39,6 +41,7 @@ pub enum AdminReadError {
     Codec(String),
 }
 
+#[async_trait::async_trait]
 impl From<PlatformError> for AdminReadError {
     fn from(e: PlatformError) -> Self {
         match e {
@@ -130,7 +133,7 @@ pub struct UserRow {
 }
 
 impl UserRow {
-    fn from_row(r: &StorageRow<'_>) -> PlatformResult<Self> {
+    fn from_row(r: &StorageRow) -> PlatformResult<Self> {
         Ok(Self {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -154,7 +157,7 @@ pub struct GroupRow {
 }
 
 impl GroupRow {
-    fn from_row(r: &StorageRow<'_>) -> PlatformResult<Self> {
+    fn from_row(r: &StorageRow) -> PlatformResult<Self> {
         Ok(Self {
             id: r.get(0)?,
             name: r.get(1)?,
@@ -178,7 +181,7 @@ pub struct AuditRow {
 }
 
 impl AuditRow {
-    fn from_row(r: &StorageRow<'_>) -> PlatformResult<Self> {
+    fn from_row(r: &StorageRow) -> PlatformResult<Self> {
         Ok(Self {
             id: r.get(0)?,
             at_ms: r.get(1)?,
@@ -232,7 +235,7 @@ fn build_ticket(load: TicketRecord) -> Result<Ticket> {
         .map_err(|err| AdminReadError::BadInput(err.to_string()))
 }
 
-fn decode_ticket_row(r: &StorageRow<'_>) -> PlatformResult<TicketRecord> {
+fn decode_ticket_row(r: &StorageRow) -> PlatformResult<TicketRecord> {
     let cols: wxlike_report::TicketColumns = (
         r.get(0)?,
         r.get(1)?,
@@ -511,56 +514,56 @@ struct Gauge {
     friend_requests_pending: i64,
 }
 
-fn scalar(c: &StorageConnection<'_>, sql: &str) -> PlatformResult<i64> {
-    c.query_row(sql, Params::new(Vec::new()), |r| r.get(0))
+async fn scalar(c: &StorageConnection, sql: &str) -> PlatformResult<i64> {
+    c.query_row(sql, Params::new(Vec::new()), |r| r.get(0)).await
 }
 
-fn scalar1(c: &StorageConnection<'_>, sql: &str, v: i64) -> PlatformResult<i64> {
-    c.query_row(sql, Params::new(vec![Param::Int(v)]), |r| r.get(0))
+async fn scalar1(c: &StorageConnection, sql: &str, v: i64) -> PlatformResult<i64> {
+    c.query_row(sql, Params::new(vec![Param::Int(v)]), |r| r.get(0)).await
 }
 
-fn gauge_counts(c: &StorageConnection<'_>, now: i64, day: i64) -> PlatformResult<Gauge> {
+async fn gauge_counts(c: &StorageConnection, now: i64, day: i64) -> PlatformResult<Gauge> {
     Ok(Gauge {
-        users_total: scalar(c, "SELECT COUNT(*) FROM users")?,
+        users_total: scalar(c, "SELECT COUNT(*) FROM users").await?,
         users_created_24h: scalar1(
             c,
             "SELECT COUNT(*) FROM users WHERE created_at >= ?1",
             now - day,
-        )?,
+        ).await?,
         active_sessions: scalar1(
             c,
             "SELECT COUNT(*) FROM sessions WHERE expires_at > ?1",
             now,
-        )?,
-        groups_total: scalar(c, "SELECT COUNT(*) FROM groups")?,
-        communities_total: scalar(c, "SELECT COUNT(*) FROM communities")?,
-        conversations: scalar(c, "SELECT COUNT(*) FROM owner_seq")?,
-        message_seqs: scalar(c, "SELECT COALESCE(SUM(seq), 0) FROM owner_seq")?,
+        ).await?,
+        groups_total: scalar(c, "SELECT COUNT(*) FROM groups").await?,
+        communities_total: scalar(c, "SELECT COUNT(*) FROM communities").await?,
+        conversations: scalar(c, "SELECT COUNT(*) FROM owner_seq").await?,
+        message_seqs: scalar(c, "SELECT COALESCE(SUM(seq), 0) FROM owner_seq").await?,
         reports_open: scalar(
             c,
             "SELECT COUNT(*) FROM reports WHERE state IN ('open','triaged','actioned')",
-        )?,
+        ).await?,
         reports_over_24h: scalar1(
             c,
             "SELECT COUNT(*) FROM reports \
              WHERE state IN ('open','triaged','actioned') AND created_at < ?1",
             now - day,
-        )?,
-        moderation_held: scalar(c, "SELECT COUNT(*) FROM moderation_queue")?,
+        ).await?,
+        moderation_held: scalar(c, "SELECT COUNT(*) FROM moderation_queue").await?,
         friend_requests_pending: scalar(
             c,
             "SELECT COUNT(*) FROM friend_requests WHERE status = 'pending'",
-        )?,
+        ).await?,
     })
 }
 
-fn audit_in_sample(c: &StorageConnection<'_>, cutoff: i64) -> PlatformResult<i64> {
+async fn audit_in_sample(c: &StorageConnection, cutoff: i64) -> PlatformResult<i64> {
     c.query_row(
         "SELECT COUNT(*) FROM (SELECT at_ms FROM audit_log ORDER BY id DESC LIMIT ?1) \
          WHERE at_ms >= ?2",
         Params::new(vec![Param::Int(AUDIT_SAMPLE_ROWS), Param::Int(cutoff)]),
         |r| r.get(0),
-    )
+    ).await
 }
 
 /// 只读 PG 连接包装：sqlx 的 `PoolConnection` 在 Drop 时会向 Tokio runtime
@@ -568,44 +571,39 @@ fn audit_in_sample(c: &StorageConnection<'_>, cutoff: i64) -> PlatformResult<i64
 /// "this functionality requires a Tokio context"；因此把归还放到共享池的
 /// 专属 runtime 内完成。
 struct PgReadConn {
-    conn: Option<Mutex<PoolConnection<Postgres>>>,
+    conn: Option<Arc<TokioMutex<PoolConnection<Postgres>>>>,
     pool: PostgresPool,
 }
 
 impl PgReadConn {
     fn new(conn: PoolConnection<Postgres>, pool: PostgresPool) -> Self {
         Self {
-            conn: Some(Mutex::new(conn)),
+            conn: Some(Arc::new(TokioMutex::new(conn))),
             pool,
         }
     }
 
-    fn pool(&self) -> &PostgresPool {
-        &self.pool
-    }
-}
-
-impl Deref for PgReadConn {
-    type Target = Mutex<PoolConnection<Postgres>>;
-
-    fn deref(&self) -> &Self::Target {
-        match &self.conn {
-            Some(conn) => conn,
-            None => unreachable!("PgReadConn::conn is emptied only during Drop"),
+    fn port(&self) -> StorageConnection {
+        StorageConnection::PostgresTx {
+            conn: Arc::clone(self.conn.as_ref().expect("PgReadConn conn present")),
         }
     }
 }
 
+#[async_trait::async_trait]
 impl Drop for PgReadConn {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
-            self.pool.block_on(async move { drop(conn) });
+            if let Ok(conn) = Arc::try_unwrap(conn) {
+                let conn = conn.into_inner();
+                self.pool.shared().block_on(async move { drop(conn) });
+            }
         }
     }
 }
 
 enum ReadBackend {
-    Sqlite(Mutex<Connection>),
+    Sqlite(Arc<Mutex<Connection>>),
     Postgres { conn: PgReadConn },
 }
 
@@ -630,8 +628,9 @@ impl AdminRead {
     }
 
     pub fn from_pool(pool: PostgresPool) -> Result<Self> {
-        let acquired = pool.block_on(async {
-            let mut conn = pool
+        let pool_for_acquire = pool.clone();
+        let conn = pool.shared().block_on(async move {
+            let mut conn = pool_for_acquire
                 .pool()
                 .acquire()
                 .await
@@ -649,7 +648,7 @@ impl AdminRead {
         Ok(Self {
             inner: Arc::new(ReadInner {
                 backend: ReadBackend::Postgres {
-                    conn: PgReadConn::new(acquired, pool),
+                    conn: PgReadConn::new(conn, pool),
                 },
                 open_mode: "query_only",
                 postgres: true,
@@ -684,7 +683,7 @@ impl AdminRead {
         conn.pragma_update(None, "query_only", "ON")?;
         Ok(Self {
             inner: Arc::new(ReadInner {
-                backend: ReadBackend::Sqlite(Mutex::new(conn)),
+                backend: ReadBackend::Sqlite(Arc::new(Mutex::new(conn))),
                 open_mode: if read_only { "read_only" } else { "query_only" },
                 postgres: false,
             }),
@@ -695,29 +694,23 @@ impl AdminRead {
         self.inner.open_mode
     }
 
-    fn with_conn<T>(
-        &self,
-        run: impl FnOnce(&StorageConnection<'_>) -> PlatformResult<T>,
-    ) -> Result<T> {
-        match &self.inner.backend {
-            ReadBackend::Sqlite(m) => {
-                let guard = m.lock().unwrap_or_else(PoisonError::into_inner);
-                let conn = StorageConnection::Sqlite(guard);
-                run(&conn).map_err(AdminReadError::from)
-            }
-            ReadBackend::Postgres { conn } => {
-                let port = StorageConnection::PostgresTx {
-                    conn,
-                    pool: conn.pool(),
-                };
-                run(&port).map_err(AdminReadError::from)
-            }
-        }
+    async fn with_conn<T, F, Fut>(&self, run: F) -> Result<T>
+    where
+        F: FnOnce(StorageConnection) -> Fut,
+        Fut: std::future::Future<Output = PlatformResult<T>>,
+    {
+        let port = match &self.inner.backend {
+            ReadBackend::Sqlite(m) => StorageConnection::SqliteTx {
+                conn: Arc::clone(m),
+            },
+            ReadBackend::Postgres { conn } => conn.port(),
+        };
+        run(port).await.map_err(AdminReadError::from)
     }
 
-    pub fn missing_tables(&self) -> Result<Vec<String>> {
+    pub async fn missing_tables(&self) -> Result<Vec<String>> {
         let pg = self.inner.postgres;
-        self.with_conn(|c| {
+        self.with_conn(move |c| async move {
             let mut missing = Vec::new();
             let sql = if pg {
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ?1"
@@ -725,25 +718,28 @@ impl AdminRead {
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1"
             };
             for table in REQUIRED_TABLES {
-                let one: i64 = c.query_row(
-                    sql,
-                    Params::new(vec![Param::Text(table.to_string())]),
-                    |r| r.get(0),
-                )?;
+                let one: i64 = c
+                    .query_row(
+                        sql,
+                        Params::new(vec![Param::Text(table.to_string())]),
+                        |r| r.get(0),
+                    )
+                    .await?;
                 if one == 0 {
                     missing.push(table.to_string());
                 }
             }
             Ok(missing)
         })
+        .await
     }
 
-    pub fn stats(&self) -> Result<Stats> {
+    pub async fn stats(&self) -> Result<Stats> {
         let now = now_ms();
         let day = 24 * 60 * 60 * 1000;
-        self.with_conn(|c| {
-            let gauge = gauge_counts(c, now, day)?;
-            let audit_in_sample_24h = audit_in_sample(c, now - day)?;
+        self.with_conn(move |c| async move {
+            let gauge = gauge_counts(&c, now, day).await?;
+            let audit_in_sample_24h = audit_in_sample(&c, now - day).await?;
             Ok(Stats {
                 at_ms: now,
                 users_total: gauge.users_total,
@@ -761,11 +757,13 @@ impl AdminRead {
                 audit_in_sample_24h,
             })
         })
+        .await
     }
 
-    pub fn users(&self, filter: &ListFilter) -> Result<Paged<UserRow>> {
+    pub async fn users(&self, filter: &ListFilter) -> Result<Paged<UserRow>> {
         let now = now_ms();
-        self.with_conn(|c| {
+        let filter = filter.clone();
+        self.with_conn(move |c| async move {
             let mut sql = String::from(USERS_HEAD);
             let mut pattern: Option<String> = None;
             if let Some(q) = filter.q.as_deref() {
@@ -775,15 +773,19 @@ impl AdminRead {
             sql.push_str(" ORDER BY created_at DESC LIMIT ?1 OFFSET ?2");
 
             let total: i64 = match &pattern {
-                Some(p) => c.query_row(
-                    "SELECT COUNT(*) FROM users WHERE name LIKE ?1 ESCAPE '\\'",
-                    Params::new(vec![Param::Text(p.clone())]),
-                    |r| r.get(0),
-                )?,
+                Some(p) => {
+                    c.query_row(
+                        "SELECT COUNT(*) FROM users WHERE name LIKE ?1 ESCAPE '\\'",
+                        Params::new(vec![Param::Text(p.clone())]),
+                        |r| r.get(0),
+                    )
+                    .await?
+                }
                 None => {
                     c.query_row("SELECT COUNT(*) FROM users", Params::new(Vec::new()), |r| {
                         r.get(0)
-                    })?
+                    })
+                    .await?
                 }
             };
             let binds = match &pattern {
@@ -800,62 +802,78 @@ impl AdminRead {
                 ],
             };
             let stmt = c.prepare(&sql)?;
-            let rows = stmt.query_map(Params::new(binds), UserRow::from_row)?;
+            let rows = stmt
+                .query_map(Params::new(binds), UserRow::from_row)
+                .await?;
             let rows = rows.collect::<PlatformResult<Vec<_>>>()?;
             Ok(Paged::new(total, filter.limit, filter.offset, rows))
         })
+        .await
     }
 
-    pub fn groups(&self, filter: &ListFilter) -> Result<Paged<GroupRow>> {
-        self.with_conn(|c| {
-            let total: i64 = c.query_row(
-                "SELECT COUNT(*) FROM groups",
-                Params::new(Vec::new()),
-                |r| r.get(0),
-            )?;
+    pub async fn groups(&self, filter: &ListFilter) -> Result<Paged<GroupRow>> {
+        let filter = filter.clone();
+        self.with_conn(move |c| async move {
+            let total: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM groups",
+                    Params::new(Vec::new()),
+                    |r| r.get(0),
+                )
+                .await?;
             let stmt = c.prepare(GROUPS_SQL)?;
-            let rows = stmt.query_map(
-                Params::new(vec![Param::Int(filter.limit), Param::Int(filter.offset)]),
-                GroupRow::from_row,
-            )?;
+            let rows = stmt
+                .query_map(
+                    Params::new(vec![Param::Int(filter.limit), Param::Int(filter.offset)]),
+                    GroupRow::from_row,
+                )
+                .await?;
             let rows = rows.collect::<PlatformResult<Vec<_>>>()?;
             Ok(Paged::new(total, filter.limit, filter.offset, rows))
         })
+        .await
     }
 
-    pub fn audit(&self, f: &AuditFilter) -> Result<Paged<AuditRow>> {
+    pub async fn audit(&self, f: &AuditFilter) -> Result<Paged<AuditRow>> {
         let mut clause = f.clause();
-        self.with_conn(|c| {
+        let (limit, offset) = (f.limit, f.offset);
+        self.with_conn(move |c| async move {
             Paged::query(
-                c,
+                &c,
                 &mut clause,
                 "audit_log",
                 "id, at_ms, actor, action, target, detail",
                 " ORDER BY id DESC",
-                f.limit,
-                f.offset,
+                limit,
+                offset,
                 AuditRow::from_row,
             )
+            .await
         })
+        .await
     }
 
-    pub fn reports(&self, f: &ReportFilter) -> Result<Paged<TicketRow>> {
+    pub async fn reports(&self, f: &ReportFilter) -> Result<Paged<TicketRow>> {
         let mut clause = f.clause();
-        let (total, loads) = self.with_conn(|c| {
-            let total: i64 = {
-                let sql = format!("SELECT COUNT(*) FROM reports{}", clause.sql);
-                c.query_row(&sql, clause.params(), |r| r.get(0))?
-            };
-            let sql = format!(
-                "{REPORTS_HEAD}{}",
-                clause.finish(" ORDER BY created_at ASC", f.limit, f.offset)
-            );
-            let stmt = c.prepare(&sql)?;
-            let loads = stmt
-                .query_map(clause.params(), decode_ticket_row)?
-                .collect::<PlatformResult<Vec<_>>>()?;
-            Ok((total, loads))
-        })?;
+        let (limit, offset) = (f.limit, f.offset);
+        let (total, loads) = self
+            .with_conn(move |c| async move {
+                let total: i64 = {
+                    let sql = format!("SELECT COUNT(*) FROM reports{}", clause.sql);
+                    c.query_row(&sql, clause.params(), |r| r.get(0)).await?
+                };
+                let sql = format!(
+                    "{REPORTS_HEAD}{}",
+                    clause.finish(" ORDER BY created_at ASC", limit, offset)
+                );
+                let stmt = c.prepare(&sql)?;
+                let loads = stmt
+                    .query_map(clause.params(), decode_ticket_row)
+                    .await?
+                    .collect::<PlatformResult<Vec<_>>>()?;
+                Ok((total, loads))
+            })
+            .await?;
         let mut rows = Vec::with_capacity(loads.len());
         for load in loads {
             let ticket = build_ticket(load)?;
@@ -865,18 +883,22 @@ impl AdminRead {
                 overdue: false,
             });
         }
-        Ok(Paged::new(total, f.limit, f.offset, rows))
+        Ok(Paged::new(total, limit, offset, rows))
     }
 
-    pub fn report(&self, id: &str) -> Result<Option<Ticket>> {
+    pub async fn report(&self, id: &str) -> Result<Option<Ticket>> {
         let sql = format!("{REPORTS_HEAD} WHERE id = ?1");
-        let res = self.with_conn(|c| {
-            c.query_row(
-                &sql,
-                Params::new(vec![Param::Text(id.to_string())]),
-                decode_ticket_row,
-            )
-        });
+        let id = id.to_string();
+        let res = self
+            .with_conn(move |c| async move {
+                c.query_row(
+                    &sql,
+                    Params::new(vec![Param::Text(id)]),
+                    decode_ticket_row,
+                )
+                .await
+            })
+            .await;
         match res {
             Ok(load) => Ok(Some(build_ticket(load)?)),
             Err(AdminReadError::NotFound) => Ok(None),
@@ -884,50 +906,57 @@ impl AdminRead {
         }
     }
 
-    pub fn moderation(&self, filter: &ListFilter) -> Result<Paged<HeldRow>> {
-        self.with_conn(|c| {
-            let total: i64 = c.query_row(
-                "SELECT COUNT(*) FROM moderation_queue",
-                Params::new(Vec::new()),
-                |r| r.get(0),
-            )?;
+    pub async fn moderation(&self, filter: &ListFilter) -> Result<Paged<HeldRow>> {
+        let filter = filter.clone();
+        self.with_conn(move |c| async move {
+            let total: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM moderation_queue",
+                    Params::new(Vec::new()),
+                    |r| r.get(0),
+                )
+                .await?;
             let stmt = c.prepare(
                 "SELECT id, conv_id, sender, text, labels, decision, created_at \
                  FROM moderation_queue ORDER BY created_at ASC LIMIT ?1 OFFSET ?2",
             )?;
-            let rows = stmt.query_map(
-                Params::new(vec![Param::Int(filter.limit), Param::Int(filter.offset)]),
-                |r| {
-                    Ok(HeldRow {
-                        id: r.get(0)?,
-                        conv_id: r.get(1)?,
-                        sender: r.get(2)?,
-                        text: r.get(3)?,
-                        labels: serde_json::from_str::<Vec<String>>(&r.get::<_, String>(4)?)
-                            .unwrap_or_default(),
-                        decision: r.get(5)?,
-                        created_at: r.get(6)?,
-                    })
-                },
-            )?;
+            let rows = stmt
+                .query_map(
+                    Params::new(vec![Param::Int(filter.limit), Param::Int(filter.offset)]),
+                    |r| {
+                        Ok(HeldRow {
+                            id: r.get(0)?,
+                            conv_id: r.get(1)?,
+                            sender: r.get(2)?,
+                            text: r.get(3)?,
+                            labels: serde_json::from_str::<Vec<String>>(&r.get::<_, String>(4)?)
+                                .unwrap_or_default(),
+                            decision: r.get(5)?,
+                            created_at: r.get(6)?,
+                        })
+                    },
+                )
+                .await?;
             let rows = rows.collect::<PlatformResult<Vec<_>>>()?;
             Ok(Paged::new(total, filter.limit, filter.offset, rows))
         })
+        .await
     }
 
+    /// 测试专用同步直写：SQLite 直接锁连接；PG 在共享 runtime 上驱动。
     #[cfg(test)]
-    fn debug_execute(&self, sql: &str) -> Result<usize> {
+    async fn debug_execute(&self, sql: &str) -> Result<usize> {
         match &self.inner.backend {
             ReadBackend::Sqlite(m) => {
                 let conn = m.lock().unwrap_or_else(PoisonError::into_inner);
                 conn.execute(sql, []).map_err(AdminReadError::from)
             }
             ReadBackend::Postgres { conn } => {
-                let port = StorageConnection::PostgresTx {
-                    conn,
-                    pool: conn.pool(),
-                };
-                port.execute(sql, Params::new(Vec::new()))
+                let port = conn.port();
+                let sql = sql.to_string();
+                let pool = conn.pool.clone();
+                pool.shared()
+                    .block_on(async move { port.execute(&sql, Params::new(Vec::new())).await })
                     .map(|_| 0)
                     .map_err(AdminReadError::from)
             }
@@ -936,8 +965,8 @@ impl AdminRead {
 }
 
 impl<T> Paged<T> {
-    fn query<F>(
-        conn: &StorageConnection<'_>,
+    async fn query<F>(
+        conn: &StorageConnection,
         clause: &mut Clause,
         table: &str,
         cols: &str,
@@ -947,11 +976,11 @@ impl<T> Paged<T> {
         row: F,
     ) -> PlatformResult<Self>
     where
-        F: Fn(&StorageRow<'_>) -> PlatformResult<T>,
+        F: Fn(&StorageRow) -> PlatformResult<T>,
     {
         let total = {
             let sql = format!("SELECT count(*) FROM {table}{}", clause.sql);
-            conn.query_row(&sql, clause.params(), |r| r.get(0))?
+            conn.query_row(&sql, clause.params(), |r| r.get(0)).await?
         };
         let sql = format!(
             "SELECT {cols} FROM {table}{}",
@@ -959,7 +988,8 @@ impl<T> Paged<T> {
         );
         let stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(clause.params(), |r| row(r))?
+            .query_map(clause.params(), |r| row(r))
+            .await?
             .collect::<PlatformResult<Vec<_>>>()?;
         Ok(Self::new(total, limit, offset, rows))
     }
@@ -988,15 +1018,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn strict_read_only_path_blocks_writes() {
+    #[tokio::test]
+    async fn strict_read_only_path_blocks_writes() {
         let path = temp_path("strict");
         let p = Platform::open(Some(path.to_str().unwrap())).unwrap();
         let read = AdminRead::open(&path).unwrap();
         assert_eq!(read.open_mode(), "read_only");
         let err = read
             .debug_execute("UPDATE users SET name = 'pwned' WHERE name = 'alice'")
-            .unwrap_err();
+            .await.unwrap_err();
         let detail = match &err {
             AdminReadError::Sqlite(e) => e.to_string(),
             other => other.to_string(),
@@ -1010,8 +1040,8 @@ mod tests {
         cleanup(&path);
     }
 
-    #[test]
-    fn reopened_after_clean_close_is_still_unwritable() {
+    #[tokio::test]
+    async fn reopened_after_clean_close_is_still_unwritable() {
         let path = temp_path("closed");
         {
             let _p = Platform::open(Some(path.to_str().unwrap())).unwrap();
@@ -1024,7 +1054,7 @@ mod tests {
         );
         assert!(read
             .debug_execute("INSERT INTO users(id) VALUES('x')")
-            .is_err());
+            .await.is_err());
         cleanup(&path);
     }
 }

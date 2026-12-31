@@ -92,6 +92,20 @@
       "src": "server/src",
       "status": "covered",
       "note": "服务端 mount/handler 层（server/src/*_mount.rs 与 lib.rs）是 ADR-28 的主战场之一，server/src 本就在 SCAN_ROOTS；补登记以消掉未登记红。#684 3B-3d 新增 sqlx 0.9 仅用于纯 async 的 mini_pg.rs（M035 mini 控制面 apps/grants/installs PG 仓储），不引入 block_on/独立 Runtime/spawn_blocking；JSON MiniService 与 JsonMiniStore 保留给 SQLite/测试模式零回归。"
+    },
+    {
+      "crate": "wxlike-identity",
+      "manifest": "crates/features/identity/Cargo.toml",
+      "src": "crates/features/identity/src",
+      "status": "covered",
+      "note": "A2 async 共享存储端口：identity 生产依赖同时含 tokio+rusqlite；crates/features 已在 ADR-28 SCAN_ROOTS 递归覆盖，登记 covered 防 async 持锁退化。"
+    },
+    {
+      "crate": "wxlike-relations",
+      "manifest": "crates/features/relations/Cargo.toml",
+      "src": "crates/features/relations/src",
+      "status": "covered",
+      "note": "A2 async 共享存储端口：relations 生产依赖同时含 tokio+rusqlite；crates/features 已在 ADR-28 SCAN_ROOTS 递归覆盖，登记 covered 防 async 持锁退化。"
     }
   ]
 }

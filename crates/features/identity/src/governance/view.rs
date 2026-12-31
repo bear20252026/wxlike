@@ -6,6 +6,7 @@
 //!
 //! 跨域计数（群数/举报数）经 [`UserMetadataPort`] 注入：identity 不直接读
 //! relations / 平台 reports 表。测试与未装配场景可用 [`NoCounts`]（计 0）。
+use async_trait::async_trait;
 
 use serde::Serialize;
 
@@ -49,11 +50,12 @@ pub struct AdminUserView {
 /// 未装配跨域计数时的占位实现（计 0）。生产装配由 G00 注入真实端口。
 pub struct NoCounts;
 
+#[async_trait]
 impl UserMetadataPort for NoCounts {
-    fn group_count(&self, _user_id: &str) -> Result<i64> {
+    async fn group_count(&self, _user_id: &str) -> Result<i64> {
         Ok(0)
     }
-    fn report_count(&self, _user_id: &str) -> Result<i64> {
+    async fn report_count(&self, _user_id: &str) -> Result<i64> {
         Ok(0)
     }
 }
@@ -91,8 +93,8 @@ pub async fn user_view_with<E: SqlExec + ?Sized>(
         created_at,
         last_seen_ms,
         device_count,
-        group_count: counts.group_count(&target)?,
-        report_count: counts.report_count(&target)?,
+        group_count: counts.group_count(&target).await?,
+        report_count: counts.report_count(&target).await?,
         suspended_until_ms: until_ms,
         labels,
     })
@@ -202,16 +204,17 @@ mod tests {
     use rusqlite::Connection;
 
     struct FixedCounts;
-    impl UserMetadataPort for FixedCounts {
-        fn group_count(&self, _user_id: &str) -> Result<i64> {
+    #[async_trait]
+impl UserMetadataPort for FixedCounts {
+        async fn group_count(&self, _user_id: &str) -> Result<i64> {
             Ok(3)
         }
-        fn report_count(&self, _user_id: &str) -> Result<i64> {
+        async fn report_count(&self, _user_id: &str) -> Result<i64> {
             Ok(2)
         }
     }
 
-    fn admin_token(conn: &Connection) -> String {
+    async fn admin_token(conn: &Connection) -> String {
         let reg = Registration {
             platform: "desktop".into(),
             ..Default::default()
@@ -225,14 +228,14 @@ mod tests {
         ).await
         .unwrap();
         crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
-            .unwrap()
+            .await.unwrap()
             .access_token
     }
 
     #[tokio::test]
     async fn view_serializes_exactly_the_whitelist() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         let view = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
             &token,
@@ -255,7 +258,7 @@ mod tests {
     #[tokio::test]
     async fn view_never_carries_message_content() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         // 即便库里别处有正文，视图结构体也没有承载它的字段。
         let view = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -277,7 +280,7 @@ mod tests {
     #[tokio::test]
     async fn device_view_never_carries_the_identity_key() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         let view = device_view_with(&SqliteExec(&conn), &token, "dev-ops00001", 1_000).await.unwrap();
         assert_eq!(view.user_id, "ops");
         let text = serde_json::to_string(&view).unwrap();
@@ -304,7 +307,7 @@ mod tests {
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .unwrap();
+                .await.unwrap();
         let err = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
             &user.access_token,

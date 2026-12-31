@@ -286,14 +286,14 @@ async fn mute_action_carries_its_duration_and_ban_needs_superadmin() {
     // ban 是 destructive：另开一张已分诊的工单，用 moderator 试，必须被角色门挡下
     let fresh = p
         .create_report(
-            &p.user_id_by_name("carol").unwrap().unwrap(),
+            &p.user_id_by_name("carol").await.unwrap().unwrap(),
             "user",
-            &p.user_id_by_name("dave").unwrap().unwrap(),
+            &p.user_id_by_name("dave").await.unwrap().unwrap(),
             wxlike_report::Reason::Fraud,
             "疑似诈骗号",
         )
-        .unwrap();
-    p.triage_report(&fresh.id, "seed", "先分诊").unwrap();
+        .await.unwrap();
+    p.triage_report(&fresh.id, "seed", "先分诊").await.unwrap();
     let (status, body) = call(
         &router,
         req(

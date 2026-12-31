@@ -51,7 +51,7 @@ pub struct SecretState {
 
 impl Platform {
     /// 开/关秘密聊天并设置消失消息 TTL。
-    pub(crate) fn set_secret_chat(
+    pub(crate) async fn set_secret_chat(
         &self,
         user_id: &str,
         conv_id: &str,
@@ -71,7 +71,7 @@ impl Platform {
             enabled,
             ttl_ms as i64,
             wxlike_core::types::now_ms() as i64,
-        )?;
+        ).await?;
         Ok(SecretState {
             conv_id,
             enabled,
@@ -79,10 +79,10 @@ impl Platform {
         })
     }
 
-    pub(crate) fn secret_state(&self, conv_id: &str) -> Result<SecretState> {
+    pub(crate) async fn secret_state(&self, conv_id: &str) -> Result<SecretState> {
         let conv_id = validate::conv(conv_id)?.to_string();
         let c = self.db().acquire();
-        let row = secret_repo::settings(&c, &conv_id)?;
+        let row = secret_repo::settings(&c, &conv_id).await?;
         Ok(match row {
             Some((enabled, ttl)) => SecretState {
                 conv_id,
@@ -98,13 +98,13 @@ impl Platform {
     }
 
     /// 会话是否处于秘密聊天模式（发送端据此选择密文路径 + 禁止转发）。
-    pub(crate) fn is_secret_conv(&self, conv_id: &str) -> Result<bool> {
-        Ok(self.secret_state(conv_id)?.enabled)
+    pub(crate) async fn is_secret_conv(&self, conv_id: &str) -> Result<bool> {
+        Ok(self.secret_state(conv_id).await?.enabled)
     }
 
     /// 两端身份公钥 → 60 位安全码。顺序无关（内部排序），换设备即变化。
-    pub(crate) fn safety_number(&self, a: &str, b: &str) -> Result<String> {
-        let (ka, kb) = (self.identity_of(a)?, self.identity_of(b)?);
+    pub(crate) async fn safety_number(&self, a: &str, b: &str) -> Result<String> {
+        let (ka, kb) = (self.identity_of(a).await?, self.identity_of(b).await?);
         let (first, second) = if ka <= kb { (ka, kb) } else { (kb, ka) };
         let mut hasher = Sha256::new();
         hasher.update(first.as_bytes());
@@ -120,20 +120,20 @@ impl Platform {
         Ok(out)
     }
 
-    fn identity_of(&self, user_id: &str) -> Result<String> {
+    async fn identity_of(&self, user_id: &str) -> Result<String> {
         let c = self.db().acquire();
-        secret_repo::identity(&c, user_id)?.ok_or(PlatformError::NotFound)
+        secret_repo::identity(&c, user_id).await?.ok_or(PlatformError::NotFound)
     }
 
     /// 记录"我已核对过对方安全码"。`peer_identity` 与当前密钥不一致时拒绝，
     /// 防止拿旧密钥的核对结果冒充新设备。
-    pub(crate) fn verify_peer(
+    pub(crate) async fn verify_peer(
         &self,
         user_id: &str,
         peer_id: &str,
         peer_identity: &str,
     ) -> Result<()> {
-        let current = self.identity_of(peer_id)?;
+        let current = self.identity_of(peer_id).await?;
         if current != peer_identity {
             return Err(PlatformError::BadInput(
                 "identity changed since verification",
@@ -147,16 +147,16 @@ impl Platform {
             user_id,
             peer_identity,
             wxlike_core::types::now_ms() as i64,
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// 核对状态：`Some(at_ms)` 且密钥未变才算已核对。
-    pub(crate) fn verification_of(&self, user_id: &str, peer_id: &str) -> Result<Option<i64>> {
+    pub(crate) async fn verification_of(&self, user_id: &str, peer_id: &str) -> Result<Option<i64>> {
         let conv = crate::direct_conv_id(user_id, peer_id);
-        let current = self.identity_of(peer_id)?;
+        let current = self.identity_of(peer_id).await?;
         let c = self.db().acquire();
-        let row = secret_repo::verification(&c, &conv, user_id)?;
+        let row = secret_repo::verification(&c, &conv, user_id).await?;
         Ok(match row {
             Some((identity, at)) if identity == current => Some(at),
             _ => None,

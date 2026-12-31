@@ -259,8 +259,8 @@ impl Store {
 mod tests {
     use super::*;
 
-    #[test]
-    fn migration_is_idempotent_and_brings_every_table() {
+    #[tokio::test]
+    async fn migration_is_idempotent_and_brings_every_table() {
         let store = Store::open_memory().unwrap();
         let before = store.tables().unwrap();
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
@@ -281,8 +281,8 @@ mod tests {
         assert_eq!(store.tables().unwrap(), before);
     }
 
-    #[test]
-    fn rollback_removes_only_its_own_tables() {
+    #[tokio::test]
+    async fn rollback_removes_only_its_own_tables() {
         let store = Store::open_memory().unwrap();
         // 模拟 D3 既有表存在
         store
@@ -309,8 +309,8 @@ mod tests {
         assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
     }
 
-    #[test]
-    fn audit_is_append_only_at_the_database_level() {
+    #[tokio::test]
+    async fn audit_is_append_only_at_the_database_level() {
         let store = Store::open_memory().unwrap();
         let conn = store.lock();
         conn.execute(
@@ -328,8 +328,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_existing_v2_database_is_upgraded_and_journal_is_removed() {
+    #[tokio::test]
+    async fn an_existing_v2_database_is_upgraded_and_journal_is_removed() {
         // 老库（0001+0002，user_version=2）里还可能有旧 g14_journal 行；
         // 升级到最新 schema 后第 3 套账本表必须消失，不保留双账本。
         let path = std::env::temp_dir().join(format!(
@@ -357,8 +357,8 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
-    fn audit_write_failures_survive_a_restart() {
+    #[tokio::test]
+    async fn audit_write_failures_survive_a_restart() {
         // M-09：失败计数落库，重启接着数；内存里与库里必须是同一个数。
         let path = std::env::temp_dir().join(format!(
             "wxlike-admin-m09-{}.db",
@@ -390,8 +390,8 @@ mod tests {
         assert_eq!(persisted, 2);
     }
 
-    #[test]
-    fn newer_schema_is_refused_instead_of_guessed() {
+    #[tokio::test]
+    async fn newer_schema_is_refused_instead_of_guessed() {
         let path = std::env::temp_dir().join(format!(
             "wxlike-admin-g14-{}.db",
             wxlike_platform::random_hex(8)

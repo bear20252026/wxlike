@@ -79,10 +79,11 @@ pub async fn command_audit(
     }
     let action = format!("cmd.{command}");
     let detail = format!("status={} method={method}", response.status().as_u16());
-    if let Err(err) = crate::db::offload(&platform, move |p| {
-        p.audit(&actor, &action, &path, &detail);
-        Ok(())
-    })
+    if let Err(err) = async {
+        let p = &platform;
+        p.audit(&actor, &action, &path, &detail).await;
+        Ok::<(), crate::PlatformError>(())
+    }
     .await
     {
         // 审计写失败不改变响应（审计是增强，不是可用性单点），但必须显式告警。
@@ -141,8 +142,8 @@ mod tests {
     #[tokio::test]
     async fn authenticated_command_header_is_audited() {
         let p = std::sync::Arc::new(Platform::in_memory().expect("in-memory platform"));
-        let uid = p.register("alice", "pw").expect("register");
-        let token = p.create_session(&uid, 60_000).expect("session");
+        let uid = p.register("alice", "pw").await.expect("register");
+        let token = p.create_session(&uid, 60_000).await.expect("session");
         let router = Platform::router(p.clone());
 
         let req = Request::builder()

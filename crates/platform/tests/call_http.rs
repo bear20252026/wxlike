@@ -21,7 +21,7 @@ async fn group_room() -> (Router, String, String, String, String, String, String
     let (dave, td) = signup(&Platform::router(state.clone()), "dave").await;
     let conv = state
         .create_group(&alice, "通话群", &[bob, carol.clone()])
-        .expect("create group");
+        .await.expect("create group");
     (
         app(state),
         alice,
@@ -326,7 +326,7 @@ async fn posted_room_signal_is_also_pushed_over_event_sink() {
     let (bob, tb) = signup(&app, "room-bob").await;
     let conv = state
         .create_group(&alice, "信令群", std::slice::from_ref(&bob))
-        .unwrap();
+        .await.unwrap();
 
     let (status, _) = call(
         &app,

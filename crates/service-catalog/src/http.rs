@@ -79,14 +79,14 @@ impl CatalogApp {
 /// 从请求头换取可信 User actor；没带/无效凭据、`Ok(None)`、Admin 受众一律 401，
 /// 绝不相信 body 里的用户 id。resolver 后端故障映射 503（DependencyUnavailable），
 /// **不**折叠成 401，也不回显内部错误。
-fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+async fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
     let Some(token) = wxlike_api::bearer_token(headers) else {
         return Err(ApiError::from(ServiceError::new(
             Code::Unauthorized,
             "missing or malformed session",
         )));
     };
-    match state.resolver.resolve(token) {
+    match state.resolver.resolve(token).await {
         Ok(Some(info)) if info.audience == ApiAudience::User => Ok(info.user_id),
         Ok(Some(_)) => Err(ApiError::from(ServiceError::new(
             Code::Unauthorized,
@@ -200,7 +200,7 @@ fn order_view(order: &Order) -> Value {
 /// 服务目录：遍历全部服务类型，按默认区域投影启用且区域可用的卡片。
 /// 空目录就是空数组（管理后台未配置），不拿静态假数据填充。
 async fn list_services(State(state): State<AppState>, headers: HeaderMap) -> ApiResult<Value> {
-    actor(&state, &headers)?;
+    actor(&state, &headers).await?;
     let mut entries = Vec::new();
     if let Some(directory) = &state.directory {
         for item in directory

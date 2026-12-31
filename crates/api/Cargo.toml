@@ -8,6 +8,7 @@ license.workspace = true
 # 依赖保持轻量：axum/serde 负责 HTTP 投影，wxlike-types 只提供唯一 Bearer 解析，
 # 不引入 SQLite/ffmpeg/QUIC 等重依赖。
 [dependencies]
+async-trait = { workspace = true }
 axum = { version = "0.8", features = ["json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

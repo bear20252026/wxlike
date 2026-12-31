@@ -17,20 +17,20 @@ async fn qr_joinability_matrix() {
     let id = create(&app, &at, "g", std::slice::from_ref(&bob)).await;
 
     // 陌生人：群存在、未解散、public、非成员、审批关 → 可凭邀请加入
-    let j = state.group_qr_joinability(&id, &stranger).unwrap();
+    let j = state.group_qr_joinability(&id, &stranger).await.unwrap();
     assert!(j.exists);
     assert!(!j.dissolved);
     assert_eq!(j.visibility, "public");
     assert!(!j.already_member);
     assert!(!j.approval_required);
     assert!(j.joinable);
-    assert!(state.may_join_by_qr(&id, &stranger).unwrap());
+    assert!(state.may_join_by_qr(&id, &stranger).await.unwrap());
 
     // 已是成员 → 不可再"加入"
-    let j = state.group_qr_joinability(&id, &bob).unwrap();
+    let j = state.group_qr_joinability(&id, &bob).await.unwrap();
     assert!(j.already_member);
     assert!(!j.joinable);
-    assert!(!state.may_join_by_qr(&id, &bob).unwrap());
+    assert!(!state.may_join_by_qr(&id, &bob).await.unwrap());
 
     // 开启审批：仍 joinable，但 approval_required=true（token 入群转 pending）
     let (status, _) = call(
@@ -44,7 +44,7 @@ async fn qr_joinability_matrix() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let j = state.group_qr_joinability(&id, &stranger).unwrap();
+    let j = state.group_qr_joinability(&id, &stranger).await.unwrap();
     assert!(j.approval_required);
     assert!(j.joinable);
 
@@ -60,7 +60,7 @@ async fn qr_joinability_matrix() {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    let j = state.group_qr_joinability(&id, &stranger).unwrap();
+    let j = state.group_qr_joinability(&id, &stranger).await.unwrap();
     assert_eq!(j.visibility, "private");
 
     // 解散后不可加入
@@ -75,13 +75,13 @@ async fn qr_joinability_matrix() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let j = state.group_qr_joinability(&id, &stranger).unwrap();
+    let j = state.group_qr_joinability(&id, &stranger).await.unwrap();
     assert!(j.dissolved);
     assert!(!j.joinable);
-    assert!(!state.may_join_by_qr(&id, &stranger).unwrap());
+    assert!(!state.may_join_by_qr(&id, &stranger).await.unwrap());
 
     // 不存在的群：exists=false、joinable=false，不报错
-    let j = state.group_qr_joinability("gnope", &stranger).unwrap();
+    let j = state.group_qr_joinability("gnope", &stranger).await.unwrap();
     assert!(!j.exists);
     assert!(!j.joinable);
     assert_eq!(j.visibility, "");

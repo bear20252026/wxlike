@@ -99,7 +99,7 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     );
 
     // 审计：字段名在，字段值不在（昵称/签名是个人数据）
-    let audit = st.audit_of(&uid, 50).unwrap();
+    let audit = st.audit_of(&uid, 50).await.unwrap();
     let row = audit
         .iter()
         .find(|(_, action, _, _)| action == "profile.update")
@@ -159,12 +159,12 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     );
 
     // 已注销账号：行只是外键锚点，绝不再接受写入
-    st.schedule_deletion(&uid).unwrap();
+    st.schedule_deletion(&uid).await.unwrap();
     let patch = wxlike_platform::ProfilePatch {
         name: Some("Back".into()),
         ..Default::default()
     };
-    let err = match st.update_profile(&uid, &patch) {
+    let err = match st.update_profile(&uid, &patch).await {
         Ok(_) => panic!("注销后的 profile.update 必须失败，不能回 200"),
         Err(err) => err,
     };
@@ -184,7 +184,7 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
         format!("deleted-{uid}")
     );
     assert!(matches!(
-        st.update_profile(&uid, &patch),
+        st.update_profile(&uid, &patch).await,
         Err(wxlike_platform::PlatformError::NotFound)
     ));
 }

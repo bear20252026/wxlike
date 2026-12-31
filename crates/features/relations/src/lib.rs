@@ -398,8 +398,8 @@ pub(crate) mod testing {
 mod quality_tests {
     use super::*;
 
-    #[test]
-    fn parse_stored_acs_empty_unset_roundtrip_and_corrupt_context() {
+    #[tokio::test]
+    async fn parse_stored_acs_empty_unset_roundtrip_and_corrupt_context() {
         assert_eq!(
             parse_stored_acs("", "friend_acs.mode_want").unwrap(),
             port::Acs::UNSET
@@ -416,8 +416,8 @@ mod quality_tests {
         ));
     }
 
-    #[test]
-    fn ensure_column_adds_once_is_idempotent_and_applies_default() {
+    #[tokio::test]
+    async fn ensure_column_adds_once_is_idempotent_and_applies_default() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY);")
             .unwrap();

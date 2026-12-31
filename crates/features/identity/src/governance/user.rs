@@ -185,8 +185,8 @@ pub struct GovernCommit {
 
 impl GovernCommit {
     /// 提交后发布：先镜像 `users` 补列，再派发进程内事件。
-    pub fn finish(self, port: &dyn PlatformGovernancePort) -> Result<GovernEffect> {
-        port.mirror_user_state(&self.target, self.suspended, self.disabled, self.until_ms)?;
+    pub async fn finish(self, port: &dyn PlatformGovernancePort) -> Result<GovernEffect> {
+        port.mirror_user_state(&self.target, self.suspended, self.disabled, self.until_ms).await?;
         port.dispatch(&self.effect.events);
         Ok(self.effect)
     }
@@ -392,7 +392,7 @@ pub async fn suspend(
     let tx = conn.unchecked_transaction()?;
     let pending = suspend_tx(&SqliteExec(&tx), operator_token, cmd, now).await?;
     tx.commit()?;
-    pending.finish(port)
+    pending.finish(port).await
 }
 
 /// 封禁临时到期时间必须在未来（保持在 `prepare_with` 之后校验的原有顺序）。
@@ -493,7 +493,7 @@ pub async fn unsuspend(
     let tx = conn.unchecked_transaction()?;
     let pending = unsuspend_tx(&SqliteExec(&tx), operator_token, cmd, now).await?;
     tx.commit()?;
-    pending.finish(port)
+    pending.finish(port).await
 }
 
 /// 端口版解封：调用方负责事务边界，提交后再调用 [`GovernCommit::finish`]。
@@ -556,7 +556,7 @@ pub async fn set_disabled(
     let tx = conn.unchecked_transaction()?;
     let pending = set_disabled_tx(&SqliteExec(&tx), operator_token, cmd, disabled, now).await?;
     tx.commit()?;
-    pending.finish(port)
+    pending.finish(port).await
 }
 
 /// 端口版停用/启用：调用方负责事务边界，提交后再调用 [`GovernCommit::finish`]。
@@ -630,7 +630,7 @@ pub async fn settle_expired(
     tx.commit()?;
     let n = commits.len();
     for commit in commits {
-        commit.finish(port)?;
+        commit.finish(port).await?;
     }
     Ok(n)
 }

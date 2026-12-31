@@ -709,9 +709,13 @@ mod tests {
                     let conn = rusqlite::Connection::open(&path).expect("open worker db");
                     conn.pragma_update(None, "busy_timeout", 10_000).unwrap();
                     let exec = crate::sqlport::SqliteExec(&conn);
-                    for _ in 0..per_thread {
-                        record_failure_with(&exec, &bucket, limit, 1_700_000_000_000).await.unwrap();
-                    }
+                    crate::test_block_on(async {
+                        for _ in 0..per_thread {
+                            record_failure_with(&exec, &bucket, limit, 1_700_000_000_000)
+                                .await
+                                .unwrap();
+                        }
+                    })
                 })
             })
             .collect();

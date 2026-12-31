@@ -19,10 +19,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::domain::call_signaling::{CallSessionView, ILLEGAL_TRANSITION_MARKER};
 use crate::error::{ApiError, PlatformError};
-use crate::{Platform, PlatformState};
+use crate::PlatformState;
 
 pub(super) fn routes() -> Router<PlatformState> {
     Router::new()
@@ -52,9 +51,9 @@ async fn invite(
     let callee = body.callee_id;
     let conv_id = body.conv_id;
     let kind = body.kind.unwrap_or_else(|| "audio".to_string());
-    let view = offload(&platform, move |p| {
-        p.call_invite(&me, &callee, conv_id.as_deref(), &kind)
-    })
+    let view = async { let p = &platform; 
+        p.call_invite(&me, &callee, conv_id.as_deref(), &kind).await
+     }
     .await?;
     emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
@@ -66,7 +65,7 @@ async fn get_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
-    let session = offload(&platform, move |p| p.call_session_get(&me, &id)).await?;
+    let session = async { let p = &platform; p.call_session_get(&me, &id).await }.await?;
     Ok(Json(json!({
         "id": session.id,
         "conv_id": session.conv_id,
@@ -84,7 +83,7 @@ async fn accept(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    let view = run_action(&platform, &authed.user_id, &id, Platform::call_accept).await?;
+    let view = run_action(&platform, &authed.user_id, &id, CallAction::Accept).await?;
     emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
 }
@@ -94,7 +93,7 @@ async fn decline(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    let view = run_action(&platform, &authed.user_id, &id, Platform::call_decline).await?;
+    let view = run_action(&platform, &authed.user_id, &id, CallAction::Decline).await?;
     emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
 }
@@ -104,7 +103,7 @@ async fn hangup(
     authed: Authed,
     Path(id): Path<String>,
 ) -> Result<Json<CallSessionView>, ApiError> {
-    let view = run_action(&platform, &authed.user_id, &id, Platform::call_hangup).await?;
+    let view = run_action(&platform, &authed.user_id, &id, CallAction::Hangup).await?;
     emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
 }
@@ -142,18 +141,23 @@ async fn emit_call_signal(platform: &PlatformState, actor: &str, view: &CallSess
 /// - 非法状态转移（哨兵）→ **400** `ILLEGAL_CALL_TRANSITION`（任务契约）；
 /// - 第三方/不存在 → 域层已给 `NotFound` → 404；
 /// - 其余走 `PlatformError → ApiError` 的既有映射。
-async fn run_action<F>(
+enum CallAction {
+    Accept,
+    Decline,
+    Hangup,
+}
+
+async fn run_action(
     platform: &PlatformState,
     me: &str,
     id: &str,
-    f: F,
-) -> Result<CallSessionView, ApiError>
-where
-    F: FnOnce(&Platform, &str, &str) -> crate::error::Result<CallSessionView> + Send + 'static,
-{
-    let me = me.to_string();
-    let id = id.to_string();
-    let result = offload(platform, move |p| f(p, &me, &id)).await;
+    action: CallAction,
+) -> Result<CallSessionView, ApiError> {
+    let result = match action {
+        CallAction::Accept => platform.call_accept(me, id).await,
+        CallAction::Decline => platform.call_decline(me, id).await,
+        CallAction::Hangup => platform.call_hangup(me, id).await,
+    };
     match result {
         Ok(view) => Ok(view),
         Err(PlatformError::Blocked(marker)) if marker == ILLEGAL_TRANSITION_MARKER => Err(

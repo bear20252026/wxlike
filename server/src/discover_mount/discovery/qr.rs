@@ -50,26 +50,21 @@ pub(super) async fn qr_encode(
     }
     // 群码：签发前做只读的存在性/成员权限校验，不写任何成员关系。
     if let QrTarget::Group { group_id } = &target {
-        let platform = state.platform.clone();
-        let group_id = group_id.clone();
-        let actor = actor.clone();
-        let guard =
-            tokio::task::spawn_blocking(move || group_qr_facts(&platform, &group_id, &actor)).await;
-        match guard {
-            Ok(Ok(())) => {}
-            Ok(Err(GroupQrDeny::NotFound)) => {
+        match group_qr_facts(&state.platform, group_id, &actor).await {
+            Ok(()) => {}
+            Err(GroupQrDeny::NotFound) => {
                 return err_response(StatusCode::NOT_FOUND, "QR_GROUP_NOT_FOUND");
             }
-            Ok(Err(GroupQrDeny::Forbidden)) => {
+            Err(GroupQrDeny::Forbidden) => {
                 return err_response(StatusCode::FORBIDDEN, "QR_GROUP_FORBIDDEN");
             }
-            Ok(Err(GroupQrDeny::Dissolved)) => {
+            Err(GroupQrDeny::Dissolved) => {
                 return err_response(StatusCode::GONE, "QR_GROUP_DISSOLVED");
             }
-            Ok(Err(GroupQrDeny::PrivateManagerOnly)) => {
+            Err(GroupQrDeny::PrivateManagerOnly) => {
                 return err_response(StatusCode::FORBIDDEN, "QR_GROUP_MANAGER_ONLY");
             }
-            Ok(Err(GroupQrDeny::Storage)) | Err(_) => {
+            Err(GroupQrDeny::Storage) => {
                 return err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL");
             }
         }
@@ -189,7 +184,7 @@ pub(super) fn group_qr_authorize(
 /// 注意：`group_meta_of(visibility, dissolved)` 当前是 `pub(crate)`，server 无法
 /// 调用；阶段二需 platform 代理暴露公开只读门面后，把 `None` 换成真实值，
 /// 启用 private 群管理员限制与解散群 410（见报告 BLOCKED）。
-fn group_qr_facts(
+async fn group_qr_facts(
     platform: &PlatformState,
     group_id: &str,
     actor: &str,
@@ -197,10 +192,12 @@ fn group_qr_facts(
     // #684 3B-2f：群事实经 Platform 关系事实端口（rel_* 助手）访问。
     let exists = platform
         .rel_group_exists(group_id)
+        .await
         .map_err(|_| GroupQrDeny::Storage)?;
     let is_member = platform
         .rel_is_group_member(group_id, actor)
+        .await
         .map_err(|_| GroupQrDeny::Storage)?;
-    let role = platform.rel_role_of(group_id, actor).ok();
+    let role = platform.rel_role_of(group_id, actor).await.ok();
     group_qr_authorize(exists, is_member, role.as_deref(), None, None)
 }

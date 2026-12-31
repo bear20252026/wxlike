@@ -652,7 +652,7 @@ mod tests {
             1,
         ).await
         .unwrap();
-        let out = revoke(&conn, "u1", "dev-aaaa1111", 5).unwrap();
+        let out = revoke(&conn, "u1", "dev-aaaa1111", 5).await.unwrap();
         assert_eq!(out.device_id, "dev-aaaa1111");
         assert!(matches!(
             register_with(
@@ -669,7 +669,7 @@ mod tests {
             Err(IdError::Unauthorized(_))
         ));
         // 幂等：再撤一次不报错，也不返回第二次的连带计数。
-        let again = revoke(&conn, "u1", "dev-aaaa1111", 8).unwrap();
+        let again = revoke(&conn, "u1", "dev-aaaa1111", 8).await.unwrap();
         assert_eq!(again.sessions, 0);
     }
 
@@ -685,7 +685,7 @@ mod tests {
         ).await
         .unwrap();
         assert!(matches!(
-            revoke(&conn, "u2", "dev-aaaa1111", 2),
+            revoke(&conn, "u2", "dev-aaaa1111", 2).await,
             Err(IdError::NotFound(_))
         ));
     }
@@ -720,7 +720,7 @@ mod tests {
             Err(IdError::Conflict(_))
         ));
         // 回收一台后又能进一台。
-        revoke(&conn, "u1", "dev-00000000", 100).unwrap();
+        revoke(&conn, "u1", "dev-00000000", 100).await.unwrap();
         register_with(
             &crate::sqlport::SqliteExec(&conn),
             "u1",

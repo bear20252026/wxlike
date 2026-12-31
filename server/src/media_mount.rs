@@ -70,17 +70,17 @@ impl PlatformAudience {
 impl AudiencePort for PlatformAudience {
     fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
         // 规则只有一份（审计第 5 轮的挂账就是"两处各写一遍迟早漂移"）。
-        self.0.may_read_conv(user_id, conv_id)
+        crate::legacy_sync::block_on_platform(self.0.may_read_conv(user_id, conv_id))
     }
 
     fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
-        self.0
-            .rel_is_group_member(group_id, user_id)
+        crate::legacy_sync::block_on_platform(self.0.rel_is_group_member(group_id, user_id))
             .unwrap_or(false)
     }
 
     fn visible_groups(&self, user_id: &str) -> Vec<String> {
-        self.0.rel_groups_of_user(user_id).unwrap_or_default()
+        crate::legacy_sync::block_on_platform(self.0.rel_groups_of_user(user_id))
+            .unwrap_or_default()
     }
     // `visible_conversations` 故意留 trait 默认（空集）：直聊成员关系没有按用户
     // 索引，只能全表扫 `store.list_conversations()`（server 侧已有
@@ -609,26 +609,26 @@ mod tests {
 
     /// 解析器认的就是平台 `sessions` 表：issued → 通过、吊销 → 立刻不通过。
     /// 这条是“没有第二套鉴权、也没有放行分支”的直接证据。
-    #[test]
-    fn resolver_follows_the_platform_session_table() {
+    #[tokio::test]
+    async fn resolver_follows_the_platform_session_table() {
         let platform = platform();
-        let user_id = platform.register("resolver", "pw").unwrap();
+        let user_id = platform.register("resolver", "pw").await.unwrap();
         let resolver = PlatformSessions::new(platform.clone());
 
         // 查无此 token → Ok(None)（匿名），不是 Err。
-        assert_eq!(resolver.resolve("not-a-token").unwrap(), None);
+        assert_eq!(resolver.resolve("not-a-token").await.unwrap(), None);
 
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
         let info = resolver
             .resolve(&token)
-            .unwrap()
+            .await.unwrap()
             .expect("有效会话应解析出主体");
         assert_eq!(info.user_id, user_id);
         assert_eq!(info.audience, wxlike_api::Audience::User);
 
-        platform.revoke_session(&token).unwrap();
+        platform.revoke_session(&token).await.unwrap();
         assert_eq!(
-            resolver.resolve(&token).unwrap(),
+            resolver.resolve(&token).await.unwrap(),
             None,
             "退出登录后同一 token 必须立刻失效"
         );
@@ -636,8 +636,8 @@ mod tests {
 
     /// P2-4：media 分片写入的存储类错误必须映射成 5xx（fail-closed），
     /// 不能像旧的 platform.db 回退那样把查询错误 `.ok()` 吞成 None 再落 404。
-    #[test]
-    fn media_part_error_maps_storage_failure_to_5xx() {
+    #[tokio::test]
+    async fn media_part_error_maps_storage_failure_to_5xx() {
         assert_eq!(
             media_part_error(MediaError::Internal("storage down".into())).status(),
             StatusCode::INTERNAL_SERVER_ERROR
@@ -654,8 +654,8 @@ mod tests {
 
     /// complete 成功后必须移除整个 upload_id 会话（含其 parts 映射），且不影响其它
     /// 会话；重复 complete / 未知 id 的清理幂等不报错。
-    #[test]
-    fn complete_removes_the_whole_parts_session() {
+    #[tokio::test]
+    async fn complete_removes_the_whole_parts_session() {
         let parts = Mutex::new(HashMap::new());
         {
             let mut map = parts.lock().unwrap();
@@ -689,8 +689,8 @@ mod tests {
 
     /// 未完成上传超过 TTL 后惰性淘汰必须删掉整个会话（含已收分片记录）；恰好等于
     /// TTL 的边界不算过期（`>` 语义），未超时会话不得误删。
-    #[test]
-    fn stale_incomplete_sessions_are_evicted_by_ttl() {
+    #[tokio::test]
+    async fn stale_incomplete_sessions_are_evicted_by_ttl() {
         let ttl_ms = 1_000i64;
         let mut sessions = HashMap::new();
         let mut stale = PartSession::new(1_000);
@@ -712,8 +712,8 @@ mod tests {
 
     /// 外层会话数超上限时按最旧 last_touched 驱逐；受保护的当前会话与未超限会话不得
     /// 被误删；未超限时不驱逐。
-    #[test]
-    fn over_capacity_evicts_oldest_and_keeps_protected_and_fresh() {
+    #[tokio::test]
+    async fn over_capacity_evicts_oldest_and_keeps_protected_and_fresh() {
         let max_sessions = 3usize;
 
         // 未超限：一个都不删。
@@ -763,8 +763,8 @@ mod tests {
     async fn mounted_router_gates_anonymous_and_serves_the_session_owner() {
         let platform = platform();
         let (app, _service) = assemble(&platform, None).unwrap();
-        let user_id = platform.register("mounted", "pw").unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let user_id = platform.register("mounted", "pw").await.unwrap();
+        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
 
         let anonymous = app
             .clone()
@@ -820,8 +820,8 @@ mod tests {
     async fn parts_routes_default_deny_without_valid_session() {
         let platform = platform();
         let (app, _service) = assemble(&platform, None).unwrap();
-        let user_id = platform.register("parts", "pw").unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let user_id = platform.register("parts", "pw").await.unwrap();
+        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
 
         for uri in [
             "/api/v1/uploads/up-missing/parts?part_no=1&total=1",
@@ -890,8 +890,8 @@ mod tests {
 
     /// 密钥太短 = 装配失败，不降级继续跑。`normalize_options` 只把**空**密钥
     /// 换成随机值，"abc" 这种 3 字符密钥会原样留下——正是部署方手滑的样子。
-    #[test]
-    fn weak_or_absent_secret_refuses_to_assemble() {
+    #[tokio::test]
+    async fn weak_or_absent_secret_refuses_to_assemble() {
         let weak = Platform::in_memory_with(PlatformOptions {
             media_signing_key: "abc".into(),
             ..Default::default()

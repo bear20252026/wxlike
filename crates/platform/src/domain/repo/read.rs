@@ -4,8 +4,8 @@
 use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
-pub(in crate::domain) fn owner_kind(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn owner_kind(
+    conn: &StorageConnection,
     conv: &str,
 ) -> Result<Option<String>> {
     conn
@@ -14,12 +14,12 @@ pub(in crate::domain) fn owner_kind(
             params![conv],
             |r| r.get(0),
         )
-        .optional()
+        .await.optional()
 }
 
 /// 登记会话属主（建群 / 建频道时调用）。幂等。
-pub(in crate::domain) fn set_owner_kind(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn set_owner_kind(
+    conn: &StorageConnection,
     conv: &str,
     name: &str,
 ) -> Result<()> {
@@ -27,6 +27,6 @@ pub(in crate::domain) fn set_owner_kind(
         "INSERT INTO conv_owner(conv_id, owner_type) VALUES(?1, ?2)
          ON CONFLICT(conv_id) DO UPDATE SET owner_type = excluded.owner_type",
         params![conv, name],
-    )?;
+    ).await?;
     Ok(())
 }

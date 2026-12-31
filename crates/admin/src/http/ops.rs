@@ -121,65 +121,71 @@ async fn execute_op(
     let actor = actor.to_string();
     let payload = payload.unwrap_or(serde_json::Value::Null);
     let op_id = op.id;
-    let joined = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        use wxlike_platform::{AdminOpsDesk, ModerationDesk, ReportDesk};
-        let as_json = |value: serde_json::Value| -> Result<serde_json::Value> { Ok(value) };
-        match op_id {
-            "report.triage" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .triage_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.act" => {
-                let action = action_from_payload(&payload)?;
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .act_on_report(&target, &actor, action, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.close" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .close_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.reject" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .reject_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "moderation.release" => {
-                let item = platform
-                    .release_moderated(&target, &actor)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(item)?)
-            }
-            "moderation.reject" => {
-                let rejected = platform
-                    .reject_moderated(&target, &actor)
-                    .map_err(map_platform_err)?;
-                Ok(serde_json::json!({"rejected": rejected}))
-            }
-            "moderation.mode" => {
-                let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-                platform
-                    .moderation_mode_direct(mode, &actor)
-                    .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
-            }
-            other => Err(AdminError::bad_input(format!(
-                "目录里 {other:?} 没有进程内实现"
-            ))),
+    let platform = platform.clone();
+    let target = target.clone();
+    let actor = actor.clone();
+    let payload = payload.clone();
+    let as_json = |value: serde_json::Value| -> Result<serde_json::Value> { Ok(value) };
+    use wxlike_platform::{AdminOpsDesk, ModerationDesk, ReportDesk};
+    match op_id {
+        "report.triage" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .triage_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
         }
-    })
-    .await
-    .map_err(|err| AdminError::upstream(0, format!("域侧任务被终止: {err}")))?;
-    joined
+        "report.act" => {
+            let action = action_from_payload(&payload)?;
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .act_on_report(&target, &actor, action, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "report.close" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .close_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "report.reject" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .reject_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "moderation.release" => {
+            let item = platform
+                .release_moderated(&target, &actor)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(item)?)
+        }
+        "moderation.reject" => {
+            let rejected = platform
+                .reject_moderated(&target, &actor)
+                .await
+                .map_err(map_platform_err)?;
+            Ok(serde_json::json!({"rejected": rejected}))
+        }
+        "moderation.mode" => {
+            let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            platform
+                .moderation_mode_direct(mode, &actor)
+                .await
+                .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
+        }
+        other => Err(AdminError::bad_input(format!(
+            "目录里 {other:?} 没有进程内实现"
+        ))),
+    }
 }
 
 fn map_platform_err(err: wxlike_platform::PlatformError) -> AdminError {
@@ -505,8 +511,8 @@ mod tests {
     use super::*;
     use crate::auth::OPS;
 
-    #[test]
-    fn echo_caps_without_losing_the_marker() {
+    #[tokio::test]
+    async fn echo_caps_without_losing_the_marker() {
         let big = serde_json::json!({"mismatches": (0..2_000).map(|i| format!("u{i}")).collect::<Vec<_>>()});
         let text = echo(&big);
         assert!(text.chars().count() <= crate::accounts::DETAIL_MAX_CHARS);
@@ -516,8 +522,8 @@ mod tests {
         assert_eq!(echo(&serde_json::Value::Null), "null");
     }
 
-    #[test]
-    fn op_body_parsing_treats_blank_strings_as_absent() {
+    #[tokio::test]
+    async fn op_body_parsing_treats_blank_strings_as_absent() {
         let body = parse_op_body(&serde_json::json!({"target": "  ", "note": " 有依据 "})).unwrap();
         assert_eq!(body.target, None);
         assert_eq!(body.note.as_deref(), Some("有依据"));
@@ -530,8 +536,8 @@ mod tests {
         assert!(parse_op_body(&serde_json::json!({"whatever": 1})).is_ok());
     }
 
-    #[test]
-    fn payload_builder_matches_the_catalog_declaration() {
+    #[tokio::test]
+    async fn payload_builder_matches_the_catalog_declaration() {
         // 目录里每条的 payload 种类都必须能被 build_payload 处理，
         // 否则"加了目录忘了实现"会变成一个 422 的谜。
         for op in OPS {
@@ -567,8 +573,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mute_needs_its_duration_and_act_needs_a_note() {
+    #[tokio::test]
+    async fn mute_needs_its_duration_and_act_needs_a_note() {
         let op = auth::get("report.act").unwrap();
         let no_note = OpBody {
             action: Some(serde_json::json!("warn")),
@@ -604,8 +610,8 @@ mod tests {
         assert!(sent.get("note").is_some());
     }
 
-    #[test]
-    fn mode_values_are_the_platforms_serde_words() {
+    #[tokio::test]
+    async fn mode_values_are_the_platforms_serde_words() {
         let op = auth::get("moderation.mode").unwrap();
         let bad = OpBody {
             mode: Some("pre-review".into()),

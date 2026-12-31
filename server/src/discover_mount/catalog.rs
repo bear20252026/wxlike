@@ -37,9 +37,10 @@ struct PlatformAuth {
     resolver: Arc<dyn SessionResolver>,
 }
 
+#[async_trait::async_trait]
 impl Authenticator for PlatformAuth {
-    fn authenticate(&self, session_token: &str) -> wxlike_service_catalog::Result<String> {
-        match self.resolver.resolve(session_token) {
+    async fn authenticate(&self, session_token: &str) -> wxlike_service_catalog::Result<String> {
+        match self.resolver.resolve(session_token).await {
             Ok(Some(info)) if info.audience == Audience::User => Ok(info.user_id),
             Ok(Some(_)) => Err(wxlike_service_catalog::ServiceError::new(
                 wxlike_service_catalog::ServiceErrorCode::Unauthorized,
@@ -214,8 +215,8 @@ pub async fn assemble_with_shared_pg(
 mod tests {
     use super::*;
 
-    #[test]
-    fn production_has_no_external_provider() {
+    #[tokio::test]
+    async fn production_has_no_external_provider() {
         // C-03：生产必须保持空供应商；一旦有人往这里塞 provider，
         // “先履约后付款”的条件路径就重新可达，必须红。
         assert!(production_providers().is_empty());

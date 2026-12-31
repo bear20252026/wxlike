@@ -80,7 +80,7 @@ pub use crate::domain::live::{LiveSession, LiveState};
 pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort};
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
-pub use crate::domain::read::{block_on_message_port, PendingMemberSnapshot, SyncView, UnreadView};
+pub use crate::domain::read::{PendingMemberSnapshot, SyncView, UnreadView};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
     hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step,
@@ -197,7 +197,7 @@ async fn audit_self(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = crate::db::offload(&platform, move |p| p.audit_of(&actor, 100))
+    let rows = async { let p = &platform; p.audit_of(&actor, 100).await }
         .await
         .unwrap_or_default();
     Ok(Json(serde_json::json!({
@@ -361,9 +361,9 @@ impl Platform {
     /// 检查点的页；下次启动要重放，慢且容易在异常掉电时留下半截状态。
     /// 这里在关闭路径上主动 checkpoint，失败只记日志——关闭不该因为磁盘问题卡住。
     pub fn checkpoint_wal(&self) {
-        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件，acquire
-        // 命中非 Sqlite 变体时直接跳过（不再依赖 Db::lock 在 PG 下返回 Err）。
-        let crate::storage::StorageConnection::Sqlite(conn) = self.db().acquire() else {
+        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件，Db::lock 在
+        // PG 后端返回受控错误时直接跳过。这是停机维护路径，走同步守卫直接跑 PRAGMA。
+        let Ok(conn) = self.db().lock() else {
             eprintln!("[wxlike] WAL checkpoint 跳过（非 SQLite 后端）");
             return;
         };
@@ -534,89 +534,89 @@ impl Platform {
     }
 
     /// 好友判定；端口未装配时 fail-closed 为 `false`（生产由 server 注入）。
-    pub(crate) fn rel_are_friends(&self, a: &str, b: &str) -> Result<bool> {
+    pub(crate) async fn rel_are_friends (&self, a: &str, b: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.are_friends(a, b),
+            Some(facts) => facts.are_friends(a, b).await,
             None => Ok(false),
         }
     }
 
     /// 拉黑判定；端口未装配时按"已拉黑"fail-closed（密钥认领等安全闸门）。
-    pub(crate) fn rel_is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+    pub(crate) async fn rel_is_blocked (&self, user: &str, by: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_blocked(user, by),
+            Some(facts) => facts.is_blocked(user, by).await,
             None => Ok(true),
         }
     }
 
     /// 共同群 id；端口未装配时返回空列表（资料页同群富化降级为无同群）。
-    pub(crate) fn rel_shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+    pub(crate) async fn rel_shared_group_ids (&self, a: &str, b: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.shared_group_ids(a, b),
+            Some(facts) => facts.shared_group_ids(a, b).await,
             None => Ok(Vec::new()),
         }
     }
 
     /// 群成员缓存快照；端口未装配时返回 `None`（调用方回退到频道/NotFound 路径）。
-    pub(crate) fn rel_cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
+    pub(crate) async fn rel_cached_group_members (&self, group_id: &str) -> Result<Option<Vec<String>>> {
         match self.relation_facts() {
-            Some(facts) => facts.cached_group_members(group_id),
+            Some(facts) => facts.cached_group_members(group_id).await,
             None => Ok(None),
         }
     }
 
     /// 群成员判定；端口未装配时 fail-closed 为 `false`（会话参与者闸门）。
-    pub fn rel_is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_group_member (&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_group_member(group_id, user_id),
+            Some(facts) => facts.is_group_member(group_id, user_id).await,
             None => Ok(false),
         }
     }
 
     /// 用户所在群 id 列表；端口未装配时返回空列表。
-    pub fn rel_groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
+    pub async fn rel_groups_of_user (&self, user_id: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.groups_of_user(user_id),
+            Some(facts) => facts.groups_of_user(user_id).await,
             None => Ok(Vec::new()),
         }
     }
 
     /// 群成员角色；端口未装配时按非成员返回 `Forbidden`（调用方 `.ok()` 降级）。
-    pub fn rel_role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
+    pub async fn rel_role_of (&self, group_id: &str, user_id: &str) -> Result<String> {
         match self.relation_facts() {
-            Some(facts) => facts.role_of(group_id, user_id),
+            Some(facts) => facts.role_of(group_id, user_id).await,
             None => Err(PlatformError::Forbidden),
         }
     }
 
     /// 群是否存在；端口未装配时返回 `false`。
-    pub fn rel_group_exists(&self, group_id: &str) -> Result<bool> {
+    pub async fn rel_group_exists (&self, group_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.group_exists(group_id),
+            Some(facts) => facts.group_exists(group_id).await,
             None => Ok(false),
         }
     }
 
     /// 群禁言判定；端口未装配时 fail-open 为 `false`（hub 投递策略自身再兜底）。
-    pub fn rel_is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_muted (&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_muted(group_id, user_id),
+            Some(facts) => facts.is_muted(group_id, user_id).await,
             None => Ok(false),
         }
     }
 
     /// 陌生人请求是否已接受；端口未装配时返回 `false`。
-    pub fn rel_stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+    pub async fn rel_stranger_accepted (&self, from: &str, to: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.stranger_accepted(from, to),
+            Some(facts) => facts.stranger_accepted(from, to).await,
             None => Ok(false),
         }
     }
 
     /// 好友分组标签；端口未装配时返回 `None`。
-    pub fn rel_friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
+    pub async fn rel_friend_group (&self, owner: &str, friend: &str) -> Result<Option<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.friend_group(owner, friend),
+            Some(facts) => facts.friend_group(owner, friend).await,
             None => Ok(None),
         }
     }
@@ -770,8 +770,8 @@ impl Platform {
 mod tests {
     use super::*;
 
-    #[test]
-    fn injected_message_port_is_the_single_handle() {
+    #[tokio::test]
+    async fn injected_message_port_is_the_single_handle() {
         let injected: std::sync::Arc<dyn wxlike_message::MessageStorePort> =
             std::sync::Arc::new(wxlike_message::MessageStore::open(None).expect("open mailbox"));
         let platform = Platform::open(None)
@@ -784,8 +784,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn password_hash_roundtrip_and_rejection() {
+    #[tokio::test]
+    async fn password_hash_roundtrip_and_rejection() {
         let (salt, hash) = hash_password("s3cret", 100_000).unwrap();
         assert_ne!(hash, "s3cret");
         assert!(verify_password("s3cret", &salt, &hash, 100_000).unwrap());
@@ -796,13 +796,13 @@ mod tests {
         assert_ne!(salt, salt2);
     }
 
-    #[test]
-    fn verify_rejects_malformed_stored_digest() {
+    #[tokio::test]
+    async fn verify_rejects_malformed_stored_digest() {
         assert!(!verify_password("x", "00", "nothex", 1).unwrap());
     }
 
-    #[test]
-    fn token_is_unique_per_issue() {
+    #[tokio::test]
+    async fn token_is_unique_per_issue() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..200 {
             assert!(seen.insert(random_hex(32)));
@@ -810,8 +810,8 @@ mod tests {
         assert_eq!(seen.len(), 200);
     }
 
-    #[test]
-    fn validation_limits() {
+    #[tokio::test]
+    async fn validation_limits() {
         assert!(validate::name("").is_err());
         assert!(validate::name("   ").is_err());
         assert!(validate::name(&"a".repeat(10_000)).is_err());
@@ -823,4 +823,13 @@ mod tests {
         assert!(validate::id("deadbeef").is_ok());
         assert!(validate::id("../../etc/passwd").is_err());
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(f)
 }

@@ -29,8 +29,9 @@ impl AdminAccountSessions {
     }
 }
 
+#[async_trait::async_trait]
 impl SessionResolver for AdminAccountSessions {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
         if token.is_empty() {
             return Ok(None);
         }

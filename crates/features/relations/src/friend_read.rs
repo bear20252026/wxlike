@@ -212,8 +212,8 @@ mod tests {
     use crate::friend::{ensure_friend_via, mutual_friends_via};
     use crate::testing::db;
 
-    #[test]
-    fn friend_request_read_vias_keep_platform_raw_status_order_and_direction() {
+    #[tokio::test]
+    async fn friend_request_read_vias_keep_platform_raw_status_order_and_direction() {
         let conn = db();
         // 直接种行以精确控制状态/时间戳（读端口不做状态机转换）。
         let seed = |id: &str, from: &str, to: &str, msg: &str, status: &str, now: i64| {
@@ -232,17 +232,17 @@ mod tests {
 
         // by_pair：返回 id+原始状态（含平台口径 declined），无行 None。
         assert_eq!(
-            friend_request_by_pair_via(&conn, "u1", "u2").unwrap(),
+            friend_request_by_pair_via(&conn, "u1", "u2").await.unwrap(),
             Some(("r1".to_string(), "pending".to_string()))
         );
         assert_eq!(
-            friend_request_by_pair_via(&conn, "u1", "u3").unwrap(),
+            friend_request_by_pair_via(&conn, "u1", "u3").await.unwrap(),
             Some(("r2".to_string(), "declined".to_string()))
         );
-        assert_eq!(friend_request_by_pair_via(&conn, "u9", "u9").unwrap(), None);
+        assert_eq!(friend_request_by_pair_via(&conn, "u9", "u9").await.unwrap(), None);
 
         // by_id：六列原文搬运，declined 不被富命令 Status 枚举判坏。
-        let r2 = friend_request_by_id_via(&conn, "r2").unwrap().unwrap();
+        let r2 = friend_request_by_id_via(&conn, "r2").await.unwrap().unwrap();
         assert_eq!(r2.id, "r2");
         assert_eq!(r2.from_uid, "u1");
         assert_eq!(r2.to_uid, "u3");
@@ -250,11 +250,11 @@ mod tests {
         assert_eq!(r2.status, "declined");
         assert_eq!(r2.created_at, 2_000);
         assert!(friend_request_by_id_via(&conn, "missing")
-            .unwrap()
+            .await.unwrap()
             .is_none());
 
         // 收件箱：仅 pending 且 to_uid=u2，created_at DESC（r5,r4,r1），无 LIMIT。
-        let incoming = incoming_friend_requests_via(&conn, "u2").unwrap();
+        let incoming = incoming_friend_requests_via(&conn, "u2").await.unwrap();
         assert_eq!(
             incoming.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             vec!["r5", "r4", "r1"]
@@ -262,31 +262,31 @@ mod tests {
         assert!(incoming.iter().all(|r| r.status == "pending"));
 
         // 发件箱：from_uid=u1 全状态（pending+declined），created_at DESC（r2,r1）。
-        let outgoing = outgoing_friend_requests_via(&conn, "u1").unwrap();
+        let outgoing = outgoing_friend_requests_via(&conn, "u1").await.unwrap();
         assert_eq!(
             outgoing.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             vec!["r2", "r1"]
         );
         assert_eq!(outgoing[0].status, "declined", "发件箱保留终态");
         // u2 发出的 accepted 行也在发件箱（不过滤状态）。
-        let out_u2 = outgoing_friend_requests_via(&conn, "u2").unwrap();
+        let out_u2 = outgoing_friend_requests_via(&conn, "u2").await.unwrap();
         assert_eq!(out_u2.len(), 1);
         assert_eq!(out_u2[0].id, "r3");
 
         // 单向好友存在判断：只写 u1→u2 一行时，正向 true、反向 false、双向互友 false。
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 6_000).unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 6_000).await.unwrap(),
             1
         );
-        assert!(friend_exists_via(&conn, "u1", "u2").unwrap());
-        assert!(!friend_exists_via(&conn, "u2", "u1").unwrap());
-        assert!(!mutual_friends_via(&conn, "u1", "u2").unwrap());
+        assert!(friend_exists_via(&conn, "u1", "u2").await.unwrap());
+        assert!(!friend_exists_via(&conn, "u2", "u1").await.unwrap());
+        assert!(!mutual_friends_via(&conn, "u1", "u2").await.unwrap());
         // 补反向行后双向互友成立。
         assert_eq!(
-            ensure_friend_via(&conn, "u2", "u1", "request", 6_100).unwrap(),
+            ensure_friend_via(&conn, "u2", "u1", "request", 6_100).await.unwrap(),
             1
         );
-        assert!(friend_exists_via(&conn, "u2", "u1").unwrap());
-        assert!(mutual_friends_via(&conn, "u1", "u2").unwrap());
+        assert!(friend_exists_via(&conn, "u2", "u1").await.unwrap());
+        assert!(mutual_friends_via(&conn, "u1", "u2").await.unwrap());
     }
 }

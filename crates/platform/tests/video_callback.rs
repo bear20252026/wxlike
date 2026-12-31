@@ -99,7 +99,7 @@ async fn wrong_token_is_rejected_and_the_right_one_stores_the_reference() {
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     // 拒绝之后不能留下半条记录
     assert!(
-        state.video_ref(&id).unwrap().is_none(),
+        state.video_ref(&id).await.unwrap().is_none(),
         "被拒的回调不该落库"
     );
 
@@ -160,7 +160,7 @@ async fn a_failed_job_cannot_write_a_reference() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{resp}");
-    assert!(state.video_ref(&id).unwrap().is_none());
+    assert!(state.video_ref(&id).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -183,7 +183,7 @@ async fn retry_overwrites_the_same_row() {
     assert_eq!(body["duration_ms"], 13_500);
     assert_eq!(body["updated_at_ms"], 1_700_000_999_000i64);
 
-    let stored = state.video_ref(&id).unwrap().unwrap();
+    let stored = state.video_ref(&id).await.unwrap().unwrap();
     assert_eq!(stored.duration_ms, 13_500, "后到的回调覆盖先到的");
 }
 

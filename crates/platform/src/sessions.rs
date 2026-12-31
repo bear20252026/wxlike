@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
 use crate::error::ApiError;
 use crate::PlatformState;
 use axum::extract::{Path, State};
@@ -118,16 +117,16 @@ async fn step_up_grant(
     let token = authed.token.clone();
     let password = body.password;
     let totp_code = body.totp_code;
-    if !platform.confirm_identity(&actor, &totp_code, &password)? {
-        platform.audit(&actor, "session.step_up", "", "failed");
+    if !platform.confirm_identity(&actor, &totp_code, &password).await? {
+        platform.audit(&actor, "session.step_up", "", "failed").await;
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invalid credentials",
         ));
     }
-    let sid = platform.session_sid(&token)?.unwrap_or_default();
+    let sid = platform.session_sid(&token).await?.unwrap_or_default();
     let expires_at = platform.grant_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE).await?;
-    platform.audit(&actor, "session.step_up", "", "ok");
+    platform.audit(&actor, "session.step_up", "", "ok").await;
     Ok(Json(
         serde_json::json!({ "purpose": STEP_UP_DEVICE_REVOKE, "expires_at": expires_at }),
     ))
@@ -145,14 +144,14 @@ async fn revoke_device(
     let actor = authed.user_id.clone();
     let token = authed.token.clone();
     let device_id_for_task = device_id.clone();
-    let sid = platform.session_sid(&token)?.unwrap_or_default();
+    let sid = platform.session_sid(&token).await?.unwrap_or_default();
     platform
         .consume_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)
         .await?;
     let revoked = platform
         .revoke_device_sessions(&actor, &device_id_for_task)
         .await?;
-    platform.audit(&actor, "device.revoke", &device_id_for_task, "");
+    platform.audit(&actor, "device.revoke", &device_id_for_task, "").await;
     platform
         .emit(cache_clear_envelope(&authed.user_id, &device_id))
         .await;

@@ -120,8 +120,8 @@ fn sqlite_tables() -> BTreeSet<String> {
         .collect()
 }
 
-#[test]
-fn every_sqlite_table_or_view_has_a_pg_object() {
+#[tokio::test]
+async fn every_sqlite_table_or_view_has_a_pg_object() {
     let root = repo_root();
     let mut sql = String::new();
     collect_sql(&root.join("schema/proposals"), &mut sql);
@@ -143,8 +143,8 @@ fn every_sqlite_table_or_view_has_a_pg_object() {
 }
 
 /// 豁免项必须真的还在快照里：表被删掉后忘了删豁免，比漏写 PG 迁移更难发现。
-#[test]
-fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
+#[tokio::test]
+async fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
     for table in ENGINE_BOOKKEEPING_TABLES
         .iter()
         .chain(DEVICE_LOCAL_TABLES)
@@ -160,8 +160,8 @@ fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
     }
 }
 
-#[test]
-fn the_parser_understands_if_not_exists_and_or_replace() {
+#[tokio::test]
+async fn the_parser_understands_if_not_exists_and_or_replace() {
     let objects = collect_pg_objects(
         "-- 注释里的 CREATE TABLE 不算\n\
          CREATE TABLE IF NOT EXISTS plain_table (id TEXT);\n\

@@ -224,8 +224,8 @@ mod acs_tests {
         .unwrap()
     }
 
-    #[test]
-    fn role_defaults_map_to_documented_bits() {
+    #[tokio::test]
+    async fn role_defaults_map_to_documented_bits() {
         assert_eq!(acs_of_role(Role::Owner), Acs::FULL);
         assert_eq!(acs_of_role(Role::Admin).bits(), 63, "JRWPAS");
         assert_eq!(acs_of_role(Role::Member).bits(), 15, "JRWP：member 没有 S");
@@ -236,8 +236,8 @@ mod acs_tests {
         assert!(!acs_of_role(Role::Admin).is_owner());
     }
 
-    #[test]
-    fn outsider_of_public_group_is_reader_only() {
+    #[tokio::test]
+    async fn outsider_of_public_group_is_reader_only() {
         let conn = db();
         let g = seed(&conn);
         let acs = member_acs(&conn, &g.id, "u9", &g).unwrap();
@@ -255,8 +255,8 @@ mod acs_tests {
         assert!(may_see(&conn, "u2", &g.id).unwrap());
     }
 
-    #[test]
-    fn invite_needs_both_shares() {
+    #[tokio::test]
+    async fn invite_needs_both_shares() {
         let conn = db();
         let g = seed(&conn);
         // member 没有 S：拉不动人（与权限矩阵、与旧的角色判定同结果）。
@@ -272,8 +272,8 @@ mod acs_tests {
         assert!(!crate::friend::may_add(&conn, "u1", "u8").unwrap());
     }
 
-    #[test]
-    fn only_admin_writes_explicit_mode_and_only_owner_transfers() {
+    #[tokio::test]
+    async fn only_admin_writes_explicit_mode_and_only_owner_transfers() {
         let conn = db();
         let g = seed(&conn);
         grant_member(&conn, "u1", &g.id, "u2", "+S", 1_100).unwrap();
@@ -299,8 +299,8 @@ mod acs_tests {
         );
     }
 
-    #[test]
-    fn ownership_transfer_strips_old_owner_bits() {
+    #[tokio::test]
+    async fn ownership_transfer_strips_old_owner_bits() {
         let conn = db();
         let g = seed(&conn);
         let granted = grant_member(&conn, "u1", &g.id, "u2", "+O", 1_100).unwrap();
@@ -312,8 +312,8 @@ mod acs_tests {
         assert!(old.is_approver(), "降级为 admin：仍保留 A/S");
     }
 
-    #[test]
-    fn kick_is_decided_by_bits() {
+    #[tokio::test]
+    async fn kick_is_decided_by_bits() {
         let conn = db();
         let g = seed(&conn);
         assert!(can_kick(&conn, &g.id, "u1", "u2").unwrap());
@@ -331,8 +331,8 @@ mod acs_tests {
         assert!(!can_kick(&conn, &g.id, "u2", "u2").unwrap());
     }
 
-    #[test]
-    fn want_can_narrow_given_but_never_widen() {
+    #[tokio::test]
+    async fn want_can_narrow_given_but_never_widen() {
         let conn = db();
         let g = seed(&conn);
         // 关掉提示（免打扰）：还在群里、还能读写，只是不再收 presence。
@@ -351,8 +351,8 @@ mod acs_tests {
         ));
     }
 
-    #[test]
-    fn explicit_grant_is_capped_by_role() {
+    #[tokio::test]
+    async fn explicit_grant_is_capped_by_role() {
         let conn = db();
         let g = seed(&conn);
         // 直接往 member 行里写一个 member 本不该有的位：被角色夹住。
@@ -380,8 +380,8 @@ mod acs_tests {
         assert!(acs.is_zero(), "只写着 O 的 member 行 → 无任何权限");
     }
 
-    #[test]
-    fn corrupt_acs_string_is_not_folded() {
+    #[tokio::test]
+    async fn corrupt_acs_string_is_not_folded() {
         let conn = db();
         let g = seed(&conn);
         conn.execute(
@@ -406,8 +406,8 @@ mod acs_tests {
         ));
     }
 
-    #[test]
-    fn dissolved_group_drops_to_read_only_for_members() {
+    #[tokio::test]
+    async fn dissolved_group_drops_to_read_only_for_members() {
         let conn = db();
         let g = seed(&conn);
         dissolve(&conn, "u1", &g.id, 1_100).unwrap();
@@ -417,8 +417,8 @@ mod acs_tests {
         assert!(!may_invite(&conn, "u1", &g.id, "u8").unwrap());
     }
 
-    #[test]
-    fn kick_and_leave_clear_acs_rows() {
+    #[tokio::test]
+    async fn kick_and_leave_clear_acs_rows() {
         let conn = db();
         let g = seed(&conn);
         grant_member(&conn, "u1", &g.id, "u2", "+S", 1_100).unwrap();
@@ -451,8 +451,8 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn create_dedupes_and_sets_owner() {
+    #[tokio::test]
+    async fn create_dedupes_and_sets_owner() {
         let conn = db();
         let g = create(
             &conn,
@@ -468,8 +468,8 @@ mod tests {
         assert_eq!(role_of(&conn, &g.id, "u9").unwrap(), None);
     }
 
-    #[test]
-    fn member_cannot_invite_or_kick() {
+    #[tokio::test]
+    async fn member_cannot_invite_or_kick() {
         let conn = db();
         let g = team(&conn);
         assert!(matches!(
@@ -486,8 +486,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn admin_can_kick_member_but_not_admin() {
+    #[tokio::test]
+    async fn admin_can_kick_member_but_not_admin() {
         let conn = db();
         let g = team(&conn);
         set_role(&conn, "u1", &g.id, "u2", Role::Admin, 1_100).unwrap();
@@ -511,8 +511,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn owner_transfer_demotes_old_owner() {
+    #[tokio::test]
+    async fn owner_transfer_demotes_old_owner() {
         let conn = db();
         let g = team(&conn);
         set_role(&conn, "u1", &g.id, "u2", Role::Owner, 1_100).unwrap();
@@ -535,8 +535,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn owner_cannot_leave_but_can_dissolve() {
+    #[tokio::test]
+    async fn owner_cannot_leave_but_can_dissolve() {
         let conn = db();
         let g = team(&conn);
         assert!(matches!(
@@ -558,8 +558,8 @@ mod tests {
         assert!(groups_of(&conn, "u1").unwrap().is_empty());
     }
 
-    #[test]
-    fn common_groups_is_an_intersection() {
+    #[tokio::test]
+    async fn common_groups_is_an_intersection() {
         let conn = db();
         let g1 = team(&conn);
         create(
@@ -577,8 +577,8 @@ mod tests {
         assert_eq!(shared[0].id, g1.id);
     }
 
-    #[test]
-    fn common_group_ids_via_matches_common_groups_and_excludes_dissolved() {
+    #[tokio::test]
+    async fn common_group_ids_via_matches_common_groups_and_excludes_dissolved() {
         let conn = db();
         let g1 = team(&conn);
         let g2 = create(
@@ -612,7 +612,7 @@ mod tests {
         .unwrap();
 
         // RelExec 端口返回的 id 集合与顺序，和富对象 common_groups 一致。
-        let via = common_group_ids_via(&conn, "u1", "u3").unwrap();
+        let via = common_group_ids_via(&conn, "u1", "u3").await.unwrap();
         let rich_ids: Vec<String> = common_groups(&conn, "u1", "u3")
             .unwrap()
             .into_iter()
@@ -624,18 +624,18 @@ mod tests {
         assert!(!via.contains(&g4.id));
 
         // 非成员拿不到任何行（不泄漏私有群的存在）。
-        assert!(common_group_ids_via(&conn, "u1", "u9").unwrap().is_empty());
+        assert!(common_group_ids_via(&conn, "u1", "u9").await.unwrap().is_empty());
 
         // 解散（软删）后从共同群 id 中排除。
         dissolve(&conn, "u1", &g2.id, 6_000).unwrap();
         assert_eq!(
-            common_group_ids_via(&conn, "u1", "u3").unwrap(),
+            common_group_ids_via(&conn, "u1", "u3").await.unwrap(),
             vec![g1.id]
         );
     }
 
-    #[test]
-    fn shares_active_group_via_matches_ids_and_covers_edge_cases() {
+    #[tokio::test]
+    async fn shares_active_group_via_matches_ids_and_covers_edge_cases() {
         let conn = db();
         // u1 与 u3 共享两个活跃群（多群）。
         let g_a = create(
@@ -692,59 +692,59 @@ mod tests {
         .unwrap();
 
         // 无共同群：false 且 id 列表为空。
-        assert!(!shares_active_group_via(&conn, "u1", "u9").unwrap());
-        assert!(common_group_ids_via(&conn, "u1", "u9").unwrap().is_empty());
+        assert!(!shares_active_group_via(&conn, "u1", "u9").await.unwrap());
+        assert!(common_group_ids_via(&conn, "u1", "u9").await.unwrap().is_empty());
 
         // 多群 + 无 group_meta 老群：存在性为 true，与 id 列表非空严格等价，
         // 且三个共同群都在（g_c 缺 meta 行被兼容为活跃）。
-        assert!(shares_active_group_via(&conn, "u1", "u3").unwrap());
-        let ids = common_group_ids_via(&conn, "u1", "u3").unwrap();
+        assert!(shares_active_group_via(&conn, "u1", "u3").await.unwrap());
+        let ids = common_group_ids_via(&conn, "u1", "u3").await.unwrap();
         assert_eq!(ids, vec![g_a.id.clone(), g_b.id.clone(), g_c.id.clone()]);
 
         // 方向隔离：u3 与 u2、u1 与 u4 没有共同群（单边群不授予）。
-        assert!(!shares_active_group_via(&conn, "u3", "u2").unwrap());
-        assert!(!shares_active_group_via(&conn, "u1", "u4").unwrap());
-        assert!(common_group_ids_via(&conn, "u3", "u2").unwrap().is_empty());
+        assert!(!shares_active_group_via(&conn, "u3", "u2").await.unwrap());
+        assert!(!shares_active_group_via(&conn, "u1", "u4").await.unwrap());
+        assert!(common_group_ids_via(&conn, "u3", "u2").await.unwrap().is_empty());
 
         // 对称性：a,b 互换结果一致（成员 JOIN 取交集，本就无方向）。
         assert_eq!(
-            shares_active_group_via(&conn, "u3", "u1").unwrap(),
-            shares_active_group_via(&conn, "u1", "u3").unwrap()
+            shares_active_group_via(&conn, "u3", "u1").await.unwrap(),
+            shares_active_group_via(&conn, "u1", "u3").await.unwrap()
         );
         assert_eq!(
-            shares_active_group_via(&conn, "u2", "u1").unwrap(),
-            shares_active_group_via(&conn, "u1", "u2").unwrap()
+            shares_active_group_via(&conn, "u2", "u1").await.unwrap(),
+            shares_active_group_via(&conn, "u1", "u2").await.unwrap()
         );
         // u1 与 u2 仅在 g_d 共同。
-        assert!(shares_active_group_via(&conn, "u1", "u2").unwrap());
+        assert!(shares_active_group_via(&conn, "u1", "u2").await.unwrap());
         assert_eq!(
-            common_group_ids_via(&conn, "u1", "u2").unwrap(),
+            common_group_ids_via(&conn, "u1", "u2").await.unwrap(),
             vec![g_d.id.clone()]
         );
         // u3 与 u4 仅在 g_e 共同。
-        assert!(shares_active_group_via(&conn, "u3", "u4").unwrap());
+        assert!(shares_active_group_via(&conn, "u3", "u4").await.unwrap());
         assert_eq!(
-            common_group_ids_via(&conn, "u3", "u4").unwrap(),
+            common_group_ids_via(&conn, "u3", "u4").await.unwrap(),
             vec![g_e.id.clone()]
         );
 
         // 解散 g_a：存在性仍为 true（g_b/g_c 还在），id 列表排除 g_a。
         dissolve(&conn, "u1", &g_a.id, 6_000).unwrap();
-        assert!(shares_active_group_via(&conn, "u1", "u3").unwrap());
+        assert!(shares_active_group_via(&conn, "u1", "u3").await.unwrap());
         assert_eq!(
-            common_group_ids_via(&conn, "u1", "u3").unwrap(),
+            common_group_ids_via(&conn, "u1", "u3").await.unwrap(),
             vec![g_b.id.clone(), g_c.id.clone()]
         );
 
         // 解散剩余两个共同群（g_c 经 dissolve 补回 meta 时间戳）：false + 空列表。
         dissolve(&conn, "u1", &g_b.id, 7_000).unwrap();
         dissolve(&conn, "u1", &g_c.id, 8_000).unwrap();
-        assert!(!shares_active_group_via(&conn, "u1", "u3").unwrap());
-        assert!(common_group_ids_via(&conn, "u1", "u3").unwrap().is_empty());
+        assert!(!shares_active_group_via(&conn, "u1", "u3").await.unwrap());
+        assert!(common_group_ids_via(&conn, "u1", "u3").await.unwrap().is_empty());
     }
 
-    #[test]
-    fn private_group_name_is_hidden_from_outsiders() {
+    #[tokio::test]
+    async fn private_group_name_is_hidden_from_outsiders() {
         let conn = db();
         let g = create(
             &conn,
@@ -762,33 +762,33 @@ mod tests {
         assert!(may_see(&conn, "u9", &public.id).unwrap());
     }
 
-    #[test]
-    fn group_member_write_via_is_idempotent_directional_and_deletes() {
+    #[tokio::test]
+    async fn group_member_write_via_is_idempotent_directional_and_deletes() {
         let conn = db();
         let g = create(&conn, "u1", "群", &[], Visibility::Public, 1_000).unwrap();
 
         // 首次加成员命中 1 行，角色可读为 member。
-        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_100).unwrap();
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_100).await.unwrap();
         assert_eq!(n, 1);
         assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Member));
         assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
 
         // 重复加入走 ON CONFLICT DO NOTHING：0 行但 Ok（幂等，不触发唯一约束错误）。
-        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_200).unwrap();
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_200).await.unwrap();
         assert_eq!(n, 0);
         assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
 
         // 按群 + 用户方向删除命中 1 行，成员消失；重复删除返回 0 且 Ok。
-        let n = delete_group_member_via(&conn, &g.id, "u2").unwrap();
+        let n = delete_group_member_via(&conn, &g.id, "u2").await.unwrap();
         assert_eq!(n, 1);
         assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), None);
         assert_eq!(members(&conn, &g.id).unwrap().len(), 1);
-        let n = delete_group_member_via(&conn, &g.id, "u2").unwrap();
+        let n = delete_group_member_via(&conn, &g.id, "u2").await.unwrap();
         assert_eq!(n, 0);
     }
 
-    #[test]
-    fn add_is_idempotent_and_limited() {
+    #[tokio::test]
+    async fn add_is_idempotent_and_limited() {
         let conn = db();
         let g = team(&conn);
         assert_eq!(
@@ -799,8 +799,8 @@ mod tests {
         assert_eq!(members(&conn, &g.id).unwrap().len(), 4);
     }
 
-    #[test]
-    fn bad_input() {
+    #[tokio::test]
+    async fn bad_input() {
         let conn = db();
         assert!(matches!(
             create(&conn, "u1", "  ", &[], Visibility::Public, 1_000),
@@ -818,8 +818,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn group_management_write_vias_match_platform_sql() {
+    #[tokio::test]
+    async fn group_management_write_vias_match_platform_sql() {
         let conn = db();
         let g = create(
             &conn,
@@ -833,7 +833,7 @@ mod tests {
 
         // 建群行：普通 INSERT 命中 1 行，字段逐字落库。
         assert_eq!(
-            insert_group_row_via(&conn, "g2", "二号群", "u1", 1_050).unwrap(),
+            insert_group_row_via(&conn, "g2", "二号群", "u1", 1_050).await.unwrap(),
             1
         );
         let (name, owner, created): (String, String, i64) = conn
@@ -849,29 +849,29 @@ mod tests {
         );
 
         // 改名命中 1 行；不存在的群 0 行（平台据此 ensure_updated→404）。
-        assert_eq!(rename_group_via(&conn, "新群名", &g.id).unwrap(), 1);
+        assert_eq!(rename_group_via(&conn, "新群名", &g.id).await.unwrap(), 1);
         let name: String = conn
             .query_row("SELECT name FROM groups WHERE id = ?1", [&g.id], |r| {
                 r.get(0)
             })
             .unwrap();
         assert_eq!(name, "新群名");
-        assert_eq!(rename_group_via(&conn, "x", "missing").unwrap(), 0);
+        assert_eq!(rename_group_via(&conn, "x", "missing").await.unwrap(), 0);
 
         // 角色任免：u2 member→admin；非成员 0 行。
         assert_eq!(
-            set_group_member_role_via(&conn, "admin", &g.id, "u2").unwrap(),
+            set_group_member_role_via(&conn, "admin", &g.id, "u2").await.unwrap(),
             1
         );
         assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Admin));
         assert_eq!(
-            set_group_member_role_via(&conn, "member", &g.id, "u9").unwrap(),
+            set_group_member_role_via(&conn, "member", &g.id, "u9").await.unwrap(),
             0
         );
 
         // 个人备注按群 + 用户更新；非成员 0 行。
         assert_eq!(
-            set_group_member_remark_via(&conn, "老板", &g.id, "u2").unwrap(),
+            set_group_member_remark_via(&conn, "老板", &g.id, "u2").await.unwrap(),
             1
         );
         let remark: String = conn
@@ -883,17 +883,17 @@ mod tests {
             .unwrap();
         assert_eq!(remark, "老板");
         assert_eq!(
-            set_group_member_remark_via(&conn, "x", &g.id, "u9").unwrap(),
+            set_group_member_remark_via(&conn, "x", &g.id, "u9").await.unwrap(),
             0
         );
 
         // 可见性 UPSERT：首次与重复都命中 1 行，值被更新。
         assert_eq!(
-            set_group_visibility_via(&conn, &g.id, "private").unwrap(),
+            set_group_visibility_via(&conn, &g.id, "private").await.unwrap(),
             1
         );
         assert_eq!(
-            set_group_visibility_via(&conn, &g.id, "private").unwrap(),
+            set_group_visibility_via(&conn, &g.id, "private").await.unwrap(),
             1
         );
         let visibility: String = conn
@@ -907,7 +907,7 @@ mod tests {
 
         // 解散标记：CONFLICT 分支只更新 dissolved_at/by，不覆盖既有 visibility。
         assert_eq!(
-            mark_group_dissolved_via(&conn, &g.id, 2_000, "u1").unwrap(),
+            mark_group_dissolved_via(&conn, &g.id, 2_000, "u1").await.unwrap(),
             1
         );
         let (dissolved_at, dissolved_by, visibility): (i64, String, String) = conn
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(visibility, "private", "ON CONFLICT 不重写 visibility");
         // 再次解散更新时间戳（excluded 引用）。
         assert_eq!(
-            mark_group_dissolved_via(&conn, &g.id, 2_100, "u1").unwrap(),
+            mark_group_dissolved_via(&conn, &g.id, 2_100, "u1").await.unwrap(),
             1
         );
         let dissolved_at: i64 = conn

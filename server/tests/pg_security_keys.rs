@@ -84,24 +84,18 @@ async fn drop_platform_blocking(platform: Arc<Platform>, app: Router) {
 }
 
 async fn register_user(platform: &Arc<Platform>, name: &str) -> String {
-    let platform = platform.clone();
-    let name = name.to_string();
-    tokio::task::spawn_blocking(move || platform.register(&name, "pg-test-pw"))
+    platform
+        .register(name, "pg-test-pw")
         .await
-        .expect("register task panicked")
         .expect("register user")
 }
 
 async fn mint_access(platform: &Arc<Platform>, user_id: &str) -> String {
-    let platform = platform.clone();
-    let uid = user_id.to_string();
-    let pair = tokio::task::spawn_blocking(move || {
-        use wxlike_platform::AccountSessions;
-        platform.issue_session_pair(&uid, "user", 3_600_000)
-    })
-    .await
-    .expect("mint task panicked")
-    .expect("issue session pair");
+    use wxlike_platform::AccountSessions;
+    let pair = platform
+        .issue_session_pair(user_id, "user", 3_600_000)
+        .await
+        .expect("issue session pair");
     pair.access_token
 }
 

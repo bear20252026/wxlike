@@ -493,3 +493,12 @@ mod ct_eq_tests {
         assert!(!ct_eq(b"", b"a"));
     }
 }
+
+#[cfg(test)]
+pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(f)
+}

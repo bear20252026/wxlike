@@ -154,13 +154,15 @@ fn revoke_draft<'a>(input: &RevokeDraftInput<'a>) -> AuditDraft<'a> {
 
 #[cfg(test)]
 mod tests {
+    use async_trait::async_trait;
     use super::*;
     use crate::testing::db;
     use crate::{device::Registration, Audience};
 
     struct NoopPort;
+    #[async_trait]
     impl PlatformGovernancePort for NoopPort {
-        fn mirror_user_state(
+        async fn mirror_user_state(
             &self,
             _user_id: &str,
             _suspended: bool,
@@ -172,7 +174,7 @@ mod tests {
         fn dispatch(&self, _events: &[GovernanceEvent]) {}
     }
 
-    fn admin_token(conn: &Connection) -> String {
+    async fn admin_token(conn: &Connection) -> String {
         let reg = Registration {
             platform: "desktop".into(),
             ..Default::default()
@@ -187,7 +189,7 @@ mod tests {
         .unwrap();
         let grant =
             crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
-                .unwrap();
+                .await.unwrap();
         grant.access_token
     }
 
@@ -206,7 +208,7 @@ mod tests {
     #[tokio::test]
     async fn revoke_kills_sessions_and_is_idempotent() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         let reg = Registration {
             platform: "android".into(),
             ..Default::default()
@@ -221,9 +223,9 @@ mod tests {
         .unwrap();
         let grant =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .unwrap();
+                .await.unwrap();
 
-        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100).unwrap();
+        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100).await.unwrap();
         assert_eq!(effect.sessions_revoked, 1);
         assert!(!effect.already);
         assert!(crate::session::authenticate_with(
@@ -234,7 +236,7 @@ mod tests {
         ).await
         .is_err());
 
-        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300).unwrap();
+        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300).await.unwrap();
         assert!(again.already);
         assert_eq!(again.sessions_revoked, 0);
     }
@@ -256,7 +258,7 @@ mod tests {
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .unwrap();
+                .await.unwrap();
         let err = revoke_device(
             &conn,
             &user.access_token,
@@ -264,7 +266,7 @@ mod tests {
             &NoopPort,
             1_100,
         )
-        .unwrap_err();
+        .await.unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
         // 设备仍然活跃（越权没有产生效果）。
         assert!(
@@ -278,8 +280,8 @@ mod tests {
     #[tokio::test]
     async fn unknown_device_is_not_found() {
         let conn = db();
-        let token = admin_token(&conn);
-        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100).unwrap_err();
+        let token = admin_token(&conn).await;
+        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100).await.unwrap_err();
         assert!(matches!(err, IdError::NotFound(_)));
     }
 }

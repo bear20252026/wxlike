@@ -77,7 +77,11 @@ pub fn assemble_with_secrets(
         // 用 require_objects/require_columns 守卫），这里幂等补跑 identity_job
         // 开放作业部分唯一索引（见下方 PG 臂），不再 warn 跳过。
         match platform.db().acquire() {
-            StorageConnection::Sqlite(conn) => {
+            StorageConnection::Sqlite { .. } => {
+                let conn = platform
+                    .db()
+                    .lock()
+                    .map_err(|e| anyhow::anyhow!("identity sqlite lock: {e}"))?;
                 wxlike_identity::migrate(&conn)
                     .map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
                 // #684 3B-2a：设备密钥三表（security_device_key/verify/rotation）

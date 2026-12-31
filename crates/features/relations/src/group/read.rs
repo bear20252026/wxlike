@@ -546,55 +546,55 @@ mod tests {
     use crate::testing::db;
     use rusqlite::Connection;
 
-    fn seed_group(conn: &Connection, id: &str, owner: &str, created_at: i64) {
-        insert_group_row_via(conn, id, &format!("群{id}"), owner, created_at).unwrap();
-        insert_group_member_via(conn, id, owner, "owner", created_at).unwrap();
+    async fn seed_group(conn: &Connection, id: &str, owner: &str, created_at: i64) {
+        insert_group_row_via(conn, id, &format!("群{id}"), owner, created_at).await.unwrap();
+        insert_group_member_via(conn, id, owner, "owner", created_at).await.unwrap();
     }
 
-    fn seed_member(conn: &Connection, group: &str, user: &str, role: &str, joined_at: i64) {
-        insert_group_member_via(conn, group, user, role, joined_at).unwrap();
+    async fn seed_member(conn: &Connection, group: &str, user: &str, role: &str, joined_at: i64) {
+        insert_group_member_via(conn, group, user, role, joined_at).await.unwrap();
     }
 
-    #[test]
-    fn header_exists_owner_version_and_meta_roundtrip() {
+    #[tokio::test]
+    async fn header_exists_owner_version_and_meta_roundtrip() {
         let conn = db();
-        seed_group(&conn, "g1", "u1", 1_000);
+        seed_group(&conn, "g1", "u1", 1_000).await;
 
-        assert!(group_exists_via(&conn, "g1").unwrap());
-        assert!(!group_exists_via(&conn, "missing").unwrap());
+        assert!(group_exists_via(&conn, "g1").await.unwrap());
+        assert!(!group_exists_via(&conn, "missing").await.unwrap());
 
-        let header = group_header_via(&conn, "g1").unwrap().expect("header");
+        let header = group_header_via(&conn, "g1").await.unwrap().expect("header");
         assert_eq!(header.id, "g1");
         assert_eq!(header.name, "群g1");
         assert_eq!(header.owner_uid, "u1");
         assert_eq!(header.created_at, 1_000);
-        assert_eq!(group_header_via(&conn, "missing").unwrap(), None);
+        assert_eq!(group_header_via(&conn, "missing").await.unwrap(), None);
 
-        assert_eq!(group_owner_via(&conn, "g1").unwrap().as_deref(), Some("u1"));
-        assert_eq!(group_owner_via(&conn, "missing").unwrap(), None);
+        assert_eq!(group_owner_via(&conn, "g1").await.unwrap().as_deref(), Some("u1"));
+        assert_eq!(group_owner_via(&conn, "missing").await.unwrap(), None);
 
         // 规范 schema 幂等补列默认 0（与平台 `INTEGER NOT NULL DEFAULT 0` 对齐）。
-        assert_eq!(group_members_version_via(&conn, "g1").unwrap(), Some(0));
-        assert_eq!(group_members_version_via(&conn, "missing").unwrap(), None);
+        assert_eq!(group_members_version_via(&conn, "g1").await.unwrap(), Some(0));
+        assert_eq!(group_members_version_via(&conn, "missing").await.unwrap(), None);
 
         // 无 group_meta 行 → None（平台折成 public / 未解散）。
-        assert_eq!(group_meta_via(&conn, "g1").unwrap(), None);
-        mark_group_dissolved_via(&conn, "g1", 2_000, "u1").unwrap();
-        let meta = group_meta_via(&conn, "g1").unwrap().expect("meta");
+        assert_eq!(group_meta_via(&conn, "g1").await.unwrap(), None);
+        mark_group_dissolved_via(&conn, "g1", 2_000, "u1").await.unwrap();
+        let meta = group_meta_via(&conn, "g1").await.unwrap().expect("meta");
         assert_eq!(meta.visibility, "public");
         assert_eq!(meta.dissolved_at, Some(2_000));
     }
 
-    #[test]
-    fn members_list_orders_by_joined_at_then_user_id_and_roles() {
+    #[tokio::test]
+    async fn members_list_orders_by_joined_at_then_user_id_and_roles() {
         let conn = db();
-        seed_group(&conn, "g1", "u1", 1_000);
+        seed_group(&conn, "g1", "u1", 1_000).await;
         // 同一 joined_at 的两名成员按 user_id 升序（tiebreak）。
-        seed_member(&conn, "g1", "u9", "member", 1_100);
-        seed_member(&conn, "g1", "u2", "member", 1_100);
-        seed_member(&conn, "g1", "u3", "admin", 1_050);
+        seed_member(&conn, "g1", "u9", "member", 1_100).await;
+        seed_member(&conn, "g1", "u2", "member", 1_100).await;
+        seed_member(&conn, "g1", "u3", "admin", 1_050).await;
 
-        let members = group_members_via(&conn, "g1").unwrap();
+        let members = group_members_via(&conn, "g1").await.unwrap();
         let ids: Vec<&str> = members.iter().map(|m| m.user_id.as_str()).collect();
         assert_eq!(
             ids,
@@ -606,104 +606,104 @@ mod tests {
         assert_eq!(u3.my_remark, "");
 
         // 成员 id 列表口径只按 joined_at（不做 user_id tiebreak 之外的角色排序）。
-        let ids = group_member_ids_via(&conn, "g1").unwrap();
+        let ids = group_member_ids_via(&conn, "g1").await.unwrap();
         assert_eq!(ids, vec!["u1", "u3", "u2", "u9"]);
 
-        assert_eq!(group_member_count_via(&conn, "g1").unwrap(), 4);
-        assert_eq!(group_admin_count_via(&conn, "g1").unwrap(), 1);
-        assert!(group_has_member_via(&conn, "g1", "u2").unwrap());
-        assert!(!group_has_member_via(&conn, "g1", "nobody").unwrap());
+        assert_eq!(group_member_count_via(&conn, "g1").await.unwrap(), 4);
+        assert_eq!(group_admin_count_via(&conn, "g1").await.unwrap(), 1);
+        assert!(group_has_member_via(&conn, "g1", "u2").await.unwrap());
+        assert!(!group_has_member_via(&conn, "g1", "nobody").await.unwrap());
         assert_eq!(
-            group_member_role_via(&conn, "g1", "u3").unwrap().as_deref(),
+            group_member_role_via(&conn, "g1", "u3").await.unwrap().as_deref(),
             Some("admin")
         );
-        assert_eq!(group_member_role_via(&conn, "g1", "nobody").unwrap(), None);
+        assert_eq!(group_member_role_via(&conn, "g1", "nobody").await.unwrap(), None);
     }
 
-    #[test]
-    fn members_page_cursor_dead_cursor_limit_zero_and_unlimited() {
+    #[tokio::test]
+    async fn members_page_cursor_dead_cursor_limit_zero_and_unlimited() {
         let conn = db();
-        seed_group(&conn, "g1", "u1", 1_000);
+        seed_group(&conn, "g1", "u1", 1_000).await;
         // 5 名成员 joined_at 递增（1100..1104），顺序即 m1..m5。
         for (i, name) in ["m1", "m2", "m3", "m4", "m5"].iter().enumerate() {
-            seed_member(&conn, "g1", name, "member", 1_100 + i as i64);
+            seed_member(&conn, "g1", name, "member", 1_100 + i as i64).await;
         }
-        let all = group_members_via(&conn, "g1").unwrap();
+        let all = group_members_via(&conn, "g1").await.unwrap();
         assert_eq!(all.len(), 6);
 
         // 第一页 limit=2。
-        let p1 = group_members_page_via(&conn, "g1", None, 2).unwrap();
+        let p1 = group_members_page_via(&conn, "g1", None, 2).await.unwrap();
         assert_eq!(
             p1.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(),
             vec!["u1", "m1"]
         );
 
         // 游标之后 limit=2（游标行 joined_at 来自库内查询）。
-        let p2 = group_members_page_via(&conn, "g1", Some("m1"), 2).unwrap();
+        let p2 = group_members_page_via(&conn, "g1", Some("m1"), 2).await.unwrap();
         assert_eq!(
             p2.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(),
             vec!["m2", "m3"]
         );
 
         // 游标之后不限量（负数哨兵 → 省略 LIMIT）。
-        let p3 = group_members_page_via(&conn, "g1", Some("m3"), -1).unwrap();
+        let p3 = group_members_page_via(&conn, "g1", Some("m3"), -1).await.unwrap();
         assert_eq!(
             p3.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(),
             vec!["m4", "m5"]
         );
 
         // 最后一人之后 → 空页。
-        let p4 = group_members_page_via(&conn, "g1", Some("m5"), 10).unwrap();
+        let p4 = group_members_page_via(&conn, "g1", Some("m5"), 10).await.unwrap();
         assert!(p4.is_empty());
 
         // 死游标（不在群里）→ 空页，不从头给。
-        let pz = group_members_page_via(&conn, "g1", Some("outsider"), 10).unwrap();
+        let pz = group_members_page_via(&conn, "g1", Some("outsider"), 10).await.unwrap();
         assert!(pz.is_empty());
 
         // limit=0 → 空页。
-        let p0 = group_members_page_via(&conn, "g1", None, 0).unwrap();
+        let p0 = group_members_page_via(&conn, "g1", None, 0).await.unwrap();
         assert!(p0.is_empty());
 
         // 空串游标等同无游标。
-        let pempty = group_members_page_via(&conn, "g1", Some(""), 1).unwrap();
+        let pempty = group_members_page_via(&conn, "g1", Some(""), 1).await.unwrap();
         assert_eq!(pempty.len(), 1);
     }
 
-    #[test]
-    fn summary_scopes_to_caller_and_counts_members() {
+    #[tokio::test]
+    async fn summary_scopes_to_caller_and_counts_members() {
         let conn = db();
-        seed_group(&conn, "g1", "u1", 1_000);
-        seed_member(&conn, "g1", "u2", "member", 1_100);
-        seed_group(&conn, "g2", "u2", 2_000);
+        seed_group(&conn, "g1", "u1", 1_000).await;
+        seed_member(&conn, "g1", "u2", "member", 1_100).await;
+        seed_group(&conn, "g2", "u2", 2_000).await;
 
-        let mine = group_summary_via(&conn, "u1").unwrap();
+        let mine = group_summary_via(&conn, "u1").await.unwrap();
         assert_eq!(mine.len(), 1, "u1 只在 g1（g2 owner 是 u2）");
         let g1 = &mine[0];
         assert_eq!(g1.id, "g1");
         assert_eq!(g1.my_role, "owner");
         assert_eq!(g1.member_count, 2);
 
-        let u2 = group_summary_via(&conn, "u2").unwrap();
+        let u2 = group_summary_via(&conn, "u2").await.unwrap();
         let ids: Vec<&str> = u2.iter().map(|g| g.id.as_str()).collect();
         assert_eq!(ids, vec!["g2", "g1"], "按 created_at DESC：g2(2000) 在前");
         assert_eq!(u2.iter().find(|g| g.id == "g1").unwrap().my_role, "member");
 
-        assert!(group_summary_via(&conn, "nobody").unwrap().is_empty());
+        assert!(group_summary_via(&conn, "nobody").await.unwrap().is_empty());
     }
 
-    #[test]
-    fn ids_of_user_ordered_by_group_id() {
+    #[tokio::test]
+    async fn ids_of_user_ordered_by_group_id() {
         let conn = db();
-        seed_group(&conn, "g-b", "u1", 1_000);
-        seed_group(&conn, "g-a", "u1", 2_000);
-        seed_member(&conn, "g-b", "u2", "member", 1_100);
-        seed_member(&conn, "g-a", "u2", "member", 2_100);
-        let ids = group_ids_of_user_via(&conn, "u2").unwrap();
+        seed_group(&conn, "g-b", "u1", 1_000).await;
+        seed_group(&conn, "g-a", "u1", 2_000).await;
+        seed_member(&conn, "g-b", "u2", "member", 1_100).await;
+        seed_member(&conn, "g-a", "u2", "member", 2_100).await;
+        let ids = group_ids_of_user_via(&conn, "u2").await.unwrap();
         assert_eq!(ids, vec!["g-a", "g-b"], "ORDER BY group_id 字典序");
     }
 
-    #[test]
-    fn members_page_sql_variants_keep_limit_placeholders() {
+    #[tokio::test]
+    async fn members_page_sql_variants_keep_limit_placeholders() {
         assert!(!members_page_sql_via(true, true).contains("LIMIT"));
         assert!(!members_page_sql_via(false, true).contains("LIMIT"));
         assert!(members_page_sql_via(true, false).contains("LIMIT ?4"));

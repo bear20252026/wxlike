@@ -33,6 +33,8 @@
 //! 不新增 tokio 依赖。平台 HTTP 面挂载时把整段同步调用包进 `spawn_blocking`
 //! （G00 集成面，见 `integration-requests/G02/G02-09-governance.yaml`）。
 
+use async_trait::async_trait;
+
 pub mod device;
 pub mod user;
 pub mod view;
@@ -116,10 +118,11 @@ pub enum GovernanceEvent {
 /// 域命令在落库后调用它：把治理状态镜像到平台 `users` 表
 /// （`suspended/disabled/suspended_until_ms` 补列由 G00 执行），并投递进程内
 /// 即时效果。幂等命中也会重放这两个调用，保证"后台封了、服务还通"不会残留。
-pub trait PlatformGovernancePort {
+#[async_trait]
+pub trait PlatformGovernancePort: Send + Sync {
     /// 镜像 users 表治理字段。`suspended/disabled` 是存储标志位，
     /// `until_ms` 是封禁到期（`None` = 永久或已解封）。
-    fn mirror_user_state(
+    async fn mirror_user_state(
         &self,
         user_id: &str,
         suspended: bool,
@@ -133,11 +136,12 @@ pub trait PlatformGovernancePort {
 
 /// 跨域元数据计数端口（**G00 集成面**）。群数来自 relations、举报数来自平台
 /// `reports` 表——identity 不直接读别的域的表，计数由平台装配时注入。
-pub trait UserMetadataPort {
+#[async_trait]
+pub trait UserMetadataPort: Send + Sync {
     /// 用户参与的未解散群数。
-    fn group_count(&self, user_id: &str) -> Result<i64>;
+    async fn group_count(&self, user_id: &str) -> Result<i64>;
     /// 针对该用户的举报工单数。
-    fn report_count(&self, user_id: &str) -> Result<i64>;
+    async fn report_count(&self, user_id: &str) -> Result<i64>;
 }
 
 /// 治理域建表（幂等）。由 [`crate::migrate`] 调用；正式迁移编号归 G00。

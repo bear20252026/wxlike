@@ -18,7 +18,7 @@ fn session_row(conn: &Connection, sid: &str, now: i64) {
 /// 测试专用：事务内跑端口版轮换并把 [`RotateOutcome`] 转成 [`Rotated`]，
 /// 等价于已删除的 SQLite 薄包装 `rotate`。生产入口是 `rotate_outcome_with`
 /// （调用方负责事务与提交），这里只给测试省掉样板。
-fn rotate(conn: &Connection, raw: &str, now: i64) -> Result<Rotated> {
+async fn rotate(conn: &Connection, raw: &str, now: i64) -> Result<Rotated> {
     use crate::sqlport::SqliteExec;
     let tx = conn.unchecked_transaction().expect("rotate tx");
     let outcome = rotate_outcome_with(&SqliteExec(&tx), raw, now).await?;
@@ -39,10 +39,10 @@ async fn rotation_advances_generation() {
         1_000,
     ).await
     .unwrap();
-    let second = rotate(&conn, &first, 1_100).unwrap();
+    let second = rotate(&conn, &first, 1_100).await.unwrap();
     assert_eq!(second.generation, 2);
     assert_ne!(second.refresh_token, first);
-    let third = rotate(&conn, &second.refresh_token, 1_200).unwrap();
+    let third = rotate(&conn, &second.refresh_token, 1_200).await.unwrap();
     assert_eq!(third.generation, 3);
     assert_eq!(
         chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
@@ -67,12 +67,12 @@ async fn grace_reissues_after_lost_response() {
         1_000,
     ).await
     .unwrap();
-    let _second = rotate(&conn, &first, 1_100).unwrap();
+    let _second = rotate(&conn, &first, 1_100).await.unwrap();
     // 客户端没收到响应，120 秒内用旧令牌重试 → 补发一枚新后继。
-    let recovered = rotate(&conn, &first, 1_200).unwrap();
+    let recovered = rotate(&conn, &first, 1_200).await.unwrap();
     assert_eq!(recovered.generation, 3);
     // 补发的令牌本身可用，链继续往下走。
-    let next = rotate(&conn, &recovered.refresh_token, 1_250).unwrap();
+    let next = rotate(&conn, &recovered.refresh_token, 1_250).await.unwrap();
     assert_eq!(next.generation, 4);
 }
 
@@ -90,13 +90,13 @@ async fn second_grace_replay_kills_the_chain() {
         1_000,
     ).await
     .unwrap();
-    let _second = rotate(&conn, &first, 1_100).unwrap();
-    let recovered = rotate(&conn, &first, 1_200).unwrap();
-    let err = rotate(&conn, &first, 1_300).unwrap_err();
+    let _second = rotate(&conn, &first, 1_100).await.unwrap();
+    let recovered = rotate(&conn, &first, 1_200).await.unwrap();
+    let err = rotate(&conn, &first, 1_300).await.unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(m) if m.contains("replay")));
     // 攻击者重放之后，合法客户端手里的新令牌也必须失效。
     assert!(matches!(
-        rotate(&conn, &recovered.refresh_token, 1_400),
+        rotate(&conn, &recovered.refresh_token, 1_400).await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -115,12 +115,12 @@ async fn replay_after_grace_window_kills_the_chain() {
         1_000,
     ).await
     .unwrap();
-    let second = rotate(&conn, &first, 1_100).unwrap();
+    let second = rotate(&conn, &first, 1_100).await.unwrap();
     let late = 1_100 + REFRESH_GRACE_MS + 1;
-    let err = rotate(&conn, &first, late).unwrap_err();
+    let err = rotate(&conn, &first, late).await.unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(m) if m.contains("replay")));
     assert!(matches!(
-        rotate(&conn, &second.refresh_token, late + 1),
+        rotate(&conn, &second.refresh_token, late + 1).await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -140,7 +140,7 @@ async fn successor_expiry_slides_forward() {
     ).await
     .unwrap();
     let later = 1_900;
-    let rotated = rotate(&conn, &first, later).unwrap();
+    let rotated = rotate(&conn, &first, later).await.unwrap();
     assert_eq!(rotated.expires_at, later + REFRESH_TTL_MS);
     // 旧行是 1_000 + 30 天；滑动后必须比它更晚，否则等于没续期。
     assert!(rotated.expires_at > 1_000 + REFRESH_TTL_MS);
@@ -160,9 +160,9 @@ async fn expired_and_unknown_are_rejected() {
         1_000,
     ).await
     .unwrap();
-    assert!(matches!(rotate(&conn, &raw, 5_000), Err(IdError::Expired)));
+    assert!(matches!(rotate(&conn, &raw, 5_000).await, Err(IdError::Expired)));
     assert!(matches!(
-        rotate(&conn, "not-a-token", 1_000),
+        rotate(&conn, "not-a-token", 1_000).await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -334,7 +334,7 @@ async fn temp_auth_chain_is_killed_instead_of_rotated() {
             [],
         )
         .unwrap();
-    let err = rotate(&conn, &raw, 1_100).unwrap_err();
+    let err = rotate(&conn, &raw, 1_100).await.unwrap_err();
     assert!(
         matches!(err, IdError::Unauthorized(m) if m.contains("temp auth")),
         "{err:?}"
@@ -370,7 +370,7 @@ async fn device_revocation_kills_refresh() {
         1
     );
     assert!(matches!(
-        rotate(&conn, &raw, 1_200),
+        rotate(&conn, &raw, 1_200).await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -391,7 +391,7 @@ async fn deleting_the_session_kills_refresh() {
     conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
         .unwrap();
     assert!(matches!(
-        rotate(&conn, &raw, 1_200),
+        rotate(&conn, &raw, 1_200).await,
         Err(IdError::Unauthorized("session revoked"))
     ));
 }
@@ -413,11 +413,11 @@ async fn grace_replay_after_access_deleted_does_not_mint_successor() {
     ).await
     .unwrap();
     // 先正常轮换一次：raw 变为已使用（used_at 落值），进入宽限窗口语义。
-    let _second = rotate(&conn, &raw, 1_100).unwrap();
+    let _second = rotate(&conn, &raw, 1_100).await.unwrap();
     // 删掉 access 行但不吊销 refresh 链，隔离宽限分支的 access 存活检查。
     conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
         .unwrap();
-    let err = rotate(&conn, &raw, 1_200).unwrap_err();
+    let err = rotate(&conn, &raw, 1_200).await.unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(_)), "{err:?}");
     assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
         .unwrap()

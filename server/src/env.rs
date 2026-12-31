@@ -405,8 +405,8 @@ fn url_consumer(url: &str) -> String {
 mod mq_budget_tests {
     use super::mq_max_backlog_from;
 
-    #[test]
-    fn backlog_env_falls_back_to_the_default() {
+    #[tokio::test]
+    async fn backlog_env_falls_back_to_the_default() {
         assert_eq!(mq_max_backlog_from(None, 200_000), 200_000);
         // 空串、纯空白、非数字、0 都算“没配”，不能把预算配成 0 把发送全禁掉
         assert_eq!(mq_max_backlog_from(Some(""), 200_000), 200_000);
@@ -416,8 +416,8 @@ mod mq_budget_tests {
         assert_eq!(mq_max_backlog_from(Some("-5"), 200_000), 200_000);
     }
 
-    #[test]
-    fn backlog_env_accepts_a_trimmed_number() {
+    #[tokio::test]
+    async fn backlog_env_accepts_a_trimmed_number() {
         assert_eq!(mq_max_backlog_from(Some("5000"), 200_000), 5_000);
         assert_eq!(mq_max_backlog_from(Some(" 5000\n"), 200_000), 5_000);
         assert_eq!(mq_max_backlog_from(Some("1"), 200_000), 1);
@@ -428,8 +428,8 @@ mod mq_budget_tests {
 mod legacy_search_tests {
     use super::open_search_query;
 
-    #[test]
-    fn unopenable_index_is_reported_and_never_deleted() {
+    #[tokio::test]
+    async fn unopenable_index_is_reported_and_never_deleted() {
         let dir = std::env::temp_dir().join(format!(
             "wxlike-env-search-broken-{}-{}",
             std::process::id(),

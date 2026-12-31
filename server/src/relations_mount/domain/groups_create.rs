@@ -35,7 +35,7 @@ struct PreparedGroup {
 
 impl crate::relations_mount::RelationsService {
     /// 建群入参的纯校验（事务前完成，无效请求不占事务）。
-    fn prepare_group_create(
+    async fn prepare_group_create(
         owner: &str,
         name: &str,
         member_ids: &[String],
@@ -66,27 +66,27 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// 事务内写群行 + 群主/成员行；调用方负责 `with_tx` 边界。
-    fn insert_group_rows(
-        port: &wxlike_platform::storage::StorageConnection<'_>,
+    async fn insert_group_rows(
+        port: &wxlike_platform::storage::StorageConnection,
         prep: &PreparedGroup,
     ) -> Result<()> {
         for m in &prep.requested {
-            if !user_exists(port, m)? {
+            if !user_exists(port, m).await? {
                 return Err(PlatformError::NotFound);
             }
         }
-        insert_group(port, &prep.id, &prep.name, &prep.owner, prep.now)?;
-        insert_member(port, &prep.id, &prep.owner, ROLE_OWNER, prep.now)?;
+        insert_group(port, &prep.id, &prep.name, &prep.owner, prep.now).await?;
+        insert_member(port, &prep.id, &prep.owner, ROLE_OWNER, prep.now).await?;
         for m in &prep.requested {
-            insert_member(port, &prep.id, m, ROLE_MEMBER, prep.now)?;
+            insert_member(port, &prep.id, m, ROLE_MEMBER, prep.now).await?;
         }
         Ok(())
     }
 
-    pub fn create_group(&self, owner: &str, name: &str, member_ids: &[String]) -> Result<String> {
+    pub async fn create_group(&self, owner: &str, name: &str, member_ids: &[String]) -> Result<String> {
         // 无幂等键时守卫必为 Fresh，不可能产生 Replay；用 let-else 收敛。
         let GroupCreateOutcome::Done { group_id, .. } =
-            self.create_group_with_idem(owner, name, member_ids, None)?
+            self.create_group_with_idem(owner, name, member_ids, None).await?
         else {
             unreachable!("无幂等键的建群不可能产生 Replay")
         };
@@ -96,7 +96,7 @@ impl crate::relations_mount::RelationsService {
     /// 建群主入口：带键时 `idem_claim` 占位 → 建群+成员 → 幂等回执在
     /// **同一事务**提交（S-04）；`Replay` 直接回放首次响应，`Conflict`/
     /// `InFlight` 由守卫返回 409，不建群。无键时跳过占位/回执。
-    pub(crate) fn create_group_with_idem(
+    pub(crate) async fn create_group_with_idem(
         &self,
         owner: &str,
         name: &str,
@@ -104,23 +104,23 @@ impl crate::relations_mount::RelationsService {
         idem: Option<IdemCtx<'_>>,
     ) -> Result<GroupCreateOutcome> {
         let (outcome, _) =
-            self.create_group_with_idem_inner(owner, name, member_ids, idem, true)?;
+            self.create_group_with_idem_inner(owner, name, member_ids, idem, true).await?;
         Ok(outcome)
     }
 
     /// 建群但暂不刷新信箱快照：async HTTP 路径在阻塞池里调用，返回结果与
     /// 待执行的快照任务，回到 async 上下文后直接 `.await` 快照端口。
-    pub(crate) fn create_group_with_idem_without_snapshot(
+    pub(crate) async fn create_group_with_idem_without_snapshot(
         &self,
         owner: &str,
         name: &str,
         member_ids: &[String],
         idem: Option<IdemCtx<'_>>,
     ) -> Result<(GroupCreateOutcome, Option<PendingMemberSnapshot>)> {
-        self.create_group_with_idem_inner(owner, name, member_ids, idem, false)
+        self.create_group_with_idem_inner(owner, name, member_ids, idem, false).await
     }
 
-    fn create_group_with_idem_inner(
+    async fn create_group_with_idem_inner(
         &self,
         owner: &str,
         name: &str,
@@ -128,16 +128,17 @@ impl crate::relations_mount::RelationsService {
         idem: Option<IdemCtx<'_>>,
         sync_snapshot: bool,
     ) -> Result<(GroupCreateOutcome, Option<PendingMemberSnapshot>)> {
-        let prep = Self::prepare_group_create(owner, name, member_ids)?;
+        let prep = Self::prepare_group_create(owner, name, member_ids).await?;
+        let creator_id = prep.owner.clone();
         let key = idem.as_ref().map(|c| c.key.to_string());
-        let outcome = self.db().with_tx(|port| -> Result<GroupCreateOutcome> {
+        let outcome = self.db().with_tx( move |port| async move {
             let now = wxlike_core::types::now_ms() as i64;
             if let Some(replay) =
-                idem_guard(port, IDEM_TABLE_GENERIC, &prep.owner, idem.as_ref(), now)?
+                idem_guard(&port, IDEM_TABLE_GENERIC, &prep.owner, idem.as_ref(), now).await?
             {
                 return Ok(GroupCreateOutcome::Replay(replay));
             }
-            Self::insert_group_rows(port, &prep)?;
+            Self::insert_group_rows(&port, &prep).await?;
             // 测试故障点：群行/成员行写入后、回执与提交前失败 → 整笔回滚，
             // 模拟进程在 commit 前崩溃（占位与群行一起消失，重试不重复建群）。
             if self
@@ -154,19 +155,19 @@ impl crate::relations_mount::RelationsService {
             });
             if let Some(key) = &key {
                 idem_complete(
-                    port,
+                    &port,
                     IDEM_TABLE_GENERIC,
                     &prep.owner,
                     key,
                     &reply.to_string(),
-                )?;
+                ).await?;
             }
             Ok(GroupCreateOutcome::Done {
                 group_id: prep.id.clone(),
                 creator_name: String::new(),
                 reply,
             })
-        })?;
+        }).await?;
 
         let GroupCreateOutcome::Done {
             group_id, reply, ..
@@ -175,16 +176,17 @@ impl crate::relations_mount::RelationsService {
             return Ok((outcome, None));
         };
         // 提交后的缓存/信箱副作用：必须在事务提交后做，避免锁内重入。
-        self.invalidate_group(&group_id);
-        self.set_owner_kind(&group_id, wxlike_message::OwnerType::Group)?;
+        self.invalidate_group(&group_id).await;
+        self.set_owner_kind(&group_id, wxlike_message::OwnerType::Group).await?;
         let snapshot = if sync_snapshot {
-            self.sync_mailbox_members(&group_id);
+            self.sync_mailbox_members(&group_id).await;
             None
         } else {
-            self.mailbox_snapshot_job(&group_id)
+            self.mailbox_snapshot_job(&group_id).await
         };
         let creator_name = self
-            .profile_of(&prep.owner)
+            .profile_of(&creator_id)
+            .await
             .map(|u| u.name)
             .unwrap_or_default();
         Ok((

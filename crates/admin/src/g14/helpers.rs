@@ -414,8 +414,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn session_step_key_prefers_platform_sid() {
+    #[tokio::test]
+    async fn session_step_key_prefers_platform_sid() {
         assert_eq!(
             session_step_key(&session(Some("sid-xyz"))),
             "sid-xyz",
@@ -423,8 +423,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_step_key_falls_back_to_stable_local_key() {
+    #[tokio::test]
+    async fn session_step_key_falls_back_to_stable_local_key() {
         // 无 sid（本地回退）与空串 sid 都退化为同一稳定键，保证开窗/校验一致，
         // 且不会因为空 sid 而让 HTTP 会话闸被跳过。
         assert_eq!(session_step_key(&session(None)), "local:acct-1");

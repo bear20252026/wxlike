@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 const VERIFIER: &str = "0123456789abcdef0123456789abcdef0123456789ab";
 
-fn desktop(conn: &Connection, now: i64) -> (Ticket, String) {
+async fn desktop(conn: &Connection, now: i64) -> (Ticket, String) {
     let reg = crate::device::Registration {
         platform: "desktop".into(),
         label: "MacBook Pro".into(),
@@ -41,7 +41,7 @@ fn desktop(conn: &Connection, now: i64) -> (Ticket, String) {
 #[tokio::test]
 async fn happy_path_grants_a_session() {
     let conn = db();
-    let (ticket, verifier) = desktop(&conn, 1_000);
+    let (ticket, verifier) = desktop(&conn, 1_000).await;
     assert_eq!(
         poll_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -94,7 +94,7 @@ async fn happy_path_grants_a_session() {
 #[tokio::test]
 async fn qr_copier_cannot_steal_the_session() {
     let conn = db();
-    let (ticket, _verifier) = desktop(&conn, 1_000);
+    let (ticket, _verifier) = desktop(&conn, 1_000).await;
     // 第三方拿到二维码内容（secret），能扫，但没有 verifier。
     scan_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -129,7 +129,7 @@ async fn qr_copier_cannot_steal_the_session() {
 #[tokio::test]
 async fn scan_alone_is_not_approval() {
     let conn = db();
-    let (ticket, verifier) = desktop(&conn, 1_000);
+    let (ticket, verifier) = desktop(&conn, 1_000).await;
     scan_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.secret,
@@ -156,7 +156,7 @@ async fn scan_alone_is_not_approval() {
 #[tokio::test]
 async fn reject_and_expiry_are_terminal() {
     let conn = db();
-    let (ticket, verifier) = desktop(&conn, 1_000);
+    let (ticket, verifier) = desktop(&conn, 1_000).await;
     scan_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.secret,
@@ -185,7 +185,7 @@ async fn reject_and_expiry_are_terminal() {
     ).await
     .is_err());
 
-    let (stale, v2) = desktop(&conn, 2_000);
+    let (stale, v2) = desktop(&conn, 2_000).await;
     assert_eq!(
         poll_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -201,7 +201,7 @@ async fn reject_and_expiry_are_terminal() {
 #[tokio::test]
 async fn two_desktops_race_only_one_wins() {
     let conn = db();
-    let (ticket, verifier) = desktop(&conn, 1_000);
+    let (ticket, verifier) = desktop(&conn, 1_000).await;
     scan_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.secret,
@@ -235,7 +235,7 @@ async fn two_desktops_race_only_one_wins() {
 #[tokio::test]
 async fn refresh_kills_the_old_code() {
     let conn = db();
-    let (ticket, verifier) = desktop(&conn, 1_000);
+    let (ticket, verifier) = desktop(&conn, 1_000).await;
     let fresh = refresh_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.id,
@@ -278,7 +278,7 @@ async fn unbound_and_wrong_scanner_are_rejected() {
         ),
         "没绑设备的码不能扫"
     );
-    let (bound, _v) = desktop(&conn, 2_000);
+    let (bound, _v) = desktop(&conn, 2_000).await;
     scan_with(
         &crate::sqlport::SqliteExec(&conn),
         &bound.secret,
@@ -415,7 +415,7 @@ async fn public_bind_rejects_expired_and_consumed() {
         Err(QrBindError::Expired)
     ));
     // 已兑换（consumed）的票再 bind → AlreadyConsumed。
-    let (ticket, verifier) = desktop(&conn, 5_000);
+    let (ticket, verifier) = desktop(&conn, 5_000).await;
     scan_with(&exec, &ticket.secret, "u1", 5_100).await.unwrap();
     approve_with(&exec, &ticket.id, "u1", 5_200).await.unwrap();
     exchange_with(&exec, &ticket.id, &verifier, Audience::User, "", 5_300).await.unwrap();
@@ -462,7 +462,7 @@ async fn consume_exchange_rejects_non_approved_states() {
     let exec = SqliteExec(&conn);
 
     // scanned：手机只扫了一眼，尚未批准 → 绝不能兑换。
-    let (scanned, v_scanned) = desktop(&conn, 1_000);
+    let (scanned, v_scanned) = desktop(&conn, 1_000).await;
     scan_with(&exec, &scanned.secret, "u1", 1_100).await.unwrap();
     assert!(
         matches!(
@@ -473,7 +473,7 @@ async fn consume_exchange_rejects_non_approved_states() {
     );
 
     // rejected：用户明确拒绝 → NotConfirmed（409 QR_NOT_CONFIRMED）。
-    let (rejected, v_rejected) = desktop(&conn, 2_000);
+    let (rejected, v_rejected) = desktop(&conn, 2_000).await;
     scan_with(&exec, &rejected.secret, "u1", 2_100).await.unwrap();
     reject_with(&exec, &rejected.id, "u1", 2_200).await.unwrap();
     assert!(matches!(
@@ -505,7 +505,7 @@ async fn consume_exchange_rejects_non_approved_states() {
     ));
 
     // consumed：一次性票据第二次兑换 → AlreadyConsumed（409 QR_ALREADY_CONSUMED）。
-    let (consumed, v_consumed) = desktop(&conn, 4_000);
+    let (consumed, v_consumed) = desktop(&conn, 4_000).await;
     scan_with(&exec, &consumed.secret, "u1", 4_100).await.unwrap();
     approve_with(&exec, &consumed.id, "u1", 4_200).await.unwrap();
     consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_300, None).await.unwrap();
@@ -522,7 +522,7 @@ async fn duplicate_scan_and_decide_are_explicit_conflicts() {
     let conn = db();
     let exec = SqliteExec(&conn);
 
-    let (ticket, _v) = desktop(&conn, 5_000);
+    let (ticket, _v) = desktop(&conn, 5_000).await;
     scan_with(&exec, &ticket.secret, "u1", 5_100).await.unwrap();
     assert!(
         matches!(
@@ -540,7 +540,7 @@ async fn duplicate_scan_and_decide_are_explicit_conflicts() {
         "重复 approve 必须明确冲突"
     );
 
-    let (other, _v2) = desktop(&conn, 6_000);
+    let (other, _v2) = desktop(&conn, 6_000).await;
     scan_with(&exec, &other.secret, "u1", 6_100).await.unwrap();
     reject_with(&exec, &other.id, "u1", 6_200).await.unwrap();
     assert!(

@@ -557,42 +557,42 @@ mod tests {
     use crate::group::{self, Role, Visibility};
     use crate::testing::db;
 
-    #[test]
-    fn gate_allows_friends_and_blocks_blocked() {
+    #[tokio::test]
+    async fn gate_allows_friends_and_blocks_blocked() {
         let conn = db();
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::StrangerRequest
         );
         friend::send(&conn, "u1", "u2", "", 1_000).unwrap();
         friend::send(&conn, "u2", "u1", "", 1_100).unwrap();
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::Allowed
         );
         assert_eq!(
-            message_gate_via(&conn, "u1", "u1").unwrap(),
+            message_gate_via(&conn, "u1", "u1").await.unwrap(),
             MessageGate::Allowed
         );
         friend::block(&conn, "u2", "u1", 1_200).unwrap();
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::Blocked
         );
     }
 
-    #[test]
-    fn message_gate_via_matches_port_and_keeps_block_precedence() {
+    #[tokio::test]
+    async fn message_gate_via_matches_port_and_keeps_block_precedence() {
         let conn = db();
 
         // 陌生人（无好友/拉黑行）→ 请求箱。
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::StrangerRequest
         );
         // 发给自己 = 多端同步，即使没有好友行也放行。
         assert_eq!(
-            message_gate_via(&conn, "u1", "u1").unwrap(),
+            message_gate_via(&conn, "u1", "u1").await.unwrap(),
             MessageGate::Allowed
         );
 
@@ -600,30 +600,30 @@ mod tests {
         friend::send(&conn, "u1", "u2", "", 1_000).unwrap();
         friend::send(&conn, "u2", "u1", "", 1_100).unwrap();
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::Allowed
         );
 
         // 任一方向拉黑 → Blocked，且优先于已存在的好友关系（先拉黑、残留好友行）。
         friend::block(&conn, "u2", "u1", 1_200).unwrap();
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::Blocked
         );
         assert_eq!(
-            message_gate_via(&conn, "u2", "u1").unwrap(),
+            message_gate_via(&conn, "u2", "u1").await.unwrap(),
             MessageGate::Blocked
         );
 
         // 旧端口默认实现就是转调本函数；端口删除后这里直接钉住同一输出。
         assert_eq!(
-            message_gate_via(&conn, "u1", "u2").unwrap(),
+            message_gate_via(&conn, "u1", "u2").await.unwrap(),
             MessageGate::Blocked
         );
     }
 
-    #[test]
-    fn shared_groups_and_membership_via_port() {
+    #[tokio::test]
+    async fn shared_groups_and_membership_via_port() {
         let conn = db();
         let g = group::create(
             &conn,
@@ -654,8 +654,8 @@ mod tests {
 mod acs_tests {
     use super::{Acs, DefaultAcs, RelationCat, RelationLevel};
 
-    #[test]
-    fn bit_values_and_letters_match_upstream() {
+    #[tokio::test]
+    async fn bit_values_and_letters_match_upstream() {
         // 上游常量表的数值就是这份接口的对外契约，改一位就会让存量数据改判。
         assert_eq!(Acs::JOIN, 1);
         assert_eq!(Acs::READ, 2);
@@ -685,8 +685,8 @@ mod acs_tests {
         assert_eq!(Acs::FULL.to_flags(), "JRWPASDO");
     }
 
-    #[test]
-    fn unset_none_and_invalid_are_three_different_things() {
+    #[tokio::test]
+    async fn unset_none_and_invalid_are_three_different_things() {
         assert_eq!(Acs::parse("").unwrap(), Acs::UNSET);
         assert_eq!(Acs::parse("N").unwrap(), Acs::NONE);
         assert!(!Acs::UNSET.is_defined());
@@ -702,8 +702,8 @@ mod acs_tests {
         assert_eq!(Acs::parse("jrwpa").unwrap(), Acs::P2P);
     }
 
-    #[test]
-    fn cumulative_is_the_only_way_to_ask_who_sees_whom() {
+    #[tokio::test]
+    async fn cumulative_is_the_only_way_to_ask_who_sees_whom() {
         let given = Acs::P2P;
         let want = Acs::parse("JRP").unwrap();
         let acc = Acs::cumulative(given, want);
@@ -718,8 +718,8 @@ mod acs_tests {
         assert!(!Acs::READ_ONLY.better_than(Acs::FULL));
     }
 
-    #[test]
-    fn delta_and_mutation_round_trip() {
+    #[tokio::test]
+    async fn delta_and_mutation_round_trip() {
         // 上游注释里的例子：JPRA.ApplyDelta(-PR+W) -> JWA。
         let mut m = Acs::parse("JPRA").unwrap();
         m.apply_mutation("-PR+W").unwrap();
@@ -749,8 +749,8 @@ mod acs_tests {
         assert!(full.apply_mutation("P+W").is_err());
     }
 
-    #[test]
-    fn level_select_is_fail_closed() {
+    #[tokio::test]
+    async fn level_select_is_fail_closed() {
         assert_eq!(Acs::PUBLIC, Acs::parse("JRWPS").unwrap());
         use super::select_access_mode;
         assert_eq!(
@@ -774,8 +774,8 @@ mod acs_tests {
         assert_eq!(RelationLevel::parse("别的"), RelationLevel::None);
     }
 
-    #[test]
-    fn category_defaults_and_platform_default_policy() {
+    #[tokio::test]
+    async fn category_defaults_and_platform_default_policy() {
         assert_eq!(
             super::default_access(RelationCat::P2p, true, false),
             Acs::P2P

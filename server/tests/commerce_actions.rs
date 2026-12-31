@@ -464,10 +464,10 @@ async fn provider_timeout_maps_to_504_and_leaves_state_unknown() {
     // register 返回**生成的 user_id**（名字只是查重键），会话与钱包都必须用 id。
     let user_id = platform
         .register("timeoutbuyer", "pw")
-        .expect("register user");
+        .await.expect("register user");
     let token = platform
         .create_session(&user_id, wxlike_platform::DEFAULT_SESSION_TTL_MS)
-        .expect("session");
+        .await.expect("session");
     commerce
         .sandbox_credit(&user_id, cny(100_000), "fund:timeout")
         .expect("fund");

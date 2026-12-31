@@ -8,6 +8,7 @@
 //! BUSY / LOCKED 是 SQLite 的锁竞争结果，不是业务失败，因此对它有限次重试，
 //! 断言只落在终态上。
 
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::Barrier;
 use std::thread;
@@ -23,20 +24,32 @@ use common::{file_db, is_busy, setup, FileDb};
 
 type Action = Arc<dyn Fn(&Connection) -> Result<(), IdError> + Send + Sync>;
 
+/// 同步测试夹具里等待异步域调用（只用当前线程 runtime，SQLite 连接靠真实锁竞争）。
+fn block_on<F: Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+
 /// 注册一台设备（`session::open` 要求设备行存在且属于该用户）。
 fn ensure_device(db: &FileDb, who: &str, id: &str) {
     setup(db, move |c| {
-        device::register_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            who,
-            id,
-            &device::Registration {
-                platform: "desktop".to_string(),
-                ..Default::default()
-            },
-            1_000,
-        )
-        .map(|_| ())
+        block_on(async move {
+            device::register_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                who,
+                id,
+                &device::Registration {
+                    platform: "desktop".to_string(),
+                    ..Default::default()
+                },
+                1_000,
+            )
+            .await
+            .map(|_| ())
+        })
     });
 }
 
@@ -67,13 +80,16 @@ const DEV1: &str = "device-conc-0001";
 const VERIFIER: &str = "verifier-abcdefghijklmnopqrstuvwxyzABCDEFGHIJ01234567";
 const PEPPER: &[u8] = b"pepper-for-concurrency";
 
-#[test]
-fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
+#[tokio::test]
+async fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     let db = Arc::new(file_db("rot"));
     ensure_device(&db, "u1", DEV1);
     let tokens = setup(&db, |c| {
-        session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000)
-            .map(|g| (g.refresh_token, g.sid))
+        block_on(async {
+            session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000)
+                .await
+                .map(|g| (g.refresh_token, g.sid))
+        })
     });
     let (rt, sid) = (tokens.0, tokens.1);
 
@@ -82,7 +98,7 @@ fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     // ——但绝不会更多：`grace_at IS NULL` 的条件更新只放行一次补发。
     let mk = |at: i64| -> Action {
         let rt = rt.clone();
-        Arc::new(move |c: &Connection| common::rotate_refresh(c, &rt, at).map(|_| ()))
+        Arc::new(move |c: &Connection| block_on(async { common::rotate_refresh(c, &rt, at).await.map(|_| ()) }))
     };
     let out = race(&db, vec![mk(2_000), mk(2_001)]);
     let ok = out.iter().filter(|r| r.is_ok()).count();
@@ -143,51 +159,59 @@ fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     assert_eq!(alive, 0, "超窗重放后链上不许留下任何可用令牌");
 }
 
-#[test]
-fn concurrent_exchange_produces_exactly_one_session() {
+#[tokio::test]
+async fn concurrent_exchange_produces_exactly_one_session() {
     let db = Arc::new(file_db("qr"));
     let id = setup(&db, |c| {
-        let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(c), 1_000)?;
-        qr_login::bind_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            &qr_login::QrBindInput {
-                id: &t.id,
-                secret: "",
-                verifier: VERIFIER,
-                device_id: DEV1,
-                platform: "desktop",
-                label: "本机",
-                ip_hint: "ip",
-                now: 1_000,
-            },
-        )?;
-        qr_login::scan_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            &t.secret,
-            "phone-1",
-            1_100,
-        )?;
-        qr_login::approve_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            &t.id,
-            "phone-1",
-            1_200,
-        )?;
-        Ok(t.id)
+        block_on(async {
+            let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(c), 1_000).await?;
+            qr_login::bind_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                &qr_login::QrBindInput {
+                    id: &t.id,
+                    secret: "",
+                    verifier: VERIFIER,
+                    device_id: DEV1,
+                    platform: "desktop",
+                    label: "本机",
+                    ip_hint: "ip",
+                    now: 1_000,
+                },
+            )
+            .await?;
+            qr_login::scan_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                &t.secret,
+                "phone-1",
+                1_100,
+            )
+            .await?;
+            qr_login::approve_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                &t.id,
+                "phone-1",
+                1_200,
+            )
+            .await?;
+            Ok(t.id)
+        })
     });
 
     let mk = |at: i64| -> Action {
         let id = id.clone();
         Arc::new(move |c: &Connection| {
-            qr_login::exchange_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &id,
-                VERIFIER,
-                Audience::User,
-                "ip",
-                at,
-            )
-            .map(|_| ())
+            block_on(async {
+                qr_login::exchange_with(
+                    &wxlike_identity::sqlport::SqliteExec(c),
+                    &id,
+                    VERIFIER,
+                    Audience::User,
+                    "ip",
+                    at,
+                )
+                .await
+                .map(|_| ())
+            })
         })
     };
     let out = race(&db, vec![mk(2_000), mk(2_001), mk(2_002)]);
@@ -207,33 +231,43 @@ fn concurrent_exchange_produces_exactly_one_session() {
     );
 }
 
-#[test]
-fn concurrent_step_up_consume_is_single_use() {
+#[tokio::test]
+async fn concurrent_step_up_consume_is_single_use() {
     let db = Arc::new(file_db("step"));
     ensure_device(&db, "u1", DEV1);
     let sid = setup(&db, |c| {
-        session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000).map(|g| g.sid)
+        block_on(async {
+            session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000)
+                .await
+                .map(|g| g.sid)
+        })
     });
     setup(&db, |c| {
-        step_up::grant_default_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            "u1",
-            &sid,
-            "password.change",
-            1_100,
-        )
+        block_on(async {
+            step_up::grant_default_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                "u1",
+                &sid,
+                "password.change",
+                1_100,
+            )
+            .await
+        })
     });
 
     let mk = || -> Action {
         let sid = sid.clone();
         Arc::new(move |c: &Connection| {
-            step_up::consume_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                "u1",
-                &sid,
-                "password.change",
-                2_000,
-            )
+            block_on(async {
+                step_up::consume_with(
+                    &wxlike_identity::sqlport::SqliteExec(c),
+                    "u1",
+                    &sid,
+                    "password.change",
+                    2_000,
+                )
+                .await
+            })
         })
     };
     let out = race(&db, vec![mk(), mk(), mk()]);
@@ -251,45 +285,52 @@ fn concurrent_step_up_consume_is_single_use() {
         &sid,
         "account.delete",
         2_100,
-    );
+    )
+    .await;
     assert!(
         matches!(other, Err(IdError::Unauthorized(_))),
         "实际: {other:?}"
     );
 }
 
-#[test]
-fn concurrent_verify_of_the_same_code_consumes_once() {
+#[tokio::test]
+async fn concurrent_verify_of_the_same_code_consumes_once() {
     let db = Arc::new(file_db("chal"));
     let (cid, code) = setup(&db, |c| {
-        let issued = lc::issue_with(
-            &wxlike_identity::sqlport::SqliteExec(c),
-            &lc::IssueChallengeInput {
-                phone_raw: "13800001111",
-                default_cc: "+86",
-                purpose: "login",
-                device_id: DEV1,
-                ip: "7.7.7.1",
-                pepper: PEPPER,
-                limits: lc::DEFAULT_LIMITS,
-                now: 1_000,
-            },
-        )?;
-        Ok((issued.id, issued.code))
+        block_on(async {
+            let issued = lc::issue_with(
+                &wxlike_identity::sqlport::SqliteExec(c),
+                &lc::IssueChallengeInput {
+                    phone_raw: "13800001111",
+                    default_cc: "+86",
+                    purpose: "login",
+                    device_id: DEV1,
+                    ip: "7.7.7.1",
+                    pepper: PEPPER,
+                    limits: lc::DEFAULT_LIMITS,
+                    now: 1_000,
+                },
+            )
+            .await?;
+            Ok((issued.id, issued.code))
+        })
     });
 
     let mk = |at: i64| -> Action {
         let cid = cid.clone();
         let code = code.clone();
         Arc::new(move |c: &Connection| {
-            lc::verify_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &cid,
-                &code,
-                PEPPER,
-                at,
-            )
-            .map(|_| ())
+            block_on(async {
+                lc::verify_with(
+                    &wxlike_identity::sqlport::SqliteExec(c),
+                    &cid,
+                    &code,
+                    PEPPER,
+                    at,
+                )
+                .await
+                .map(|_| ())
+            })
         })
     };
     let out = race(&db, vec![mk(2_000), mk(2_001)]);
@@ -303,8 +344,8 @@ fn concurrent_verify_of_the_same_code_consumes_once() {
     assert_eq!(consumed, 1, "无论几个请求，消费标记只落一次");
 }
 
-#[test]
-fn same_device_id_cannot_be_claimed_by_two_accounts() {
+#[tokio::test]
+async fn same_device_id_cannot_be_claimed_by_two_accounts() {
     let db = Arc::new(file_db("devid"));
     let reg = || device::Registration {
         platform: "web".to_string(),
@@ -312,14 +353,17 @@ fn same_device_id_cannot_be_claimed_by_two_accounts() {
     };
     let mk = |who: &'static str| -> Action {
         Arc::new(move |c: &Connection| {
-            device::register_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                who,
-                DEV1,
-                &reg(),
-                2_000,
-            )
-            .map(|_| ())
+            block_on(async {
+                device::register_with(
+                    &wxlike_identity::sqlport::SqliteExec(c),
+                    who,
+                    DEV1,
+                    &reg(),
+                    2_000,
+                )
+                .await
+                .map(|_| ())
+            })
         })
     };
     let out = race(&db, vec![mk("alice"), mk("bob")]);
@@ -344,10 +388,13 @@ fn same_device_id_cannot_be_claimed_by_two_accounts() {
     );
     // 后到者既没抢走设备，也没法用这台设备开会话。
     let denied = setup(&db, |c| {
-        let other = if owner == "alice" { "bob" } else { "alice" };
-        session::open_default(c, other, DEV1, Audience::User, "ip", 3_000)
-            .err()
-            .ok_or(IdError::Conflict("loser unexpectedly got a session"))
+        block_on(async {
+            let other = if owner == "alice" { "bob" } else { "alice" };
+            session::open_default(c, other, DEV1, Audience::User, "ip", 3_000)
+                .await
+                .err()
+                .ok_or(IdError::Conflict("loser unexpectedly got a session"))
+        })
     });
     assert!(
         matches!(denied, IdError::Forbidden(_) | IdError::NotFound(_)),
@@ -358,12 +405,16 @@ fn same_device_id_cannot_be_claimed_by_two_accounts() {
 /// 换一个全新连接重开这个文件：会话、令牌摘要、设备归属都还在。
 ///
 /// 这条是"不许用内存 mock 交差"的直接验证——内存仓储在这里必然失败。
-#[test]
-fn session_state_survives_reopening_the_database_file() {
+#[tokio::test]
+async fn session_state_survives_reopening_the_database_file() {
     let db = file_db("persist");
     ensure_device(&db, "u1", DEV1);
     let access = setup(&db, |c| {
-        session::open_default(c, "u1", DEV1, Audience::Admin, "ip", 1_000).map(|g| g.access_token)
+        block_on(async {
+            session::open_default(c, "u1", DEV1, Audience::Admin, "ip", 1_000)
+                .await
+                .map(|g| g.access_token)
+        })
     });
     {
         let conn = db.connect().expect("connect file sqlite");
@@ -373,6 +424,7 @@ fn session_state_survives_reopening_the_database_file() {
             Audience::Admin,
             1_100
         )
+        .await
         .is_ok());
     }
     // 全新的进程内连接（等价于进程重启后重开库）。
@@ -383,6 +435,7 @@ fn session_state_survives_reopening_the_database_file() {
         Audience::Admin,
         1_200,
     )
+    .await
     .expect("重开库后会话必须仍然有效");
     assert_eq!(ctx.user_id, "u1");
     assert_eq!(rows(&conn, "SELECT COUNT(*) FROM sessions"), 1);

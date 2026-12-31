@@ -111,7 +111,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
     ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
         // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员是业务不可见
         //    （Ok(None) → 404 防探测），不是基础设施故障。
-        if !self.platform.may_read_conv(viewer, conv) {
+        if !crate::legacy_sync::block_on_platform(self.platform.may_read_conv(viewer, conv)) {
             return Ok(None);
         }
         // 2. 解析 16 字节 hex msg_id（与 history 同一形状；非法即查不到，不确认存在性）。
@@ -138,7 +138,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
             return Ok(None);
         }
         // 6. 阅后即焚过期消息不可收藏；secret_state 仓储故障 → Err（500），不伪装成过期。
-        let ttl_ms = match self.platform.secret_state(conv) {
+        let ttl_ms = match crate::legacy_sync::block_on_platform(self.platform.secret_state(conv)) {
             Ok(state) => state.ttl_ms,
             Err(err) => {
                 return Err(MessageAuthorityError::Storage(format!(
@@ -315,11 +315,11 @@ mod tests {
         }
     }
 
-    #[test]
-    fn member_sees_authoritative_snapshot_from_server() {
+    #[tokio::test]
+    async fn member_sees_authoritative_snapshot_from_server() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [7u8; 16];
@@ -339,12 +339,12 @@ mod tests {
         assert_eq!(got.media_id, "");
     }
 
-    #[test]
-    fn non_member_gets_none() {
+    #[tokio::test]
+    async fn non_member_gets_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
-        let carol = platform.register("carol", "pw").expect("register carol");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
+        let carol = platform.register("carol", "pw").await.expect("register carol");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [8u8; 16];
@@ -364,12 +364,12 @@ mod tests {
             .is_none());
     }
 
-    #[test]
-    fn cross_conversation_message_is_none() {
+    #[tokio::test]
+    async fn cross_conversation_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
-        let carol = platform.register("carol", "pw").expect("register carol");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
+        let carol = platform.register("carol", "pw").await.expect("register carol");
         let conv_ab = format!("d-{alice}~{bob}");
         let conv_ac = format!("d-{alice}~{carol}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
@@ -391,11 +391,11 @@ mod tests {
             .is_none());
     }
 
-    #[test]
-    fn withdrawn_message_is_none() {
+    #[tokio::test]
+    async fn withdrawn_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [10u8; 16];
@@ -418,15 +418,15 @@ mod tests {
             .is_none());
     }
 
-    #[test]
-    fn expired_secret_message_is_none_but_fresh_visible() {
+    #[tokio::test]
+    async fn expired_secret_message_is_none_but_fresh_visible() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         platform
             .set_secret_chat(&alice, &conv, true, 30_000)
-            .expect("enable secret chat");
+            .await.expect("enable secret chat");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let now = wxlike_core::types::now_ms();
         let old_id = [11u8; 16];
@@ -455,11 +455,11 @@ mod tests {
         assert_eq!(fresh.text, "fresh");
     }
 
-    #[test]
-    fn unknown_message_id_is_none() {
+    #[tokio::test]
+    async fn unknown_message_id_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let auth = authority(&platform, store);
@@ -469,8 +469,8 @@ mod tests {
             .is_none());
     }
 
-    #[test]
-    fn parse_message_id_hex_rejects_bad_input() {
+    #[tokio::test]
+    async fn parse_message_id_hex_rejects_bad_input() {
         assert!(parse_message_id_hex("not-hex").is_none());
         assert!(parse_message_id_hex("00").is_none());
         assert!(parse_message_id_hex(&"ab".repeat(16)).is_some());

@@ -223,7 +223,7 @@ async fn delete_revokes_sessions_and_closes_the_account() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let err = st.schedule_deletion(&alice).unwrap_err();
+    let err = st.schedule_deletion(&alice).await.unwrap_err();
     assert!(
         err.to_string().contains("already scheduled"),
         "重复注销必须明确拒绝而不是静默重做: {err}"
@@ -485,7 +485,7 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
 
     // 资金结清（可用/锁定均归零）→ 重试通道排出一条**新**作业（旧的已经 failed，不会被再领走）
     gate.set(0, 0);
-    let (retry, revoked) = st.schedule_deletion(&alice).unwrap();
+    let (retry, revoked) = st.schedule_deletion(&alice).await.unwrap();
     assert_ne!(retry.id, job, "重试要排一条新作业");
     assert_eq!(revoked, 0, "重试不该再撤一遍会话");
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
