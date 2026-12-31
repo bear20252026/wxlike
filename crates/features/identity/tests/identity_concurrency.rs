@@ -34,23 +34,20 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 /// 注册一台设备（`session::open` 要求设备行存在且属于该用户）。
-fn ensure_device(db: &FileDb, who: &str, id: &str) {
-    setup(db, move |c| {
-        block_on(async move {
-            device::register_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                who,
-                id,
-                &device::Registration {
-                    platform: "desktop".to_string(),
-                    ..Default::default()
-                },
-                1_000,
-            )
-            .await
-            .map(|_| ())
-        })
-    });
+async fn ensure_device(db: &FileDb, who: &str, id: &str) {
+    let conn = db.connect().expect("connect file sqlite");
+    device::register_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        who,
+        id,
+        &device::Registration {
+            platform: "desktop".to_string(),
+            ..Default::default()
+        },
+        1_000,
+    )
+    .await
+    .unwrap();
 }
 
 /// N 个动作同时起跑，各自独立重试锁竞争。
@@ -83,14 +80,12 @@ const PEPPER: &[u8] = b"pepper-for-concurrency";
 #[tokio::test]
 async fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     let db = Arc::new(file_db("rot"));
-    ensure_device(&db, "u1", DEV1);
-    let tokens = setup(&db, |c| {
-        block_on(async {
-            session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000)
-                .await
-                .map(|g| (g.refresh_token, g.sid))
-        })
-    });
+    ensure_device(&db, "u1", DEV1).await;
+    let conn = db.connect().expect("connect file sqlite");
+    let tokens = session::open_default(&conn, "u1", DEV1, Audience::User, "ip", 1_000)
+        .await
+        .map(|g| (g.refresh_token, g.sid))
+        .unwrap();
     let (rt, sid) = (tokens.0, tokens.1);
 
     // 同一个刷新令牌并发刷两次：常见于弱网重试，两个请求都带着同一枚令牌。
@@ -164,40 +159,42 @@ async fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
 #[tokio::test]
 async fn concurrent_exchange_produces_exactly_one_session() {
     let db = Arc::new(file_db("qr"));
-    let id = setup(&db, |c| {
-        block_on(async {
-            let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(c), 1_000).await?;
-            qr_login::bind_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &qr_login::QrBindInput {
-                    id: &t.id,
-                    secret: "",
-                    verifier: VERIFIER,
-                    device_id: DEV1,
-                    platform: "desktop",
-                    label: "本机",
-                    ip_hint: "ip",
-                    now: 1_000,
-                },
-            )
-            .await?;
-            qr_login::scan_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &t.secret,
-                "phone-1",
-                1_100,
-            )
-            .await?;
-            qr_login::approve_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &t.id,
-                "phone-1",
-                1_200,
-            )
-            .await?;
-            Ok(t.id)
-        })
-    });
+    let conn = db.connect().expect("connect file sqlite");
+    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000)
+        .await
+        .unwrap();
+    qr_login::bind_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &qr_login::QrBindInput {
+            id: &t.id,
+            secret: "",
+            verifier: VERIFIER,
+            device_id: DEV1,
+            platform: "desktop",
+            label: "本机",
+            ip_hint: "ip",
+            now: 1_000,
+        },
+    )
+    .await
+    .unwrap();
+    qr_login::scan_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &t.secret,
+        "phone-1",
+        1_100,
+    )
+    .await
+    .unwrap();
+    qr_login::approve_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &t.id,
+        "phone-1",
+        1_200,
+    )
+    .await
+    .unwrap();
+    let id = t.id;
 
     let mk = |at: i64| -> Action {
         let id = id.clone();
@@ -236,26 +233,21 @@ async fn concurrent_exchange_produces_exactly_one_session() {
 #[tokio::test]
 async fn concurrent_step_up_consume_is_single_use() {
     let db = Arc::new(file_db("step"));
-    ensure_device(&db, "u1", DEV1);
-    let sid = setup(&db, |c| {
-        block_on(async {
-            session::open_default(c, "u1", DEV1, Audience::User, "ip", 1_000)
-                .await
-                .map(|g| g.sid)
-        })
-    });
-    setup(&db, |c| {
-        block_on(async {
-            step_up::grant_default_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                "u1",
-                &sid,
-                "password.change",
-                1_100,
-            )
-            .await
-        })
-    });
+    ensure_device(&db, "u1", DEV1).await;
+    let conn = db.connect().expect("connect file sqlite");
+    let sid = session::open_default(&conn, "u1", DEV1, Audience::User, "ip", 1_000)
+        .await
+        .unwrap()
+        .sid;
+    step_up::grant_default_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        "u1",
+        &sid,
+        "password.change",
+        1_100,
+    )
+    .await
+    .unwrap();
 
     let mk = || -> Action {
         let sid = sid.clone();
@@ -298,25 +290,23 @@ async fn concurrent_step_up_consume_is_single_use() {
 #[tokio::test]
 async fn concurrent_verify_of_the_same_code_consumes_once() {
     let db = Arc::new(file_db("chal"));
-    let (cid, code) = setup(&db, |c| {
-        block_on(async {
-            let issued = lc::issue_with(
-                &wxlike_identity::sqlport::SqliteExec(c),
-                &lc::IssueChallengeInput {
-                    phone_raw: "13800001111",
-                    default_cc: "+86",
-                    purpose: "login",
-                    device_id: DEV1,
-                    ip: "7.7.7.1",
-                    pepper: PEPPER,
-                    limits: lc::DEFAULT_LIMITS,
-                    now: 1_000,
-                },
-            )
-            .await?;
-            Ok((issued.id, issued.code))
-        })
-    });
+    let conn = db.connect().expect("connect file sqlite");
+    let issued = lc::issue_with(
+        &wxlike_identity::sqlport::SqliteExec(&conn),
+        &lc::IssueChallengeInput {
+            phone_raw: "13800001111",
+            default_cc: "+86",
+            purpose: "login",
+            device_id: DEV1,
+            ip: "7.7.7.1",
+            pepper: PEPPER,
+            limits: lc::DEFAULT_LIMITS,
+            now: 1_000,
+        },
+    )
+    .await
+    .unwrap();
+    let (cid, code) = (issued.id, issued.code);
 
     let mk = |at: i64| -> Action {
         let cid = cid.clone();
@@ -389,15 +379,17 @@ async fn same_device_id_cannot_be_claimed_by_two_accounts() {
         "归属者应是赢家，实际 {owner}"
     );
     // 后到者既没抢走设备，也没法用这台设备开会话。
-    let denied = setup(&db, |c| {
-        block_on(async {
-            let other = if owner == "alice" { "bob" } else { "alice" };
-            session::open_default(c, other, DEV1, Audience::User, "ip", 3_000)
-                .await
-                .err()
-                .ok_or(IdError::Conflict("loser unexpectedly got a session"))
-        })
-    });
+    let denied = session::open_default(
+        &conn,
+        if owner == "alice" { "bob" } else { "alice" },
+        DEV1,
+        Audience::User,
+        "ip",
+        3_000,
+    )
+    .await
+    .err()
+    .unwrap_or(IdError::Conflict("loser unexpectedly got a session"));
     assert!(
         matches!(denied, IdError::Forbidden(_) | IdError::NotFound(_)),
         "实际: {denied}"
@@ -410,14 +402,12 @@ async fn same_device_id_cannot_be_claimed_by_two_accounts() {
 #[tokio::test]
 async fn session_state_survives_reopening_the_database_file() {
     let db = file_db("persist");
-    ensure_device(&db, "u1", DEV1);
-    let access = setup(&db, |c| {
-        block_on(async {
-            session::open_default(c, "u1", DEV1, Audience::Admin, "ip", 1_000)
-                .await
-                .map(|g| g.access_token)
-        })
-    });
+    ensure_device(&db, "u1", DEV1).await;
+    let conn = db.connect().expect("connect file sqlite");
+    let access = session::open_default(&conn, "u1", DEV1, Audience::Admin, "ip", 1_000)
+        .await
+        .map(|g| g.access_token)
+        .unwrap();
     {
         let conn = db.connect().expect("connect file sqlite");
         assert!(session::authenticate_with(
