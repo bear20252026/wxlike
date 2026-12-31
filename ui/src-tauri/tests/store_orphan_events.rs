@@ -277,14 +277,20 @@ fn no_orphan_legacy_im_channel_events() {
         !events_rs.contains("emit(\"im-in\""),
         "im-in raw emit must be removed from events.rs"
     );
+    // B2 单路径：入站只经共享核心 Session 订阅流（`session.subscribe` + `sub.next()`），
+    // 旧桌面 QUIC 接收泵/outbox 泵已删除，不得回流。
     assert!(
-        events_rs.contains("record_hub_disconnected("),
-        "disconnect state accounting must survive im-down removal"
+        events_rs.contains("session.subscribe(") && events_rs.contains("sub.next().await"),
+        "inbound must come from the shared client-core Session subscription stream"
+    );
+    assert!(
+        !events_rs.contains("recv_pump_loop") && !events_rs.contains("next_event("),
+        "legacy desktop recv pump must stay deleted"
     );
 
     let hub_rs = read_utf8(&core_src.join("app_state/hub.rs"));
     assert!(
-        hub_rs.contains("flush_with_limiter("),
-        "outbox flush (real send path) must survive im-outbox emit removal"
+        hub_rs.contains("fn set_server(") && !hub_rs.contains("start_outbox_pump"),
+        "server switch must stay on the Session path without reviving the desktop outbox pump"
     );
 }
