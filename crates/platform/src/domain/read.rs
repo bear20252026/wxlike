@@ -217,36 +217,26 @@ impl Platform {
     /// - channel：`channel_role` 专属行或社区角色继承（`effective_channel_role`）。
     ///
     /// 查不到/查错一律按非成员处理——鉴权闸门 fail closed。
-    pub(crate) fn assert_conv_participant(&self, user_id: &str, conv: &str) -> Result<()> {
+    pub(crate) async fn assert_conv_participant(&self, user_id: &str, conv: &str) -> Result<()> {
         let c = self.db().acquire();
-        participant_on_port(&c, user_id, conv).map(|_| ())
+        participant_on_port(&c, user_id, conv).await.map(|_| ())
     }
 
-    /// ADR-28：async 域方法里的参与者闸门走 blocking pool（端口版），
-    /// 避免同步 acquire / 查库直接跑在 tokio worker 上；闭包只拿端口，
-    /// 不跨 await 持有连接守卫。
+    /// ADR-28：async 域方法里的参与者闸门复用同一借出连接，
+    /// 不跨 await 持有连接守卫到下一节点。
     pub(crate) async fn assert_conv_participant_async(
         &self,
         user_id: &str,
         conv: &str,
     ) -> Result<()> {
-        let user_id = user_id.to_owned();
-        let conv = conv.to_owned();
-        self.db()
-            .offload_port(move |port| participant_on_port(port, &user_id, &conv))
-            .await
-            .map(|_| ())
+        self.assert_conv_participant(user_id, conv).await
     }
 
     pub(crate) async fn conv_unread(&self, user_id: &str, conv: &str) -> Result<UnreadView> {
         let user_id_owned = user_id.to_owned();
         let conv_owned = conv.to_owned();
-        // ADR-28：参与者鉴权 + 属主解析是同步读库，整体进 blocking pool，
-        // 不占 tokio worker；闭包只拿端口，不跨 await 持连接守卫。
-        let owner = self
-            .db()
-            .offload_port(move |port| participant_on_port(port, &user_id_owned, &conv_owned))
-            .await?;
+        let c = self.db().acquire();
+        let owner = participant_on_port(&c, &user_id_owned, &conv_owned).await?;
         let store = self
             .message_port()
             .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
@@ -274,10 +264,8 @@ impl Platform {
     ) -> Result<UnreadView> {
         let user_id_owned = user_id.to_owned();
         let conv_owned = conv.to_owned();
-        let owner = self
-            .db()
-            .offload_port(move |port| participant_on_port(port, &user_id_owned, &conv_owned))
-            .await?;
+        let c = self.db().acquire();
+        let owner = participant_on_port(&c, &user_id_owned, &conv_owned).await?;
         let store = self
             .message_port()
             .ok_or_else(|| PlatformError::Mail("mailbox unavailable".into()))?;
@@ -295,7 +283,7 @@ impl Platform {
         conv: &str,
         client_version: u64,
     ) -> Result<SyncView> {
-        self.assert_conv_participant(user_id, conv)?;
+        self.assert_conv_participant(user_id, conv).await?;
         let owner = self.owner_kind_of(conv)?;
         let store = self
             .message_port()
@@ -335,7 +323,7 @@ fn owner_kind_on_port(
 /// 判定与旧 `Platform::assert_conv_participant` 一致：直聊校验 id 两半；
 /// 群聊查 `group_members`；频道查有效角色（专属行优先、否则继承社区角色）。
 /// 查库错误直接传播（#657：不再用 `.ok()` 把 DB 错误吞成 403）；无权限仍 fail-closed。
-fn participant_on_port(
+async fn participant_on_port(
     port: &StorageConnection<'_>,
     user_id: &str,
     conv: &str,
@@ -348,11 +336,12 @@ fn participant_on_port(
         }
         OwnerType::Group => {
             // #684 3B-2f：群成员角色查询随关系域迁入 `wxlike-relations`；经平台
-            // `StorageSqlExec` 走 `RelExec` 端口，`RelError` 经 `PlatformError::from`
+            // `RelExecAdapter` 走 `RelExec` 端口，`RelError` 经 `PlatformError::from`
             // 原样传播（查错 fail-closed，不吞错），与已删 `repo::groups::role_of`
             // 的 SQL / 非成员 None / 错误传播语义逐字等价。
-            let exec = crate::storage::sql_port::StorageSqlExec(port);
+            let exec = crate::storage::sql_port::RelExecAdapter(port);
             wxlike_relations::group::group_member_role_via(&exec, conv, user_id)
+                .await
                 .map_err(crate::error::PlatformError::from)?
                 .is_some()
         }

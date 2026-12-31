@@ -142,14 +142,14 @@ pub const BLOCKED_EITHER_SQL: &str =
      OR (user_id = ?2 AND blocked_id = ?1)";
 
 /// 经 [`RelExec`] 判定任一侧拉黑；`exec` 由调用方提供（rusqlite `Connection`
-/// 或平台 `StorageSqlExec`）。
-pub fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+/// 或平台 平台异步 RelExec 适配器）。
+pub async fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
     let row = exec
         .query(
             BLOCKED_EITHER_SQL,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        )?
+        ).await?
         .ok_or_else(|| RelError::Corrupt("blocks count missing"))?;
     let n = row
         .into_iter()
@@ -159,9 +159,14 @@ pub fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Re
     Ok(n > 0)
 }
 
-/// 是否有一方拉黑了另一方（任一方向都算；rusqlite 直连便捷封装）。
+/// 是否有一方拉黑了另一方（任一方向都算；本 crate 富命令路径的 rusqlite 直连读取）。
 pub fn blocked_either(conn: &Connection, a: &str, b: &str) -> Result<bool> {
-    blocked_either_via(conn, a, b)
+    let n: i64 = conn.query_row(
+        BLOCKED_EITHER_SQL,
+        params![a, b],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
 }
 
 /// 单方向拉黑判定的唯一 SQL：`by` 是否拉黑了 `target`（方向敏感，不做双向合并）。
@@ -172,8 +177,8 @@ pub fn blocked_either(conn: &Connection, a: &str, b: &str) -> Result<bool> {
 const IS_BLOCKED_SQL: &str = "SELECT COUNT(*) FROM blocks WHERE user_id = ?1 AND blocked_id = ?2";
 
 /// 经 [`RelExec`] 判定 `by` 是否拉黑了 `target`（方向敏感）；`exec` 由调用方
-/// 提供（rusqlite `Connection` 或平台 `StorageSqlExec`）。
-pub fn is_blocked_via<E: RelExec + ?Sized>(exec: &E, by: &str, target: &str) -> Result<bool> {
+/// 提供（rusqlite `Connection` 或平台 平台异步 RelExec 适配器）。
+pub async fn is_blocked_via<E: RelExec + ?Sized>(exec: &E, by: &str, target: &str) -> Result<bool> {
     let row = exec
         .query(
             IS_BLOCKED_SQL,
@@ -182,7 +187,7 @@ pub fn is_blocked_via<E: RelExec + ?Sized>(exec: &E, by: &str, target: &str) -> 
                 RelParam::Text(target.to_string()),
             ],
             &[RelKind::Int],
-        )?
+        ).await?
         .ok_or_else(|| RelError::Corrupt("blocks count missing"))?;
     let n = row
         .into_iter()
@@ -192,9 +197,10 @@ pub fn is_blocked_via<E: RelExec + ?Sized>(exec: &E, by: &str, target: &str) -> 
     Ok(n > 0)
 }
 
-/// 单方向拉黑判定（`by` 拉黑了 `target` 吗；rusqlite 直连便捷封装）。
+/// 单方向拉黑判定（`by` 拉黑了 `target` 吗；本 crate 富命令路径的 rusqlite 直连读取）。
 pub fn is_blocked(conn: &Connection, by: &str, target: &str) -> Result<bool> {
-    is_blocked_via(conn, by, target)
+    let n: i64 = conn.query_row(IS_BLOCKED_SQL, params![by, target], |r| r.get(0))?;
+    Ok(n > 0)
 }
 
 /// 拉黑列表的唯一查询文本：某用户拉黑的全部 id，按拉黑时间升序。
@@ -205,13 +211,13 @@ const BLOCKED_IDS_SQL: &str =
     "SELECT blocked_id FROM blocks WHERE user_id = ?1 ORDER BY created_at";
 
 /// 经 [`RelExec`] 列出 `user` 拉黑的全部 id（按 `created_at` 升序）；`exec`
-/// 由调用方提供（rusqlite `Connection` 或平台 `StorageSqlExec`）。
-pub fn blocked_ids_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Vec<String>> {
+/// 由调用方提供（rusqlite `Connection` 或平台 平台异步 RelExec 适配器）。
+pub async fn blocked_ids_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Vec<String>> {
     let rows = exec.query_many(
         BLOCKED_IDS_SQL,
         &[RelParam::Text(user.to_string())],
         &[RelKind::Text],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -228,7 +234,7 @@ const INSERT_BLOCK_SQL: &str =
 
 /// 经 [`RelExec`] 幂等写入一条拉黑关系，返回受影响行数（重复拉黑为 0，
 /// 调用方按幂等处理，不把 0 行当错误）。
-pub fn insert_block_via<E: RelExec + ?Sized>(
+pub async fn insert_block_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
     target: &str,
@@ -241,7 +247,7 @@ pub fn insert_block_via<E: RelExec + ?Sized>(
             RelParam::Text(target.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 取消拉黑的唯一 SQL：按方向删除，返回受影响行数（未拉黑为 0）。
@@ -249,14 +255,14 @@ const DELETE_BLOCK_SQL: &str = "DELETE FROM blocks WHERE user_id = ?1 AND blocke
 
 /// 经 [`RelExec`] 删除一条拉黑关系，返回受影响行数（未拉黑为 0；是否把 0 行
 /// 转成错误由调用方决定，平台侧由 `ensure_updated` 处理）。
-pub fn delete_block_via<E: RelExec + ?Sized>(exec: &E, user: &str, target: &str) -> Result<usize> {
+pub async fn delete_block_via<E: RelExec + ?Sized>(exec: &E, user: &str, target: &str) -> Result<usize> {
     exec.exec(
         DELETE_BLOCK_SQL,
         &[
             RelParam::Text(user.to_string()),
             RelParam::Text(target.to_string()),
         ],
-    )
+    ).await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -275,7 +281,7 @@ const INSERT_FRIEND_REQUEST_SQL: &str =
      VALUES(?1, ?2, ?3, ?4, 'pending', ?5)";
 
 /// 经 [`RelExec`] 插入一条好友申请，返回受影响行数（正常为 1）。
-pub fn insert_friend_request_via<E: RelExec + ?Sized>(
+pub async fn insert_friend_request_via<E: RelExec + ?Sized>(
     exec: &E,
     id: &str,
     from_uid: &str,
@@ -292,7 +298,7 @@ pub fn insert_friend_request_via<E: RelExec + ?Sized>(
             RelParam::Text(message.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 重新打开一条申请：无条件把状态置回 `pending` 并更新附言/时间（平台
@@ -302,7 +308,7 @@ const REOPEN_FRIEND_REQUEST_SQL: &str =
     "UPDATE friend_requests SET status = 'pending', message = ?2, created_at = ?3 WHERE id = ?1";
 
 /// 经 [`RelExec`] 重开一条好友申请，返回受影响行数。
-pub fn reopen_friend_request_via<E: RelExec + ?Sized>(
+pub async fn reopen_friend_request_via<E: RelExec + ?Sized>(
     exec: &E,
     id: &str,
     message: &str,
@@ -315,7 +321,7 @@ pub fn reopen_friend_request_via<E: RelExec + ?Sized>(
             RelParam::Text(message.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 接受申请的条件 UPDATE：仅 `pending` 行被置为 `accepted`，返回命中行数
@@ -324,11 +330,11 @@ const ACCEPT_FRIEND_REQUEST_SQL: &str =
     "UPDATE friend_requests SET status = 'accepted' WHERE id = ?1 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件接受一条好友申请，返回受影响行数（0 = 已被决定）。
-pub fn accept_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+pub async fn accept_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
     exec.exec(
         ACCEPT_FRIEND_REQUEST_SQL,
         &[RelParam::Text(req_id.to_string())],
-    )
+    ).await
 }
 
 /// 拒绝申请的条件 UPDATE：仅 `pending` 行被置为 `declined`。
@@ -339,11 +345,11 @@ const DECLINE_FRIEND_REQUEST_SQL: &str =
     "UPDATE friend_requests SET status = 'declined' WHERE id = ?1 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件拒绝一条好友申请，返回受影响行数（0 = 已被决定）。
-pub fn decline_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+pub async fn decline_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
     exec.exec(
         DECLINE_FRIEND_REQUEST_SQL,
         &[RelParam::Text(req_id.to_string())],
-    )
+    ).await
 }
 
 /// 幂等写入一条好友关系行（`ON CONFLICT(user_id, friend_id) DO NOTHING`，
@@ -353,7 +359,7 @@ const ENSURE_FRIEND_SQL: &str =
      VALUES(?1, ?2, '', ?3, ?4) ON CONFLICT(user_id, friend_id) DO NOTHING";
 
 /// 经 [`RelExec`] 幂等写入一条好友关系，返回受影响行数（重复为 0）。
-pub fn ensure_friend_via<E: RelExec + ?Sized>(
+pub async fn ensure_friend_via<E: RelExec + ?Sized>(
     exec: &E,
     user_id: &str,
     friend_id: &str,
@@ -368,7 +374,7 @@ pub fn ensure_friend_via<E: RelExec + ?Sized>(
             RelParam::Text(source.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 更新好友备注（平台 `set_remark`；`?1` 为备注，`?2/?3` 为方向谓词）。
@@ -377,7 +383,7 @@ const SET_FRIEND_REMARK_SQL: &str =
 
 /// 经 [`RelExec`] 更新某方向好友备注，返回受影响行数（平台据此 `changed == 1`
 /// 判定好友关系存在，否则转 NotFound）。
-pub fn set_friend_remark_via<E: RelExec + ?Sized>(
+pub async fn set_friend_remark_via<E: RelExec + ?Sized>(
     exec: &E,
     remark: &str,
     me: &str,
@@ -390,7 +396,7 @@ pub fn set_friend_remark_via<E: RelExec + ?Sized>(
             RelParam::Text(me.to_string()),
             RelParam::Text(friend_id.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 按方向删除一条好友关系（平台 `delete_friend`；单向删除，双向由平台移除流程
@@ -398,7 +404,7 @@ pub fn set_friend_remark_via<E: RelExec + ?Sized>(
 const DELETE_FRIEND_SQL: &str = "DELETE FROM friends WHERE user_id = ?1 AND friend_id = ?2";
 
 /// 经 [`RelExec`] 删除某方向好友关系，返回受影响行数（未命中为 0）。
-pub fn delete_friend_via<E: RelExec + ?Sized>(
+pub async fn delete_friend_via<E: RelExec + ?Sized>(
     exec: &E,
     user_id: &str,
     friend_id: &str,
@@ -409,7 +415,7 @@ pub fn delete_friend_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Text(friend_id.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 好友私有元数据局部更新 SQL（平台 `patch_friend_meta`）：星标 / 标签 JSON /
@@ -426,7 +432,7 @@ const PATCH_FRIEND_META_SQL: &str = "UPDATE friends SET \
 /// `tags_json` 由平台序列化为 JSON 文本，`friend_group` 为分组名；三者传
 /// `None` 表示本次不修改该列（COALESCE 保留）。薄 via 不做长度/数量校验与
 /// JSON 序列化——这些编排仍在平台 `Platform::patch_friend_meta`。
-pub fn patch_friend_meta_via<E: RelExec + ?Sized>(
+pub async fn patch_friend_meta_via<E: RelExec + ?Sized>(
     exec: &E,
     user_id: &str,
     friend_id: &str,
@@ -452,7 +458,7 @@ pub fn patch_friend_meta_via<E: RelExec + ?Sized>(
                 None => RelParam::NullText,
             },
         ],
-    )
+    ).await
 }
 
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
@@ -465,14 +471,14 @@ pub const MUTUAL_FRIENDS_SQL: &str =
      OR (user_id = ?2 AND friend_id = ?1)";
 
 /// 经 [`RelExec`] 判定互为好友；`exec` 由调用方提供（rusqlite `Connection`
-/// 或平台 `StorageSqlExec`）。
-pub fn mutual_friends_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+/// 或平台 平台异步 RelExec 适配器）。
+pub async fn mutual_friends_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
     let row = exec
         .query(
             MUTUAL_FRIENDS_SQL,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        )?
+        ).await?
         .ok_or_else(|| RelError::Corrupt("friends count missing"))?;
     let n = row
         .into_iter()
@@ -482,9 +488,10 @@ pub fn mutual_friends_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Re
     Ok(n == 2)
 }
 
-/// 是否互为好友（两行都在才算）。
+/// 是否互为好友（两行都在才算；本 crate 富命令路径的 rusqlite 直连读取）。
 pub fn are_friends(conn: &Connection, a: &str, b: &str) -> Result<bool> {
-    mutual_friends_via(conn, a, b)
+    let n: i64 = conn.query_row(MUTUAL_FRIENDS_SQL, params![a, b], |r| r.get(0))?;
+    Ok(n == 2)
 }
 
 /// 发好友申请。

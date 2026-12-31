@@ -146,11 +146,11 @@ fn random_code() -> String {
 ///
 /// 只做"过期且没被消费"这一类：`consumed_at` 有值的行**留着**，
 /// 它是重放检测的证据（`verify` 靠它把"用过的码再用一次"判成失败）。
-fn purge_expired_rows_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<usize> {
+async fn purge_expired_rows_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_challenge WHERE expires_at <= ?1 AND consumed_at IS NULL",
         &[SqlParam::Int(now)],
-    )
+    ).await
 }
 
 /// 生成好的挑战材料（id/code/摘要/两个时间点）。
@@ -181,7 +181,7 @@ fn prepare(
     })
 }
 
-fn insert_row_with<E: SqlExec + ?Sized>(
+async fn insert_row_with<E: SqlExec + ?Sized>(
     exec: &E,
     prepared: &Prepared,
     phone: &str,
@@ -204,7 +204,7 @@ fn insert_row_with<E: SqlExec + ?Sized>(
             SqlParam::Int(prepared.resend_after),
             SqlParam::Int(max_attempts),
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -231,7 +231,7 @@ pub struct IssueChallengeInput<'a> {
 
 /// 端口版 `issue`。限速桶、过期清扫与挑战行写入都走同一个 `SqlExec`；
 /// 调用方负责把 `issue_with` 放进事务（需要和发短信的副作用一起回滚时）。
-pub fn issue_with<E: SqlExec + ?Sized>(
+pub async fn issue_with<E: SqlExec + ?Sized>(
     exec: &E,
     input: &IssueChallengeInput<'_>,
 ) -> Result<ChallengeIssued> {
@@ -250,16 +250,16 @@ pub fn issue_with<E: SqlExec + ?Sized>(
     }
     let phone = normalize_phone(phone_raw, default_cc)?;
     let phone_bucket = crate::throttle::key_phone(&phone);
-    crate::throttle::check_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now)?;
+    crate::throttle::check_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now).await?;
     let ip_bucket = crate::throttle::key_ip(ip);
-    crate::throttle::check_with(exec, &ip_bucket, crate::throttle::SMS_IP, now)?;
+    crate::throttle::check_with(exec, &ip_bucket, crate::throttle::SMS_IP, now).await?;
 
     // 上游 `GenSecret` 第一件事就是 `PCache.Expire(prefix, now - lifetime)`：
     // **在发新码的时候顺手扫垃圾**，不另起定时任务。本平台照抄这个位置——
     // 过期挑战行与过期预算行如果只能靠后台任务清，测试环境与新部署的库里
     // 就会一直留着早该失效的凭据。
-    crate::throttle::sweep_with(exec, now, crate::throttle::SWEEP_LIMIT)?;
-    purge_expired_rows_with(exec, now)?;
+    crate::throttle::sweep_with(exec, now, crate::throttle::SWEEP_LIMIT).await?;
+    purge_expired_rows_with(exec, now).await?;
     let prepared = prepare(&phone, purpose, device_id, pepper, limits, now)?;
     insert_row_with(
         exec,
@@ -269,16 +269,16 @@ pub fn issue_with<E: SqlExec + ?Sized>(
         device_id,
         limits.max_attempts,
         now,
-    )?;
+    ).await?;
     // 预算上弦：有行只续期不清零（与上游的 `":0:"` 是不同的，理由见 arm_budget）。
     crate::throttle::arm_budget_with(
         exec,
         &crate::throttle::key_credential("phone", &phone),
         crate::throttle::CODE_BUDGET,
         now,
-    )?;
-    crate::throttle::record_failure_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now)?;
-    crate::throttle::record_failure_with(exec, &ip_bucket, crate::throttle::SMS_IP, now)?;
+    ).await?;
+    crate::throttle::record_failure_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now).await?;
+    crate::throttle::record_failure_with(exec, &ip_bucket, crate::throttle::SMS_IP, now).await?;
     Ok(issued(prepared))
 }
 
@@ -345,14 +345,14 @@ fn challenge_int(value: Option<crate::sqlport::SqlValue>) -> Result<i64> {
 
 /// 端口版 `verify`。调用方可以把它包进事务；不包时消费仍是条件 UPDATE，
 /// 并发验证只有一个请求能把 `consumed_at` 从 NULL 改掉。
-pub fn verify_with<E: SqlExec + ?Sized>(
+pub async fn verify_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
     code: &str,
     pepper: &[u8],
     now: i64,
 ) -> Result<Verified> {
-    let Some(row) = fetch_challenge_with(exec, challenge_id)? else {
+    let Some(row) = fetch_challenge_with(exec, challenge_id).await? else {
         return Err(IdError::Unauthorized("invalid or expired code"));
     };
     let ChallengeRow {
@@ -370,22 +370,22 @@ pub fn verify_with<E: SqlExec + ?Sized>(
 
     // 第二层：跨重发累计的预算桶（见 `throttle::CODE_BUDGET`）。同样在比对之前判。
     let budget_bucket = crate::throttle::key_credential("phone", &phone);
-    crate::throttle::check_budget_with(exec, &budget_bucket, crate::throttle::CODE_BUDGET, now)?;
+    crate::throttle::check_budget_with(exec, &budget_bucket, crate::throttle::CODE_BUDGET, now).await?;
     let candidate = code_hash(pepper, &id, &phone, &purpose, &device_id, code)?;
     if !crate::ct_eq(candidate.as_bytes(), stored_hash.as_bytes()) {
         // 只有**失败**才计数（上游 `parts[0] != code` 才 `count+1`）。
         // 原实现是"进来先 bump 再比对"，差别不只在美观：一次正确验证也会
         // 白白吃掉一格配额，用户输对了却被告知"尝试次数超限"。
-        bump_attempts_with(exec, &id)?;
+        bump_attempts_with(exec, &id).await?;
         crate::throttle::spend_failure_with(
             exec,
             &budget_bucket,
             crate::throttle::CODE_BUDGET,
             now,
-        )?;
+        ).await?;
         return Err(IdError::Unauthorized("invalid or expired code"));
     }
-    if !consume_challenge_with(exec, &id, now)? {
+    if !consume_challenge_with(exec, &id, now).await? {
         // 并发验证：另一个请求已经把这枚码用掉了。
         return Err(IdError::Unauthorized("invalid or expired code"));
     }
@@ -393,16 +393,16 @@ pub fn verify_with<E: SqlExec + ?Sized>(
     // 本平台把同一手机号+用途下**其它仍在有效期内的挑战一并作废**：
     // 否则"下发 20 枚、猜中任意一枚"就成了免费的多次尝试，
     // 而 `identity_retry` 的预算也拦不住这种横向铺开。
-    retire_siblings_with(exec, &phone, &purpose, &id, now)?;
-    crate::throttle::clear_budget_with(exec, &budget_bucket)?;
-    crate::throttle::reset_with(exec, &crate::throttle::key_phone(&phone))?;
+    retire_siblings_with(exec, &phone, &purpose, &id, now).await?;
+    crate::throttle::clear_budget_with(exec, &budget_bucket).await?;
+    crate::throttle::reset_with(exec, &crate::throttle::key_phone(&phone)).await?;
     Ok(Verified {
         challenge_id: id,
         phone_e164: phone,
     })
 }
 
-fn fetch_challenge_with<E: SqlExec + ?Sized>(
+async fn fetch_challenge_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
 ) -> Result<Option<ChallengeRow>> {
@@ -410,7 +410,7 @@ fn fetch_challenge_with<E: SqlExec + ?Sized>(
         "SELECT phone_e164, purpose, device_id, code_hash, id, expires_at, attempts,              max_attempts, consumed_at FROM identity_challenge WHERE id = ?1",
         &[SqlParam::Text(challenge_id.to_string())],
         &CHALLENGE_KINDS,
-    )? else {
+    ).await? else {
         return Ok(None);
     };
     challenge_from_values(row).map(Some)
@@ -439,11 +439,11 @@ fn check_open(
 }
 
 /// 标记消费；返回 false 表示已被并发请求抢先消费。
-fn consume_challenge_with<E: SqlExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<bool> {
+async fn consume_challenge_with<E: SqlExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<bool> {
     let n = exec.exec(
         "UPDATE identity_challenge SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
         &[SqlParam::Text(id.to_string()), SqlParam::Int(now)],
-    )?;
+    ).await?;
     Ok(n == 1)
 }
 
@@ -453,13 +453,13 @@ fn consume_challenge_with<E: SqlExec + ?Sized>(exec: &E, id: &str, now: i64) -> 
 /// `consumed_at` 置上，使"已生成但没真正发到用户手机"的验证码无法再被校验。
 /// 幂等：挑战不存在、已消费或已过期都不报错（作废是 best-effort，真正的
 /// 投递错误由调用方原样上抛，不能被作废失败掩盖）。
-pub fn burn_with<E: SqlExec + ?Sized>(exec: &E, challenge_id: &str, now: i64) -> Result<()> {
-    let _ = consume_challenge_with(exec, challenge_id, now)?;
+pub async fn burn_with<E: SqlExec + ?Sized>(exec: &E, challenge_id: &str, now: i64) -> Result<()> {
+    let _ = consume_challenge_with(exec, challenge_id, now).await?;
     Ok(())
 }
 
 /// 作废同一 `phone + purpose` 下除 `keep` 以外的所有未消费挑战。
-fn retire_siblings_with<E: SqlExec + ?Sized>(
+async fn retire_siblings_with<E: SqlExec + ?Sized>(
     exec: &E,
     phone: &str,
     purpose: &str,
@@ -474,15 +474,15 @@ fn retire_siblings_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Text(keep.to_string()),
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
-fn bump_attempts_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<()> {
+async fn bump_attempts_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<()> {
     exec.exec(
         "UPDATE identity_challenge SET attempts = attempts + 1 WHERE id = ?1",
         &[SqlParam::Text(id.to_string())],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -494,7 +494,7 @@ struct ResendTarget {
     consumed: Option<i64>,
 }
 
-fn resend_target_with<E: SqlExec + ?Sized>(
+async fn resend_target_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
 ) -> Result<Option<ResendTarget>> {
@@ -508,7 +508,7 @@ fn resend_target_with<E: SqlExec + ?Sized>(
             ColKind::Int,
             ColKind::OptInt,
         ],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -534,11 +534,11 @@ fn resend_target_with<E: SqlExec + ?Sized>(
 /// 按 `challenge_id` 读回挑战绑定的**已规范化**手机号（#636 P1：服务端短信重发
 /// 冷却键必须先归一化并确认挑战存在，不能用请求体原始 phone 或任意 challenge_id
 /// 直接当键）。挑战不存在返回 `Ok(None)`；行结构损坏返回 `Err`。
-pub fn challenge_phone_with<E: SqlExec + ?Sized>(
+pub async fn challenge_phone_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
 ) -> Result<Option<String>> {
-    Ok(resend_target_with(exec, challenge_id)?.map(|target| target.phone))
+    Ok(resend_target_with(exec, challenge_id).await?.map(|target| target.phone))
 }
 
 /// 重发：旧码立即作废，新码绑定同一手机号/用途/设备。
@@ -547,7 +547,7 @@ pub fn challenge_phone_with<E: SqlExec + ?Sized>(
 /// 多语句与提交回滚边界在本层，属于 SQLite 装配适配，不是可替换存储的端口面。
 /// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是 `resend_with`；
 /// 跨存储或生产装配应走 `resend_with`，本函数仅在 SQLite 适配处调用。
-pub fn resend(
+pub async fn resend(
     conn: &Connection,
     challenge_id: &str,
     pepper: &[u8],
@@ -555,20 +555,20 @@ pub fn resend(
     now: i64,
 ) -> Result<ChallengeIssued> {
     let tx = conn.unchecked_transaction()?;
-    let issued = resend_with(&SqliteExec(&tx), challenge_id, pepper, limits, now)?;
+    let issued = resend_with(&SqliteExec(&tx), challenge_id, pepper, limits, now).await?;
     tx.commit()?;
     Ok(issued)
 }
 
 /// 端口版 `resend`：调用方负责事务（旧码作废 + 新码插入必须一起成功）。
-pub fn resend_with<E: SqlExec + ?Sized>(
+pub async fn resend_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
     pepper: &[u8],
     limits: Limits,
     now: i64,
 ) -> Result<ChallengeIssued> {
-    let Some(row) = resend_target_with(exec, challenge_id)? else {
+    let Some(row) = resend_target_with(exec, challenge_id).await? else {
         return Err(IdError::NotFound("challenge"));
     };
     let ResendTarget {
@@ -593,11 +593,11 @@ pub fn resend_with<E: SqlExec + ?Sized>(
         &crate::throttle::key_credential("phone", &phone),
         crate::throttle::CODE_BUDGET,
         now,
-    )?;
+    ).await?;
     exec.exec(
         "UPDATE identity_challenge SET consumed_at = ?2 WHERE id = ?1",
         &[SqlParam::Text(challenge_id.to_string()), SqlParam::Int(now)],
-    )?;
+    ).await?;
     insert_row_with(
         exec,
         &prepared,
@@ -606,7 +606,7 @@ pub fn resend_with<E: SqlExec + ?Sized>(
         &device_id,
         limits.max_attempts,
         now,
-    )?;
+    ).await?;
     Ok(issued(prepared))
 }
 

@@ -206,7 +206,7 @@ impl AccountSessionsAsync for Platform {
     async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>> {
         let Some(pool) = self.db().postgres_pool() else {
             let token = token.to_string();
-            return crate::db::offload(&self, move |p| p.lookup_token(&token)).await;
+            return self.lookup_token(&token).await;
         };
         let digest = crate::auth::token_digest(token);
         let now = wxlike_core::types::now_ms() as i64;
@@ -363,16 +363,13 @@ impl AccountSessionsAsync for Platform {
         let Some(pool) = self.db().postgres_pool() else {
             let user = user_id.to_string();
             let sid = sid.to_string();
-            return crate::db::offload(&self, move |p| {
-                let hit = p.revoke_session_by_sid(&user, &sid)?;
-                if !hit {
-                    return Ok(false);
-                }
-                p.revoke_refresh_of_sid(&sid)?;
-                p.audit(&user, "session.revoke", &sid, "");
-                Ok(true)
-            })
-            .await;
+            let hit = self.revoke_session_by_sid(&user, &sid)?;
+            if !hit {
+                return Ok(false);
+            }
+            self.revoke_refresh_of_sid(&sid).await?;
+            self.audit(&user, "session.revoke", &sid, "");
+            return Ok(true);
         };
         let now = wxlike_core::types::now_ms() as i64;
         let mut tx = pool

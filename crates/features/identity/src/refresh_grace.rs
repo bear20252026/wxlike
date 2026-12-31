@@ -27,14 +27,14 @@ pub(crate) fn within_grace(used_at: i64, now: i64) -> bool {
 ///
 /// 过期时间取 **`now + REFRESH_TTL_MS`（滑动续期）**，不再继承旧行的 `expires_at`：
 /// 继承会让"天天使用"的用户在第 30 天被动掉线，与"一直用就一直登录"的产品口径矛盾。
-pub(crate) fn insert_successor<E: SqlExec + ?Sized>(
+pub(crate) async fn insert_successor<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
 ) -> Result<Rotated> {
     let raw = random_hex(TOKEN_BYTES);
     let expires_at = now.saturating_add(REFRESH_TTL_MS);
-    let generation = next_generation_with(exec, &row.sid, row.generation)?;
+    let generation = next_generation_with(exec, &row.sid, row.generation).await?;
     exec.exec(
         "INSERT INTO identity_refresh(token_hash, sid, user_id, device_id, audience, \
          generation, created_at, expires_at, used_at, revoked_at) \
@@ -49,7 +49,7 @@ pub(crate) fn insert_successor<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    )?;
+    ).await?;
     Ok(Rotated {
         sid: row.sid.clone(),
         user_id: row.user_id.clone(),
@@ -65,12 +65,12 @@ pub(crate) fn insert_successor<E: SqlExec + ?Sized>(
 ///
 /// 不能简单用 `row.generation + 1`：宽限补发时被重试的旧行不是链头，
 /// 直接 +1 会和已经发出的后继撞号，让"代数递增"这个不变量失真。
-fn next_generation_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, fallback: i64) -> Result<i64> {
+async fn next_generation_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, fallback: i64) -> Result<i64> {
     let rows = exec.query(
         "SELECT MAX(generation) FROM identity_refresh WHERE sid = ?1",
         &[SqlParam::Text(sid.to_string())],
         &[ColKind::OptInt],
-    )?;
+    ).await?;
     let max = rows
         .map(|values| {
             values
@@ -85,7 +85,7 @@ fn next_generation_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, fallback: i64)
 }
 
 /// 标记旧令牌已用 + 落新令牌；条件更新输给并发时返回 `None`。
-pub(crate) fn mint_successor_with<E: SqlExec + ?Sized>(
+pub(crate) async fn mint_successor_with<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
@@ -93,18 +93,18 @@ pub(crate) fn mint_successor_with<E: SqlExec + ?Sized>(
     let n = exec.exec(
         "UPDATE identity_refresh SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL",
         &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
-    )?;
+    ).await?;
     if n != 1 {
         return Ok(None);
     }
-    insert_successor(exec, row, now).map(Some)
+    insert_successor(exec, row, now).await.map(Some)
 }
 
 /// 宽限补发：给"已消费但响应丢失"的旧令牌再发一枚后继。
 ///
 /// `grace_at IS NULL` 的条件更新是并发闸门：同一枚旧令牌只有一次补发机会，
 /// 抢输的那次返回 `None`，调用方按重放处理（安全侧，不放大窗口）。
-pub(crate) fn mint_grace_successor_with<E: SqlExec + ?Sized>(
+pub(crate) async fn mint_grace_successor_with<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
@@ -112,9 +112,9 @@ pub(crate) fn mint_grace_successor_with<E: SqlExec + ?Sized>(
     let n = exec.exec(
         "UPDATE identity_refresh SET grace_at = ?2 WHERE token_hash = ?1 AND grace_at IS NULL",
         &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
-    )?;
+    ).await?;
     if n != 1 {
         return Ok(None);
     }
-    insert_successor(exec, row, now).map(Some)
+    insert_successor(exec, row, now).await.map(Some)
 }

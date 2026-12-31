@@ -113,7 +113,7 @@ impl Platform {
     ///
     /// 双向 blocks 一律 fail-closed（issue #634 P1-6）：任一方拉黑对方都不得
     /// 消耗目标 OTK，即使曾是好友/同群；已解散群由 `shares_group` 排除。
-    pub fn may_claim_keys_of(&self, caller: &str, target: &str) -> Result<bool> {
+    pub async fn may_claim_keys_of(&self, caller: &str, target: &str) -> Result<bool> {
         if caller == target {
             return Ok(true);
         }
@@ -125,7 +125,7 @@ impl Platform {
             return Ok(true);
         }
         let c = self.db().acquire();
-        shares_group(&c, caller, target)
+        shares_group(&c, caller, target).await
     }
 
     /// 对方当前发布的身份公钥（秘密聊天安全码用；不消费一次性密钥）。

@@ -10,7 +10,7 @@
 use serde::Serialize;
 
 use crate::error::{ApiError, PlatformError};
-use crate::storage::sql_port::StorageSqlExec;
+use crate::storage::sql_port::{RelExecAdapter, StorageSqlExec};
 use crate::Platform;
 
 /// identity 域错误 → HTTP（旧 QR secret 流的错误映射随 `/api/qr/tickets` 一并删除；
@@ -93,63 +93,66 @@ impl AdminPrivacyJobView {
 
 impl Platform {
     /// 封禁：域内即时撤销会话，平台镜像/事件经 `GovernanceLinks` 端口。
-    pub(crate) fn admin_suspend(
+    pub(crate) async fn admin_suspend(
         &self,
         operator_token: &str,
         cmd: &GovernCommand,
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
-        let pending = self.db().with_tx(|c| {
-            Ok(governance::suspend_tx(
-                &StorageSqlExec(c),
-                operator_token,
-                cmd,
-                now,
-            )?)
-        })?;
+        let c = self.db().acquire();
+        let pending = governance::suspend_tx(
+            &StorageSqlExec(&c),
+            operator_token,
+            cmd,
+            now,
+        )
+        .await
+        .map_err(PlatformError::from)?;
         pending.finish(&self.governance).map_err(id_err)
     }
 
     /// 解封（可逆，留痕）。
-    pub(crate) fn admin_unsuspend(
+    pub(crate) async fn admin_unsuspend(
         &self,
         operator_token: &str,
         cmd: &GovernCommand,
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
-        let pending = self.db().with_tx(|c| {
-            Ok(governance::unsuspend_tx(
-                &StorageSqlExec(c),
-                operator_token,
-                cmd,
-                now,
-            )?)
-        })?;
+        let c = self.db().acquire();
+        let pending = governance::unsuspend_tx(
+            &StorageSqlExec(&c),
+            operator_token,
+            cmd,
+            now,
+        )
+        .await
+        .map_err(PlatformError::from)?;
         pending.finish(&self.governance).map_err(id_err)
     }
 
     /// 撤销设备：同事务作废该设备的会话/刷新链/step-up。
-    pub(crate) fn admin_revoke_device(
+    pub(crate) async fn admin_revoke_device(
         &self,
         operator_token: &str,
         cmd: &GovernCommand,
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
-        let effect = self.db().with_tx(|c| {
-            Ok(governance::revoke_device_tx(
-                &StorageSqlExec(c),
-                operator_token,
-                cmd,
-                now,
-            )?)
-        })?;
+        let c = self.db().acquire();
+        let effect = governance::revoke_device_tx(
+            &StorageSqlExec(&c),
+            operator_token,
+            cmd,
+            now,
+        )
+        .await
+        .map_err(PlatformError::from)?;
         // 事件必须在事务提交后派发：提交失败时不能先告诉平台"设备已下线"。
         self.governance.dispatch(&effect.events);
         Ok(effect)
     }
 
     /// 管理员元数据视图（白名单投影）；群数/举报数经 `UserMetadataPort`。
-    pub(crate) fn admin_user_view(
+    pub(crate) async fn admin_user_view(
         &self,
         operator_token: &str,
         user_id: &str,
@@ -162,11 +165,12 @@ impl Platform {
             &self.governance,
             wxlike_core::types::now_ms() as i64,
         )
+        .await
         .map_err(id_err)
     }
 
     /// 管理员设备元数据视图（服务端复读；管理端危险操作预览用）。
-    pub(crate) fn admin_device_view(
+    pub(crate) async fn admin_device_view(
         &self,
         operator_token: &str,
         device_id: &str,
@@ -178,12 +182,13 @@ impl Platform {
             device_id,
             wxlike_core::types::now_ms() as i64,
         )
+        .await
         .map_err(id_err)
     }
 
     /// 管理员群当前状态视图。先做 Admin audience 鉴权（relations 域只读不鉴权），
     /// 再在同一连接上读群；预览与确认都可复用。
-    pub(crate) fn admin_group_view(
+    pub(crate) async fn admin_group_view(
         &self,
         operator_token: &str,
         group_id: &str,
@@ -197,34 +202,39 @@ impl Platform {
             wxlike_identity::Audience::Admin,
             now,
         )
+        .await
         .map_err(id_err)?;
-        relations_governance::group_view_with(&exec, group_id)
+        relations_governance::group_view_with(&RelExecAdapter(&c), group_id)
+            .await
             .map_err(|err| ApiError::from(PlatformError::from(err)))
     }
 
     /// 群治理：先做 Admin audience 鉴权（relations 域函数不鉴权），再执行
     /// freeze/unfreeze/transfer/dissolve，并把群成员缓存就地失效。
-    pub(crate) fn admin_govern_group(
+    pub(crate) async fn admin_govern_group(
         &self,
         operator_token: &str,
         cmd: &GroupGovernCommand,
     ) -> Result<GroupGovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
-        // 鉴权与群治理共用同一个事务：令牌在事务里校验，治理写入失败时一并回滚。
-        let effect = self.db().with_tx(|c| {
-            let exec = StorageSqlExec(c);
-            wxlike_identity::session::authenticate_with(
-                &exec,
-                operator_token,
-                wxlike_identity::Audience::Admin,
-                now,
-            )?;
-            Ok(relations_governance::govern_with(&exec, cmd, now)?)
-        })?;
+        // 鉴权与群治理复用同一条借出连接：令牌在连接上校验，治理写入失败时一并回滚。
+        let c = self.db().acquire();
+        let exec = StorageSqlExec(&c);
+        wxlike_identity::session::authenticate_with(
+            &exec,
+            operator_token,
+            wxlike_identity::Audience::Admin,
+            now,
+        )
+        .await
+        .map_err(PlatformError::from)?;
+        let effect = relations_governance::govern_with(&RelExecAdapter(&c), cmd, now)
+            .await
+            .map_err(PlatformError::from)?;
         for event in &effect.events {
             if let GroupGovernanceEvent::CacheClear { scope, key } = event {
                 if scope == "group" {
-                    self.invalidate_group(key);
+                    self.invalidate_group(key.as_str());
                 }
             }
         }
@@ -235,19 +245,18 @@ impl Platform {
     ///
     /// 与治理端点是同一套信任模型：`x-admin-token` 不是静态密钥，而是 identity
     /// 域签发的管理会话令牌；受众不对（用户令牌）一律 401。
-    fn require_admin_operator(&self, operator_token: &str) -> Result<(), ApiError> {
+    async fn require_admin_operator(&self, operator_token: &str) -> Result<(), ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db()
-            .with_tx(|c| {
-                wxlike_identity::session::authenticate_with(
-                    &StorageSqlExec(c),
-                    operator_token,
-                    wxlike_identity::Audience::Admin,
-                    now,
-                )?;
-                Ok(())
-            })
-            .map_err(ApiError::from)
+        let c = self.db().acquire();
+        wxlike_identity::session::authenticate_with(
+            &StorageSqlExec(&c),
+            operator_token,
+            wxlike_identity::Audience::Admin,
+            now,
+        )
+        .await
+        .map_err(id_err)?;
+        Ok(())
     }
 
     /// 管理端发起隐私导出/注销（M-07）。
@@ -255,7 +264,7 @@ impl Platform {
     /// 作业仍是域侧的唯一执行者：这里只调用 [`Self::request_export_job`] /
     /// [`Self::schedule_deletion`]，不自行落"完成"标记。导出产物由 worker 写入
     /// 媒体仓；注销在事务里清数据并留每域清点摘要。
-    pub(crate) fn admin_privacy_start(
+    pub(crate) async fn admin_privacy_start(
         &self,
         operator_token: &str,
         target: &str,
@@ -267,11 +276,11 @@ impl Platform {
         let target = crate::validate::id(target)?;
         let actor = check_admin_actor(actor)?;
         let reason = check_admin_reason(reason)?;
-        self.require_admin_operator(operator_token)?;
+        self.require_admin_operator(operator_token).await?;
         let mut view = match kind {
-            "export" => AdminPrivacyJobView::of(&self.request_export_job(target)?),
+            "export" => AdminPrivacyJobView::of(&self.request_export_job(target).await?),
             "delete" => {
-                let (job, revoked) = self.schedule_deletion(target)?;
+                let (job, revoked) = self.schedule_deletion(target).await?;
                 let mut view = AdminPrivacyJobView::of(&job);
                 view.revoked_sessions = Some(revoked);
                 view
@@ -293,15 +302,15 @@ impl Platform {
     }
 
     /// 管理端复读作业（M-07）。别人的作业一律 404——作业 id 不是存在性探测面。
-    pub(crate) fn admin_privacy_job(
+    pub(crate) async fn admin_privacy_job(
         &self,
         operator_token: &str,
         target: &str,
         job_id: &str,
     ) -> Result<AdminPrivacyJobView, ApiError> {
         let target = crate::validate::id(target)?;
-        self.require_admin_operator(operator_token)?;
-        let job = self.account_job(target, job_id)?;
+        self.require_admin_operator(operator_token).await?;
+        let job = self.account_job(target, job_id).await?;
         Ok(AdminPrivacyJobView::of(&job))
     }
 
@@ -312,15 +321,15 @@ impl Platform {
     /// * 注销 → 每域清点摘要**本身就是产物**（不是媒体 id），直接回原文。
     ///
     /// 返回 `(kind, reference)`，由 handler 决定取件方式。
-    pub(crate) fn admin_privacy_artifact_ref(
+    pub(crate) async fn admin_privacy_artifact_ref(
         &self,
         operator_token: &str,
         target: &str,
         job_id: &str,
     ) -> Result<(String, String), ApiError> {
         let target = crate::validate::id(target)?;
-        self.require_admin_operator(operator_token)?;
-        let job = self.account_job(target, job_id)?;
+        self.require_admin_operator(operator_token).await?;
+        let job = self.account_job(target, job_id).await?;
         if job.status != JobStatus::Done {
             return Err(ApiError::conflict(format!(
                 "job is {}: artifact only exists after done",

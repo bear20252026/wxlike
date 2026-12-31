@@ -81,7 +81,7 @@ CREATE INDEX IF NOT EXISTS idx_identity_qr_counter_expiry
 ///
 /// UPSERT 单语句完成"插入或递增"并 `RETURNING count`：跨进程并发由 SQLite
 /// 写锁串行化，返回值就是本次语句递增后的行值，不存在"先查后写"的竞态。
-pub fn count_and_check_with<E: SqlExec + ?Sized>(
+pub async fn count_and_check_with<E: SqlExec + ?Sized>(
     exec: &E,
     key: &str,
     now: i64,
@@ -103,7 +103,7 @@ pub fn count_and_check_with<E: SqlExec + ?Sized>(
             SqlParam::Int(expires_at),
         ],
         &[ColKind::Int],
-    )?;
+    ).await?;
     let count = row
         .and_then(|rows| rows.into_iter().next())
         .ok_or(IdError::Corrupt("identity_qr_create_counter.count missing"))?
@@ -122,7 +122,7 @@ pub fn count_and_check_with<E: SqlExec + ?Sized>(
 ///
 /// 用复合主键 `(key, bucket_start)` 的行值子查询定位，避免只按 `key` 删到
 /// 同一 key 的当前活桶；SQLite 与 PG 均支持 `(a,b) IN (SELECT ...)`。
-pub fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
+pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_qr_create_counter \
          WHERE (key, bucket_start) IN ( \
@@ -130,7 +130,7 @@ pub fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -
              WHERE expires_at <= ?1 LIMIT ?2 \
          )",
         &[SqlParam::Int(now), SqlParam::Int(limit)],
-    )
+    ).await
 }
 
 #[cfg(test)]
@@ -140,8 +140,8 @@ mod tests {
     use crate::testing::db;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn ten_allowed_eleventh_rejected_with_retry_after() {
+    #[tokio::test]
+    async fn ten_allowed_eleventh_rejected_with_retry_after() {
         let conn = db();
         let exec = SqliteExec(&conn);
         let now = 1_000_000; // 桶起点 960_000，过期 1_020_000
@@ -152,7 +152,7 @@ mod tests {
                 now,
                 QR_CREATE_LIMIT,
                 QR_CREATE_WINDOW_MS,
-            )
+            ).await
             .unwrap();
             assert_eq!(q.count, i);
             assert!(q.allowed());
@@ -163,7 +163,7 @@ mod tests {
             now,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        )
+        ).await
         .unwrap();
         assert_eq!(rejected.count, QR_CREATE_LIMIT + 1);
         assert!(!rejected.allowed());
@@ -172,8 +172,8 @@ mod tests {
         assert_eq!(rejected.expires_at, 1_020_000);
     }
 
-    #[test]
-    fn new_bucket_resets_after_window() {
+    #[tokio::test]
+    async fn new_bucket_resets_after_window() {
         let conn = db();
         let exec = SqliteExec(&conn);
         for _ in 0..QR_CREATE_LIMIT {
@@ -183,7 +183,7 @@ mod tests {
                 1_000_000,
                 QR_CREATE_LIMIT,
                 QR_CREATE_WINDOW_MS,
-            )
+            ).await
             .unwrap();
         }
         // 窗口滑过：新桶从 1 开始，放行。
@@ -193,7 +193,7 @@ mod tests {
             1_060_001,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        )
+        ).await
         .unwrap();
         assert_eq!(fresh.count, 1);
         assert!(fresh.allowed());
@@ -201,8 +201,8 @@ mod tests {
         assert_eq!(fresh.bucket_start, 1_020_000);
     }
 
-    #[test]
-    fn sweep_deletes_only_expired_and_respects_limit() {
+    #[tokio::test]
+    async fn sweep_deletes_only_expired_and_respects_limit() {
         let conn = db();
         let exec = SqliteExec(&conn);
         // 旧桶：expires_at=1_020_000；新桶：expires_at=2_040_000。
@@ -212,7 +212,7 @@ mod tests {
             1_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        )
+        ).await
         .unwrap();
         count_and_check_with(
             &exec,
@@ -220,10 +220,10 @@ mod tests {
             2_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        )
+        ).await
         .unwrap();
         // now=2_000_000：旧桶过期、新桶未过期；limit=1 只删一行。
-        let deleted = sweep_expired_with(&exec, 2_000_000, 1).unwrap();
+        let deleted = sweep_expired_with(&exec, 2_000_000, 1).await.unwrap();
         assert_eq!(deleted, 1);
         // 新桶仍在：再计数应落在 2_000_000 桶且 count=2（前一次 + 本次）。
         let q = count_and_check_with(
@@ -232,17 +232,17 @@ mod tests {
             2_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        )
+        ).await
         .unwrap();
         assert_eq!(q.bucket_start, 1_980_000);
         assert_eq!(q.count, 2);
         // 到新桶过期点后全量清理。
-        let deleted = sweep_expired_with(&exec, 2_040_000, QR_CREATE_SWEEP_LIMIT).unwrap();
+        let deleted = sweep_expired_with(&exec, 2_040_000, QR_CREATE_SWEEP_LIMIT).await.unwrap();
         assert_eq!(deleted, 1);
     }
 
-    #[test]
-    fn normalize_key_prefixes_dimensions() {
+    #[tokio::test]
+    async fn normalize_key_prefixes_dimensions() {
         assert_eq!(normalize_key(Some("dev-1"), "1.2.3.4"), "device:dev-1");
         assert_eq!(normalize_key(Some("  "), "1.2.3.4"), "ip:1.2.3.4");
         assert_eq!(normalize_key(None, "1.2.3.4"), "ip:1.2.3.4");
@@ -250,8 +250,8 @@ mod tests {
 
     /// 两个连接（模拟两个 server 进程）同库并发：第 11 次必须在数据库层被拒，
     /// 不依赖任何进程内状态。SQLite 写锁 + busy_timeout 串行化 UPSERT。
-    #[test]
-    fn concurrent_eleventh_rejected_at_database() {
+    #[tokio::test]
+    async fn concurrent_eleventh_rejected_at_database() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -282,7 +282,7 @@ mod tests {
                         1_000_000,
                         QR_CREATE_LIMIT,
                         QR_CREATE_WINDOW_MS,
-                    )
+                    ).await
                     .unwrap()
                     .count
                 })

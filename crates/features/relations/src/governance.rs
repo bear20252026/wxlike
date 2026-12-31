@@ -131,9 +131,9 @@ pub struct AdminGroupView {
 /// 读群当前状态（含已冻结/已解散）。**鉴权由调用方先做**（平台 HTTP 面复用
 /// identity 的 Admin audience 校验）；本函数只负责服务端复读，绝不接受调用方
 /// 自带的状态。
-pub fn group_view_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<AdminGroupView> {
+pub async fn group_view_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<AdminGroupView> {
     let group_id = check_target(group_id)?;
-    let g = load_with(exec, &group_id)?;
+    let g = load_with(exec, &group_id).await?;
     let state = state_of(&g).to_string();
     Ok(AdminGroupView {
         group_id: g.id,
@@ -211,7 +211,7 @@ fn load(conn: &Connection, group_id: &str) -> Result<group::Group> {
 }
 
 /// 端口版读群（含已解散/已冻结；治理要能对已冻结的群解冻）。
-fn load_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<group::Group> {
+async fn load_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<group::Group> {
     let kinds = [
         RelKind::Text,
         RelKind::Text,
@@ -223,7 +223,7 @@ fn load_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<group::Gro
     ];
     let sql = "SELECT g.id, g.name, g.owner_uid, g.created_at, m.visibility, m.dissolved_at, \
          m.frozen_at FROM groups g LEFT JOIN group_meta m ON m.group_id = g.id WHERE g.id = ?1";
-    let raw = exec.query(sql, &[RelParam::Text(group_id.to_string())], &kinds)?;
+    let raw = exec.query(sql, &[RelParam::Text(group_id.to_string())], &kinds).await?;
     let Some(mut raw) = raw else {
         return Err(RelError::NotFound("group"));
     };
@@ -279,15 +279,15 @@ fn take_opt_int(values: &mut Vec<RelValue>) -> Result<Option<i64>> {
 
 /// 群治理入口。audience 鉴权由 identity 域在 HTTP 面完成（本函数收到的是已鉴权
 /// 命令）；这里做目标/理由/状态校验、幂等写入、留痕与事件产出。
-pub fn govern(conn: &Connection, cmd: &GroupGovernCommand, now: i64) -> Result<GroupGovernEffect> {
+pub async fn govern(conn: &Connection, cmd: &GroupGovernCommand, now: i64) -> Result<GroupGovernEffect> {
     let tx = conn.unchecked_transaction()?;
-    let effect = govern_with(&*tx, cmd, now)?;
+    let effect = govern_with(&*tx, cmd, now).await?;
     tx.commit()?;
     Ok(effect)
 }
 
 /// 端口版群治理：全部状态/审计写入在一个事务里，事件由调用方提交后派发。
-pub fn govern_with<E: RelExec + ?Sized>(
+pub async fn govern_with<E: RelExec + ?Sized>(
     exec: &E,
     cmd: &GroupGovernCommand,
     now: i64,
@@ -295,12 +295,12 @@ pub fn govern_with<E: RelExec + ?Sized>(
     let group_id = check_target(&cmd.group_id)?;
     let reason = check_reason(&cmd.reason)?;
     let actor = check_actor(&cmd.actor)?;
-    let before_group = load_with(exec, &group_id)?;
+    let before_group = load_with(exec, &group_id).await?;
     let before = summary(&before_group);
 
     let (after_group, already, mut events) = match cmd.action {
-        GroupAction::Freeze => freeze_with(exec, &before_group, &actor, now)?,
-        GroupAction::Unfreeze => unfreeze_with(exec, &before_group, &actor)?,
+        GroupAction::Freeze => freeze_with(exec, &before_group, &actor, now).await?,
+        GroupAction::Unfreeze => unfreeze_with(exec, &before_group, &actor).await?,
         GroupAction::Transfer => {
             let new_owner = cmd
                 .new_owner
@@ -309,9 +309,9 @@ pub fn govern_with<E: RelExec + ?Sized>(
                 .filter(|s| !s.is_empty())
                 .ok_or(RelError::BadInput("transfer requires new_owner"))?;
             let new_owner = check_target(new_owner)?;
-            transfer_with(exec, &before_group, &new_owner, &actor, now)?
+            transfer_with(exec, &before_group, &new_owner, &actor, now).await?
         }
-        GroupAction::Dissolve => dissolve_with(exec, &before_group, &actor, now)?,
+        GroupAction::Dissolve => dissolve_with(exec, &before_group, &actor, now).await?,
     };
     let after = summary(&after_group);
 
@@ -325,7 +325,7 @@ pub fn govern_with<E: RelExec + ?Sized>(
             RelParam::Text(kind),
             RelParam::Int(now),
         ],
-    )?;
+    ).await?;
     // 治理理由单独落一条可复核记录（relations_audit 只有 kind，理由进 detail 表）。
     let seq = append_reason_with(
         exec,
@@ -335,7 +335,7 @@ pub fn govern_with<E: RelExec + ?Sized>(
         &reason,
         &cmd.trace,
         now,
-    )?;
+    ).await?;
 
     events.push(GroupGovernanceEvent::CacheClear {
         scope: "group".to_string(),
@@ -352,7 +352,7 @@ pub fn govern_with<E: RelExec + ?Sized>(
     })
 }
 
-fn freeze_with<E: RelExec + ?Sized>(
+async fn freeze_with<E: RelExec + ?Sized>(
     exec: &E,
     g: &group::Group,
     actor: &str,
@@ -363,9 +363,9 @@ fn freeze_with<E: RelExec + ?Sized>(
     }
     let already = g.frozen;
     if !already {
-        upsert_meta_with(exec, g, Some(now), None, actor)?;
+        upsert_meta_with(exec, g, Some(now), None, actor).await?;
     }
-    let after = load_with(exec, &g.id)?;
+    let after = load_with(exec, &g.id).await?;
     let events = vec![GroupGovernanceEvent::GroupStateChanged {
         group_id: g.id.clone(),
         state: state_of(&after).to_string(),
@@ -373,7 +373,7 @@ fn freeze_with<E: RelExec + ?Sized>(
     Ok((after, already, events))
 }
 
-fn unfreeze_with<E: RelExec + ?Sized>(
+async fn unfreeze_with<E: RelExec + ?Sized>(
     exec: &E,
     g: &group::Group,
     actor: &str,
@@ -383,9 +383,9 @@ fn unfreeze_with<E: RelExec + ?Sized>(
     }
     let already = !g.frozen;
     if !already {
-        upsert_meta_with(exec, g, None, None, actor)?;
+        upsert_meta_with(exec, g, None, None, actor).await?;
     }
-    let after = load_with(exec, &g.id)?;
+    let after = load_with(exec, &g.id).await?;
     let events = vec![GroupGovernanceEvent::GroupStateChanged {
         group_id: g.id.clone(),
         state: state_of(&after).to_string(),
@@ -393,7 +393,7 @@ fn unfreeze_with<E: RelExec + ?Sized>(
     Ok((after, already, events))
 }
 
-fn transfer_with<E: RelExec + ?Sized>(
+async fn transfer_with<E: RelExec + ?Sized>(
     exec: &E,
     g: &group::Group,
     new_owner: &str,
@@ -405,11 +405,11 @@ fn transfer_with<E: RelExec + ?Sized>(
     }
     if new_owner == g.owner_uid {
         // 幂等：已经是这个群主。
-        let after = load_with(exec, &g.id)?;
+        let after = load_with(exec, &g.id).await?;
         return Ok((after, true, Vec::new()));
     }
     // 新群主必须是现有成员（治理不凭空造成员；先拉人再转让）。
-    if role_of_with(exec, &g.id, new_owner)?.is_none() {
+    if role_of_with(exec, &g.id, new_owner).await?.is_none() {
         return Err(RelError::NotFound("member"));
     }
     let old_owner = g.owner_uid.clone();
@@ -420,26 +420,26 @@ fn transfer_with<E: RelExec + ?Sized>(
             RelParam::Text(g.id.clone()),
             RelParam::Text(new_owner.to_string()),
         ],
-    )?;
+    ).await?;
     exec.exec(
         "UPDATE group_members SET role = 'admin' WHERE group_id = ?1 AND user_id = ?2",
         &[
             RelParam::Text(g.id.clone()),
             RelParam::Text(old_owner.clone()),
         ],
-    )?;
+    ).await?;
     exec.exec(
         "UPDATE groups SET owner_uid = ?2 WHERE id = ?1",
         &[
             RelParam::Text(g.id.clone()),
             RelParam::Text(new_owner.to_string()),
         ],
-    )?;
+    ).await?;
     // 位行同步：新群主给 O，原群主收回 O（避免两个 owner 的位残留）。
     // 只改已存在的显式位行；没有显式行的成员走角色缺省位，角色已更新即可。
-    set_owner_bit_with(exec, &g.id, new_owner, true, now)?;
-    set_owner_bit_with(exec, &g.id, &old_owner, false, now)?;
-    let after = load_with(exec, &g.id)?;
+    set_owner_bit_with(exec, &g.id, new_owner, true, now).await?;
+    set_owner_bit_with(exec, &g.id, &old_owner, false, now).await?;
+    let after = load_with(exec, &g.id).await?;
     let events = vec![GroupGovernanceEvent::GroupTransferred {
         group_id: g.id.clone(),
         old_owner,
@@ -448,18 +448,18 @@ fn transfer_with<E: RelExec + ?Sized>(
     Ok((after, false, events))
 }
 
-fn dissolve_with<E: RelExec + ?Sized>(
+async fn dissolve_with<E: RelExec + ?Sized>(
     exec: &E,
     g: &group::Group,
     actor: &str,
     now: i64,
 ) -> Result<(group::Group, bool, Vec<GroupGovernanceEvent>)> {
     let already = g.dissolved;
-    let members = members_with(exec, &g.id)?;
+    let members = members_with(exec, &g.id).await?;
     if !already {
-        upsert_meta_with(exec, g, g.frozen.then_some(now), Some(now), actor)?;
+        upsert_meta_with(exec, g, g.frozen.then_some(now), Some(now), actor).await?;
     }
-    let after = load_with(exec, &g.id)?;
+    let after = load_with(exec, &g.id).await?;
     let events = vec![GroupGovernanceEvent::GroupDissolved {
         group_id: g.id.clone(),
         members,
@@ -468,7 +468,7 @@ fn dissolve_with<E: RelExec + ?Sized>(
 }
 
 /// 增/删某成员显式位行里的 `O` 位（只动已存在的行；无行 = 走角色缺省，不造行）。
-fn set_owner_bit_with<E: RelExec + ?Sized>(
+async fn set_owner_bit_with<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user: &str,
@@ -482,7 +482,7 @@ fn set_owner_bit_with<E: RelExec + ?Sized>(
             RelParam::Text(user.to_string()),
         ],
         &[RelKind::Text],
-    )?;
+    ).await?;
     let Some(mut row) = given_raw else {
         return Ok(());
     };
@@ -504,14 +504,14 @@ fn set_owner_bit_with<E: RelExec + ?Sized>(
                 RelParam::Text(given.masked().to_flags()),
                 RelParam::Int(now),
             ],
-        )?;
+        ).await?;
     }
     Ok(())
 }
 
 /// 写 group_meta 的冻结/解散标记（保留可见性；幂等 upsert）。
 /// `frozen_at`：`Some(t)` 置冻结、`None` 清冻结；`dissolved_at` 同理。
-fn upsert_meta_with<E: RelExec + ?Sized>(
+async fn upsert_meta_with<E: RelExec + ?Sized>(
     exec: &E,
     g: &group::Group,
     frozen_at: Option<i64>,
@@ -536,12 +536,12 @@ fn upsert_meta_with<E: RelExec + ?Sized>(
                 None => RelParam::NullInt,
             },
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 治理理由留痕（可复核"凭什么"）。独立小表，append-only；返回自增 seq。
-fn append_reason_with<E: RelExec + ?Sized>(
+async fn append_reason_with<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     action: &str,
@@ -562,10 +562,10 @@ fn append_reason_with<E: RelExec + ?Sized>(
             RelParam::Int(now),
         ],
         "seq",
-    )
+    ).await
 }
 
-fn role_of_with<E: RelExec + ?Sized>(
+async fn role_of_with<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user: &str,
@@ -577,7 +577,7 @@ fn role_of_with<E: RelExec + ?Sized>(
             RelParam::Text(user.to_string()),
         ],
         &[RelKind::Text],
-    )?;
+    ).await?;
     let Some(mut row) = raw else {
         return Ok(None);
     };
@@ -587,13 +587,13 @@ fn role_of_with<E: RelExec + ?Sized>(
         .ok_or(RelError::Corrupt("group_members.role"))
 }
 
-fn members_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
+async fn members_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
     let rows = exec.query_many(
         "SELECT user_id FROM group_members WHERE group_id = ?1 \
          ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC",
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|mut row| row.remove(0).into_text())
         .collect()

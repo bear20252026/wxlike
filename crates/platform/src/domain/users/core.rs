@@ -331,13 +331,13 @@ impl Platform {
 ///
 /// 刷新链签发失败只记日志——登录本身已经成功，客户端可以退回到
 /// "过期重新登录"，不该因为刷新链的问题让登录失败。
-pub(crate) fn auth_reply(
+pub(crate) async fn auth_reply(
     platform: &Platform,
     user_id: String,
     token: String,
     device_id: &str,
 ) -> AuthReply {
-    let refresh_token = mint_refresh(platform, &user_id, &token, device_id);
+    let refresh_token = mint_refresh(platform, &user_id, &token, device_id).await;
     AuthReply {
         user_id,
         token,
@@ -347,7 +347,7 @@ pub(crate) fn auth_reply(
 
 /// 为刚建立的访问会话挂一条刷新链（G02-01）。失败只记日志：登录本身已经
 /// 成功，客户端可以退回到"过期重新登录"。
-fn mint_refresh(
+async fn mint_refresh(
     platform: &Platform,
     user_id: &str,
     token: &str,
@@ -357,7 +357,7 @@ fn mint_refresh(
         Ok(Some(sid)) => sid,
         _ => return None,
     };
-    match platform.issue_refresh(user_id, &sid, device_id) {
+    match platform.issue_refresh(user_id, &sid, device_id).await {
         Ok(raw) => Some(raw),
         Err(err) => {
             eprintln!("[platform] refresh chain not issued: {err:#}");

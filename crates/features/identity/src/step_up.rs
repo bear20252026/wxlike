@@ -31,7 +31,7 @@ fn check_purpose(purpose: &str) -> Result<()> {
 }
 
 /// 端口版 `grant`。
-pub fn grant_with<E: SqlExec + ?Sized>(
+pub async fn grant_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
@@ -53,23 +53,23 @@ pub fn grant_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    )?;
+    ).await?;
     Ok(expires_at)
 }
 
 /// 端口版 `grant_default`。
-pub fn grant_default_with<E: SqlExec + ?Sized>(
+pub async fn grant_default_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
     purpose: &str,
     now: i64,
 ) -> Result<i64> {
-    grant_with(exec, user_id, sid, purpose, STEP_UP_TTL_MS, now)
+    grant_with(exec, user_id, sid, purpose, STEP_UP_TTL_MS, now).await
 }
 
 /// 端口版 `consume`。
-pub fn consume_with<E: SqlExec + ?Sized>(
+pub async fn consume_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
@@ -87,7 +87,7 @@ pub fn consume_with<E: SqlExec + ?Sized>(
             SqlParam::Text(purpose.to_string()),
             SqlParam::Int(now),
         ],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Unauthorized("step-up required"));
     }
@@ -95,7 +95,7 @@ pub fn consume_with<E: SqlExec + ?Sized>(
 }
 
 /// 端口版 `require`：只检查不消费，SQLite / PG 同一份 SQL。
-pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
+pub async fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
@@ -115,7 +115,7 @@ pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
             SqlParam::Int(now),
         ],
         &[ColKind::Int],
-    )?;
+    ).await?;
     match alive {
         Some(_) => Ok(()),
         None => Err(IdError::Unauthorized("step-up required")),
@@ -123,11 +123,11 @@ pub fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
 }
 
 /// 端口版 `revoke_all`。
-pub fn revoke_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
+pub async fn revoke_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_step_up WHERE user_id = ?1",
         &[SqlParam::Text(user_id.to_string())],
-    )
+    ).await
 }
 
 #[cfg(test)]
@@ -135,8 +135,8 @@ mod tests {
     use super::*;
     use crate::testing::db;
 
-    #[test]
-    fn grant_then_consume_once() {
+    #[tokio::test]
+    async fn grant_then_consume_once() {
         let conn = db();
         grant_default_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -144,7 +144,7 @@ mod tests {
             "s1",
             "password.change",
             1_000,
-        )
+        ).await
         .unwrap();
         require_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -152,7 +152,7 @@ mod tests {
             "s1",
             "password.change",
             1_100,
-        )
+        ).await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -160,7 +160,7 @@ mod tests {
             "s1",
             "password.change",
             1_200,
-        )
+        ).await
         .unwrap();
         assert!(matches!(
             consume_with(
@@ -169,13 +169,13 @@ mod tests {
                 "s1",
                 "password.change",
                 1_300
-            ),
+            ).await,
             Err(IdError::Unauthorized(_))
         ));
     }
 
-    #[test]
-    fn expired_and_wrong_scope_are_rejected() {
+    #[tokio::test]
+    async fn expired_and_wrong_scope_are_rejected() {
         let conn = db();
         grant_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -184,7 +184,7 @@ mod tests {
             "device.revoke",
             10,
             1_000,
-        )
+        ).await
         .unwrap();
         assert!(matches!(
             consume_with(
@@ -193,7 +193,7 @@ mod tests {
                 "s1",
                 "device.revoke",
                 5_000
-            ),
+            ).await,
             Err(IdError::Unauthorized(_))
         ));
         grant_default_with(
@@ -202,7 +202,7 @@ mod tests {
             "s1",
             "device.revoke",
             1_000,
-        )
+        ).await
         .unwrap();
         assert!(
             matches!(
@@ -212,7 +212,7 @@ mod tests {
                     "s2",
                     "device.revoke",
                     1_100
-                ),
+                ).await,
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定会话，不能跨会话复用"
@@ -225,15 +225,15 @@ mod tests {
                     "s1",
                     "password.change",
                     1_100
-                ),
+                ).await,
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定用途"
         );
     }
 
-    #[test]
-    fn unknown_purpose_is_bad_input() {
+    #[tokio::test]
+    async fn unknown_purpose_is_bad_input() {
         let conn = db();
         assert!(matches!(
             grant_default_with(
@@ -242,13 +242,13 @@ mod tests {
                 "s1",
                 "transfer.all.money",
                 1_000
-            ),
+            ).await,
             Err(IdError::BadInput(_))
         ));
     }
 
-    #[test]
-    fn regrant_after_consume_works() {
+    #[tokio::test]
+    async fn regrant_after_consume_works() {
         let conn = db();
         grant_default_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -256,7 +256,7 @@ mod tests {
             "s1",
             "account.export",
             1_000,
-        )
+        ).await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -264,7 +264,7 @@ mod tests {
             "s1",
             "account.export",
             1_100,
-        )
+        ).await
         .unwrap();
         grant_default_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -272,7 +272,7 @@ mod tests {
             "s1",
             "account.export",
             1_200,
-        )
+        ).await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -280,10 +280,10 @@ mod tests {
             "s1",
             "account.export",
             1_300,
-        )
+        ).await
         .unwrap();
         assert_eq!(
-            revoke_all_with(&crate::sqlport::SqliteExec(&conn), "u1").unwrap(),
+            revoke_all_with(&crate::sqlport::SqliteExec(&conn), "u1").await.unwrap(),
             1
         );
     }

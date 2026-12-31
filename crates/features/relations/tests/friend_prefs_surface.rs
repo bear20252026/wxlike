@@ -222,8 +222,8 @@ fn pending_request_is_idempotent_under_repeat() {
     );
 }
 
-#[test]
-fn prefs_never_grant_or_change_permissions() {
+#[tokio::test]
+async fn prefs_never_grant_or_change_permissions() {
     let conn = db();
     befriend(&conn, "u1", "u2");
     let gid = group::create(
@@ -237,13 +237,13 @@ fn prefs_never_grant_or_change_permissions() {
     .unwrap()
     .id;
 
-    let before = port::message_gate_via(&conn, "u1", "u2").unwrap();
+    let before = port::message_gate_via(&conn, "u1", "u2").await.unwrap();
 
     // 备注写"老板"、星标、标签——都不改任何闸门。
     prefs::set_remark(&conn, "u1", "u2", "老板").unwrap();
     prefs::set_star(&conn, "u1", "u2", true).unwrap();
     prefs::set_tags(&conn, "u1", "u2", &["VIP".into()]).unwrap();
-    assert_eq!(port::message_gate_via(&conn, "u1", "u2").unwrap(), before);
+    assert_eq!(port::message_gate_via(&conn, "u1", "u2").await.unwrap(), before);
     assert_eq!(
         group::role_of(&conn, &gid, "u2").unwrap(),
         Some(group::Role::Member),
@@ -253,7 +253,7 @@ fn prefs_never_grant_or_change_permissions() {
     // 反过来：被拉黑之后，再怎么改偏好也进不来。
     friend::block(&conn, "u2", "u1", 3_100).unwrap();
     assert!(matches!(
-        port::message_gate_via(&conn, "u1", "u2"),
+        port::message_gate_via(&conn, "u1", "u2").await,
         Ok(port::MessageGate::Blocked)
     ));
     assert!(
@@ -327,33 +327,33 @@ fn tag_replace_is_atomic_and_private() {
     );
 }
 
-#[test]
-fn message_gate_covers_every_relation_shape() {
+#[tokio::test]
+async fn message_gate_covers_every_relation_shape() {
     let conn = db();
 
     // 自己发给自己 = 多端同步，恒允许。
     assert_eq!(
-        port::message_gate_via(&conn, "u1", "u1").unwrap(),
+        port::message_gate_via(&conn, "u1", "u1").await.unwrap(),
         port::MessageGate::Allowed
     );
     // 陌生人 = 请求箱，不建会话。
     assert_eq!(
-        port::message_gate_via(&conn, "u1", "u9").unwrap(),
+        port::message_gate_via(&conn, "u1", "u9").await.unwrap(),
         port::MessageGate::StrangerRequest
     );
     befriend(&conn, "u1", "u2");
     assert_eq!(
-        port::message_gate_via(&conn, "u1", "u2").unwrap(),
+        port::message_gate_via(&conn, "u1", "u2").await.unwrap(),
         port::MessageGate::Allowed
     );
     // 单向拉黑就够，且两个方向都拒。
     friend::block(&conn, "u2", "u1", 4_000).unwrap();
     assert_eq!(
-        port::message_gate_via(&conn, "u1", "u2").unwrap(),
+        port::message_gate_via(&conn, "u1", "u2").await.unwrap(),
         port::MessageGate::Blocked
     );
     assert_eq!(
-        port::message_gate_via(&conn, "u2", "u1").unwrap(),
+        port::message_gate_via(&conn, "u2", "u1").await.unwrap(),
         port::MessageGate::Blocked
     );
     // 被拉黑的一方问"我们是不是共同群"——闸门不给任何额外线索。

@@ -149,14 +149,14 @@ impl Platform {
     /// `quiet_hours` 是 `Option`：`None` = 客户端没说，此时响铃判定是**在"不在
     /// 免打扰时段"这个假设下**算出来的，文档里用 `quiet_hours_known: false`
     /// 明说，不把它伪装成确定答案。
-    pub(crate) fn preferences_document(
+    pub(crate) async fn preferences_document(
         &self,
         user_id: &str,
         quiet_hours: Option<bool>,
     ) -> Result<Value> {
         let c = self.db().acquire();
-        let prefs = pref_repo::get(&c, user_id)?;
-        let head = pref_repo::head_seq(&c, user_id)?;
+        let prefs = pref_repo::get(&c, user_id).await?;
+        let head = pref_repo::head_seq(&c, user_id).await?;
         let quiet = quiet_hours.unwrap_or(false);
         Ok(json!({
             "values": prefs.values,
@@ -170,28 +170,29 @@ impl Platform {
     }
 
     /// 写一次字段级补丁（键不在白名单 → 422，值畸形 → 422）。
-    pub(crate) fn patch_preferences(
+    pub(crate) async fn patch_preferences(
         &self,
         user_id: &str,
         patch: &BTreeMap<String, String>,
         device_id: &str,
     ) -> Result<()> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db()
-            .with_tx(|c| pref_repo::patch(c, user_id, patch, device_id, now).map(|_| ()))?;
+        let c = self.db().acquire();
+        pref_repo::patch(&c, user_id, patch, device_id, now).await?;
         Ok(())
     }
 
     /// 增量：`since_seq` 之后的变更 + 当前游标（下次从这里接着拉）。
-    pub(crate) fn preferences_since(
+    pub(crate) async fn preferences_since(
         &self,
         user_id: &str,
         since_seq: i64,
         limit: i64,
     ) -> Result<(Vec<preferences::PrefRow>, i64)> {
         let c = self.db().acquire();
-        let rows = pref_repo::since(&c, user_id, since_seq, limit)?;
-        Ok((rows, pref_repo::head_seq(&c, user_id)?))
+        let rows = pref_repo::since(&c, user_id, since_seq, limit).await?;
+        let head = pref_repo::head_seq(&c, user_id).await?;
+        Ok((rows, head))
     }
 
     /// 补丁归属的设备：body 给了就用 body 的，否则用当前会话里记的那台。
@@ -199,7 +200,7 @@ impl Platform {
     /// **会话行找不到就报错**（401），不 `unwrap_or_default()` 造一台"空设备"：
     /// 那条路径意味着令牌刚被撤销或库里的归属信息没了，把变更记到一台不存在的
     /// 设备上，跨端同步就永远查不出是谁改的。
-    pub(crate) fn patch_device(&self, authed: &Authed, provided: &str) -> Result<String> {
+    pub(crate) async fn patch_device(&self, authed: &Authed, provided: &str) -> Result<String> {
         if !provided.is_empty() {
             check_device_id(provided)?;
             return Ok(provided.to_string());
@@ -208,7 +209,8 @@ impl Platform {
         let stored = crate::domain::repo::sessions::device_id_by_token(
             &c,
             &crate::auth::token_digest(&authed.token),
-        )?;
+        )
+        .await?;
         match stored {
             // 行在、`device_id` 是 NULL/空 = 历史会话确实没有这个字段，如实记空。
             Some(value) => Ok(value.unwrap_or_default()),
@@ -229,7 +231,7 @@ impl Platform {
     ///
     /// 桶键按账号，不按 IP：共用出口地址（公司/校园 NAT）下按 IP 封会把一整层
     /// 用户一起关在门外，而撞库的目标始终是**这个账号**。
-    pub(crate) fn step_up_gate(&self, user_id: &str) -> Result<()> {
+    pub(crate) async fn step_up_gate(&self, user_id: &str) -> Result<()> {
         let limit = throttle::Limit {
             max_attempts: STEP_UP_MAX_ATTEMPTS,
             window_ms: STEP_UP_WINDOW_MS,
@@ -237,12 +239,12 @@ impl Platform {
         };
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        account_repo::throttle_check(&c, &step_up_bucket(user_id), limit, now)?;
+        account_repo::throttle_check(&c, &step_up_bucket(user_id), limit, now).await?;
         Ok(())
     }
 
     /// 记一次验证失败（达到阈值即封禁；封禁这件事要留在日志里）。
-    pub(crate) fn step_up_denied(&self, user_id: &str) {
+    pub(crate) async fn step_up_denied(&self, user_id: &str) {
         let limit = throttle::Limit {
             max_attempts: STEP_UP_MAX_ATTEMPTS,
             window_ms: STEP_UP_WINDOW_MS,
@@ -250,10 +252,8 @@ impl Platform {
         };
         let now = wxlike_core::types::now_ms() as i64;
         let bucket = step_up_bucket(user_id);
-        match self
-            .db()
-            .with_tx(|c| account_repo::throttle_record(c, &bucket, limit, now))
-        {
+        let c = self.db().acquire();
+        match account_repo::throttle_record(&c, &bucket, limit, now).await {
             Ok(status) if status.blocked_until > now => {
                 tracing::warn!(user = %user_id, until = status.blocked_until, "step-up 口令闸门封禁");
             }
@@ -263,12 +263,10 @@ impl Platform {
     }
 
     /// 验证通过即清零，不惩罚正常用户。
-    pub(crate) fn step_up_passed(&self, user_id: &str) {
+    pub(crate) async fn step_up_passed(&self, user_id: &str) {
         let bucket = step_up_bucket(user_id);
-        if let Err(err) = self
-            .db()
-            .with_tx(|c| account_repo::throttle_reset(c, &bucket))
-        {
+        let c = self.db().acquire();
+        if let Err(err) = account_repo::throttle_reset(&c, &bucket).await {
             tracing::error!(error = %err, "step-up 闸门清不掉");
         }
     }
@@ -277,7 +275,7 @@ impl Platform {
     ///
     /// 先比用途、后消费：一个写错的 `step_up_purpose` 不该把另一张**有效**的
     /// 通行证吃掉（那会让用户以为"我验过了，怎么还要验"）。
-    pub(crate) fn take_step_up(
+    pub(crate) async fn take_step_up(
         &self,
         authed: &Authed,
         want: &'static str,
@@ -287,27 +285,27 @@ impl Platform {
             return Err(PlatformError::BadInput("step_up_purpose"));
         }
         let sid = self.account_sid(&authed.token)?;
-        self.consume_step_up(&authed.user_id, &sid, want)
+        self.consume_step_up(&authed.user_id, &sid, want).await
     }
 
     /// 申请导出。已有排队/执行中的导出时返回同一条作业（不重复打包）。
-    pub fn request_export_job(&self, user_id: &str) -> Result<Job> {
+    pub async fn request_export_job(&self, user_id: &str) -> Result<Job> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|c| {
-            if deleted_at(c, user_id)?.is_some() {
-                return Err(PlatformError::Blocked("account scheduled for deletion"));
-            }
-            account_jobs::request_export(c, user_id, now)
-        })
+        let c = self.db().acquire();
+        if deleted_at(&c, user_id)?.is_some() {
+            return Err(PlatformError::Blocked("account scheduled for deletion"));
+        }
+        account_jobs::request_export(&c, user_id, now).await
     }
 
     /// 撤回一条排队中的作业。判定全在 `preferences::cancel`，这里只做
     /// 错误形状的翻译（409 而不是 409 "already exists: …"）。
-    pub fn cancel_account_job(&self, user_id: &str, job_id: &str) -> Result<Job> {
+    pub async fn cancel_account_job(&self, user_id: &str, job_id: &str) -> Result<Job> {
         validate_id(job_id)?;
         let now = wxlike_core::types::now_ms() as i64;
-        self.db()
-            .with_tx(|c| account_jobs::cancel(c, job_id, user_id, now))
+        let c = self.db().acquire();
+        account_jobs::cancel(&c, job_id, user_id, now)
+            .await
             .map_err(|err| match err {
                 PlatformError::Conflict(what) => {
                     let reason = match what.as_str() {
@@ -324,32 +322,35 @@ impl Platform {
 
     /// 本人的一条作业。**别人的作业一律 404**：作业 id 不是存在性探测面
     /// （与 `/api/sessions/{sid}/revoke` 同一口径）。
-    pub fn account_job(&self, user_id: &str, job_id: &str) -> Result<Job> {
+    pub async fn account_job(&self, user_id: &str, job_id: &str) -> Result<Job> {
         validate_id(job_id)?;
         let c = self.db().acquire();
-        let job = account_jobs::job(&c, job_id)?.ok_or(PlatformError::NotFound)?;
+        let job = account_jobs::job(&c, job_id).await?.ok_or(PlatformError::NotFound)?;
         if job.user_id != user_id {
             return Err(PlatformError::NotFound);
         }
         Ok(job)
     }
 
-    pub fn account_jobs(&self, user_id: &str) -> Result<Vec<Job>> {
+    pub async fn account_jobs(&self, user_id: &str) -> Result<Vec<Job>> {
         let c = self.db().acquire();
-        account_jobs::list(&c, user_id)
+        account_jobs::list(&c, user_id).await
     }
 
     /// 为已完成的导出签一个短时单次下载令牌。未完成 → 403（`export not ready`）。
-    pub fn create_export_link(&self, user_id: &str, job_id: &str) -> Result<(String, i64)> {
+    pub async fn create_export_link(
+        &self,
+        user_id: &str,
+        job_id: &str,
+    ) -> Result<(String, i64)> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|c| {
-            let job = account_jobs::job(c, job_id)?.ok_or(PlatformError::NotFound)?;
-            if job.user_id != user_id {
-                return Err(PlatformError::NotFound);
-            }
-            let raw = account_jobs::export_link(c, job_id, user_id, now)?;
-            Ok((raw, preferences::EXPORT_LINK_TTL_MS))
-        })
+        let c = self.db().acquire();
+        let job = account_jobs::job(&c, job_id).await?.ok_or(PlatformError::NotFound)?;
+        if job.user_id != user_id {
+            return Err(PlatformError::NotFound);
+        }
+        let raw = account_jobs::export_link(&c, job_id, user_id, now).await?;
+        Ok((raw, preferences::EXPORT_LINK_TTL_MS))
     }
 
     /// 兑换下载令牌并读出产物。第二次兑换 401（单次）。
@@ -357,9 +358,8 @@ impl Platform {
         validate_id(raw)?;
         let now = wxlike_core::types::now_ms() as i64;
         let raw = raw.to_string();
-        let artifact = self
-            .db()
-            .with_tx(move |c| account_jobs::redeem_link(c, &raw, now))?;
+        let c = self.db().acquire();
+        let artifact = account_jobs::redeem_link(&c, &raw, now).await?;
         // ADR-28：端口取锁 + 文件 IO 是同步阻塞，整段搬到 blocking pool，不占 tokio worker。
         let this = Arc::clone(self);
         tokio::task::spawn_blocking(move || this.read_artifact(&artifact))
@@ -413,31 +413,30 @@ impl Platform {
     /// 2. 标记已落 + 没有在排队的作业（上一次清理失败了，比如钱包还有余额）
     ///    → 重新排一条作业。这是**重试通道**，不再撤销任何会话。
     /// 3. 没标记 → 正常流程：先撤凭证，再落标记。
-    pub fn schedule_deletion(&self, user_id: &str) -> Result<(Job, usize)> {
+    pub async fn schedule_deletion(&self, user_id: &str) -> Result<(Job, usize)> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|c| {
-            if deleted_at(c, user_id)?.is_some() {
-                if let Some(job) = open_delete_job(c, user_id)? {
-                    tracing::warn!(
-                        job = %job.id,
-                        user = %user_id,
-                        "重复的注销申请：作业已在排，一步都不重做"
-                    );
-                    return Err(PlatformError::Blocked("account already scheduled"));
-                }
-                // 重试：`request_delete` 里撤销的都是已经撤销过的行，会话数按 0 报。
-                let job = account_jobs::request_delete(c, user_id, now)?;
-                return Ok((job, 0));
-            }
-            let revoked = BackendSessionsRepo::new(c)?.count_for_user(user_id)? as usize;
-            let job = account_jobs::request_delete(c, user_id, now)?;
-            let n = BackendUsersRepo::new(c)?.mark_deleted(user_id, now)?;
-            if n != 1 {
-                // 并发：另一个请求已经落了标记（作业是同一条，`find_open` 去重）。
+        let c = self.db().acquire();
+        if deleted_at(&c, user_id)?.is_some() {
+            if let Some(job) = open_delete_job(&c, user_id)? {
+                tracing::warn!(
+                    job = %job.id,
+                    user = %user_id,
+                    "重复的注销申请：作业已在排，一步都不重做"
+                );
                 return Err(PlatformError::Blocked("account already scheduled"));
             }
-            Ok((job, revoked))
-        })
+            // 重试：`request_delete` 里撤销的都是已经撤销过的行，会话数按 0 报。
+            let job = account_jobs::request_delete(&c, user_id, now).await?;
+            return Ok((job, 0));
+        }
+        let revoked = BackendSessionsRepo::new(&c)?.count_for_user(user_id)? as usize;
+        let job = account_jobs::request_delete(&c, user_id, now).await?;
+        let n = BackendUsersRepo::new(&c)?.mark_deleted(user_id, now)?;
+        if n != 1 {
+            // 并发：另一个请求已经落了标记（作业是同一条，`find_open` 去重）。
+            return Err(PlatformError::Blocked("account already scheduled"));
+        }
+        Ok((job, revoked))
     }
 
     /// 推进作业队列：导出打包、注销清理。返回本轮完成的条数。
@@ -449,7 +448,8 @@ impl Platform {
         let mut done = 0;
         while done < MAX_JOBS_PER_RUN {
             let now = wxlike_core::types::now_ms() as i64;
-            let claimed = self.db().with_tx(move |c| account_jobs::claim(c, now))?;
+            let c = self.db().acquire();
+            let claimed = account_jobs::claim(&c, now).await?;
             let Some(job) = claimed else {
                 break;
             };
@@ -473,9 +473,8 @@ impl Platform {
     /// 收尾——锁不能跨 `.await`（见 db.rs 模块头）。
     async fn run_export_job(self: &Arc<Self>, job: &Job) -> Result<()> {
         let user_id = job.user_id.clone();
-        let bytes = self
-            .db()
-            .with_tx(move |c| export_document_for(c, &user_id))?;
+        let c = self.db().acquire();
+        let bytes = export_document_for(&c, &user_id).await?;
         let sha = wxlike_core::msgmeta::sha256_hex(&bytes);
         let size = bytes.len() as i64;
         // #683：产物经 media 资产端口写入统一对象根（内容寻址 sha256 键）。
@@ -490,8 +489,8 @@ impl Platform {
         .map_err(|err| PlatformError::Internal(format!("blocking export write failed: {err}")))??;
         let now = wxlike_core::types::now_ms() as i64;
         let job_id = job.id.clone();
-        self.db()
-            .with_tx(move |c| account_jobs::finish(c, &job_id, &sha, size, now))?;
+        let c = self.db().acquire();
+        account_jobs::finish(&c, &job_id, &sha, size, now).await?;
         Ok(())
     }
 
@@ -522,61 +521,60 @@ impl Platform {
         // "没接账本"当成"余额为 0"放行（#684 三账本合一）。
         let funds_gate = self.account_funds_gate();
         let message_port = self.message_port().cloned();
-        let (_, snapshots) = self.db().with_tx(move |conn| {
-            // 没有标记绝不清理：一条凭空出现的 delete 作业不属于注销流程。
-            if deleted_at(conn, &job.user_id)?.is_none() {
-                return Err(PlatformError::Blocked("deletion was never scheduled"));
-            }
-            let Some(funds_gate) = funds_gate else {
-                return Err(PlatformError::Blocked(
-                    "account funds gate not configured; deletion refused",
+        let conn = self.db().acquire();
+        // 没有标记绝不清理：一条凭空出现的 delete 作业不属于注销流程。
+        if deleted_at(&conn, &job.user_id)?.is_none() {
+            return Err(PlatformError::Blocked("deletion was never scheduled"));
+        }
+        let Some(funds_gate) = funds_gate else {
+            return Err(PlatformError::Blocked(
+                "account funds gate not configured; deletion refused",
+            ));
+        };
+        // 可用余额非零：静默销毁余额是不可接受的"清理成功"。
+        if funds_gate.available_minor(&job.user_id)? != 0 {
+            return Err(PlatformError::Blocked("wallet not empty"));
+        }
+        // 锁定/未结算托管非零（待结算转账、未领红包冻结）：先结清再重试注销。
+        if funds_gate.locked_minor(&job.user_id)? != 0 {
+            return Err(PlatformError::Blocked("redpacket escrow not settled"));
+        }
+        let group_ids = group_ids_of_user(&conn, &job.user_id)?;
+        let community_ids = community_ids_of_user(&conn, &job.user_id)?;
+        let counts = purge_rows(&conn, &job.user_id).await?;
+        anonymize_user(&conn, &job.user_id)?;
+        // 成员关系被物理删除后，同一个连接上读出剩余名单，构造信箱快照任务：
+        // 注销用户不能继续留在群/频道扇出名单里。任务在提交后异步 apply，
+        // 不在事务里调用信箱端口（避免跨存储提交顺序与阻塞端口）。
+        let mut snapshots = Vec::new();
+        if let Some(store) = message_port {
+            for group_id in group_ids {
+                let ids = group_member_ids(&conn, &group_id)?;
+                snapshots.push(PendingMemberSnapshot::new(
+                    store.clone(),
+                    wxlike_message::OwnerType::Group,
+                    &group_id,
+                    ids,
                 ));
-            };
-            // 可用余额非零：静默销毁余额是不可接受的"清理成功"。
-            if funds_gate.available_minor(&job.user_id)? != 0 {
-                return Err(PlatformError::Blocked("wallet not empty"));
             }
-            // 锁定/未结算托管非零（待结算转账、未领红包冻结）：先结清再重试注销。
-            if funds_gate.locked_minor(&job.user_id)? != 0 {
-                return Err(PlatformError::Blocked("redpacket escrow not settled"));
-            }
-            let group_ids = group_ids_of_user(conn, &job.user_id)?;
-            let community_ids = community_ids_of_user(conn, &job.user_id)?;
-            let counts = purge_rows(conn, &job.user_id)?;
-            anonymize_user(conn, &job.user_id)?;
-            // 成员关系被物理删除后，同一个事务里读出剩余名单，构造信箱快照任务：
-            // 注销用户不能继续留在群/频道扇出名单里。任务在提交后异步 apply，
-            // 不在事务里调用信箱端口（避免跨存储提交顺序与阻塞端口）。
-            let mut snapshots = Vec::new();
-            if let Some(store) = message_port {
-                for group_id in group_ids {
-                    let ids = group_member_ids(conn, &group_id)?;
+            for community_id in community_ids {
+                let ids = repo_community_member_ids(&conn, &community_id)?;
+                for channel_id in repo_channel_ids(&conn, &community_id)? {
                     snapshots.push(PendingMemberSnapshot::new(
                         store.clone(),
-                        wxlike_message::OwnerType::Group,
-                        &group_id,
-                        ids,
+                        wxlike_message::OwnerType::Channel,
+                        &channel_id,
+                        ids.clone(),
                     ));
                 }
-                for community_id in community_ids {
-                    let ids = repo_community_member_ids(conn, &community_id)?;
-                    for channel_id in repo_channel_ids(conn, &community_id)? {
-                        snapshots.push(PendingMemberSnapshot::new(
-                            store.clone(),
-                            wxlike_message::OwnerType::Channel,
-                            &channel_id,
-                            ids.clone(),
-                        ));
-                    }
-                }
             }
-            let total: i64 = counts.iter().map(|(_, n)| *n as i64).sum();
-            // 注销作业的 artifact 存的是"每个域清掉多少行"的摘要，不是下载地址
-            // （`export_link` 只认 kind = export，所以这里不会被误当成产物路径）。
-            let summary = serde_json::to_string(&counts)?;
-            account_jobs::finish(conn, &job.id, &summary, total, now)?;
-            Ok((counts, snapshots))
-        })?;
+        }
+        let total: i64 = counts.iter().map(|(_, n)| *n as i64).sum();
+        // 注销作业的 artifact 存的是"每个域清掉多少行"的摘要，不是下载地址
+        // （`export_link` 只认 kind = export，所以这里不会被误当成产物路径）。
+        let summary = serde_json::to_string(&counts)?;
+        account_jobs::finish(&conn, &job.id, &summary, total, now).await?;
+        let (_, snapshots) = (counts, snapshots);
         // 提交后按快照任务重置信箱成员名单；失败记录日志，不让已提交的注销回滚，
         // 与其余成员变更路径一样由下一次成员变更/人工重试修复（注销本身不重放）。
         for snapshot in snapshots {
@@ -592,9 +590,8 @@ impl Platform {
         let job_id = job_id.to_string();
         let fail_id = job_id.clone();
         let now = wxlike_core::types::now_ms() as i64;
-        let ran = self
-            .db()
-            .with_tx(move |c| account_jobs::fail(c, &job_id, &trimmed, now));
+        let c = self.db().acquire();
+        let ran = account_jobs::fail(&c, &job_id, &trimmed, now).await;
         if let Err(err) = ran {
             tracing::error!(job = %fail_id, error = %err, "account job: 连失败原因都没写进去");
         }
@@ -607,16 +604,16 @@ impl Platform {
     ///
     /// `pub`：worker 用它，验收测试也要直接读一遍产物（"导出只含本人可见数据、
     /// 不含凭据列"这条只能在内容上断言，看状态字段是不够的）。
-    pub fn export_document(&self, user_id: &str) -> Result<Vec<u8>> {
+    pub async fn export_document(&self, user_id: &str) -> Result<Vec<u8>> {
         let c = self.db().acquire();
-        export_document_for(&c, user_id)
+        export_document_for(&c, user_id).await
     }
 }
 
 /// `Platform::export_document` 的取数部分：调用方已经持有连接，整段查询
 /// 因此可以作为一个阻塞任务搬进 `Db::blocking`，而不用在 await 上下文里
 /// 再取一次锁。
-fn export_document_for(
+async fn export_document_for(
     port: &crate::storage::StorageConnection<'_>,
     user_id: &str,
 ) -> Result<Vec<u8>> {
@@ -625,7 +622,7 @@ fn export_document_for(
         // 本人行读不到 = 这份导出没有内容可言，必须失败，不能交空包。
         return Err(PlatformError::NotFound);
     };
-    let prefs = pref_repo::get(port, user_id)?;
+    let prefs = pref_repo::get(port, user_id).await?;
     let settings = json!({
         "preferences": prefs.values,
         "legacy_user_settings": export_user_settings(port, user_id)?,

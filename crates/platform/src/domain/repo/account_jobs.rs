@@ -9,7 +9,7 @@ use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use wxlike_identity::preferences::{self, Job};
 
-pub(in crate::domain) fn request_export(
+pub(in crate::domain) async fn request_export(
     conn: &StorageConnection<'_>,
     user_id: &str,
     now: i64,
@@ -18,10 +18,11 @@ pub(in crate::domain) fn request_export(
         &StorageSqlExec(conn),
         user_id,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn request_delete(
+pub(in crate::domain) async fn request_delete(
     conn: &StorageConnection<'_>,
     user_id: &str,
     now: i64,
@@ -30,18 +31,19 @@ pub(in crate::domain) fn request_delete(
         &StorageSqlExec(conn),
         user_id,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn job(conn: &StorageConnection<'_>, job_id: &str) -> Result<Option<Job>> {
-    Ok(preferences::job_with(&StorageSqlExec(conn), job_id)?)
+pub(in crate::domain) async fn job(conn: &StorageConnection<'_>, job_id: &str) -> Result<Option<Job>> {
+    Ok(preferences::job_with(&StorageSqlExec(conn), job_id).await?)
 }
 
-pub(in crate::domain) fn list(conn: &StorageConnection<'_>, user_id: &str) -> Result<Vec<Job>> {
-    Ok(preferences::list_with(&StorageSqlExec(conn), user_id)?)
+pub(in crate::domain) async fn list(conn: &StorageConnection<'_>, user_id: &str) -> Result<Vec<Job>> {
+    Ok(preferences::list_with(&StorageSqlExec(conn), user_id).await?)
 }
 
-pub(in crate::domain) fn cancel(
+pub(in crate::domain) async fn cancel(
     conn: &StorageConnection<'_>,
     job_id: &str,
     user_id: &str,
@@ -52,14 +54,15 @@ pub(in crate::domain) fn cancel(
         job_id,
         user_id,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn claim(conn: &StorageConnection<'_>, now: i64) -> Result<Option<Job>> {
-    Ok(preferences::claim_with(&StorageSqlExec(conn), now)?)
+pub(in crate::domain) async fn claim(conn: &StorageConnection<'_>, now: i64) -> Result<Option<Job>> {
+    Ok(preferences::claim_with(&StorageSqlExec(conn), now).await?)
 }
 
-pub(in crate::domain) fn finish(
+pub(in crate::domain) async fn finish(
     conn: &StorageConnection<'_>,
     job_id: &str,
     artifact: &str,
@@ -72,10 +75,11 @@ pub(in crate::domain) fn finish(
         artifact,
         bytes,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn fail(
+pub(in crate::domain) async fn fail(
     conn: &StorageConnection<'_>,
     job_id: &str,
     reason: &str,
@@ -86,10 +90,11 @@ pub(in crate::domain) fn fail(
         job_id,
         reason,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn redeem_link(
+pub(in crate::domain) async fn redeem_link(
     conn: &StorageConnection<'_>,
     raw: &str,
     now: i64,
@@ -98,10 +103,11 @@ pub(in crate::domain) fn redeem_link(
         &StorageSqlExec(conn),
         raw,
         now,
-    )?)
+    )
+    .await?)
 }
 
-pub(in crate::domain) fn export_link(
+pub(in crate::domain) async fn export_link(
     conn: &StorageConnection<'_>,
     job_id: &str,
     user_id: &str,
@@ -112,7 +118,8 @@ pub(in crate::domain) fn export_link(
         job_id,
         user_id,
         now,
-    )?)
+    )
+    .await?)
 }
 
 #[cfg(test)]

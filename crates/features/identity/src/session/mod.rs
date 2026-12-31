@@ -205,7 +205,7 @@ pub struct LogoutOutcome {
 /// `Features::empty()` 委托给持事务的 `open_with`，事务边界由 `open_with` 负责；
 /// 它本身不是可替换存储的端口面。端口核心（`SqlExec`/内存实现可注入，事务由调用方
 /// 持有）是 `open_tx_with`；跨存储或生产装配应走 `open_tx_with`。
-pub fn open(
+pub async fn open(
     conn: &Connection,
     user_id: &str,
     device_id: &str,
@@ -225,7 +225,7 @@ pub fn open(
             now,
             features: Features::empty(),
         },
-    )
+    ).await
 }
 
 /// 令牌侧车的一行（借 `tokenLayout` 的字段：级别、特性位、序列号）。
@@ -241,12 +241,12 @@ pub struct TokenRecord {
 }
 
 /// 端口版：同一份 SQL 在 SQLite / PG 上执行。
-pub fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
+pub async fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
     let row = exec.query(
         "SELECT serial FROM identity_token_serial WHERE id = 1",
         &[],
         &[crate::sqlport::ColKind::Int],
-    )?;
+    ).await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
         Some(_) => Err(IdError::Corrupt("token serial column")),
@@ -260,7 +260,7 @@ pub fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
 /// M-48：旧实现先读 `serial` 再写 `serial+1`，两个并发轮转会读到同一个旧值，
 /// 写出同一个新值——等于少作废一轮令牌。现在数据库行锁/UPSERT 决定顺序，
 /// 不再有 read-modify-write 窗口。
-pub fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64> {
+pub async fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64> {
     let row = exec.query(
         "INSERT INTO identity_token_serial(id, serial, rotated_at) VALUES(1, 1, ?1) \
          ON CONFLICT(id) DO UPDATE SET \
@@ -268,7 +268,7 @@ pub fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64
          RETURNING serial",
         &[SqlParam::Int(now)],
         &[ColKind::Int],
-    )?;
+    ).await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
         Some(_) => Err(IdError::Corrupt("token serial column")),
@@ -277,7 +277,7 @@ pub fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64
 }
 
 /// 端口版：会话侧车行。
-pub fn token_record_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Option<TokenRecord>> {
+pub async fn token_record_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Option<TokenRecord>> {
     if sid.is_empty() {
         return Ok(None);
     }
@@ -295,7 +295,7 @@ pub fn token_record_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Opt
             ColKind::Int,
             ColKind::Int,
         ],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -364,9 +364,9 @@ pub struct SessionOpenInput<'a> {
 /// 负责会话/侧车/刷新链多语句的事务边界，是 SQLite 装配适配，**不是**可注入 `SqlExec`
 /// 的端口核心。真正的端口面（`SqlExec`/内存实现可注入，事务由调用方持有）是
 /// `open_tx_with`；跨存储或生产装配应走 `open_tx_with`，本函数仅在 SQLite 适配处调用。
-pub fn open_with(conn: &Connection, input: &SessionOpenInput<'_>) -> Result<SessionGrant> {
+pub async fn open_with(conn: &Connection, input: &SessionOpenInput<'_>) -> Result<SessionGrant> {
     let tx = conn.unchecked_transaction()?;
-    let grant = open_tx_with(&SqliteExec(&tx), input)?;
+    let grant = open_tx_with(&SqliteExec(&tx), input).await?;
     tx.commit()?;
     Ok(grant)
 }
@@ -374,7 +374,7 @@ pub fn open_with(conn: &Connection, input: &SessionOpenInput<'_>) -> Result<Sess
 /// 端口版 `open_with`：**调用方负责事务**。平台 `Db::with_tx` 把
 /// SQLite/PG 的 `sessions` 访问行与 `identity_session_meta` 侧车行放在
 /// 同一个事务里，任一失败整体回滚。
-pub fn open_tx_with<E: SqlExec + ?Sized>(
+pub async fn open_tx_with<E: SqlExec + ?Sized>(
     exec: &E,
     input: &SessionOpenInput<'_>,
 ) -> Result<SessionGrant> {
@@ -387,7 +387,7 @@ pub fn open_tx_with<E: SqlExec + ?Sized>(
         now,
         features,
     } = *input;
-    require_active_device_with(exec, user_id, device_id)?;
+    require_active_device_with(exec, user_id, device_id).await?;
     let ttl_ms = normalize_ttl(ttl_ms)?;
     let sid = random_hex(SID_BYTES);
     let access = random_hex(TOKEN_BYTES);
@@ -405,9 +405,9 @@ pub fn open_tx_with<E: SqlExec + ?Sized>(
             audience,
             features,
         },
-    )?;
+    ).await?;
     let refresh =
-        crate::refresh::issue_default_with(exec, user_id, &sid, device_id, audience, now)?;
+        crate::refresh::issue_default_with(exec, user_id, &sid, device_id, audience, now).await?;
     Ok(SessionGrant {
         sid,
         access_token: access,
@@ -439,7 +439,7 @@ struct SessionRowsInput<'a> {
     pub features: Features,
 }
 
-fn write_session_rows_with<E: SqlExec + ?Sized>(
+async fn write_session_rows_with<E: SqlExec + ?Sized>(
     exec: &E,
     input: &SessionRowsInput<'_>,
 ) -> Result<()> {
@@ -468,8 +468,8 @@ fn write_session_rows_with<E: SqlExec + ?Sized>(
             SqlParam::Text(ip.to_string()),
             SqlParam::Text(audience.as_str().to_string()),
         ],
-    )?;
-    let serial = current_serial_with(exec)?;
+    ).await?;
+    let serial = current_serial_with(exec).await?;
     exec.exec(
         "INSERT INTO identity_session_meta(sid, user_id, auth_level, features, serial, \
          issued_at, expires_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -482,7 +482,7 @@ fn write_session_rows_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -495,7 +495,7 @@ fn write_session_rows_with<E: SqlExec + ?Sized>(
 /// 事务、调用 `open_temp_with` 后提交；临时会话的多语句与提交回滚边界在本层，属于
 /// SQLite 装配适配。端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是
 /// `open_temp_with`（其内部再走 `open_tx_with`）；跨存储或生产装配应走端口核心。
-pub fn open_temp(
+pub async fn open_temp(
     conn: &Connection,
     user_id: &str,
     device_id: &str,
@@ -513,13 +513,13 @@ pub fn open_temp(
         ttl_ms,
         ip,
         now,
-    )?;
+    ).await?;
     tx.commit()?;
     Ok(grant)
 }
 
 /// 端口版临时会话：调用方负责事务。
-pub fn open_temp_with<E: SqlExec + ?Sized>(
+pub async fn open_temp_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     device_id: &str,
@@ -539,7 +539,7 @@ pub fn open_temp_with<E: SqlExec + ?Sized>(
             now,
             features: Features::empty().with(Features::NO_LOGIN),
         },
-    )
+    ).await
 }
 
 /// 默认 2 小时有效期的便捷入口。
@@ -547,7 +547,7 @@ pub fn open_temp_with<E: SqlExec + ?Sized>(
 /// `ACCESS_TTL_MS` 默认有效期委托给 `open`（后者经 `open_with` 持有事务）；它本身
 /// 不是端口面。端口核心（`SqlExec`/内存实现可注入，事务由调用方持有）是
 /// `open_default_with`（内部走 `open_tx_with`）；跨存储或生产装配应走端口核心。
-pub fn open_default(
+pub async fn open_default(
     conn: &Connection,
     user_id: &str,
     device_id: &str,
@@ -555,11 +555,11 @@ pub fn open_default(
     ip: &str,
     now: i64,
 ) -> Result<SessionGrant> {
-    open(conn, user_id, device_id, audience, ACCESS_TTL_MS, ip, now)
+    open(conn, user_id, device_id, audience, ACCESS_TTL_MS, ip, now).await
 }
 
 /// 端口版默认签发：调用方负责事务，适合扫码兑换这类"开会话 + 改其它表"的流程。
-pub fn open_default_with<E: SqlExec + ?Sized>(
+pub async fn open_default_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     device_id: &str,
@@ -578,11 +578,11 @@ pub fn open_default_with<E: SqlExec + ?Sized>(
             now,
             features: Features::empty(),
         },
-    )
+    ).await
 }
 
 /// 端口版鉴权：同一组规则在 SQLite / PG 上执行。
-pub fn authenticate_with<E: SqlExec + ?Sized>(
+pub async fn authenticate_with<E: SqlExec + ?Sized>(
     exec: &E,
     access_token: &str,
     audience: Audience,
@@ -599,7 +599,7 @@ pub fn authenticate_with<E: SqlExec + ?Sized>(
             ColKind::Int,
             ColKind::Text,
         ],
-    )?
+    ).await?
     else {
         return Err(IdError::Unauthorized("invalid or expired token"));
     };
@@ -617,7 +617,7 @@ pub fn authenticate_with<E: SqlExec + ?Sized>(
         exec.exec(
             "DELETE FROM sessions WHERE token = ?1",
             &[SqlParam::Text(digest(access_token))],
-        )?;
+        ).await?;
         return Err(IdError::Unauthorized("invalid or expired token"));
     }
     let stored = Audience::parse(&stored_audience).ok_or(IdError::Unauthorized("bad audience"))?;
@@ -631,9 +631,9 @@ pub fn authenticate_with<E: SqlExec + ?Sized>(
         Some(sid) if !sid.is_empty() => sid,
         _ => return Err(IdError::Unauthorized("invalid or expired token")),
     };
-    check_token_sidecar(exec, &sid, &user_id, audience)?;
+    check_token_sidecar(exec, &sid, &user_id, audience).await?;
     if !device_id.is_empty() {
-        require_active_device_with(exec, &user_id, &device_id)?;
+        require_active_device_with(exec, &user_id, &device_id).await?;
     }
     Ok(AuthContext {
         sid,
@@ -645,19 +645,19 @@ pub fn authenticate_with<E: SqlExec + ?Sized>(
 
 /// 令牌侧车三查：归属、序列号与认证级别。缺失一律拒绝，不能再走
 /// "平台历史数据没有额外约束"的 fail-open 兼容路径（H-34）。
-fn check_token_sidecar<E: SqlExec + ?Sized>(
+async fn check_token_sidecar<E: SqlExec + ?Sized>(
     exec: &E,
     sid: &str,
     user_id: &str,
     audience: Audience,
 ) -> Result<()> {
-    let Some(record) = token_record_with(exec, sid)? else {
+    let Some(record) = token_record_with(exec, sid).await? else {
         return Err(IdError::Unauthorized("invalid or expired token"));
     };
     if record.user_id != user_id {
         return Err(IdError::Unauthorized("invalid or expired token"));
     }
-    if record.serial != current_serial_with(exec)? {
+    if record.serial != current_serial_with(exec).await? {
         return Err(IdError::Unauthorized("invalid or expired token"));
     }
     if record.auth_level < AuthLevel::required_for(audience) {
@@ -668,7 +668,7 @@ fn check_token_sidecar<E: SqlExec + ?Sized>(
 
 /// 端口版设备闸门：设备行不存在是 NotFound，存在但已撤销/不属于该用户是
 /// Forbidden——三种结果与 `device::get` + `is_active` 的旧判定逐条对应。
-fn require_active_device_with<E: SqlExec + ?Sized>(
+async fn require_active_device_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     device_id: &str,
@@ -678,7 +678,7 @@ fn require_active_device_with<E: SqlExec + ?Sized>(
         "SELECT user_id, revoked_at FROM identity_device WHERE device_id = ?1",
         &[SqlParam::Text(device_id.to_string())],
         &[ColKind::Text, ColKind::OptInt],
-    )?
+    ).await?
     else {
         return Err(IdError::NotFound("device"));
     };

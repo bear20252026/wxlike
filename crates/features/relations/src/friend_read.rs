@@ -3,7 +3,7 @@
 //! 写路径端口（申请/接受/拒绝/建好友行/备注/删除/拉黑）在 [`crate::friend`]；
 //! 本模块只收敛**读查询**：好友申请的按对/按 id/收件箱/发件箱，以及单方向好友行
 //! 存在判断。SQL 文本、参数顺序、排序与 NULL/Option 映射逐字保留平台原查询，只把
-//! 执行通道换成 [`RelExec`]（SQLite 直连测试与平台 `StorageSqlExec` 双后端共用）。
+//! 执行通道换成 [`RelExec`]（SQLite 直连测试与平台 平台异步 RelExec 适配器 双后端共用）。
 //!
 //! 刻意放在独立模块而非追加进 `friend.rs`：`friend.rs` 已是超大热文件，方向 2 等
 //! 并行线也在改它；新模块只在 `lib.rs` 追加一行 `pub mod`，降低合并冲突面。
@@ -78,7 +78,7 @@ const FRIEND_REQUEST_BY_PAIR_SQL: &str =
     "SELECT id, status FROM friend_requests WHERE from_uid = ?1 AND to_uid = ?2";
 
 /// 经 [`RelExec`] 按方向查一对申请，返回 `(id, status)`；无行返回 `None`。
-pub fn friend_request_by_pair_via<E: RelExec + ?Sized>(
+pub async fn friend_request_by_pair_via<E: RelExec + ?Sized>(
     exec: &E,
     from_uid: &str,
     to_uid: &str,
@@ -90,7 +90,7 @@ pub fn friend_request_by_pair_via<E: RelExec + ?Sized>(
             RelParam::Text(to_uid.to_string()),
         ],
         &[RelKind::Text, RelKind::Text],
-    )?;
+    ).await?;
     match row {
         Some(values) => {
             let mut it = values.into_iter();
@@ -113,7 +113,7 @@ const FRIEND_REQUEST_BY_ID_SQL: &str =
     "SELECT id, from_uid, to_uid, message, status, created_at FROM friend_requests WHERE id = ?1";
 
 /// 经 [`RelExec`] 按 id 取申请行；无行返回 `None`。
-pub fn friend_request_by_id_via<E: RelExec + ?Sized>(
+pub async fn friend_request_by_id_via<E: RelExec + ?Sized>(
     exec: &E,
     req_id: &str,
 ) -> Result<Option<FriendRequestRow>> {
@@ -128,7 +128,7 @@ pub fn friend_request_by_id_via<E: RelExec + ?Sized>(
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     row.map(read_friend_request_row).transpose()
 }
 
@@ -139,7 +139,7 @@ const INCOMING_FRIEND_REQUESTS_SQL: &str =
      WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC";
 
 /// 经 [`RelExec`] 列出 `me` 收到的 pending 好友申请（`created_at DESC`，无上限）。
-pub fn incoming_friend_requests_via<E: RelExec + ?Sized>(
+pub async fn incoming_friend_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     me: &str,
 ) -> Result<Vec<FriendRequestRow>> {
@@ -154,7 +154,7 @@ pub fn incoming_friend_requests_via<E: RelExec + ?Sized>(
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     rows.into_iter().map(read_friend_request_row).collect()
 }
 
@@ -165,7 +165,7 @@ const OUTGOING_FRIEND_REQUESTS_SQL: &str =
      WHERE from_uid = ?1 ORDER BY created_at DESC";
 
 /// 经 [`RelExec`] 列出 `me` 发出的全部好友申请（`created_at DESC`，全状态、无上限）。
-pub fn outgoing_friend_requests_via<E: RelExec + ?Sized>(
+pub async fn outgoing_friend_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     me: &str,
 ) -> Result<Vec<FriendRequestRow>> {
@@ -180,7 +180,7 @@ pub fn outgoing_friend_requests_via<E: RelExec + ?Sized>(
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     rows.into_iter().map(read_friend_request_row).collect()
 }
 
@@ -190,7 +190,7 @@ pub fn outgoing_friend_requests_via<E: RelExec + ?Sized>(
 const FRIEND_EXISTS_SQL: &str = "SELECT 1 FROM friends WHERE user_id = ?1 AND friend_id = ?2";
 
 /// 经 [`RelExec`] 判断某方向好友行是否存在（单向，不做双向合并）。
-pub fn friend_exists_via<E: RelExec + ?Sized>(
+pub async fn friend_exists_via<E: RelExec + ?Sized>(
     exec: &E,
     user_id: &str,
     friend_id: &str,
@@ -202,7 +202,7 @@ pub fn friend_exists_via<E: RelExec + ?Sized>(
             RelParam::Text(friend_id.to_string()),
         ],
         &[RelKind::Int],
-    )?;
+    ).await?;
     Ok(row.is_some())
 }
 

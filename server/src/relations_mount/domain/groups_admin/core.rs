@@ -704,7 +704,7 @@ mod tests {
     use std::sync::{Arc, Barrier, Mutex};
     use wxlike_platform::error::PlatformError;
     use wxlike_platform::storage::params;
-    use wxlike_platform::storage::sql_port::StorageSqlExec;
+    use wxlike_platform::storage::sql_port::RelExecAdapter;
     use wxlike_platform::Platform;
     use wxlike_relations::account_purge::purge_account_relations_via;
 
@@ -897,7 +897,8 @@ mod tests {
                         .expect("open worker PG platform"),
                 ));
                 worker.db().with_tx(|c| {
-                    purge_account_relations_via(&StorageSqlExec(c), &uid)
+                    purge_account_relations_via(&RelExecAdapter(c), &uid)
+                        .await
                         .map_err(|e| PlatformError::Storage(format!("purge: {e}")))
                 })
             }));

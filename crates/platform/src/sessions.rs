@@ -88,8 +88,7 @@ async fn refresh_session(
     Json(body): Json<RefreshBody>,
 ) -> std::result::Result<Json<RefreshReply>, ApiError> {
     let refresh_token = body.refresh_token;
-    let (rotated, token) =
-        offload(&platform, move |p| p.rotate_refresh(&refresh_token, "")).await?;
+    let (rotated, token) = platform.rotate_refresh(&refresh_token, "").await?;
     Ok(Json(RefreshReply {
         user_id: rotated.user_id,
         sid: rotated.sid,
@@ -119,20 +118,16 @@ async fn step_up_grant(
     let token = authed.token.clone();
     let password = body.password;
     let totp_code = body.totp_code;
-    let expires_at = offload_api(&platform, move |p| {
-        if !p.confirm_identity(&actor, &totp_code, &password)? {
-            p.audit(&actor, "session.step_up", "", "failed");
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid credentials",
-            ));
-        }
-        let sid = p.session_sid(&token)?.unwrap_or_default();
-        let expires_at = p.grant_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)?;
-        p.audit(&actor, "session.step_up", "", "ok");
-        Ok(expires_at)
-    })
-    .await?;
+    if !platform.confirm_identity(&actor, &totp_code, &password)? {
+        platform.audit(&actor, "session.step_up", "", "failed");
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials",
+        ));
+    }
+    let sid = platform.session_sid(&token)?.unwrap_or_default();
+    let expires_at = platform.grant_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE).await?;
+    platform.audit(&actor, "session.step_up", "", "ok");
     Ok(Json(
         serde_json::json!({ "purpose": STEP_UP_DEVICE_REVOKE, "expires_at": expires_at }),
     ))
@@ -150,14 +145,14 @@ async fn revoke_device(
     let actor = authed.user_id.clone();
     let token = authed.token.clone();
     let device_id_for_task = device_id.clone();
-    let revoked = offload_api(&platform, move |p| {
-        let sid = p.session_sid(&token)?.unwrap_or_default();
-        p.consume_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)?;
-        let revoked = p.revoke_device_sessions(&actor, &device_id_for_task)?;
-        p.audit(&actor, "device.revoke", &device_id_for_task, "");
-        Ok(revoked)
-    })
-    .await?;
+    let sid = platform.session_sid(&token)?.unwrap_or_default();
+    platform
+        .consume_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)
+        .await?;
+    let revoked = platform
+        .revoke_device_sessions(&actor, &device_id_for_task)
+        .await?;
+    platform.audit(&actor, "device.revoke", &device_id_for_task, "");
     platform
         .emit(cache_clear_envelope(&authed.user_id, &device_id))
         .await;

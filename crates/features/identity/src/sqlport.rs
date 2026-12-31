@@ -3,6 +3,7 @@
 //! 只服务“状态机 SQL 不想为 PG 再抄一遍”的场景；事务仍由调用方的
 //! `Db::with_tx` 负责。
 
+use async_trait::async_trait;
 use rusqlite::Connection;
 
 use crate::{IdError, Result};
@@ -62,11 +63,18 @@ impl SqlValue {
 
 /// 后端无关的最小执行面：`exec` 写、`query` 读一行。
 ///
-/// 平台侧把 `StorageConnection` 适配到这个 trait，于是同一份域 SQL 在
-/// SQLite 与 PostgreSQL 上都跑；identity 自身用 [`SqliteExec`] 适配。
+/// 平台侧把存储句柄适配到这个 trait，于是同一份域 SQL 在 SQLite 与
+/// PostgreSQL 上都跑；identity 自身用 [`SqliteExec`] 适配。
+///
+/// 单一 async 端口：PG 后端原生 `sqlx` `.await`；SQLite 后端在端口实现内把
+/// rusqlite 调用收进 `tokio::task::spawn_blocking`（事务保持在同一阻塞闭包内）。
+///
+/// 不设 `Send + Sync` 超界：域内 SQLite 直连测试适配器持有 `&Connection`，而
+/// rusqlite `Connection` 不是 `Sync`；平台生产适配器按需自身满足跨线程语义。
+#[async_trait(?Send)]
 pub trait SqlExec {
-    fn exec(&self, sql: &str, params: &[SqlParam]) -> Result<usize>;
-    fn query(
+    async fn exec(&self, sql: &str, params: &[SqlParam]) -> Result<usize>;
+    async fn query(
         &self,
         sql: &str,
         params: &[SqlParam],
@@ -74,7 +82,7 @@ pub trait SqlExec {
     ) -> Result<Option<Vec<SqlValue>>>;
 
     /// 多行查询：用于列表类 repo（作业列表、会话列表）。
-    fn query_many(
+    async fn query_many(
         &self,
         sql: &str,
         params: &[SqlParam],
@@ -85,11 +93,11 @@ pub trait SqlExec {
     /// 负责把 `RETURNING <returning_col>` 补到同一条 INSERT 上——调用方的 SQL
     /// 不写方言。`returning_col` 必须是该表自增主键列名（当前各审计/偏好表均为 `seq`），
     /// 由调用方显式给出，避免适配器硬编码列名（#635 P2）。
-    fn insert_returning(&self, sql: &str, params: &[SqlParam], returning_col: &str) -> Result<i64>;
+    async fn insert_returning(&self, sql: &str, params: &[SqlParam], returning_col: &str) -> Result<i64>;
 
     /// 表/视图是否存在。治理域要判断平台 `users` 表是否已建（identity 独立
     /// 测试库没有它），这个探测不能写死 `sqlite_master`。
-    fn table_exists(&self, name: &str) -> Result<bool>;
+    async fn table_exists(&self, name: &str) -> Result<bool>;
 }
 
 /// identity 自带的后端：直接走 `rusqlite`。
@@ -128,15 +136,16 @@ fn sqlite_values(row: &rusqlite::Row<'_>, kinds: &[ColKind]) -> Result<Vec<SqlVa
     Ok(out)
 }
 
+#[async_trait(?Send)]
 impl SqlExec for SqliteExec<'_> {
-    fn exec(&self, sql: &str, params: &[SqlParam]) -> Result<usize> {
+    async fn exec(&self, sql: &str, params: &[SqlParam]) -> Result<usize> {
         let values: Vec<_> = params.iter().map(sqlite_param).collect();
         Ok(self
             .0
             .execute(sql, rusqlite::params_from_iter(values.iter()))?)
     }
 
-    fn query(
+    async fn query(
         &self,
         sql: &str,
         params: &[SqlParam],
@@ -151,7 +160,7 @@ impl SqlExec for SqliteExec<'_> {
         Ok(Some(sqlite_values(row, kinds)?))
     }
 
-    fn query_many(
+    async fn query_many(
         &self,
         sql: &str,
         params: &[SqlParam],
@@ -167,17 +176,17 @@ impl SqlExec for SqliteExec<'_> {
         Ok(out)
     }
 
-    fn insert_returning(
+    async fn insert_returning(
         &self,
         sql: &str,
         params: &[SqlParam],
         _returning_col: &str,
     ) -> Result<i64> {
-        self.exec(sql, params)?;
+        self.exec(sql, params).await?;
         Ok(self.0.last_insert_rowid())
     }
 
-    fn table_exists(&self, name: &str) -> Result<bool> {
+    async fn table_exists(&self, name: &str) -> Result<bool> {
         let n: i64 = self.0.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?1",
             rusqlite::params![name],

@@ -21,20 +21,20 @@ pub enum MessageGate {
 /// （多端同步）或互为好友 → [`MessageGate::Allowed`]；其余非好友 →
 /// [`MessageGate::StrangerRequest`]。
 ///
-/// 经 [`RelExec`] 端口执行：rusqlite 直连与平台 `StorageSqlExec`
+/// 经 [`RelExec`] 端口执行：rusqlite 直连与平台 平台异步 RelExec 适配器
 /// （SQLite/PG 双后端）共用同一份判定与查询顺序，避免两条路径各抄一遍
 /// if/else。顺序刻意为「拉黑 → 自己/好友 → 陌生人」：被拉黑时
 /// 不暴露好友关系线索。`allow_strangers`（陌生人开关）**不在**本闸门内——它在
 /// 实际发起陌生人请求的发送流程里单独强制，闸门只做分类。
-pub fn message_gate_via<E: RelExec + ?Sized>(
+pub async fn message_gate_via<E: RelExec + ?Sized>(
     exec: &E,
     from: &str,
     to: &str,
 ) -> Result<MessageGate> {
-    if friend::blocked_either_via(exec, from, to)? {
+    if friend::blocked_either_via(exec, from, to).await? {
         return Ok(MessageGate::Blocked);
     }
-    if from == to || friend::mutual_friends_via(exec, from, to)? {
+    if from == to || friend::mutual_friends_via(exec, from, to).await? {
         return Ok(MessageGate::Allowed);
     }
     Ok(MessageGate::StrangerRequest)

@@ -10,19 +10,19 @@ pub(crate) use wxlike_platform::domain::repo::users::user_exists;
 /// 幂等写入一条拉黑关系（`INSERT OR IGNORE`，重复拉黑影响 0 行但不报错）。
 ///
 /// SQL 收敛到 [`wxlike_relations::friend::insert_block_via`]（经 `RelExec` 端口，
-/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`，
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `RelExecAdapter`，
 /// 并把关系域错误映射到平台错误。平台编排（id 校验、自拉黑、`user_exists`）
 /// 仍在 `Platform::block_user`，本函数只负责执行；影响行数按既有语义忽略。
-pub(crate) fn insert_block(
+pub(crate) async fn insert_block(
     c: &StorageConnection<'_>,
     user: &str,
     target: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 显式指定错误转换目标：本函数返回 `Result<()>`，若用 `map_err(Into::into)?`
     // 作语句，`Into` 的目标类型会在 `?` 上下文里因多个 `From<_>` 实现而歧义。
-    wxlike_relations::friend::insert_block_via(&exec, user, target, now)
+    wxlike_relations::friend::insert_block_via(&exec, user, target, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -31,42 +31,42 @@ pub(crate) fn insert_block(
 /// 决定是否转成 NotFound）。
 ///
 /// SQL 收敛到 [`wxlike_relations::friend::delete_block_via`]（经 `RelExec` 端口，
-/// SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，编排与
+/// SQLite/PG 同一份）；这里只做 `RelExecAdapter` 适配与错误映射，编排与
 /// `ensure_updated` 仍在 `Platform::unblock_user`。
-pub(crate) fn delete_block(c: &StorageConnection<'_>, user: &str, target: &str) -> Result<usize> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::delete_block_via(&exec, user, target).map_err(Into::into)
+pub(crate) async fn delete_block(c: &StorageConnection<'_>, user: &str, target: &str) -> Result<usize> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::delete_block_via(&exec, user, target).await.map_err(Into::into)
 }
 
 /// 某用户拉黑的全部 id（按拉黑时间升序）。
 ///
 /// 规则与 SQL 收敛到 [`wxlike_relations::friend::blocked_ids_via`]（经 `RelExec`
 /// 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
-/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值与排序语义不变。
-pub(crate) fn blocked_ids(c: &StorageConnection<'_>, user: &str) -> Result<Vec<String>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::blocked_ids_via(&exec, user).map_err(Into::into)
+/// `RelExecAdapter`，并把关系域错误映射到平台错误，返回值与排序语义不变。
+pub(crate) async fn blocked_ids(c: &StorageConnection<'_>, user: &str) -> Result<Vec<String>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::blocked_ids_via(&exec, user).await.map_err(Into::into)
 }
 
 /// 单方向拉黑判定：`user` 是否被 `by` 拉黑（方向敏感）。
 ///
 /// 规则与 SQL 收敛到 [`wxlike_relations::friend::is_blocked_via`]（经 `RelExec`
 /// 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
-/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
+/// `RelExecAdapter`，并把关系域错误映射到平台错误，返回值语义不变。
 /// 平台侧参数顺序为 `(user, by)`（「`user` 被 `by` 拉黑」），映射到 relations
 /// 的 `(by, target)`。
-pub(crate) fn blocked(c: &StorageConnection<'_>, user: &str, by: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::is_blocked_via(&exec, by, user).map_err(Into::into)
+pub(crate) async fn blocked(c: &StorageConnection<'_>, user: &str, by: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::is_blocked_via(&exec, by, user).await.map_err(Into::into)
 }
 
 /// 同 from→to 已有 pending 则更新文本与时间；其余请求行不动。
 ///
 /// SQL 与幂等/状态机谓词收敛到
 /// [`wxlike_relations::stranger::upsert_message_request_via`]（经 `RelExec`
-/// 端口，SQLite/PG 同一份）；这里只做 `StorageSqlExec` 适配与错误映射，编排
+/// 端口，SQLite/PG 同一份）；这里只做 `RelExecAdapter` 适配与错误映射，编排
 /// （id 生成、长度校验、拉黑/开关前置闸门）仍在 `Platform::send_stranger_message`。
-pub(crate) fn upsert_request(
+pub(crate) async fn upsert_request(
     c: &StorageConnection<'_>,
     id: &str,
     from: &str,
@@ -74,8 +74,8 @@ pub(crate) fn upsert_request(
     text: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::stranger::upsert_message_request_via(&exec, id, from, to, text, now)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::stranger::upsert_message_request_via(&exec, id, from, to, text, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -83,18 +83,18 @@ pub(crate) fn upsert_request(
 /// 收件箱：发给 `user` 的 pending 请求（创建时间倒序）。
 /// SQL 与行映射收敛到 [`wxlike_relations::stranger::incoming_message_requests_via`]；
 /// 这里把 relations 中立行搬运回平台 [`StrangerRequest`]，字段与顺序不变。
-pub(crate) fn requests_in(c: &StorageConnection<'_>, user: &str) -> Result<Vec<StrangerRequest>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let rows = wxlike_relations::stranger::incoming_message_requests_via(&exec, user)
+pub(crate) async fn requests_in(c: &StorageConnection<'_>, user: &str) -> Result<Vec<StrangerRequest>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let rows = wxlike_relations::stranger::incoming_message_requests_via(&exec, user).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(stranger_request_from).collect())
 }
 
 /// 发件箱：`user` 发出的全部状态请求（倒序、LIMIT 50）。
 /// SQL 收敛到 [`wxlike_relations::stranger::outgoing_message_requests_via`]。
-pub(crate) fn requests_out(c: &StorageConnection<'_>, user: &str) -> Result<Vec<StrangerRequest>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let rows = wxlike_relations::stranger::outgoing_message_requests_via(&exec, user)
+pub(crate) async fn requests_out(c: &StorageConnection<'_>, user: &str) -> Result<Vec<StrangerRequest>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let rows = wxlike_relations::stranger::outgoing_message_requests_via(&exec, user).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(stranger_request_from).collect())
 }
@@ -114,41 +114,41 @@ fn stranger_request_from(r: wxlike_relations::stranger::MessageRequest) -> Stran
 /// 条件决定请求：仅 pending 且收件人为 `user` 的行被置为 `status`，返回命中行数
 /// （平台 `ensure_updated` 把 0 行转 NotFound）。SQL 收敛到
 /// [`wxlike_relations::stranger::decide_message_request_via`]；注意平台参数顺序为
-/// `(user, id, status)`，端口为 `(status, id, user)`，此处显式重排。
-pub(crate) fn decide_request(
+/// `(user, id, status).await`，端口为 `(status, id, user)`，此处显式重排。
+pub(crate) async fn decide_request(
     c: &StorageConnection<'_>,
     user: &str,
     id: &str,
     status: &str,
 ) -> Result<usize> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::stranger::decide_message_request_via(&exec, status, id, user)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::stranger::decide_message_request_via(&exec, status, id, user).await
         .map_err(Into::into)
 }
 
 /// 直发许可：存在 `from → to` 的 accepted 请求（单向）。SQL 收敛到
 /// [`wxlike_relations::stranger::accepted_message_request_via`]。
-pub(crate) fn accepted_request(c: &StorageConnection<'_>, from: &str, to: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::stranger::accepted_message_request_via(&exec, from, to).map_err(Into::into)
+pub(crate) async fn accepted_request(c: &StorageConnection<'_>, from: &str, to: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::stranger::accepted_message_request_via(&exec, from, to).await.map_err(Into::into)
 }
 
 /// 读取陌生人开关原始值（无设置行返回 `None`，平台域层据此默认允许）。
 /// SQL 收敛到 [`wxlike_relations::stranger::allow_strangers_via`]。
-pub(crate) fn allow_strangers(c: &StorageConnection<'_>, user: &str) -> Result<Option<i64>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::stranger::allow_strangers_via(&exec, user).map_err(Into::into)
+pub(crate) async fn allow_strangers(c: &StorageConnection<'_>, user: &str) -> Result<Option<i64>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::stranger::allow_strangers_via(&exec, user).await.map_err(Into::into)
 }
 
 /// UPSERT 陌生人开关。SQL 收敛到
 /// [`wxlike_relations::stranger::set_allow_strangers_via`]。
-pub(crate) fn set_allow_strangers(
+pub(crate) async fn set_allow_strangers(
     c: &StorageConnection<'_>,
     user: &str,
     allow: bool,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::stranger::set_allow_strangers_via(&exec, user, allow)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::stranger::set_allow_strangers_via(&exec, user, allow).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -157,11 +157,11 @@ pub(crate) fn set_allow_strangers(
 ///
 /// SQL 与 `COALESCE` 部分更新语义收敛到
 /// [`wxlike_relations::friend::patch_friend_meta_via`]（经 `RelExec` 端口，
-/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `RelExecAdapter`
 /// 并映射错误。`None` 绑定 NULL，由 `COALESCE` 保留原值；编排（id 校验、
 /// 标签/分组长度校验、JSON 序列化、`ensure_updated`）仍在
 /// `Platform::patch_friend_meta`，签名与返回值不变。
-pub(crate) fn patch_friend_meta(
+pub(crate) async fn patch_friend_meta(
     c: &StorageConnection<'_>,
     user: &str,
     friend: &str,
@@ -169,7 +169,7 @@ pub(crate) fn patch_friend_meta(
     tags_json: Option<String>,
     group: Option<String>,
 ) -> Result<usize> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     wxlike_relations::friend::patch_friend_meta_via(
         &exec,
         user,
@@ -177,7 +177,7 @@ pub(crate) fn patch_friend_meta(
         starred,
         tags_json.as_deref(),
         group.as_deref(),
-    )
+    ).await
     .map_err(Into::into)
 }
 
@@ -188,25 +188,25 @@ pub(crate) fn patch_friend_meta(
 
 /// 消息发送闸门决策：规则、查询顺序与 `MessageGate` 输出收敛到
 /// [`wxlike_relations::port::message_gate_via`]（经 `RelExec` 端口，
-/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `StorageSqlExec`，
+/// SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成 `RelExecAdapter`，
 /// 并把关系域错误映射到平台错误，返回值语义不变。
-pub(crate) fn message_gate(
+pub(crate) async fn message_gate(
     c: &StorageConnection<'_>,
     from: &str,
     to: &str,
 ) -> Result<wxlike_relations::port::MessageGate> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::port::message_gate_via(&exec, from, to).map_err(Into::into)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c).await;
+    wxlike_relations::port::message_gate_via(&exec, from, to).await.map_err(Into::into)
 }
 
 /// 两人共同的、未解散的群 id（按建群时间升序，非成员拿不到任何行）。
 ///
 /// 规则与 SQL 收敛到 [`wxlike_relations::group::common_group_ids_via`]（经
 /// `RelExec` 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
-/// `StorageSqlExec`，并把关系域错误映射到平台错误，返回值语义不变。
-pub(crate) fn shared_group_ids(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<Vec<String>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::common_group_ids_via(&exec, a, b).map_err(Into::into)
+/// `RelExecAdapter`，并把关系域错误映射到平台错误，返回值语义不变。
+pub(crate) async fn shared_group_ids(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<Vec<String>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::common_group_ids_via(&exec, a, b).await.map_err(Into::into)
 }
 
 #[cfg(test)]

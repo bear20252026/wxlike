@@ -166,7 +166,7 @@ const SELECT_ROW: &str = "SELECT token_hash, sid, user_id, device_id, audience, 
      created_at, expires_at, used_at, revoked_at, grace_at FROM identity_refresh";
 
 /// 端口版 `issue`。
-pub fn issue_with<E: SqlExec + ?Sized>(
+pub async fn issue_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
@@ -199,12 +199,12 @@ pub fn issue_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(now.saturating_add(ttl_ms)),
         ],
-    )?;
+    ).await?;
     Ok(raw)
 }
 
 /// 端口版 `issue_default`。
-pub fn issue_default_with<E: SqlExec + ?Sized>(
+pub async fn issue_default_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     sid: &str,
@@ -212,13 +212,13 @@ pub fn issue_default_with<E: SqlExec + ?Sized>(
     audience: Audience,
     now: i64,
 ) -> Result<String> {
-    issue_with(exec, user_id, sid, device_id, audience, REFRESH_TTL_MS, now)
+    issue_with(exec, user_id, sid, device_id, audience, REFRESH_TTL_MS, now).await
 }
 
 /// 端口版 `find`。
-pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<ChainRow>> {
+pub async fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
-    exec.query(&sql, &[SqlParam::Text(digest(raw))], &RAW_KINDS)?
+    exec.query(&sql, &[SqlParam::Text(digest(raw))], &RAW_KINDS).await?
         .map(raw_values)
         .transpose()?
         .map(decode)
@@ -226,9 +226,9 @@ pub fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<Chai
 }
 
 /// 按摘要读行（并发输家重读同一行用）。
-fn find_by_hash_with<E: SqlExec + ?Sized>(exec: &E, token_hash: &str) -> Result<Option<ChainRow>> {
+async fn find_by_hash_with<E: SqlExec + ?Sized>(exec: &E, token_hash: &str) -> Result<Option<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
-    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS)?
+    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS).await?
         .map(raw_values)
         .transpose()?
         .map(decode)
@@ -283,30 +283,30 @@ impl From<RotateReject> for IdError {
 ///
 /// 重放 / 过期 / 临时认证 / 会话已撤销都已在事务内完成撤销，调用方应提交事务，
 /// 再把 [`RotateOutcome::into_result`] 的错误交给上层；只有真正的存储错误才回滚。
-pub fn rotate_outcome_with<E: SqlExec + ?Sized>(
+pub async fn rotate_outcome_with<E: SqlExec + ?Sized>(
     exec: &E,
     raw: &str,
     now: i64,
 ) -> Result<RotateOutcome> {
-    let Some(row) = find_with(exec, raw)? else {
+    let Some(row) = find_with(exec, raw).await? else {
         return Ok(RotateOutcome::Rejected(RotateReject::Unknown));
     };
     if row.revoked_at.is_some() {
         return Ok(RotateOutcome::Rejected(RotateReject::Revoked));
     }
-    if let Some(outcome) = replay_outcome(exec, &row, now)? {
+    if let Some(outcome) = replay_outcome(exec, &row, now).await? {
         return Ok(outcome);
     }
-    if let Some(reason) = dead_chain_reason(exec, &row, now)? {
-        return revoke_and_reject(exec, &row.sid, reason, now);
+    if let Some(reason) = dead_chain_reason(exec, &row, now).await? {
+        return revoke_and_reject(exec, &row.sid, reason, now).await;
     }
-    finish_rotation(exec, &row, now)
+    finish_rotation(exec, &row, now).await
 }
 
 /// 旧令牌的收敛：宽限补发，或按重放吊销整链。
 ///
 /// `used_at` 为空表示这枚令牌还没被用过，交给后续检查。
-fn replay_outcome<E: SqlExec + ?Sized>(
+async fn replay_outcome<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
@@ -321,10 +321,10 @@ fn replay_outcome<E: SqlExec + ?Sized>(
         // P2-1：宽限补发不得绕过会话存活检查。登出/设备下线已删掉 access 行时，
         // 即便旧 refresh 仍在 120s 宽限窗口内也不能 mint 新后继；返回 None 交给
         // dead_chain_reason 走 SessionGone 吊销整链（登出优先于丢包宽限）。
-        if !access_alive_with(exec, &row.sid, now)? {
+        if !access_alive_with(exec, &row.sid, now).await? {
             return Ok(None);
         }
-        if let Some(rotated) = mint_grace_successor_with(exec, row, now)? {
+        if let Some(rotated) = mint_grace_successor_with(exec, row, now).await? {
             return Ok(Some(RotateOutcome::Rotated(rotated)));
         }
     }
@@ -335,14 +335,14 @@ fn replay_outcome<E: SqlExec + ?Sized>(
             sid: row.sid.clone(),
         },
         now,
-    )?;
+    ).await?;
     Ok(Some(rejected))
 }
 
 /// 链已经不可用的原因：过期、访问会话消失、临时认证。
 ///
 /// 三者都在返回前吊销整链；`None` 表示链仍可轮换。
-fn dead_chain_reason<E: SqlExec + ?Sized>(
+async fn dead_chain_reason<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
@@ -352,12 +352,12 @@ fn dead_chain_reason<E: SqlExec + ?Sized>(
             sid: row.sid.clone(),
         }));
     }
-    if !access_alive_with(exec, &row.sid, now)? {
+    if !access_alive_with(exec, &row.sid, now).await? {
         return Ok(Some(RotateReject::SessionGone {
             sid: row.sid.clone(),
         }));
     }
-    if is_temp_auth_with(exec, &row.sid)? {
+    if is_temp_auth_with(exec, &row.sid).await? {
         return Ok(Some(RotateReject::TempAuth {
             sid: row.sid.clone(),
         }));
@@ -366,28 +366,28 @@ fn dead_chain_reason<E: SqlExec + ?Sized>(
 }
 
 /// 吊销整条链并给出拒绝结果（事务由调用方提交）。
-fn revoke_and_reject<E: SqlExec + ?Sized>(
+async fn revoke_and_reject<E: SqlExec + ?Sized>(
     exec: &E,
     sid: &str,
     reason: RotateReject,
     now: i64,
 ) -> Result<RotateOutcome> {
-    revoke_sid_with(exec, sid, now)?;
+    revoke_sid_with(exec, sid, now).await?;
     Ok(RotateOutcome::Rejected(reason))
 }
 
 /// 正常轮换的最后一跳：抢到 `used_at` 才能发后继，抢输按重放处理。
-fn finish_rotation<E: SqlExec + ?Sized>(
+async fn finish_rotation<E: SqlExec + ?Sized>(
     exec: &E,
     row: &ChainRow,
     now: i64,
 ) -> Result<RotateOutcome> {
-    if let Some(rotated) = mint_successor_with(exec, row, now)? {
+    if let Some(rotated) = mint_successor_with(exec, row, now).await? {
         return Ok(RotateOutcome::Rotated(rotated));
     }
     // 输给并发：重读这一行，对手刚消费掉就走宽限补发；直接吊销会把赢家的新令牌一起废掉。
-    if let Some(fresh) = find_by_hash_with(exec, &row.token_hash)? {
-        if let Some(outcome) = replay_outcome(exec, &fresh, now)? {
+    if let Some(fresh) = find_by_hash_with(exec, &row.token_hash).await? {
+        if let Some(outcome) = replay_outcome(exec, &fresh, now).await? {
             return Ok(outcome);
         }
     }
@@ -398,19 +398,19 @@ fn finish_rotation<E: SqlExec + ?Sized>(
             sid: row.sid.clone(),
         },
         now,
-    )
+    ).await
 }
 
 /// `FeatureNoLogin`（`L`）：临时认证**不得**换出永久会话。
 ///
 /// 命中时由调用方顺手作废整条链：一个带 `L` 的会话出现在刷新链上，
 /// 只可能是有人拿错了令牌在试。
-fn is_temp_auth_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<bool> {
+async fn is_temp_auth_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<bool> {
     let features = exec.query(
         "SELECT features FROM identity_session_meta WHERE sid = ?1",
         &[SqlParam::Text(sid.to_string())],
         &[ColKind::Text],
-    )?;
+    ).await?;
     let Some(values) = features else {
         return Ok(false);
     };
@@ -423,12 +423,12 @@ fn is_temp_auth_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<bool> {
 }
 
 /// 访问会话已被删除（设备被移除 / 已登出）时，刷新令牌一并失效。
-fn access_alive_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<bool> {
+async fn access_alive_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<bool> {
     let alive = exec.query(
         "SELECT expires_at FROM sessions WHERE sid = ?1",
         &[SqlParam::Text(sid.to_string())],
         &[ColKind::Int],
-    )?;
+    ).await?;
     let expires_at = alive
         .map(|values| {
             values
@@ -685,15 +685,15 @@ fn level_from_code(code: u8) -> crate::session::AuthLevel {
 const TAG_BYTES: usize = 32;
 
 /// 端口版 `revoke_sid`。
-pub fn revoke_sid_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<usize> {
+pub async fn revoke_sid_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<usize> {
     exec.exec(
         "UPDATE identity_refresh SET revoked_at = ?2 WHERE sid = ?1 AND revoked_at IS NULL",
         &[SqlParam::Text(sid.to_string()), SqlParam::Int(now)],
-    )
+    ).await
 }
 
 /// 端口版 `revoke_device`。
-pub fn revoke_device_with<E: SqlExec + ?Sized>(
+pub async fn revoke_device_with<E: SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     device_id: &str,
@@ -707,21 +707,21 @@ pub fn revoke_device_with<E: SqlExec + ?Sized>(
             SqlParam::Text(device_id.to_string()),
             SqlParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 端口版 `revoke_user`。
-pub fn revoke_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<usize> {
+pub async fn revoke_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<usize> {
     exec.exec(
         "UPDATE identity_refresh SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
         &[SqlParam::Text(user_id.to_string()), SqlParam::Int(now)],
-    )
+    ).await
 }
 
 /// 端口版 `chain_of`。
-pub fn chain_of_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Vec<ChainRow>> {
+pub async fn chain_of_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Vec<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE sid = ?1 ORDER BY generation ASC");
-    exec.query_many(&sql, &[SqlParam::Text(sid.to_string())], &RAW_KINDS)?
+    exec.query_many(&sql, &[SqlParam::Text(sid.to_string())], &RAW_KINDS).await?
         .into_iter()
         .map(raw_values)
         .collect::<Result<Vec<_>>>()?

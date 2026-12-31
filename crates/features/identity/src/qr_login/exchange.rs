@@ -3,7 +3,7 @@
 use super::*;
 
 /// 端口版 `scan`。
-pub fn scan_with<E: QrExec + ?Sized>(
+pub async fn scan_with<E: QrExec + ?Sized>(
     exec: &E,
     secret: &str,
     scanner_user: &str,
@@ -20,13 +20,14 @@ pub fn scan_with<E: QrExec + ?Sized>(
             "SELECT id FROM identity_qr WHERE secret_hash = ?1",
             &[QrParam::Text(digest(secret))],
             &[QrKind::Text],
-        )?
+        )
+        .await?
         .ok_or(IdError::NotFound("challenge"))?
         .into_iter()
         .next()
         .ok_or(IdError::Corrupt("identity_qr.row width"))?
         .into_text()?;
-    let row = load_with(exec, &id, now)?;
+    let row = load_with(exec, &id, now).await?;
     if row.pkce_hash.is_empty() {
         return Err(IdError::Conflict("challenge not bound to a device"));
     }
@@ -43,7 +44,7 @@ pub fn scan_with<E: QrExec + ?Sized>(
             QrParam::Text(scanner_user.to_string()),
             QrParam::Int(now),
         ],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Conflict("challenge not scannable"));
     }
@@ -56,33 +57,33 @@ pub fn scan_with<E: QrExec + ?Sized>(
 }
 
 /// 端口版 `approve`。
-pub fn approve_with<E: QrExec + ?Sized>(
+pub async fn approve_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     scanner_user: &str,
     now: i64,
 ) -> Result<()> {
-    decide_with(exec, id, scanner_user, QrState::Approved, now)
+    decide_with(exec, id, scanner_user, QrState::Approved, now).await
 }
 
 /// 端口版 `reject`。
-pub fn reject_with<E: QrExec + ?Sized>(
+pub async fn reject_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     scanner_user: &str,
     now: i64,
 ) -> Result<()> {
-    decide_with(exec, id, scanner_user, QrState::Rejected, now)
+    decide_with(exec, id, scanner_user, QrState::Rejected, now).await
 }
 
-pub(super) fn decide_with<E: QrExec + ?Sized>(
+pub(super) async fn decide_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     scanner_user: &str,
     target: QrState,
     now: i64,
 ) -> Result<()> {
-    let row = load_with(exec, id, now)?;
+    let row = load_with(exec, id, now).await?;
     if row.state != QrState::Scanned {
         return Err(IdError::Conflict("challenge not scanned"));
     }
@@ -97,7 +98,7 @@ pub(super) fn decide_with<E: QrExec + ?Sized>(
             QrParam::Text(target.as_str().to_string()),
             QrParam::Int(now),
         ],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Conflict("challenge already decided"));
     }
@@ -105,14 +106,14 @@ pub(super) fn decide_with<E: QrExec + ?Sized>(
 }
 
 /// 端口版 `poll`。
-pub fn poll_with<E: QrExec + ?Sized>(
+pub async fn poll_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     verifier: &str,
     now: i64,
 ) -> Result<PollState> {
     check_verifier(verifier)?;
-    let row = match load_with(exec, id, now) {
+    let row = match load_with(exec, id, now).await {
         Ok(row) => row,
         Err(IdError::Expired) => return Ok(PollState::Expired),
         Err(other) => return Err(other),
@@ -135,7 +136,7 @@ pub fn poll_with<E: QrExec + ?Sized>(
 ///
 /// 所以规则是：**没有设备行就以批准者名义登记；已被别人登记就拒绝**。宁可让
 /// 这次登录失败，也不改变一台已存在设备的归属。
-pub(super) fn adopt_device_with<E: QrExec + ?Sized>(
+pub(super) async fn adopt_device_with<E: QrExec + ?Sized>(
     exec: &E,
     scanner: &str,
     device_id: &str,
@@ -146,14 +147,14 @@ pub(super) fn adopt_device_with<E: QrExec + ?Sized>(
     if device_id.is_empty() {
         return Ok(());
     }
-    match crate::device::get_with(exec, device_id)? {
+    match crate::device::get_with(exec, device_id).await? {
         None => {
             let reg = crate::device::Registration {
                 platform: platform.to_string(),
                 label: label.to_string(),
                 ..Default::default()
             };
-            crate::device::register_with(exec, scanner, device_id, &reg, now)?;
+            crate::device::register_with(exec, scanner, device_id, &reg, now).await?;
             Ok(())
         }
         Some(row) if row.user_id == scanner => Ok(()),
@@ -165,7 +166,7 @@ pub(super) fn adopt_device_with<E: QrExec + ?Sized>(
 /// 端口版 `exchange`：调用方可以把它包进事务，让"抢占 challenge + 登记设备 +
 /// 开会话"整体成功或回滚；不包时，challenge 的消费是条件 UPDATE，仍然是
 /// 一次性的——后续步骤失败也不会把码退回。
-pub fn exchange_with<E: QrExec + ?Sized>(
+pub async fn exchange_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     verifier: &str,
@@ -174,7 +175,7 @@ pub fn exchange_with<E: QrExec + ?Sized>(
     now: i64,
 ) -> Result<crate::session::SessionGrant> {
     check_verifier(verifier)?;
-    let row = load_with(exec, id, now)?;
+    let row = load_with(exec, id, now).await?;
     if row.state != QrState::Approved {
         return Err(IdError::Conflict("challenge not approved"));
     }
@@ -187,7 +188,7 @@ pub fn exchange_with<E: QrExec + ?Sized>(
     let n = exec.exec(
         "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 WHERE id = ?1 AND state = 'approved'",
         &[QrParam::Text(id.to_string()), QrParam::Int(now)],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Conflict("challenge already consumed"));
     }
@@ -198,19 +199,19 @@ pub fn exchange_with<E: QrExec + ?Sized>(
         &row.platform,
         &row.label,
         now,
-    )?;
-    crate::session::open_default_with(exec, &row.scanned_by, &row.device_id, audience, ip, now)
+    ).await?;
+    crate::session::open_default_with(exec, &row.scanned_by, &row.device_id, audience, ip, now).await
 }
 
 /// 端口版 `refresh`：**调用方负责事务**（作废旧码与写入新码必须一起成功）。
-pub fn refresh_with<E: QrExec + ?Sized>(
+pub async fn refresh_with<E: QrExec + ?Sized>(
     exec: &E,
     old_id: &str,
     verifier: &str,
     now: i64,
 ) -> Result<Ticket> {
     check_verifier(verifier)?;
-    let row = load_with(exec, old_id, now)?;
+    let row = load_with(exec, old_id, now).await?;
     if row.pkce_hash.is_empty()
         || !crate::ct_eq(row.pkce_hash.as_bytes(), digest(verifier).as_bytes())
     {
@@ -229,7 +230,7 @@ pub fn refresh_with<E: QrExec + ?Sized>(
     let n = exec.exec(
         "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
         &[QrParam::Text(old_id.to_string())],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Conflict("challenge not refreshable"));
     }
@@ -249,7 +250,7 @@ pub fn refresh_with<E: QrExec + ?Sized>(
             QrParam::Int(now),
             QrParam::Int(expires_at),
         ],
-    )?;
+    ).await?;
     Ok(Ticket {
         id,
         secret,
@@ -365,13 +366,13 @@ pub(super) fn decode_exchange(values: Vec<QrValue>) -> Result<ExchangeRow> {
 /// CAS 成功即视为票据一次性消费，后续平台签发失败也不把码退回（与
 /// [`exchange_with`] 同一口径）。
 /// 无设备覆盖的兑换（等价于 [`consume_exchange_with_device`] 传 `None`）。
-pub fn consume_exchange_with<E: QrExec + ?Sized>(
+pub async fn consume_exchange_with<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     verifier: &str,
     now: i64,
 ) -> std::result::Result<QrExchangeClaim, QrExchangeConsumeError> {
-    consume_exchange_with_device(exec, id, verifier, now, None)
+    consume_exchange_with_device(exec, id, verifier, now, None).await
 }
 
 /// 解析兑换设备明细：请求体非空且合法字段优先，否则回退 bind 时落库的绑定；不编造设备。
@@ -407,7 +408,7 @@ fn resolve_exchange_device(
 /// 校验，非法时回退票据 label，**不编造**设备。登记复用 `adopt_device_with` 的
 /// 归属不可变规则（设备已被他人登记 → `DeviceConflict`）。
 /// 读取待兑换票据行；不存在 → 404。
-fn load_exchange_row<E: QrExec + ?Sized>(
+async fn load_exchange_row<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     select_sql: &str,
@@ -416,7 +417,7 @@ fn load_exchange_row<E: QrExec + ?Sized>(
         select_sql,
         &[QrParam::Text(id.to_string())],
         &EXCHANGE_KINDS,
-    )
+    ).await
     .map_err(QrExchangeConsumeError::from)?
     .map(decode_exchange)
     .transpose()
@@ -425,7 +426,7 @@ fn load_exchange_row<E: QrExec + ?Sized>(
 }
 
 /// CAS 抢占失败（n!=1）后的并发输家重查分类：已消费 / 过期 / 未批准，绝不假装成功。
-fn classify_cas_loss<E: QrExec + ?Sized>(
+async fn classify_cas_loss<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     now: i64,
@@ -437,6 +438,7 @@ fn classify_cas_loss<E: QrExec + ?Sized>(
             &[QrParam::Text(id.to_string())],
             &EXCHANGE_KINDS,
         )
+        .await
         .map_err(QrExchangeConsumeError::from)?
         .map(decode_exchange)
         .transpose()
@@ -451,7 +453,7 @@ fn classify_cas_loss<E: QrExec + ?Sized>(
 }
 
 /// 登记 identity_device（归属不可变：已被他人登记则冲突，不抢归属）；空 device_id 跳过。
-fn adopt_exchange_device<E: QrExec + ?Sized>(
+async fn adopt_exchange_device<E: QrExec + ?Sized>(
     exec: &E,
     scanned_by: &str,
     device_id: &str,
@@ -462,14 +464,14 @@ fn adopt_exchange_device<E: QrExec + ?Sized>(
     if device_id.is_empty() {
         return Ok(());
     }
-    match adopt_device_with(exec, scanned_by, device_id, platform, label, now) {
+    match adopt_device_with(exec, scanned_by, device_id, platform, label, now).await {
         Ok(()) => Ok(()),
         Err(IdError::NotFound(_)) => Err(QrExchangeConsumeError::DeviceConflict),
         Err(other) => Err(QrExchangeConsumeError::Storage(other)),
     }
 }
 
-pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
+pub async fn consume_exchange_with_device<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     verifier: &str,
@@ -480,7 +482,7 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
         return Err(QrExchangeConsumeError::BadVerifier);
     }
     let select_sql = format!("SELECT {EXCHANGE_COLS} FROM identity_qr WHERE id = ?1");
-    let row = load_exchange_row(exec, id, &select_sql)?;
+    let row = load_exchange_row(exec, id, &select_sql).await?;
 
     if row.consumed_at.is_some() || row.state == QrState::Consumed {
         return Err(QrExchangeConsumeError::AlreadyConsumed);
@@ -490,7 +492,7 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
         let _ = exec.exec(
             "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
-        );
+        ).await;
         return Err(QrExchangeConsumeError::Expired);
     }
     if row.state != QrState::Approved || row.scanned_by.is_empty() {
@@ -505,7 +507,7 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
     // 再采纳，合法已批票据会被永久置为 consumed 且不可回退。设备登记对同一
     // `scanned_by` 幂等；即便随后 CAS 输掉并发，登记的也是同一批准账号的设备，无害。
     let (device_id, platform, label) = resolve_exchange_device(&row, device);
-    adopt_exchange_device(exec, &row.scanned_by, &device_id, &platform, &label, now)?;
+    adopt_exchange_device(exec, &row.scanned_by, &device_id, &platform, &label, now).await?;
 
     // 原子抢占：只有 approved 且未消费的行能被更新（数据库条件更新，不靠内存）。
     let n = exec
@@ -513,9 +515,10 @@ pub fn consume_exchange_with_device<E: QrExec + ?Sized>(
             "UPDATE identity_qr SET state = 'consumed', consumed_at = ?2 WHERE id = ?1 AND state = 'approved' AND consumed_at IS NULL",
             &[QrParam::Text(id.to_string()), QrParam::Int(now)],
         )
+        .await
         .map_err(QrExchangeConsumeError::from)?;
     if n != 1 {
-        return Err(classify_cas_loss(exec, id, now, &select_sql)?);
+        return Err(classify_cas_loss(exec, id, now, &select_sql).await?);
     }
 
     Ok(QrExchangeClaim {

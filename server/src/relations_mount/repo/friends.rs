@@ -51,20 +51,20 @@ pub(crate) use wxlike_platform::domain::repo::users::user_exists;
 /// 同一对 (from, to) 只保留一条申请；返回已有 id 与状态。
 /// SQL 收敛到 [`wxlike_relations::friend_read::friend_request_by_pair_via`]（经
 /// `RelExec` 端口，SQLite/PG 同一份）；重复申请判定与双向通讯录日志仍在平台域层。
-pub(crate) fn request_by_pair(
+pub(crate) async fn request_by_pair(
     c: &StorageConnection<'_>,
     from_uid: &str,
     to_uid: &str,
 ) -> Result<Option<(String, String)>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend_read::friend_request_by_pair_via(&exec, from_uid, to_uid)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend_read::friend_request_by_pair_via(&exec, from_uid, to_uid).await
         .map_err(Into::into)
 }
 
 /// 新建 pending 好友申请。SQL 收敛到
 /// [`wxlike_relations::friend::insert_friend_request_via`]（经 `RelExec` 端口，
 /// SQLite/PG 同一份）；重复申请判定与双向通讯录日志仍在平台域层。
-pub(crate) fn insert_request(
+pub(crate) async fn insert_request(
     c: &StorageConnection<'_>,
     id: &str,
     from_uid: &str,
@@ -72,22 +72,22 @@ pub(crate) fn insert_request(
     message: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
 /// 重开申请（平台口径：无条件置回 pending，不校验旧状态）。SQL 收敛到
 /// [`wxlike_relations::friend::reopen_friend_request_via`]。
-pub(crate) fn reopen_request(
+pub(crate) async fn reopen_request(
     c: &StorageConnection<'_>,
     id: &str,
     message: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -95,12 +95,12 @@ pub(crate) fn reopen_request(
 /// 按 id 取申请行。SQL 收敛到
 /// [`wxlike_relations::friend_read::friend_request_by_id_via`]；平台 `RequestRecord`
 /// 由 relations 中立行逐字段搬运，`status` 保留原文（含平台口径 `declined`）。
-pub(crate) fn request_by_id(
+pub(crate) async fn request_by_id(
     c: &StorageConnection<'_>,
     req_id: &str,
 ) -> Result<Option<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let row = wxlike_relations::friend_read::friend_request_by_id_via(&exec, req_id)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let row = wxlike_relations::friend_read::friend_request_by_id_via(&exec, req_id).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(request_record_from))
 }
@@ -108,51 +108,51 @@ pub(crate) fn request_by_id(
 /// 条件接受申请：仅 pending 行被置为 accepted，返回是否命中（并发抢占由调用方
 /// 据 `false` 转 Conflict）。SQL 收敛到
 /// [`wxlike_relations::friend::accept_friend_request_via`]。
-pub(crate) fn accept_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id)
+pub(crate) async fn accept_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
 /// 条件拒绝申请：仅 pending 行被置为平台口径的 `declined`（非富命令的 `rejected`）。
 /// SQL 收敛到 [`wxlike_relations::friend::decline_friend_request_via`]。
-pub(crate) fn decline_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id)
+pub(crate) async fn decline_request(c: &StorageConnection<'_>, req_id: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
 /// 幂等写入单向好友行（`ON CONFLICT DO NOTHING`）；双向由接受流程调用两次。
 /// SQL 收敛到 [`wxlike_relations::friend::ensure_friend_via`]。
-pub(crate) fn ensure_friend(
+pub(crate) async fn ensure_friend(
     c: &StorageConnection<'_>,
     user_id: &str,
     friend_id: &str,
     source: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
 /// 收件箱：pending 申请，创建时间倒序（无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::incoming_friend_requests_via`]。
-pub(crate) fn incoming_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me)
+pub(crate) async fn incoming_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
 }
 
 /// 发件箱：全部状态申请，创建时间倒序（无状态过滤、无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::outgoing_friend_requests_via`]。
-pub(crate) fn outgoing_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me)
+pub(crate) async fn outgoing_requests(c: &StorageConnection<'_>, me: &str) -> Result<Vec<RequestRecord>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
 }
@@ -203,34 +203,34 @@ pub(crate) fn friends(c: &StorageConnection<'_>, me: &str) -> Result<Vec<FriendR
 /// SQL 收敛到 [`wxlike_relations::friend_read::friend_exists_via`]。注意与
 /// [`wxlike_relations::friend::mutual_friends_via`]（双向 COUNT==2）区分：平台
 /// 移除好友前的方向预检、陌生人首条消息短路都用本函数。
-pub(crate) fn are_friends(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend_read::friend_exists_via(&exec, a, b).map_err(Into::into)
+pub(crate) async fn are_friends(c: &StorageConnection<'_>, a: &str, b: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend_read::friend_exists_via(&exec, a, b).await.map_err(Into::into)
 }
 
 /// 更新某方向好友备注，返回是否命中（调用方据 `false` 转 NotFound）。
 /// SQL 收敛到 [`wxlike_relations::friend::set_friend_remark_via`]。
-pub(crate) fn set_remark(
+pub(crate) async fn set_remark(
     c: &StorageConnection<'_>,
     me: &str,
     friend: &str,
     remark: &str,
 ) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend).await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
 
 /// 按方向删除好友行（单向；双向由移除流程调用两次，忽略行数）。
 /// SQL 收敛到 [`wxlike_relations::friend::delete_friend_via`]。
-pub(crate) fn delete_friend(
+pub(crate) async fn delete_friend(
     c: &StorageConnection<'_>,
     user_id: &str,
     friend_id: &str,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }

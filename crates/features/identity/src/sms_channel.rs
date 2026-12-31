@@ -145,7 +145,7 @@ pub struct IssueAndDeliverInput<'a> {
 ///    [`SmsIssueError::Delivery`]，错误体里没有验证码；
 /// 4. 发送成功：返回 [`ChallengeIssued`]（`code` 仅用于平台侧发送/测试，
 ///    HTTP 响应不得回显给客户端）。
-pub fn issue_and_deliver_with<E, S>(
+pub async fn issue_and_deliver_with<E, S>(
     exec: &E,
     sender: &S,
     input: &IssueAndDeliverInput<'_>,
@@ -176,11 +176,11 @@ where
             limits,
             now,
         },
-    )?;
+    ).await?;
     let phone_e164 = login_challenge::normalize_phone(phone_raw, default_cc)?;
     if let Err(source) = sender.send_code(&phone_e164, &issued.code, purpose) {
         // 没真正送达的码必须作废；best-effort，作废本身的错误不掩盖投递错误。
-        let _ = login_challenge::burn_with(exec, &issued.id, now);
+        let _ = login_challenge::burn_with(exec, &issued.id, now).await;
         return Err(SmsIssueError::Delivery {
             challenge_id: issued.id,
             source,
@@ -240,8 +240,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn default_sender_fails_closed_and_burns_challenge() {
+    #[tokio::test]
+    async fn default_sender_fails_closed_and_burns_challenge() {
         let conn = db();
         let exec = SqliteExec(&conn);
         let err = issue_and_deliver_with(
@@ -257,7 +257,7 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        )
+        ).await
         .expect_err("未配置通道必须失败");
 
         match &err {
@@ -271,11 +271,11 @@ mod tests {
         assert!(!err.to_string().contains("code="));
 
         // 挑战已被作废：随便给个码也校验不过（consumed_at 已置）。
-        assert!(login_challenge::verify_with(&exec, "unused", "000000", PEPPER, 1_100).is_err());
+        assert!(login_challenge::verify_with(&exec, "unused", "000000", PEPPER, 1_100).await.is_err());
     }
 
-    #[test]
-    fn successful_sender_delivers_and_code_verifies() {
+    #[tokio::test]
+    async fn successful_sender_delivers_and_code_verifies() {
         let conn = db();
         let exec = SqliteExec(&conn);
         let sender = RecordingSender::ok();
@@ -292,7 +292,7 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        )
+        ).await
         .expect("假 sender 投递成功");
 
         let sent = sender.sent.lock().unwrap();
@@ -302,13 +302,13 @@ mod tests {
         assert_eq!(sent[0].2, SmsPurpose::Login);
 
         // 真实状态机：投递成功的码可以校验通过并签发 Verified。
-        let verified = login_challenge::verify_with(&exec, &issued.id, &issued.code, PEPPER, 1_200)
+        let verified = login_challenge::verify_with(&exec, &issued.id, &issued.code, PEPPER, 1_200).await
             .expect("投递成功的验证码应可校验");
         assert_eq!(verified.phone_e164, "+8613800000000");
     }
 
-    #[test]
-    fn provider_failure_burns_the_challenge() {
+    #[tokio::test]
+    async fn provider_failure_burns_the_challenge() {
         let conn = db();
         let exec = SqliteExec(&conn);
         let sender = RecordingSender::failing();
@@ -325,7 +325,7 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        )
+        ).await
         .expect_err("供应商拒绝必须上抛");
         let challenge_id = match err {
             SmsIssueError::Delivery {
@@ -339,12 +339,12 @@ mod tests {
         };
         // 作废后该挑战不能再被校验。
         assert!(
-            login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100).is_err()
+            login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100).await.is_err()
         );
     }
 
-    #[test]
-    fn purpose_roundtrips() {
+    #[tokio::test]
+    async fn purpose_roundtrips() {
         for p in [SmsPurpose::Login, SmsPurpose::BindPhone, SmsPurpose::Reset] {
             assert_eq!(SmsPurpose::parse(p.as_str()), Some(p));
         }

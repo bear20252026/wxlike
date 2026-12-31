@@ -57,7 +57,7 @@ CREATE INDEX IF NOT EXISTS idx_identity_sms_cooldown_expiry
 /// * 新键：INSERT 成功并返回 key → 放行；
 /// * 窗口内冲突：WHERE 不满足，UPDATE 跳过，RETURNING 无行 → 拒绝；
 /// * 窗口外冲突：WHERE 满足，刷新时间并返回 key → 放行。
-pub fn check_and_record_with<E: SqlExec + ?Sized>(
+pub async fn check_and_record_with<E: SqlExec + ?Sized>(
     exec: &E,
     key: &str,
     now: i64,
@@ -79,14 +79,14 @@ pub fn check_and_record_with<E: SqlExec + ?Sized>(
             SqlParam::Int(window_ms),
         ],
         &[ColKind::Text],
-    )?;
+    ).await?;
     Ok(row.is_some_and(|rows| !rows.is_empty()))
 }
 
 /// 删除过期冷却行（`expires_at <= now`），限量；返回删除行数。
 ///
 /// 用主键 `key` 的子查询定位，SQLite 与 PG 均支持 `IN (SELECT ... LIMIT)`。
-pub fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
+pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_sms_resend_cooldown \
          WHERE key IN ( \
@@ -94,7 +94,7 @@ pub fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -
              WHERE expires_at <= ?1 LIMIT ?2 \
          )",
         &[SqlParam::Int(now), SqlParam::Int(limit)],
-    )
+    ).await
 }
 
 #[cfg(test)]
@@ -103,20 +103,20 @@ mod tests {
     use crate::sqlport::SqliteExec;
     use crate::testing::db;
 
-    #[test]
-    fn first_allowed_then_within_window_rejected_then_after_window_allowed() {
+    #[tokio::test]
+    async fn first_allowed_then_within_window_rejected_then_after_window_allowed() {
         let conn = db();
         let exec = SqliteExec(&conn);
         let key = "phone:+8613800000001";
 
-        assert!(check_and_record_with(&exec, key, 1_000, SMS_RESEND_COOLDOWN_MS).unwrap());
+        assert!(check_and_record_with(&exec, key, 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
         // 窗口内（差 59_999ms）拒绝，且不刷新时间。
         assert!(!check_and_record_with(
             &exec,
             key,
             1_000 + SMS_RESEND_COOLDOWN_MS - 1,
             SMS_RESEND_COOLDOWN_MS
-        )
+        ).await
         .unwrap());
         // 恰好窗口边界（>=）放行。
         assert!(check_and_record_with(
@@ -124,34 +124,34 @@ mod tests {
             key,
             1_000 + SMS_RESEND_COOLDOWN_MS,
             SMS_RESEND_COOLDOWN_MS
-        )
+        ).await
         .unwrap());
     }
 
-    #[test]
-    fn different_keys_are_independent() {
+    #[tokio::test]
+    async fn different_keys_are_independent() {
         let conn = db();
         let exec = SqliteExec(&conn);
-        assert!(check_and_record_with(&exec, "phone:a", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap());
-        assert!(check_and_record_with(&exec, "phone:b", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap());
+        assert!(check_and_record_with(&exec, "phone:a", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
+        assert!(check_and_record_with(&exec, "phone:b", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
     }
 
-    #[test]
-    fn sweep_deletes_only_expired_and_respects_limit() {
+    #[tokio::test]
+    async fn sweep_deletes_only_expired_and_respects_limit() {
         let conn = db();
         let exec = SqliteExec(&conn);
         // old：expires=61_000；fresh：expires=62_000。
-        check_and_record_with(&exec, "old", 1_000, SMS_RESEND_COOLDOWN_MS).unwrap();
-        check_and_record_with(&exec, "fresh", 2_000, SMS_RESEND_COOLDOWN_MS).unwrap();
+        check_and_record_with(&exec, "old", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap();
+        check_and_record_with(&exec, "fresh", 2_000, SMS_RESEND_COOLDOWN_MS).await.unwrap();
 
-        let deleted = sweep_expired_with(&exec, 61_000, 1).unwrap();
+        let deleted = sweep_expired_with(&exec, 61_000, 1).await.unwrap();
         assert_eq!(deleted, 1, "limit=1 只删最早过期的一行");
 
         // fresh 仍在窗口内（61_000 - 2_000 = 59_000 < 60_000），再查被拒。
-        assert!(!check_and_record_with(&exec, "fresh", 61_000, SMS_RESEND_COOLDOWN_MS).unwrap());
+        assert!(!check_and_record_with(&exec, "fresh", 61_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
 
         // 到 fresh 过期点后全量清理。
-        let deleted = sweep_expired_with(&exec, 62_000, SMS_COOLDOWN_SWEEP_LIMIT).unwrap();
+        let deleted = sweep_expired_with(&exec, 62_000, SMS_COOLDOWN_SWEEP_LIMIT).await.unwrap();
         assert_eq!(deleted, 1);
     }
 }

@@ -4,7 +4,7 @@
 //! decide/accepted 判定与 `user_settings.allow_strangers` 的 get/set（含 UPSERT）
 //! 原本是平台手写 SQL。本模块把**SQL 文本、参数顺序、状态机谓词与排序**逐字下沉到
 //! 后端中立的 [`RelExec`] 薄端口（`*_via`），SQLite 直连测试与平台
-//! `StorageSqlExec`（SQLite/PG 双后端）共用同一份。
+//! 平台异步 RelExec 适配器（SQLite/PG 双后端）共用同一份。
 //!
 //! # 等价性锚点（逐字保持平台原 SQL 语义）
 //!
@@ -86,8 +86,8 @@ const UPSERT_MESSAGE_REQUEST_SQL: &str =
      WHERE message_requests.status = 'pending'";
 
 /// 经 [`RelExec`] 幂等写入/覆盖一条 pending 陌生人请求；`exec` 由调用方提供
-/// （rusqlite `Connection` 或平台 `StorageSqlExec`）。
-pub fn upsert_message_request_via<E: RelExec + ?Sized>(
+/// （rusqlite `Connection` 或平台 平台异步 RelExec 适配器）。
+pub async fn upsert_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     id: &str,
     from_uid: &str,
@@ -104,7 +104,7 @@ pub fn upsert_message_request_via<E: RelExec + ?Sized>(
             RelParam::Text(text.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 收件箱：发给 `user` 的 pending 请求，按创建时间倒序（最近在前）。
@@ -114,7 +114,7 @@ const INCOMING_MESSAGE_REQUESTS_SQL: &str =
      WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC";
 
 /// 经 [`RelExec`] 列出 `user` 收到的 pending 陌生人请求（`created_at DESC`）。
-pub fn incoming_message_requests_via<E: RelExec + ?Sized>(
+pub async fn incoming_message_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
 ) -> Result<Vec<MessageRequest>> {
@@ -129,7 +129,7 @@ pub fn incoming_message_requests_via<E: RelExec + ?Sized>(
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     rows.into_iter().map(read_request_row).collect()
 }
 
@@ -141,7 +141,7 @@ const OUTGOING_MESSAGE_REQUESTS_SQL: &str =
      WHERE from_uid = ?1 ORDER BY created_at DESC LIMIT 50";
 
 /// 经 [`RelExec`] 列出 `user` 发出的陌生人请求（全状态、`created_at DESC LIMIT 50`）。
-pub fn outgoing_message_requests_via<E: RelExec + ?Sized>(
+pub async fn outgoing_message_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
 ) -> Result<Vec<MessageRequest>> {
@@ -156,7 +156,7 @@ pub fn outgoing_message_requests_via<E: RelExec + ?Sized>(
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     rows.into_iter().map(read_request_row).collect()
 }
 
@@ -168,7 +168,7 @@ const DECIDE_MESSAGE_REQUEST_SQL: &str = "UPDATE message_requests SET status = ?
      WHERE id = ?2 AND to_uid = ?3 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件更新陌生人请求状态，返回受影响行数。
-pub fn decide_message_request_via<E: RelExec + ?Sized>(
+pub async fn decide_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     status: &str,
     id: &str,
@@ -181,7 +181,7 @@ pub fn decide_message_request_via<E: RelExec + ?Sized>(
             RelParam::Text(id.to_string()),
             RelParam::Text(user.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 直发许可：存在 `from_uid → to_uid` 的 accepted 请求（单向，不做双向合并）。
@@ -189,7 +189,7 @@ const ACCEPTED_MESSAGE_REQUEST_SQL: &str = "SELECT 1 FROM message_requests \
      WHERE from_uid = ?1 AND to_uid = ?2 AND status = 'accepted'";
 
 /// 经 [`RelExec`] 判断 `from` 是否曾被 `to` 接受过陌生人请求。
-pub fn accepted_message_request_via<E: RelExec + ?Sized>(
+pub async fn accepted_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     from_uid: &str,
     to_uid: &str,
@@ -201,7 +201,7 @@ pub fn accepted_message_request_via<E: RelExec + ?Sized>(
             RelParam::Text(to_uid.to_string()),
         ],
         &[RelKind::Int],
-    )?;
+    ).await?;
     Ok(row.is_some())
 }
 
@@ -210,12 +210,12 @@ pub fn accepted_message_request_via<E: RelExec + ?Sized>(
 const ALLOW_STRANGERS_SQL: &str = "SELECT allow_strangers FROM user_settings WHERE user_id = ?1";
 
 /// 经 [`RelExec`] 读取 `user` 的 `allow_strangers`（无设置行 = `None`）。
-pub fn allow_strangers_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Option<i64>> {
+pub async fn allow_strangers_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Option<i64>> {
     let row = exec.query(
         ALLOW_STRANGERS_SQL,
         &[RelParam::Text(user.to_string())],
         &[RelKind::Int],
-    )?;
+    ).await?;
     match row {
         Some(values) => {
             let value = values
@@ -234,7 +234,7 @@ const SET_ALLOW_STRANGERS_SQL: &str =
      ON CONFLICT(user_id) DO UPDATE SET allow_strangers = excluded.allow_strangers";
 
 /// 经 [`RelExec`] UPSERT `user` 的陌生人开关，返回受影响行数（正常为 1）。
-pub fn set_allow_strangers_via<E: RelExec + ?Sized>(
+pub async fn set_allow_strangers_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
     allow: bool,
@@ -245,7 +245,7 @@ pub fn set_allow_strangers_via<E: RelExec + ?Sized>(
             RelParam::Text(user.to_string()),
             RelParam::Int(i64::from(allow)),
         ],
-    )
+    ).await
 }
 
 #[cfg(test)]

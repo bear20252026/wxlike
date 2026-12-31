@@ -17,7 +17,7 @@ fn json<T: serde::Serialize>(value: T) -> std::result::Result<Value, ApiError> {
 /// 账户治理/隐私管理端命令（admin 的 `identity::PlatformPort` 直调面）。
 #[async_trait::async_trait]
 pub trait AdminOpsDesk: Send + Sync {
-    fn admin_suspend_direct(
+    async fn admin_suspend_direct(
         &self,
         token: &str,
         target: &str,
@@ -26,7 +26,7 @@ pub trait AdminOpsDesk: Send + Sync {
         actor: &str,
         trace: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_unsuspend_direct(
+    async fn admin_unsuspend_direct(
         &self,
         token: &str,
         target: &str,
@@ -34,7 +34,7 @@ pub trait AdminOpsDesk: Send + Sync {
         actor: &str,
         trace: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_revoke_device_direct(
+    async fn admin_revoke_device_direct(
         &self,
         token: &str,
         target: &str,
@@ -42,7 +42,7 @@ pub trait AdminOpsDesk: Send + Sync {
         actor: &str,
         trace: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_govern_group_direct(
+    async fn admin_govern_group_direct(
         &self,
         token: &str,
         target: &str,
@@ -52,22 +52,22 @@ pub trait AdminOpsDesk: Send + Sync {
         trace: &str,
         new_owner: Option<&str>,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_user_view_direct(
+    async fn admin_user_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_device_view_direct(
+    async fn admin_device_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_group_view_direct(
+    async fn admin_group_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_privacy_start_direct(
+    async fn admin_privacy_start_direct(
         &self,
         token: &str,
         target: &str,
@@ -76,7 +76,7 @@ pub trait AdminOpsDesk: Send + Sync {
         reason: &str,
         trace: &str,
     ) -> std::result::Result<Value, ApiError>;
-    fn admin_privacy_job_direct(
+    async fn admin_privacy_job_direct(
         &self,
         token: &str,
         target: &str,
@@ -99,7 +99,7 @@ pub trait AdminOpsDesk: Send + Sync {
 
 #[async_trait::async_trait]
 impl AdminOpsDesk for Platform {
-    fn admin_suspend_direct(
+    async fn admin_suspend_direct(
         &self,
         token: &str,
         target: &str,
@@ -117,10 +117,10 @@ impl AdminOpsDesk for Platform {
             verb: None,
             new_owner: None,
         };
-        json(Platform::admin_suspend(self, token, &cmd)?)
+        json(Platform::admin_suspend(self, token, &cmd).await?)
     }
 
-    fn admin_unsuspend_direct(
+    async fn admin_unsuspend_direct(
         &self,
         token: &str,
         target: &str,
@@ -137,10 +137,10 @@ impl AdminOpsDesk for Platform {
             verb: None,
             new_owner: None,
         };
-        json(Platform::admin_unsuspend(self, token, &cmd)?)
+        json(Platform::admin_unsuspend(self, token, &cmd).await?)
     }
 
-    fn admin_revoke_device_direct(
+    async fn admin_revoke_device_direct(
         &self,
         token: &str,
         target: &str,
@@ -157,10 +157,10 @@ impl AdminOpsDesk for Platform {
             verb: None,
             new_owner: None,
         };
-        json(Platform::admin_revoke_device(self, token, &cmd)?)
+        json(Platform::admin_revoke_device(self, token, &cmd).await?)
     }
 
-    fn admin_govern_group_direct(
+    async fn admin_govern_group_direct(
         &self,
         token: &str,
         target: &str,
@@ -180,34 +180,34 @@ impl AdminOpsDesk for Platform {
             trace: trace.to_string(),
             new_owner: new_owner.map(str::to_string),
         };
-        json(Platform::admin_govern_group(self, token, &cmd)?)
+        json(Platform::admin_govern_group(self, token, &cmd).await?)
     }
 
-    fn admin_user_view_direct(
+    async fn admin_user_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError> {
-        json(Platform::admin_user_view(self, token, target)?)
+        json(Platform::admin_user_view(self, token, target).await?)
     }
 
-    fn admin_device_view_direct(
+    async fn admin_device_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError> {
-        json(Platform::admin_device_view(self, token, target)?)
+        json(Platform::admin_device_view(self, token, target).await?)
     }
 
-    fn admin_group_view_direct(
+    async fn admin_group_view_direct(
         &self,
         token: &str,
         target: &str,
     ) -> std::result::Result<Value, ApiError> {
-        json(Platform::admin_group_view(self, token, target)?)
+        json(Platform::admin_group_view(self, token, target).await?)
     }
 
-    fn admin_privacy_start_direct(
+    async fn admin_privacy_start_direct(
         &self,
         token: &str,
         target: &str,
@@ -218,16 +218,17 @@ impl AdminOpsDesk for Platform {
     ) -> std::result::Result<Value, ApiError> {
         json(Platform::admin_privacy_start(
             self, token, target, kind, actor, reason, trace,
-        )?)
+        )
+        .await?)
     }
 
-    fn admin_privacy_job_direct(
+    async fn admin_privacy_job_direct(
         &self,
         token: &str,
         target: &str,
         job: &str,
     ) -> std::result::Result<Value, ApiError> {
-        json(Platform::admin_privacy_job(self, token, target, job)?)
+        json(Platform::admin_privacy_job(self, token, target, job).await?)
     }
 
     fn moderation_mode_direct(
@@ -255,7 +256,8 @@ impl AdminOpsDesk for Platform {
         target: &str,
         job: &str,
     ) -> std::result::Result<Vec<u8>, ApiError> {
-        let (kind, reference) = Platform::admin_privacy_artifact_ref(self, token, target, job)?;
+        let (kind, reference) = Platform::admin_privacy_artifact_ref(self, token, target, job)
+            .await?;
         if kind == "delete" {
             Ok(reference.into_bytes())
         } else {

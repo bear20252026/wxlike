@@ -146,7 +146,7 @@ const INSERT_GROUP_MEMBER_SQL: &str =
 
 /// 经 [`RelExec`] 幂等写入一条群成员关系，返回受影响行数（重复加入为 0，
 /// 调用方按幂等处理，不把 0 行当错误）。
-pub fn insert_group_member_via<E: RelExec + ?Sized>(
+pub async fn insert_group_member_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -161,7 +161,7 @@ pub fn insert_group_member_via<E: RelExec + ?Sized>(
             RelParam::Text(role.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 /// 群成员删除的唯一 SQL：按群 + 用户方向删除，返回受影响行数（非成员为 0）。
@@ -170,7 +170,7 @@ const DELETE_GROUP_MEMBER_SQL: &str =
 
 /// 经 [`RelExec`] 删除一条群成员关系，返回受影响行数（非成员为 0；是否把 0 行
 /// 转成错误由调用方决定，平台侧踢人/退群前已做成员与权限校验）。
-pub fn delete_group_member_via<E: RelExec + ?Sized>(
+pub async fn delete_group_member_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -181,7 +181,7 @@ pub fn delete_group_member_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    )
+    ).await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -197,7 +197,7 @@ const SET_GROUP_MEMBER_ROLE_SQL: &str =
     "UPDATE group_members SET role = ?1 WHERE group_id = ?2 AND user_id = ?3";
 
 /// 经 [`RelExec`] 更新成员角色，返回受影响行数（平台据此 `ensure_updated`）。
-pub fn set_group_member_role_via<E: RelExec + ?Sized>(
+pub async fn set_group_member_role_via<E: RelExec + ?Sized>(
     exec: &E,
     role: &str,
     group_id: &str,
@@ -210,7 +210,7 @@ pub fn set_group_member_role_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 成员个人群备注 UPDATE（平台 `set_my_remark`；`?1` 为备注，`?2/?3` 为群 + 用户）。
@@ -218,7 +218,7 @@ const SET_GROUP_MEMBER_REMARK_SQL: &str =
     "UPDATE group_members SET my_remark = ?1 WHERE group_id = ?2 AND user_id = ?3";
 
 /// 经 [`RelExec`] 更新成员个人备注，返回受影响行数（平台据此 `ensure_updated`）。
-pub fn set_group_member_remark_via<E: RelExec + ?Sized>(
+pub async fn set_group_member_remark_via<E: RelExec + ?Sized>(
     exec: &E,
     remark: &str,
     group_id: &str,
@@ -231,7 +231,7 @@ pub fn set_group_member_remark_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 解散软删标记（平台 `mark_dissolved`）。
@@ -247,7 +247,7 @@ const MARK_GROUP_DISSOLVED_SQL: &str =
      dissolved_by = excluded.dissolved_by";
 
 /// 经 [`RelExec`] 写入群解散标记，返回受影响行数。
-pub fn mark_group_dissolved_via<E: RelExec + ?Sized>(
+pub async fn mark_group_dissolved_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     now: i64,
@@ -260,7 +260,7 @@ pub fn mark_group_dissolved_via<E: RelExec + ?Sized>(
             RelParam::Int(now),
             RelParam::Text(actor.to_string()),
         ],
-    )
+    ).await
 }
 
 /// 解散（owner）。返回需要通知的成员 id（含 owner）。

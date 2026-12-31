@@ -185,10 +185,11 @@ pub(super) fn raw_from_values(values: Vec<QrValue>) -> Result<RawQr> {
     })
 }
 
-pub(super) fn load_with<E: QrExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<QrRow> {
+pub(super) async fn load_with<E: QrExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<QrRow> {
     let sql = format!("SELECT {QR_COLS} FROM identity_qr WHERE id = ?1");
     let raw = exec
-        .query(&sql, &[QrParam::Text(id.to_string())], &QR_KINDS)?
+        .query(&sql, &[QrParam::Text(id.to_string())], &QR_KINDS)
+        .await?
         .map(raw_from_values)
         .transpose()?
         .ok_or(IdError::NotFound("challenge"))?;
@@ -202,22 +203,22 @@ pub(super) fn load_with<E: QrExec + ?Sized>(exec: &E, id: &str, now: i64) -> Res
         exec.exec(
             "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
-        )?;
+        ).await?;
         return Err(IdError::Expired);
     }
     Ok(row)
 }
 
 /// 端口版 `create`：同一份 SQL，后端由调用方适配。TTL 用缺省 [`QR_TTL_MS`]。
-pub fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
-    create_with_ttl(exec, now, QR_TTL_MS)
+pub async fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticket> {
+    create_with_ttl(exec, now, QR_TTL_MS).await
 }
 
 /// 端口版 `create`，显式 TTL（毫秒）；`ttl_ms <= 0` 时回退缺省 120s。
 ///
 /// 建票只写 `secret_hash`（手机扫码凭据）与 pending 状态；PKCE verifier 由桌面端
 /// 生成并在 `bind_with` 提交，设备信息也在 bind 时落库——建票阶段不伪造设备。
-pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> Result<Ticket> {
+pub async fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> Result<Ticket> {
     let ttl = if ttl_ms > 0 { ttl_ms } else { QR_TTL_MS };
     let id = random_hex(CHALLENGE_ID_BYTES);
     let secret = random_hex(CHALLENGE_BYTES);
@@ -230,7 +231,7 @@ pub fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> R
             QrParam::Int(now),
             QrParam::Int(expires_at),
         ],
-    )?;
+    ).await?;
     Ok(Ticket {
         id,
         secret,

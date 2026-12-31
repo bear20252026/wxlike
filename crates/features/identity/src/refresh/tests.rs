@@ -21,13 +21,13 @@ fn session_row(conn: &Connection, sid: &str, now: i64) {
 fn rotate(conn: &Connection, raw: &str, now: i64) -> Result<Rotated> {
     use crate::sqlport::SqliteExec;
     let tx = conn.unchecked_transaction().expect("rotate tx");
-    let outcome = rotate_outcome_with(&SqliteExec(&tx), raw, now)?;
+    let outcome = rotate_outcome_with(&SqliteExec(&tx), raw, now).await?;
     tx.commit().expect("rotate commit");
     outcome.into_result()
 }
 
-#[test]
-fn rotation_advances_generation() {
+#[tokio::test]
+async fn rotation_advances_generation() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let first = issue_default_with(
@@ -37,7 +37,7 @@ fn rotation_advances_generation() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     let second = rotate(&conn, &first, 1_100).unwrap();
     assert_eq!(second.generation, 2);
@@ -45,7 +45,7 @@ fn rotation_advances_generation() {
     let third = rotate(&conn, &second.refresh_token, 1_200).unwrap();
     assert_eq!(third.generation, 3);
     assert_eq!(
-        chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+        chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
             .unwrap()
             .len(),
         3
@@ -54,8 +54,8 @@ fn rotation_advances_generation() {
 
 /// 服务端已轮换、响应死在回程：宽限窗口内重试必须拿到可用后继，链不受损。
 /// 这是"用几天突然要重新登录"的根因回归用例。
-#[test]
-fn grace_reissues_after_lost_response() {
+#[tokio::test]
+async fn grace_reissues_after_lost_response() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let first = issue_default_with(
@@ -65,7 +65,7 @@ fn grace_reissues_after_lost_response() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     let _second = rotate(&conn, &first, 1_100).unwrap();
     // 客户端没收到响应，120 秒内用旧令牌重试 → 补发一枚新后继。
@@ -77,8 +77,8 @@ fn grace_reissues_after_lost_response() {
 }
 
 /// 宽限只给一次：同一枚旧令牌再来一次就是真重放，整链连根拔起。
-#[test]
-fn second_grace_replay_kills_the_chain() {
+#[tokio::test]
+async fn second_grace_replay_kills_the_chain() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let first = issue_default_with(
@@ -88,7 +88,7 @@ fn second_grace_replay_kills_the_chain() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     let _second = rotate(&conn, &first, 1_100).unwrap();
     let recovered = rotate(&conn, &first, 1_200).unwrap();
@@ -102,8 +102,8 @@ fn second_grace_replay_kills_the_chain() {
 }
 
 /// 超出宽限窗口：不存在"补发"这回事，直接按重放吊销。
-#[test]
-fn replay_after_grace_window_kills_the_chain() {
+#[tokio::test]
+async fn replay_after_grace_window_kills_the_chain() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let first = issue_default_with(
@@ -113,7 +113,7 @@ fn replay_after_grace_window_kills_the_chain() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     let second = rotate(&conn, &first, 1_100).unwrap();
     let late = 1_100 + REFRESH_GRACE_MS + 1;
@@ -126,8 +126,8 @@ fn replay_after_grace_window_kills_the_chain() {
 }
 
 /// 滑动续期：后继令牌的过期时间是 `now + REFRESH_TTL`，不是继承旧行的绝对期限。
-#[test]
-fn successor_expiry_slides_forward() {
+#[tokio::test]
+async fn successor_expiry_slides_forward() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let first = issue_default_with(
@@ -137,7 +137,7 @@ fn successor_expiry_slides_forward() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     let later = 1_900;
     let rotated = rotate(&conn, &first, later).unwrap();
@@ -146,8 +146,8 @@ fn successor_expiry_slides_forward() {
     assert!(rotated.expires_at > 1_000 + REFRESH_TTL_MS);
 }
 
-#[test]
-fn expired_and_unknown_are_rejected() {
+#[tokio::test]
+async fn expired_and_unknown_are_rejected() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let raw = issue_with(
@@ -158,7 +158,7 @@ fn expired_and_unknown_are_rejected() {
         Audience::User,
         10,
         1_000,
-    )
+    ).await
     .unwrap();
     assert!(matches!(rotate(&conn, &raw, 5_000), Err(IdError::Expired)));
     assert!(matches!(
@@ -167,8 +167,8 @@ fn expired_and_unknown_are_rejected() {
     ));
 }
 
-#[test]
-fn signer_refuses_weak_key_and_bad_lifetime() {
+#[tokio::test]
+async fn signer_refuses_weak_key_and_bad_lifetime() {
     // 上游 `Init`：`len(key) < sha256.Size` 与 `ExpireIn <= 0` 都是**启动期**错误。
     assert!(matches!(
         TicketSigner::new(b"short", 1, 60),
@@ -182,8 +182,8 @@ fn signer_refuses_weak_key_and_bad_lifetime() {
     assert!(TicketSigner::new(&key, 1, 60).is_ok());
 }
 
-#[test]
-fn ticket_round_trip_carries_every_layout_field() {
+#[tokio::test]
+async fn ticket_round_trip_carries_every_layout_field() {
     let key = [9u8; MIN_TICKET_KEY_BYTES];
     let signer = TicketSigner::new(&key, 3, 120).unwrap();
     let (token, expires) = signer
@@ -206,8 +206,8 @@ fn ticket_round_trip_carries_every_layout_field() {
     assert!(got.features.contains(crate::session::Features::VALIDATED));
 }
 
-#[test]
-fn forged_and_rotated_tickets_are_indistinguishable() {
+#[tokio::test]
+async fn forged_and_rotated_tickets_are_indistinguishable() {
     let key = [11u8; MIN_TICKET_KEY_BYTES];
     let signer = TicketSigner::new(&key, 1, 60).unwrap();
     let (token, _) = signer
@@ -239,8 +239,8 @@ fn forged_and_rotated_tickets_are_indistinguishable() {
     ));
 }
 
-#[test]
-fn ticket_expiry_uses_the_one_second_skew() {
+#[tokio::test]
+async fn ticket_expiry_uses_the_one_second_skew() {
     let key = [13u8; MIN_TICKET_KEY_BYTES];
     let signer = TicketSigner::new(&key, 1, 60).unwrap();
     let (token, expires) = signer
@@ -276,8 +276,8 @@ fn ticket_expiry_uses_the_one_second_skew() {
     ));
 }
 
-#[test]
-fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
+#[tokio::test]
+async fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     // 0 → 缺省 30 天（上游 GenSecret 的 "rec.Lifetime == 0" 分支）。
@@ -289,9 +289,9 @@ fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
         Audience::User,
         0,
         1_000,
-    )
+    ).await
     .unwrap();
-    let row = find_with(&crate::sqlport::SqliteExec(&conn), &raw)
+    let row = find_with(&crate::sqlport::SqliteExec(&conn), &raw).await
         .unwrap()
         .expect("row");
     assert_eq!(row.expires_at, 1_000 + REFRESH_TTL_MS);
@@ -305,7 +305,7 @@ fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
             Audience::User,
             -1,
             1_000
-        ),
+        ).await,
         Err(IdError::Expired)
     ));
     let rows: i64 = conn
@@ -314,8 +314,8 @@ fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
     assert_eq!(rows, 1);
 }
 
-#[test]
-fn temp_auth_chain_is_killed_instead_of_rotated() {
+#[tokio::test]
+async fn temp_auth_chain_is_killed_instead_of_rotated() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let raw = issue_default_with(
@@ -325,7 +325,7 @@ fn temp_auth_chain_is_killed_instead_of_rotated() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     // 直接落一条带 `L` 的侧车行：等价于 `session::open_temp` 的产物，
     // 但不必把 device 注册那套搬进本模块的测试里。
@@ -340,14 +340,14 @@ fn temp_auth_chain_is_killed_instead_of_rotated() {
         "{err:?}"
     );
     // 整条链作废：再来一次也只能是失败，而不是"又试一次"。
-    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
         .unwrap()
         .iter()
         .all(|row| row.revoked_at.is_some()));
 }
 
-#[test]
-fn device_revocation_kills_refresh() {
+#[tokio::test]
+async fn device_revocation_kills_refresh() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let raw = issue_default_with(
@@ -357,7 +357,7 @@ fn device_revocation_kills_refresh() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     assert_eq!(
         revoke_device_with(
@@ -365,7 +365,7 @@ fn device_revocation_kills_refresh() {
             "u1",
             "dev-aaaa1111",
             1_100
-        )
+        ).await
         .unwrap(),
         1
     );
@@ -375,8 +375,8 @@ fn device_revocation_kills_refresh() {
     ));
 }
 
-#[test]
-fn deleting_the_session_kills_refresh() {
+#[tokio::test]
+async fn deleting_the_session_kills_refresh() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let raw = issue_default_with(
@@ -386,7 +386,7 @@ fn deleting_the_session_kills_refresh() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
         .unwrap();
@@ -399,8 +399,8 @@ fn deleting_the_session_kills_refresh() {
 /// P2-1：已使用的旧 refresh 落在 120s 宽限窗口内，但 access 会话已被登出/
 /// 设备下线删除（refresh 链本身尚未吊销）时，宽限补发不得 mint 新后继，
 /// 必须按会话消失吊销整链——登出优先于丢包宽限。
-#[test]
-fn grace_replay_after_access_deleted_does_not_mint_successor() {
+#[tokio::test]
+async fn grace_replay_after_access_deleted_does_not_mint_successor() {
     let conn = db();
     session_row(&conn, "s1", 1_000);
     let raw = issue_default_with(
@@ -410,7 +410,7 @@ fn grace_replay_after_access_deleted_does_not_mint_successor() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    )
+    ).await
     .unwrap();
     // 先正常轮换一次：raw 变为已使用（used_at 落值），进入宽限窗口语义。
     let _second = rotate(&conn, &raw, 1_100).unwrap();
@@ -419,14 +419,14 @@ fn grace_replay_after_access_deleted_does_not_mint_successor() {
         .unwrap();
     let err = rotate(&conn, &raw, 1_200).unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(_)), "{err:?}");
-    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
         .unwrap()
         .iter()
         .all(|row| row.revoked_at.is_some()));
 }
 
-#[test]
-fn rotated_debug_output_redacts_refresh_token() {
+#[tokio::test]
+async fn rotated_debug_output_redacts_refresh_token() {
     let rotated = Rotated {
         sid: "s-1".into(),
         user_id: "u-1".into(),

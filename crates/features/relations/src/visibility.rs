@@ -117,8 +117,8 @@ const FRIEND_IN_GROUP_SQL: &str =
 ///
 /// 服务朋友圈单条详情的 `groups` 受众授权（原 `repo::moments::friend_group_contains`）。
 /// 与列表片段 [`friend_group_exists`] 同一条方向规则；`exec` 由调用方提供
-/// （rusqlite 直连或平台 `StorageSqlExec`）。
-pub fn friend_in_group_via<E: RelExec + ?Sized>(
+/// （rusqlite 直连或平台 平台异步 RelExec 适配器）。
+pub async fn friend_in_group_via<E: RelExec + ?Sized>(
     exec: &E,
     author: &str,
     viewer: &str,
@@ -132,7 +132,7 @@ pub fn friend_in_group_via<E: RelExec + ?Sized>(
             RelParam::Text(group.to_string()),
         ],
         &[RelKind::Int],
-    )?;
+    ).await?;
     Ok(row.is_some())
 }
 

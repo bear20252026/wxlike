@@ -477,14 +477,14 @@ pub(crate) mod testing {
 mod ct_eq_tests {
     use super::ct_eq;
 
-    #[test]
-    fn equal_bytes_match() {
+    #[tokio::test]
+    async fn equal_bytes_match() {
         assert!(ct_eq(b"abc", b"abc"));
         assert!(ct_eq(b"", b""));
     }
 
-    #[test]
-    fn unequal_bytes_or_lengths_do_not_match() {
+    #[tokio::test]
+    async fn unequal_bytes_or_lengths_do_not_match() {
         assert!(!ct_eq(b"abc", b"ab0"));
         // 长度不同必须返回 false；委托 constant_time_eq 跑满较长一侧，
         // 不再因 `a.len() == b.len()` 短路提前返回（#671）。

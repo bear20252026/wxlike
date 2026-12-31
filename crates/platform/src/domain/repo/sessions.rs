@@ -193,17 +193,19 @@ impl SessionsRepo for SqliteSessionsRepo<'_> {
 
 /// 治理闸门的双后端版本：PG 直接读 `identity_user_governance`，SQLite 仍走
 /// identity 的既有实现。无行 = active；`disabled` 或未到期的 `suspended` 拒绝。
-pub(in crate::domain) fn ensure_active_port(
+pub(in crate::domain) async fn ensure_active_port(
     c: &StorageConnection<'_>,
     user_id: &str,
     now: i64,
 ) -> Result<()> {
-    wxlike_identity::governance::ensure_user_active_with(&StorageSqlExec(c), user_id, now).map_err(
-        |err| match err {
-            wxlike_identity::IdError::Forbidden(_) => PlatformError::Forbidden,
-            other => other.into(),
-        },
-    )
+    wxlike_identity::governance::ensure_user_active_with(&StorageSqlExec(c), user_id, now)
+        .await
+        .map_err(
+            |err| match err {
+                wxlike_identity::IdError::Forbidden(_) => PlatformError::Forbidden,
+                other => other.into(),
+            },
+        )
 }
 
 /// 认证入口专用查询：会话有效且账号未注销，才返回 `user_id`。
@@ -217,7 +219,7 @@ pub(in crate::domain) fn ensure_active_port(
 ///   会话走独立的 admin 认证面，不能被普通 `actor_or_response`/`Authed` 当成用户身份。
 /// * 有效期内再过 `ensure_active_port` 治理闸门：`disabled`/未到期 `suspended`
 ///   账号的既有会话一律认证失败（`Ok(None)` → 401），不能只在登录签发时拦。
-pub(in crate::domain) fn lookup_live(
+pub(in crate::domain) async fn lookup_live(
     c: &crate::storage::StorageConnection<'_>,
     token: &str,
     now: i64,
@@ -234,7 +236,7 @@ pub(in crate::domain) fn lookup_live(
     match row {
         Some((user_id, expires)) if expires > now => {
             // 封禁按认证失败处理（不回 500）；其余存储错误继续上抛。
-            match ensure_active_port(c, &user_id, now) {
+            match ensure_active_port(c, &user_id, now).await {
                 Ok(()) => Ok(Some(user_id)),
                 Err(PlatformError::Forbidden) => Ok(None),
                 Err(err) => Err(err),
@@ -635,7 +637,7 @@ impl SessionsRepo for BackendSessionsRepo<'_> {
 // 生产门面走 `issue_refresh_audience`（可指定 user/admin）；本默认 audience 适配
 // 目前仅同文件测试调用，保留以维持端口对称，故对 lib 构建的 dead_code 定向豁免。
 #[allow(dead_code)]
-pub(in crate::domain) fn issue_refresh(
+pub(in crate::domain) async fn issue_refresh(
     conn: &StorageConnection<'_>,
     user_id: &str,
     sid: &str,
@@ -650,10 +652,11 @@ pub(in crate::domain) fn issue_refresh(
         wxlike_identity::Audience::User,
         now,
     )
+    .await
 }
 
 /// 首枚刷新令牌，audience 可参数化（`user` / `admin`）；同一 `identity_refresh` 表。
-pub(in crate::domain) fn issue_refresh_audience(
+pub(in crate::domain) async fn issue_refresh_audience(
     conn: &StorageConnection<'_>,
     user_id: &str,
     sid: &str,
@@ -668,11 +671,12 @@ pub(in crate::domain) fn issue_refresh_audience(
         device_id,
         audience,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 作废一台设备的刷新链。
-pub(in crate::domain) fn revoke_device_refresh(
+pub(in crate::domain) async fn revoke_device_refresh(
     conn: &StorageConnection<'_>,
     user_id: &str,
     device_id: &str,
@@ -683,20 +687,21 @@ pub(in crate::domain) fn revoke_device_refresh(
         user_id,
         device_id,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 作废一个 sid 的刷新链。
-pub(in crate::domain) fn revoke_sid_refresh(
+pub(in crate::domain) async fn revoke_sid_refresh(
     conn: &StorageConnection<'_>,
     sid: &str,
     now: i64,
 ) -> Result<usize> {
-    Ok(refresh::revoke_sid_with(&StorageSqlExec(conn), sid, now)?)
+    Ok(refresh::revoke_sid_with(&StorageSqlExec(conn), sid, now).await?)
 }
 
 /// 授予一次 step-up（SQL 在 identity `step_up::grant_with`）。
-pub(in crate::domain) fn grant_step_up(
+pub(in crate::domain) async fn grant_step_up(
     conn: &StorageConnection<'_>,
     user_id: &str,
     sid: &str,
@@ -709,11 +714,12 @@ pub(in crate::domain) fn grant_step_up(
         sid,
         purpose,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 消费一次 step-up。
-pub(in crate::domain) fn consume_step_up(
+pub(in crate::domain) async fn consume_step_up(
     conn: &StorageConnection<'_>,
     user_id: &str,
     sid: &str,
@@ -726,7 +732,8 @@ pub(in crate::domain) fn consume_step_up(
         sid,
         purpose,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 清空一个账号的全部 step-up。
@@ -736,18 +743,19 @@ pub(in crate::domain) fn consume_step_up(
 // 仅对本 item 显式允许 dead_code，不恢复模块级 `#![allow(dead_code)]`；
 // 待 domain 接入后删除本属性，若确认废弃则连同本函数一并删除。
 #[allow(dead_code)]
-pub(in crate::domain) fn revoke_all_step_up(
+pub(in crate::domain) async fn revoke_all_step_up(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<usize> {
     Ok(wxlike_identity::step_up::revoke_all_with(
         &StorageSqlExec(conn),
         user_id,
-    )?)
+    )
+    .await?)
 }
 
 /// 会话的设备名：SQL 与行宽度在本函数；只做存储端口翻译。
-pub(in crate::domain) fn device_name_by_sid(
+pub(in crate::domain) async fn device_name_by_sid(
     conn: &StorageConnection<'_>,
     sid: &str,
 ) -> Result<Option<String>> {
@@ -755,11 +763,13 @@ pub(in crate::domain) fn device_name_by_sid(
         "SELECT device_name FROM {} WHERE sid = ?1",
         session_table(conn)
     );
-    let row = StorageSqlExec(conn).query(
-        &sql,
-        &[SqlParam::Text(sid.to_string())],
-        &[ColKind::OptText],
-    )?;
+    let row = StorageSqlExec(conn)
+        .query(
+            &sql,
+            &[SqlParam::Text(sid.to_string())],
+            &[ColKind::OptText],
+        )
+        .await?;
     let Some(values) = row else {
         return Ok(None);
     };
@@ -780,7 +790,7 @@ fn session_table(conn: &StorageConnection<'_>) -> &'static str {
 }
 
 /// 会话行里的设备 id；`None` = 行不存在，`Some(None)` = 行在但字段为空。
-pub(in crate::domain) fn device_id_by_token(
+pub(in crate::domain) async fn device_id_by_token(
     conn: &StorageConnection<'_>,
     token: &str,
 ) -> Result<Option<Option<String>>> {
@@ -788,11 +798,13 @@ pub(in crate::domain) fn device_id_by_token(
         "SELECT device_id FROM {} WHERE token = ?1",
         session_table(conn)
     );
-    let row = StorageSqlExec(conn).query(
-        &sql,
-        &[SqlParam::Text(token.to_string())],
-        &[ColKind::OptText],
-    )?;
+    let row = StorageSqlExec(conn)
+        .query(
+            &sql,
+            &[SqlParam::Text(token.to_string())],
+            &[ColKind::OptText],
+        )
+        .await?;
     let Some(values) = row else {
         return Ok(None);
     };
@@ -807,7 +819,7 @@ pub(in crate::domain) fn device_id_by_token(
 }
 
 /// 新访问会话沿用链上的 sid。
-pub(in crate::domain) fn update_sid(
+pub(in crate::domain) async fn update_sid(
     conn: &StorageConnection<'_>,
     token: &str,
     sid: &str,
@@ -816,17 +828,19 @@ pub(in crate::domain) fn update_sid(
         "UPDATE {} SET sid = ?2 WHERE token = ?1",
         session_table(conn)
     );
-    Ok(StorageSqlExec(conn).exec(
-        &sql,
-        &[
-            SqlParam::Text(token.to_string()),
-            SqlParam::Text(sid.to_string()),
-        ],
-    )?)
+    Ok(StorageSqlExec(conn)
+        .exec(
+            &sql,
+            &[
+                SqlParam::Text(token.to_string()),
+                SqlParam::Text(sid.to_string()),
+            ],
+        )
+        .await?)
 }
 
 /// 同一 sid 只保留当前 token，其余会话行清掉。
-pub(in crate::domain) fn delete_by_sid_except_token(
+pub(in crate::domain) async fn delete_by_sid_except_token(
     conn: &StorageConnection<'_>,
     sid: &str,
     token: &str,
@@ -835,13 +849,15 @@ pub(in crate::domain) fn delete_by_sid_except_token(
         "DELETE FROM {} WHERE sid = ?1 AND token <> ?2",
         session_table(conn)
     );
-    Ok(StorageSqlExec(conn).exec(
-        &sql,
-        &[
-            SqlParam::Text(sid.to_string()),
-            SqlParam::Text(token.to_string()),
-        ],
-    )?)
+    Ok(StorageSqlExec(conn)
+        .exec(
+            &sql,
+            &[
+                SqlParam::Text(sid.to_string()),
+                SqlParam::Text(token.to_string()),
+            ],
+        )
+        .await?)
 }
 
 #[cfg(test)]

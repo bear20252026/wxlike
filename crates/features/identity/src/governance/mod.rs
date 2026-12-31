@@ -189,12 +189,12 @@ CREATE TABLE IF NOT EXISTS identity_governance_label (
 "#;
 
 /// 端口版管理端鉴权：只认 admin audience 的会话令牌。
-pub(crate) fn authenticate_operator_with<E: SqlExec + ?Sized>(
+pub(crate) async fn authenticate_operator_with<E: SqlExec + ?Sized>(
     exec: &E,
     operator_token: &str,
     now: i64,
 ) -> Result<crate::session::AuthContext> {
-    crate::session::authenticate_with(exec, operator_token, crate::Audience::Admin, now)
+    crate::session::authenticate_with(exec, operator_token, crate::Audience::Admin, now).await
 }
 
 /// 目标 id 形状校验（路径段安全：只允许 ASCII 字母数字与 `- _ .`）。
@@ -234,15 +234,15 @@ pub(crate) fn check_actor(raw: &str) -> Result<String> {
 }
 
 /// 端口版目标存在性校验：平台 `users` 表不存在时跳过（identity 独立测试库）。
-pub(crate) fn require_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<()> {
-    if !exec.table_exists("users")? {
+pub(crate) async fn require_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<()> {
+    if !exec.table_exists("users").await? {
         return Ok(());
     }
     let row = exec.query(
         "SELECT COUNT(*) FROM users WHERE id = ?1",
         &[SqlParam::Text(user_id.to_string())],
         &[ColKind::Int],
-    )?;
+    ).await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(0)) => Err(IdError::NotFound("user")),
         Some(crate::sqlport::SqlValue::Int(_)) => Ok(()),
@@ -265,7 +265,7 @@ pub(crate) struct AuditDraft<'a> {
 }
 
 /// 端口版审计写入：INSERT 不写方言，自增 seq 由端口补 `RETURNING`。
-pub(crate) fn append_audit_with<E: SqlExec + ?Sized>(
+pub(crate) async fn append_audit_with<E: SqlExec + ?Sized>(
     exec: &E,
     draft: &AuditDraft<'_>,
 ) -> Result<i64> {
@@ -286,7 +286,7 @@ pub(crate) fn append_audit_with<E: SqlExec + ?Sized>(
             SqlParam::Int(draft.at),
         ],
         "seq",
-    )
+    ).await
 }
 
 /// 回执 reference：`gov:<action>:<audit seq>`，可据此回查审计行。
@@ -298,8 +298,8 @@ pub(crate) fn reference(action: &str, seq: i64) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn target_shape_is_path_safe() {
+    #[tokio::test]
+    async fn target_shape_is_path_safe() {
         assert_eq!(check_target("u_1001").unwrap(), "u_1001");
         assert!(check_target("").is_err());
         assert!(check_target("../../etc/passwd").is_err());
@@ -307,22 +307,22 @@ mod tests {
         assert!(check_target(&"x".repeat(65)).is_err());
     }
 
-    #[test]
-    fn reason_is_required_and_bounded() {
+    #[tokio::test]
+    async fn reason_is_required_and_bounded() {
         assert!(check_reason("   ").is_err());
         assert_eq!(check_reason("  冒充客服  ").unwrap(), "冒充客服");
         assert!(check_reason(&"x".repeat(REASON_MAX_CHARS + 1)).is_err());
         assert!(check_reason(&"x".repeat(REASON_MAX_CHARS)).is_ok());
     }
 
-    #[test]
-    fn actor_is_required() {
+    #[tokio::test]
+    async fn actor_is_required() {
         assert!(check_actor("").is_err());
         assert_eq!(check_actor(" ops ").unwrap(), "ops");
     }
 
-    #[test]
-    fn reference_links_audit_seq() {
+    #[tokio::test]
+    async fn reference_links_audit_seq() {
         assert_eq!(reference("suspend", 7), "gov:suspend:7");
     }
 }

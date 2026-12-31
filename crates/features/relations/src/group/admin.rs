@@ -75,7 +75,7 @@ fn pop_int(row: &mut Vec<RelValue>, what: &'static str) -> Result<i64> {
 
 const UPSERT_ANNOUNCEMENT_SQL: &str = "INSERT INTO group_announcement(group_id, text, media_id, pinned_by, updated_at) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(group_id) DO UPDATE SET text = excluded.text, media_id = excluded.media_id, pinned_by = excluded.pinned_by, updated_at = excluded.updated_at";
 
-pub fn upsert_group_announcement_via<E: RelExec + ?Sized>(
+pub async fn upsert_group_announcement_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     text: &str,
@@ -92,13 +92,13 @@ pub fn upsert_group_announcement_via<E: RelExec + ?Sized>(
             RelParam::Text(pinned_by.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 const GROUP_ANNOUNCEMENT_SQL: &str =
     "SELECT text, media_id, pinned_by, updated_at FROM group_announcement WHERE group_id = ?1";
 
-pub fn group_announcement_via<E: RelExec + ?Sized>(
+pub async fn group_announcement_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupAnnouncementRow>> {
@@ -106,7 +106,7 @@ pub fn group_announcement_via<E: RelExec + ?Sized>(
         GROUP_ANNOUNCEMENT_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -128,7 +128,7 @@ pub fn group_announcement_via<E: RelExec + ?Sized>(
 
 const UPSERT_MEMBER_MUTE_SQL: &str = "INSERT INTO group_mutes(group_id, user_id, until_ms) VALUES(?1, ?2, ?3) ON CONFLICT(group_id, user_id) DO UPDATE SET until_ms = excluded.until_ms";
 
-pub fn upsert_group_member_mute_via<E: RelExec + ?Sized>(
+pub async fn upsert_group_member_mute_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -141,13 +141,13 @@ pub fn upsert_group_member_mute_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Int(until_ms),
         ],
-    )
+    ).await
 }
 
 const DELETE_MEMBER_MUTE_SQL: &str = "DELETE FROM group_mutes WHERE group_id = ?1 AND user_id = ?2";
 
 /// 删除单人禁言，返回受影响行数（平台据此 `changed == 1` 转 NotFound）。
-pub fn delete_group_member_mute_via<E: RelExec + ?Sized>(
+pub async fn delete_group_member_mute_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -158,13 +158,13 @@ pub fn delete_group_member_mute_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    )
+    ).await
 }
 
 const MUTE_UNTIL_SQL: &str =
     "SELECT until_ms FROM group_mutes WHERE group_id = ?1 AND user_id = ?2";
 
-pub fn group_member_mute_until_via<E: RelExec + ?Sized>(
+pub async fn group_member_mute_until_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -176,7 +176,7 @@ pub fn group_member_mute_until_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
         ],
         &[RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -194,7 +194,7 @@ pub fn group_member_mute_until_via<E: RelExec + ?Sized>(
 
 const SET_ALL_MUTED_SQL: &str = "UPDATE groups SET all_muted = ?1 WHERE id = ?2";
 
-pub fn set_group_all_muted_via<E: RelExec + ?Sized>(
+pub async fn set_group_all_muted_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     on: bool,
@@ -205,19 +205,19 @@ pub fn set_group_all_muted_via<E: RelExec + ?Sized>(
             RelParam::Int(on as i64),
             RelParam::Text(group_id.to_string()),
         ],
-    )
+    ).await
 }
 
 const ALL_MUTED_SQL: &str = "SELECT all_muted FROM groups WHERE id = ?1";
 
 /// 读全员禁言原始 0/1；群不存在返回 `None`（平台 repo 据此补 NotFound，
 /// 保持历史非 optional `query_row` 的错误映射）。
-pub fn group_all_muted_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<i64>> {
+pub async fn group_all_muted_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<i64>> {
     let Some(row) = exec.query(
         ALL_MUTED_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -235,7 +235,7 @@ pub fn group_all_muted_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Res
 
 const SET_JOIN_APPROVAL_SQL: &str = "UPDATE groups SET approval = ?1 WHERE id = ?2";
 
-pub fn set_group_join_approval_via<E: RelExec + ?Sized>(
+pub async fn set_group_join_approval_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     on: bool,
@@ -246,13 +246,13 @@ pub fn set_group_join_approval_via<E: RelExec + ?Sized>(
             RelParam::Int(on as i64),
             RelParam::Text(group_id.to_string()),
         ],
-    )
+    ).await
 }
 
 const JOIN_APPROVAL_SQL: &str = "SELECT approval FROM groups WHERE id = ?1";
 
 /// 读审批开关原始 0/1；群不存在返回 `None`（平台 repo 据此补 NotFound）。
-pub fn group_join_approval_via<E: RelExec + ?Sized>(
+pub async fn group_join_approval_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<i64>> {
@@ -260,7 +260,7 @@ pub fn group_join_approval_via<E: RelExec + ?Sized>(
         JOIN_APPROVAL_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -279,7 +279,7 @@ pub fn group_join_approval_via<E: RelExec + ?Sized>(
 const INSERT_INVITE_SQL: &str =
     "INSERT INTO group_invites(token, group_id, created_by, expires_at) VALUES(?1, ?2, ?3, ?4)";
 
-pub fn insert_group_invite_via<E: RelExec + ?Sized>(
+pub async fn insert_group_invite_via<E: RelExec + ?Sized>(
     exec: &E,
     token: &str,
     group_id: &str,
@@ -294,12 +294,12 @@ pub fn insert_group_invite_via<E: RelExec + ?Sized>(
             RelParam::Text(created_by.to_string()),
             RelParam::Int(expires_at),
         ],
-    )
+    ).await
 }
 
 const INVITE_SQL: &str = "SELECT group_id, expires_at FROM group_invites WHERE token = ?1";
 
-pub fn group_invite_via<E: RelExec + ?Sized>(
+pub async fn group_invite_via<E: RelExec + ?Sized>(
     exec: &E,
     token: &str,
 ) -> Result<Option<GroupInviteRow>> {
@@ -307,7 +307,7 @@ pub fn group_invite_via<E: RelExec + ?Sized>(
         INVITE_SQL,
         &[RelParam::Text(token.to_string())],
         &[RelKind::Text, RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -325,7 +325,7 @@ pub fn group_invite_via<E: RelExec + ?Sized>(
 
 const UPSERT_JOIN_REQUEST_SQL: &str = "INSERT INTO group_join_requests(group_id, user_id, status, requested_at) VALUES(?1, ?2, 'pending', ?3) ON CONFLICT(group_id, user_id) DO UPDATE SET status = 'pending', requested_at = excluded.requested_at";
 
-pub fn upsert_group_join_request_via<E: RelExec + ?Sized>(
+pub async fn upsert_group_join_request_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -338,12 +338,12 @@ pub fn upsert_group_join_request_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Int(now),
         ],
-    )
+    ).await
 }
 
 const JOIN_REQUESTS_SQL: &str = "SELECT user_id, requested_at FROM group_join_requests WHERE group_id = ?1 AND status = 'pending' ORDER BY requested_at";
 
-pub fn group_join_requests_via<E: RelExec + ?Sized>(
+pub async fn group_join_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Vec<GroupJoinRequestRow>> {
@@ -351,7 +351,7 @@ pub fn group_join_requests_via<E: RelExec + ?Sized>(
         JOIN_REQUESTS_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text, RelKind::Int],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|mut row| {
             let requested_at = row
@@ -373,7 +373,7 @@ pub fn group_join_requests_via<E: RelExec + ?Sized>(
 const JOIN_REQUEST_STATUS_SQL: &str =
     "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2";
 
-pub fn group_join_request_status_via<E: RelExec + ?Sized>(
+pub async fn group_join_request_status_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -385,7 +385,7 @@ pub fn group_join_request_status_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
         ],
         &[RelKind::Text],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -401,7 +401,7 @@ const UPDATE_JOIN_REQUEST_STATUS_SQL: &str =
     "UPDATE group_join_requests SET status = ?1 WHERE group_id = ?2 AND user_id = ?3";
 
 /// 无条件更新申请状态（管理员显式批准 / 驳回，允许从 rejected 重新批准）。
-pub fn update_group_join_request_status_via<E: RelExec + ?Sized>(
+pub async fn update_group_join_request_status_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -414,7 +414,7 @@ pub fn update_group_join_request_status_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    )
+    ).await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -424,7 +424,7 @@ pub fn update_group_join_request_status_via<E: RelExec + ?Sized>(
 const INSERT_GROUP_MENTION_SQL: &str = "INSERT INTO group_mentions(group_id, message_id, sender_id, mentioned_user_id, created_at) VALUES(?1, ?2, ?3, ?4, ?5) ON CONFLICT(group_id, message_id, mentioned_user_id) DO NOTHING";
 
 /// 落一条 @提及，返回实际新增行数（重复主键为 0）。
-pub fn insert_group_mention_via<E: RelExec + ?Sized>(
+pub async fn insert_group_mention_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     message_id: &str,
@@ -441,13 +441,13 @@ pub fn insert_group_mention_via<E: RelExec + ?Sized>(
             RelParam::Text(mentioned_user_id.to_string()),
             RelParam::Int(created_at),
         ],
-    )
+    ).await
 }
 
 const GROUP_MENTIONS_FOR_USER_SQL: &str = "SELECT message_id, group_id, sender_id, created_at FROM group_mentions WHERE group_id = ?1 AND mentioned_user_id = ?2 AND created_at > ?3 ORDER BY created_at ASC, message_id ASC LIMIT ?4";
 
 /// 增量拉取"发给我的 @提及"：`created_at > since_ms`，按时间升序，limit 夹紧由调用方负责。
-pub fn group_mentions_for_user_via<E: RelExec + ?Sized>(
+pub async fn group_mentions_for_user_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -463,7 +463,7 @@ pub fn group_mentions_for_user_via<E: RelExec + ?Sized>(
             RelParam::Int(limit),
         ],
         &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|mut row| {
             let created_at = row

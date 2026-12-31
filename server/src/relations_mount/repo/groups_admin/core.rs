@@ -2,7 +2,7 @@
 //! handler 层在编译期看不到这里，绕不过去。
 //!
 //! 方向 3（#571）：群公告 / 禁言 / 审批 / 邀请 / 申请 / @提及的手写 SQL 已下沉到
-//! `wxlike_relations::group::*_via`（经 [`StorageSqlExec`] 走 `RelExec` 端口）。
+//! `wxlike_relations::group::*_via`（经 [`RelExecAdapter`] 走 `RelExec` 端口）。
 //! 本文件只保留：
 //! * 平台领域记录结构（`AnnouncementRecord` 等）与 relations 行类型的映射；
 //! * `RelError → PlatformError` 错误映射；
@@ -33,7 +33,7 @@ pub(crate) struct JoinRequestRecord {
     pub requested_at: i64,
 }
 
-pub(crate) fn upsert_announcement(
+pub(crate) async fn upsert_announcement(
     c: &StorageConnection<'_>,
     group: &str,
     text: &str,
@@ -41,20 +41,20 @@ pub(crate) fn upsert_announcement(
     pinned_by: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     wxlike_relations::group::upsert_group_announcement_via(
         &exec, group, text, media_id, pinned_by, now,
-    )
+    ).await
     .map_err(PlatformError::from)
     .map(|_| ())
 }
 
-pub(crate) fn announcement(
+pub(crate) async fn announcement(
     c: &StorageConnection<'_>,
     group: &str,
 ) -> Result<Option<AnnouncementRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let row = wxlike_relations::group::group_announcement_via(&exec, group)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let row = wxlike_relations::group::group_announcement_via(&exec, group).await
         .map_err(PlatformError::from)?;
     Ok(row.map(|r| AnnouncementRecord {
         text: r.text,
@@ -64,59 +64,59 @@ pub(crate) fn announcement(
     }))
 }
 
-pub(crate) fn upsert_member_mute(
+pub(crate) async fn upsert_member_mute(
     c: &StorageConnection<'_>,
     group: &str,
     target: &str,
     until_ms: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::upsert_group_member_mute_via(&exec, group, target, until_ms)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::upsert_group_member_mute_via(&exec, group, target, until_ms).await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
 
-pub(crate) fn delete_member_mute(
+pub(crate) async fn delete_member_mute(
     c: &StorageConnection<'_>,
     group: &str,
     target: &str,
 ) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let changed = wxlike_relations::group::delete_group_member_mute_via(&exec, group, target)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let changed = wxlike_relations::group::delete_group_member_mute_via(&exec, group, target).await
         .map_err(PlatformError::from)?;
     Ok(changed == 1)
 }
 
-pub(crate) fn set_all_muted(c: &StorageConnection<'_>, group: &str, on: bool) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::set_group_all_muted_via(&exec, group, on)
+pub(crate) async fn set_all_muted(c: &StorageConnection<'_>, group: &str, on: bool) -> Result<()> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::set_group_all_muted_via(&exec, group, on).await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
 
-pub(crate) fn all_muted(c: &StorageConnection<'_>, group: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+pub(crate) async fn all_muted(c: &StorageConnection<'_>, group: &str) -> Result<bool> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 历史口径：群不存在时 query_row 直接 NotFound（未用 .optional()）；
     // via 对无行返回 None，这里补回同样的错误映射。
-    let all = wxlike_relations::group::group_all_muted_via(&exec, group)
+    let all = wxlike_relations::group::group_all_muted_via(&exec, group).await
         .map_err(PlatformError::from)?
         .ok_or(PlatformError::NotFound)?;
     Ok(all != 0)
 }
 
-pub(crate) fn mute_until(
+pub(crate) async fn mute_until(
     c: &StorageConnection<'_>,
     group: &str,
     user: &str,
 ) -> Result<Option<i64>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::group_member_mute_until_via(&exec, group, user)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::group_member_mute_until_via(&exec, group, user).await
         .map_err(PlatformError::from)
 }
 
-pub(crate) fn member_count(c: &StorageConnection<'_>, group: &str) -> Result<i64> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::group_member_count_via(&exec, group).map_err(PlatformError::from)
+pub(crate) async fn member_count(c: &StorageConnection<'_>, group: &str) -> Result<i64> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::group_member_count_via(&exec, group).await.map_err(PlatformError::from)
 }
 
 pub(crate) use wxlike_platform::domain::repo::users::user_exists;
@@ -125,63 +125,63 @@ pub(crate) use wxlike_platform::domain::repo::users::user_exists;
 /// [`wxlike_relations::group::insert_group_member_via`] 逐字同形（`my_remark=''`、
 /// `ON CONFLICT(group_id, user_id) DO NOTHING`），这里直接复用该端口变体，
 /// 消除重复手写 SQL；管理侧编排与事务仍在平台域层。
-pub(crate) fn insert_member_direct(
+pub(crate) async fn insert_member_direct(
     c: &StorageConnection<'_>,
     group: &str,
     user: &str,
     role: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::insert_group_member_via(&exec, group, user, role, now)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::insert_group_member_via(&exec, group, user, role, now).await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
-pub(crate) fn set_join_approval(c: &StorageConnection<'_>, group: &str, on: bool) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::set_group_join_approval_via(&exec, group, on)
+pub(crate) async fn set_join_approval(c: &StorageConnection<'_>, group: &str, on: bool) -> Result<()> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::set_group_join_approval_via(&exec, group, on).await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
 
-pub(crate) fn insert_invite(
+pub(crate) async fn insert_invite(
     c: &StorageConnection<'_>,
     token: &str,
     group: &str,
     created_by: &str,
     expires_at: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    wxlike_relations::group::insert_group_invite_via(&exec, token, group, created_by, expires_at)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    wxlike_relations::group::insert_group_invite_via(&exec, token, group, created_by, expires_at).await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
 
-pub(crate) fn invite(c: &StorageConnection<'_>, token: &str) -> Result<Option<InviteRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+pub(crate) async fn invite(c: &StorageConnection<'_>, token: &str) -> Result<Option<InviteRecord>> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let row =
-        wxlike_relations::group::group_invite_via(&exec, token).map_err(PlatformError::from)?;
+        wxlike_relations::group::group_invite_via(&exec, token).await.map_err(PlatformError::from)?;
     Ok(row.map(|r| InviteRecord {
         group_id: r.group_id,
         expires_at: r.expires_at,
     }))
 }
 
-pub(crate) fn join_approval(c: &StorageConnection<'_>, group: &str) -> Result<i64> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+pub(crate) async fn join_approval(c: &StorageConnection<'_>, group: &str) -> Result<i64> {
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 同 `all_muted`：历史非 optional 读取，群不存在补 NotFound。
-    wxlike_relations::group::group_join_approval_via(&exec, group)
+    wxlike_relations::group::group_join_approval_via(&exec, group).await
         .map_err(PlatformError::from)?
         .ok_or(PlatformError::NotFound)
 }
 
-pub(crate) fn join_requests(
+pub(crate) async fn join_requests(
     c: &StorageConnection<'_>,
     group: &str,
 ) -> Result<Vec<JoinRequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
-    let rows = wxlike_relations::group::group_join_requests_via(&exec, group)
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
+    let rows = wxlike_relations::group::group_join_requests_via(&exec, group).await
         .map_err(PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -249,7 +249,7 @@ pub(crate) fn insert_join_request_pending_if_absent(
 }
 
 /// 落一条 @提及（同一消息对同一被提及者幂等，靠主键 ON CONFLICT DO NOTHING）。
-pub(crate) fn insert_group_mention(
+pub(crate) async fn insert_group_mention(
     c: &StorageConnection<'_>,
     group_id: &str,
     message_id: &str,
@@ -257,7 +257,7 @@ pub(crate) fn insert_group_mention(
     mentioned_user_id: &str,
     created_at: i64,
 ) -> Result<usize> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     wxlike_relations::group::insert_group_mention_via(
         &exec,
         group_id,
@@ -265,22 +265,22 @@ pub(crate) fn insert_group_mention(
         sender_id,
         mentioned_user_id,
         created_at,
-    )
+    ).await
     .map_err(PlatformError::from)
 }
 
 /// 增量拉取"发给我的 @提及"：`created_at > since_ms`，按时间升序，limit 夹紧。
-pub(crate) fn group_mentions_for_user(
+pub(crate) async fn group_mentions_for_user(
     c: &StorageConnection<'_>,
     group_id: &str,
     user_id: &str,
     since_ms: i64,
     limit: i64,
 ) -> Result<Vec<crate::relations_mount::domain::groups_admin::GroupMention>> {
-    let exec = wxlike_platform::storage::sql_port::StorageSqlExec(c);
+    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let rows = wxlike_relations::group::group_mentions_for_user_via(
         &exec, group_id, user_id, since_ms, limit,
-    )
+    ).await
     .map_err(PlatformError::from)?;
     Ok(rows
         .into_iter()

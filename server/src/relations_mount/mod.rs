@@ -9,7 +9,7 @@
 //! * `domain`：好友 / 群 / 群管理 / 陌生人与可见性的同步编排（事务、幂等、
 //!   进程内群成员缓存、审计、系统事件）；
 //! * `repo`：以 `&StorageConnection` 为入参的 SQL 适配，SQLite 与 PostgreSQL
-//!   走同一 `StorageSqlExec` / `StorageConnection` 双后端路径；
+//!   走同一 `RelExecAdapter` / `StorageConnection` 双后端路径；
 //! * `facade`：原 `wxlike_platform::facade::social` 中 5 个关系门面 trait，
 //!   由 `RelationsService` 实现，供 server 内其它挂载与 hub 注入使用。
 //!

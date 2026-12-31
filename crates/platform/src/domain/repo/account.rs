@@ -120,7 +120,7 @@ pub(in crate::domain) fn group_member_ids(
 /// 两个端口都在两段平台内联清理之间、按原列表位置执行：语句顺序与 `?1` 参数
 /// 逐字保留，合计行数并入 `"relations"` 桶，因此返回的域摘要
 /// （`Vec<(domain, n)>`）与作业 artifact 形状和重构前完全一致。
-pub(in crate::domain) fn purge_rows(
+pub(in crate::domain) async fn purge_rows(
     conn: &StorageConnection<'_>,
     user_id: &str,
 ) -> Result<Vec<(&'static str, usize)>> {
@@ -129,13 +129,15 @@ pub(in crate::domain) fn purge_rows(
         let n = conn.execute(sql, params![user_id])?;
         *by_domain.entry(domain).or_insert(0) += n;
     }
-    let exec = crate::storage::sql_port::StorageSqlExec(conn);
+    let exec = crate::storage::sql_port::RelExecAdapter(conn);
     let relations_n = wxlike_relations::account_purge::purge_account_relations_via(&exec, user_id)
+        .await
         .map_err(PlatformError::from)?;
     // 14 条 relations 标签表 DELETE 紧随规范 7 条、在其余 AFTER 域之前执行，
     // 执行顺序与重构前内联列表完全一致；两段合计并入 "relations" 域桶。
     let labels_n =
         wxlike_relations::account_purge::purge_account_relations_labels_via(&exec, user_id)
+            .await
             .map_err(PlatformError::from)?;
     *by_domain.entry("relations").or_insert(0) += relations_n + labels_n;
     for (domain, sql) in PURGE_DELETES_AFTER_RELATIONS {
@@ -440,7 +442,7 @@ const PURGE_DELETES_SQLITE_ONLY: &[(&str, &str)] = &[
 ];
 
 /// step-up / 登录限速桶：检查是否已封。
-pub(in crate::domain) fn throttle_check(
+pub(in crate::domain) async fn throttle_check(
     conn: &StorageConnection<'_>,
     bucket: &str,
     limit: wxlike_identity::throttle::Limit,
@@ -451,11 +453,12 @@ pub(in crate::domain) fn throttle_check(
         bucket,
         limit,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 记一次限速失败（调用方用 `with_tx` 保证窗口读写原子）。
-pub(in crate::domain) fn throttle_record(
+pub(in crate::domain) async fn throttle_record(
     conn: &StorageConnection<'_>,
     bucket: &str,
     limit: wxlike_identity::throttle::Limit,
@@ -466,15 +469,20 @@ pub(in crate::domain) fn throttle_record(
         bucket,
         limit,
         now,
-    )?)
+    )
+    .await?)
 }
 
 /// 成功一次即清零。
-pub(in crate::domain) fn throttle_reset(conn: &StorageConnection<'_>, bucket: &str) -> Result<()> {
+pub(in crate::domain) async fn throttle_reset(
+    conn: &StorageConnection<'_>,
+    bucket: &str,
+) -> Result<()> {
     Ok(wxlike_identity::throttle::reset_with(
         &crate::storage::sql_port::StorageSqlExec(conn),
         bucket,
-    )?)
+    )
+    .await?)
 }
 
 #[cfg(test)]

@@ -2,7 +2,13 @@
 //!
 //! 与 identity 的 `SqlExec` 分开定义，是为了不让 relations 依赖 identity；
 //! 两边形状一致（参数/列类型/值），平台适配器分别实现即可。
+//!
+//! 端口为**原生 async**：PG 后端由平台适配器在 `sqlx::PgPool` 上 `.await`；
+//! SQLite 后端把 rusqlite 调用放进适配器内部的 `spawn_blocking` 边界。本 crate
+//! 自带的 [`Connection`] 适配器仅用于域内 SQLite 直连测试，同步调用在 async
+//! 方法体内就地返回 ready future，不跨 `.await` 持有连接。
 
+use async_trait::async_trait;
 use rusqlite::Connection;
 
 use crate::{RelError, Result};
@@ -78,16 +84,20 @@ impl RelValue {
     }
 }
 
-/// 同步 SQL 端口：关系治理的全部 SQL 都走这里。
+/// 异步 SQL 端口：关系治理的全部 SQL 都走这里。
+///
+/// 不设 `Send + Sync` 超界：域内 SQLite 直连测试适配器持有 `&Connection`，
+/// 而 rusqlite `Connection` 不是 `Sync`；平台生产适配器按需自身满足跨线程语义。
+#[async_trait(?Send)]
 pub trait RelExec {
-    fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize>;
-    fn query(
+    async fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize>;
+    async fn query(
         &self,
         sql: &str,
         params: &[RelParam],
         kinds: &[RelKind],
     ) -> Result<Option<Vec<RelValue>>>;
-    fn query_many(
+    async fn query_many(
         &self,
         sql: &str,
         params: &[RelParam],
@@ -95,11 +105,17 @@ pub trait RelExec {
     ) -> Result<Vec<Vec<RelValue>>>;
     /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
     /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
-    fn insert_returning(&self, sql: &str, params: &[RelParam], returning_col: &str) -> Result<i64>;
+    async fn insert_returning(
+        &self,
+        sql: &str,
+        params: &[RelParam],
+        returning_col: &str,
+    ) -> Result<i64>;
 }
 
+#[async_trait(?Send)]
 impl RelExec for Connection {
-    fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
+    async fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
         let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
         Ok(Connection::execute(
             self,
@@ -108,7 +124,7 @@ impl RelExec for Connection {
         )?)
     }
 
-    fn query(
+    async fn query(
         &self,
         sql: &str,
         params: &[RelParam],
@@ -123,7 +139,7 @@ impl RelExec for Connection {
         Ok(Some(read_row(row, kinds)?))
     }
 
-    fn query_many(
+    async fn query_many(
         &self,
         sql: &str,
         params: &[RelParam],
@@ -139,13 +155,13 @@ impl RelExec for Connection {
         Ok(out)
     }
 
-    fn insert_returning(
+    async fn insert_returning(
         &self,
         sql: &str,
         params: &[RelParam],
         _returning_col: &str,
     ) -> Result<i64> {
-        self.exec(sql, params)?;
+        self.exec(sql, params).await?;
         Ok(self.last_insert_rowid())
     }
 }

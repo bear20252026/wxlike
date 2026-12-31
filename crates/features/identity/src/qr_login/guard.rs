@@ -28,7 +28,7 @@ pub struct QrBindInput<'a> {
 }
 
 /// 端口版 `bind`。
-pub fn bind_with<E: QrExec + ?Sized>(exec: &E, input: &QrBindInput<'_>) -> Result<()> {
+pub async fn bind_with<E: QrExec + ?Sized>(exec: &E, input: &QrBindInput<'_>) -> Result<()> {
     let QrBindInput {
         id,
         verifier,
@@ -40,7 +40,7 @@ pub fn bind_with<E: QrExec + ?Sized>(exec: &E, input: &QrBindInput<'_>) -> Resul
         ..
     } = *input;
     check_verifier(verifier)?;
-    let row = load_with(exec, id, now)?;
+    let row = load_with(exec, id, now).await?;
     if row.state != QrState::Pending {
         return Err(IdError::Conflict("challenge already used"));
     }
@@ -58,7 +58,7 @@ pub fn bind_with<E: QrExec + ?Sized>(exec: &E, input: &QrBindInput<'_>) -> Resul
             QrParam::Text(label),
             QrParam::Text(ip_hint.to_string()),
         ],
-    )?;
+    ).await?;
     if n != 1 {
         return Err(IdError::Conflict("challenge already bound"));
     }
@@ -119,7 +119,7 @@ struct BindRow {
 }
 
 /// 读取公开绑定所需的票据行（secret/pkce/状态/过期/消费标记）；不存在 → 404。
-fn load_bind_row<E: QrExec + ?Sized>(
+async fn load_bind_row<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
 ) -> std::result::Result<BindRow, QrBindError> {
@@ -136,7 +136,7 @@ fn load_bind_row<E: QrExec + ?Sized>(
         &format!("SELECT {BIND_COLS} FROM identity_qr WHERE id = ?1"),
         &[QrParam::Text(id.to_string())],
         &BIND_KINDS,
-    )
+    ).await
     .map_err(QrBindError::from)?
     .map(|values| {
         let mut it = values.into_iter();
@@ -163,7 +163,7 @@ fn load_bind_row<E: QrExec + ?Sized>(
 }
 
 /// 首次绑定的条件 UPDATE 持久化：仅 `pending` 且 `pkce_hash=''` 可抢占，n!=1 即冲突。
-fn persist_first_bind<E: QrExec + ?Sized>(
+async fn persist_first_bind<E: QrExec + ?Sized>(
     exec: &E,
     id: &str,
     verifier: &str,
@@ -184,6 +184,7 @@ fn persist_first_bind<E: QrExec + ?Sized>(
                 QrParam::Text(ip_hint.to_string()),
             ],
         )
+        .await
         .map_err(QrBindError::from)?;
     if n != 1 {
         return Err(QrBindError::AlreadyBound);
@@ -202,7 +203,7 @@ fn persist_first_bind<E: QrExec + ?Sized>(
 ///   [`QrBindError::AlreadyBound`]（409），不覆盖既有绑定。
 ///
 /// 旧的 [`bind_with`]（不校验 secret，供域内状态机/测试使用）保持不变；HTTP 公开面走本函数。
-pub fn bind_with_secret_with<E: QrExec + ?Sized>(
+pub async fn bind_with_secret_with<E: QrExec + ?Sized>(
     exec: &E,
     input: &QrBindInput<'_>,
 ) -> std::result::Result<QrBindOutcome, QrBindError> {
@@ -217,7 +218,7 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
         now,
     } = *input;
     validate_bind_credentials(verifier, secret)?;
-    let row = load_bind_row(exec, id)?;
+    let row = load_bind_row(exec, id).await?;
     let state = QrState::parse(&row.state_raw).map_err(QrBindError::from)?;
 
     if row.consumed_at.is_some() || state == QrState::Consumed {
@@ -232,7 +233,7 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
         let _ = exec.exec(
             "UPDATE identity_qr SET state = 'expired' WHERE id = ?1 AND state IN ('pending','scanned','approved')",
             &[QrParam::Text(id.to_string())],
-        );
+        ).await;
         return Err(QrBindError::Expired);
     }
     if !crate::ct_eq(row.secret_hash.as_bytes(), digest(secret).as_bytes()) {
@@ -255,6 +256,6 @@ pub fn bind_with_secret_with<E: QrExec + ?Sized>(
         return Err(QrBindError::BadInput("platform"));
     }
     let label = crate::check_label(label, "label").map_err(|_| QrBindError::BadInput("label"))?;
-    persist_first_bind(exec, id, verifier, device_id, platform, &label, ip_hint)?;
+    persist_first_bind(exec, id, verifier, device_id, platform, &label, ip_hint).await?;
     Ok(QrBindOutcome { newly_bound: true })
 }

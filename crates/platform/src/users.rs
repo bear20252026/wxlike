@@ -51,26 +51,25 @@ async fn register(
     let device_name = req.device_name;
     let client_for_task = client.clone();
     let session_ttl = platform.options().session_ttl_ms;
-    let reply = offload_api(&platform, move |p| {
-        p.risk_gate(
-            wxlike_risk::Action::Register,
-            &register_key,
-            captcha
-                .as_ref()
-                .map(|(id, answer)| (id.as_str(), answer.as_str())),
-        )?;
-        let user_id = p.register(&name, &password)?;
-        p.risk_record(wxlike_risk::Action::Register, &register_key)?;
-        let token = p.create_session_for_device(
+    platform.risk_gate(
+        wxlike_risk::Action::Register,
+        &register_key,
+        captcha
+            .as_ref()
+            .map(|(id, answer)| (id.as_str(), answer.as_str())),
+    )?;
+    let user_id = platform.register(&name, &password)?;
+    platform.risk_record(wxlike_risk::Action::Register, &register_key)?;
+    let token = platform
+        .create_session_for_device(
             &user_id,
             session_ttl,
             &device_id,
             &device_name,
             client_for_task.as_deref().unwrap_or(""),
-        )?;
-        Ok(auth_reply(p, user_id, token, ""))
-    })
-    .await?;
+        )
+        .await?;
+    let reply = auth_reply(&platform, user_id, token, "").await;
     Ok((StatusCode::OK, Json(reply)))
 }
 
@@ -175,7 +174,7 @@ async fn login(
         device_name: req.device_name,
         session_ttl: platform.options().session_ttl_ms,
     };
-    let reply = offload_api(&platform, move |p| login_inner(p, attempt)).await?;
+    let reply = login_inner(&platform, attempt).await?;
     Ok((StatusCode::OK, Json(reply)))
 }
 
@@ -216,7 +215,7 @@ fn login_risk_gate(
 ///
 /// 顺序不能动：**全部因子通过之后才清空失败计数**（issue #6）。先清再验
 /// TOTP 会让知道密码的人用错误 6 位码无限尝试，等于 TOTP 没有失败限流。
-fn login_inner(
+async fn login_inner(
     p: &crate::Platform,
     attempt: LoginAttempt,
 ) -> std::result::Result<AuthReply, ApiError> {
@@ -237,15 +236,17 @@ fn login_inner(
     if let Some(c) = attempt.client.as_deref() {
         p.risk_clear(wxlike_risk::Action::Login, c)?;
     }
-    let token = p.create_session_for_device(
-        &user_id,
-        attempt.session_ttl,
-        &attempt.device_id,
-        &attempt.device_name,
-        attempt.client.as_deref().unwrap_or(""),
-    )?;
+    let token = p
+        .create_session_for_device(
+            &user_id,
+            attempt.session_ttl,
+            &attempt.device_id,
+            &attempt.device_name,
+            attempt.client.as_deref().unwrap_or(""),
+        )
+        .await?;
     p.audit(&user_id, "user.login", &user_id, "ok");
-    Ok(auth_reply(p, user_id, token, &attempt.device_id))
+    Ok(auth_reply(p, user_id, token, &attempt.device_id).await)
 }
 
 async fn me(
@@ -354,13 +355,9 @@ async fn logout(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let token = authed.token;
-    offload_api(&platform, move |p| {
-        // P2-1：原子登出——同事务删 sessions + identity_session_meta +
-        // refresh 链 + step-up，避免只删 access 行导致旧 refresh 仍可续期。
-        p.logout_current_session(&actor, &token)?;
-        p.audit(&actor, "user.logout", "", "");
-        Ok(())
-    })
-    .await?;
+    // P2-1：原子登出——同事务删 sessions + identity_session_meta +
+    // refresh 链 + step-up，避免只删 access 行导致旧 refresh 仍可续期。
+    platform.logout_current_session(&actor, &token).await?;
+    platform.audit(&actor, "user.logout", "", "");
     Ok(StatusCode::NO_CONTENT)
 }

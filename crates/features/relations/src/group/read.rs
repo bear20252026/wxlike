@@ -4,7 +4,7 @@
 //! 与 `super::profile` / `super::members` 里的富命令不同：这里的 `*_via`
 //! 只逐字执行平台既有单条 SQL（含 `ORDER BY`、键集游标、`LIMIT` 省略、
 //! 相关子查询），不做权限判定、不做 JSON 映射、不改变 0 行 / NULL 语义；
-//! 平台 repo 只保留 `StorageSqlExec` 适配、`RelError → PlatformError` 映射
+//! 平台 repo 只保留 平台异步 RelExec 适配器 适配、`RelError → PlatformError` 映射
 //! 与结果行到平台领域类型的映射。
 //!
 //! 刻意**不**下沉的查询（见最终报告）：
@@ -86,14 +86,14 @@ fn map_member_rows(rows: Vec<Vec<RelValue>>) -> Result<Vec<GroupMemberRow>> {
     rows.into_iter().map(member_row).collect()
 }
 
-fn scalar_int<E: RelExec + ?Sized>(
+async fn scalar_int<E: RelExec + ?Sized>(
     exec: &E,
     sql: &str,
     params: &[RelParam],
     what: &'static str,
 ) -> Result<i64> {
     let row = exec
-        .query(sql, params, &[RelKind::Int])?
+        .query(sql, params, &[RelKind::Int]).await?
         .ok_or_else(|| RelError::Corrupt(what))?;
     row.into_iter()
         .next()
@@ -108,7 +108,7 @@ fn scalar_int<E: RelExec + ?Sized>(
 /// 群表头（平台 `group_header`；群不存在返回 `None`）。
 const GROUP_HEADER_SQL: &str = "SELECT id, name, owner_uid, created_at FROM groups WHERE id = ?1";
 
-pub fn group_header_via<E: RelExec + ?Sized>(
+pub async fn group_header_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupHeaderRow>> {
@@ -116,7 +116,7 @@ pub fn group_header_via<E: RelExec + ?Sized>(
         GROUP_HEADER_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -148,13 +148,13 @@ pub fn group_header_via<E: RelExec + ?Sized>(
 /// 群是否存在（平台 `group_exists`；不看解散状态——解散是软删，`groups` 行保留）。
 const GROUP_EXISTS_SQL: &str = "SELECT 1 FROM groups WHERE id = ?1";
 
-pub fn group_exists_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<bool> {
+pub async fn group_exists_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<bool> {
     Ok(exec
         .query(
             GROUP_EXISTS_SQL,
             &[RelParam::Text(group_id.to_string())],
             &[RelKind::Int],
-        )?
+        ).await?
         .is_some())
 }
 
@@ -164,7 +164,7 @@ pub fn group_exists_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result
 /// 这里只下沉只读 SELECT。
 const GROUP_MEMBERS_VERSION_SQL: &str = "SELECT members_version FROM groups WHERE id = ?1";
 
-pub fn group_members_version_via<E: RelExec + ?Sized>(
+pub async fn group_members_version_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<i64>> {
@@ -172,7 +172,7 @@ pub fn group_members_version_via<E: RelExec + ?Sized>(
         GROUP_MEMBERS_VERSION_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Int],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -187,12 +187,12 @@ pub fn group_members_version_via<E: RelExec + ?Sized>(
 /// 群主 id（平台 `owner_of`；群不存在 `None`）。
 const GROUP_OWNER_SQL: &str = "SELECT owner_uid FROM groups WHERE id = ?1";
 
-pub fn group_owner_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<String>> {
+pub async fn group_owner_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<String>> {
     let Some(row) = exec.query(
         GROUP_OWNER_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -207,7 +207,7 @@ pub fn group_owner_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<
 /// 群元数据（平台 `meta_of`）：`(visibility, dissolved_at)`；无 `group_meta` 行 `None`。
 const GROUP_META_SQL: &str = "SELECT visibility, dissolved_at FROM group_meta WHERE group_id = ?1";
 
-pub fn group_meta_via<E: RelExec + ?Sized>(
+pub async fn group_meta_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupMetaRow>> {
@@ -215,7 +215,7 @@ pub fn group_meta_via<E: RelExec + ?Sized>(
         GROUP_META_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text, RelKind::OptInt],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -245,7 +245,7 @@ pub fn group_meta_via<E: RelExec + ?Sized>(
 const GROUP_MEMBER_ROLE_SQL: &str =
     "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2";
 
-pub fn group_member_role_via<E: RelExec + ?Sized>(
+pub async fn group_member_role_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -257,7 +257,7 @@ pub fn group_member_role_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
         ],
         &[RelKind::Text],
-    )?
+    ).await?
     else {
         return Ok(None);
     };
@@ -273,7 +273,7 @@ pub fn group_member_role_via<E: RelExec + ?Sized>(
 const GROUP_MEMBERS_SQL: &str =
     "SELECT user_id, role, my_remark, joined_at FROM group_members WHERE group_id = ?1 ORDER BY joined_at, user_id";
 
-pub fn group_members_via<E: RelExec + ?Sized>(
+pub async fn group_members_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Vec<GroupMemberRow>> {
@@ -281,7 +281,7 @@ pub fn group_members_via<E: RelExec + ?Sized>(
         GROUP_MEMBERS_SQL,
         &[RelParam::Text(group_id.to_string())],
         &MEMBER_KINDS,
-    )?;
+    ).await?;
     map_member_rows(rows)
 }
 
@@ -292,12 +292,12 @@ pub fn group_members_via<E: RelExec + ?Sized>(
 const GROUP_MEMBER_IDS_SQL: &str =
     "SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY joined_at";
 
-pub fn group_member_ids_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
+pub async fn group_member_ids_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
     let rows = exec.query_many(
         GROUP_MEMBER_IDS_SQL,
         &[RelParam::Text(group_id.to_string())],
         &[RelKind::Text],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -311,33 +311,35 @@ pub fn group_member_ids_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Re
 /// 群成员总数（平台 `member_count`，`repo/groups.rs` 与 `repo/groups_admin` 共用）。
 const GROUP_MEMBER_COUNT_SQL: &str = "SELECT COUNT(*) FROM group_members WHERE group_id = ?1";
 
-pub fn group_member_count_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<i64> {
+pub async fn group_member_count_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<i64> {
     scalar_int(
         exec,
         GROUP_MEMBER_COUNT_SQL,
         &[RelParam::Text(group_id.to_string())],
         "group member count missing",
     )
+    .await
 }
 
 /// 群内 admin 数量（平台 `count_admins`；不含 owner）。
 const GROUP_ADMIN_COUNT_SQL: &str =
     "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND role = 'admin'";
 
-pub fn group_admin_count_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<i64> {
+pub async fn group_admin_count_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<i64> {
     scalar_int(
         exec,
         GROUP_ADMIN_COUNT_SQL,
         &[RelParam::Text(group_id.to_string())],
         "group admin count missing",
     )
+    .await
 }
 
 /// 某用户是否为群成员（平台 `has_member`）。
 const GROUP_HAS_MEMBER_SQL: &str =
     "SELECT 1 FROM group_members WHERE group_id = ?1 AND user_id = ?2";
 
-pub fn group_has_member_via<E: RelExec + ?Sized>(
+pub async fn group_has_member_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     user_id: &str,
@@ -350,7 +352,7 @@ pub fn group_has_member_via<E: RelExec + ?Sized>(
                 RelParam::Text(user_id.to_string()),
             ],
             &[RelKind::Int],
-        )?
+        ).await?
         .is_some())
 }
 
@@ -358,12 +360,12 @@ pub fn group_has_member_via<E: RelExec + ?Sized>(
 const GROUP_IDS_OF_USER_SQL: &str =
     "SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id";
 
-pub fn group_ids_of_user_via<E: RelExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<String>> {
+pub async fn group_ids_of_user_via<E: RelExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<String>> {
     let rows = exec.query_many(
         GROUP_IDS_OF_USER_SQL,
         &[RelParam::Text(user_id.to_string())],
         &[RelKind::Text],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -410,7 +412,7 @@ pub fn members_page_sql_via(after_cursor: bool, unlimited: bool) -> &'static str
 /// * 游标行已不在群里（被移出）= **空页**，不从头再给；
 /// * `limit < 0` = 省略 LIMIT（双后端一致），`limit = 0` 走 `LIMIT 0` 返回空页；
 /// * 游标页参数顺序 `[group, joined_at, after_user, limit]`，无游标页 `[group, limit]`。
-pub fn group_members_page_via<E: RelExec + ?Sized>(
+pub async fn group_members_page_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     after_user: Option<&str>,
@@ -423,13 +425,13 @@ pub fn group_members_page_via<E: RelExec + ?Sized>(
     let Some(after) = after_user.filter(|u| !u.is_empty()) else {
         let sql = members_page_sql_via(false, unlimited);
         let rows = if unlimited {
-            exec.query_many(sql, &[RelParam::Text(group_id.to_string())], &MEMBER_KINDS)?
+            exec.query_many(sql, &[RelParam::Text(group_id.to_string())], &MEMBER_KINDS).await?
         } else {
             exec.query_many(
                 sql,
                 &[RelParam::Text(group_id.to_string()), RelParam::Int(limit)],
                 &MEMBER_KINDS,
-            )?
+            ).await?
         };
         return map_member_rows(rows);
     };
@@ -442,7 +444,7 @@ pub fn group_members_page_via<E: RelExec + ?Sized>(
             RelParam::Text(after.to_string()),
         ],
         &[RelKind::Int],
-    )?;
+    ).await?;
     let Some(mut cursor_row) = cursor else {
         return Ok(Vec::new());
     };
@@ -461,7 +463,7 @@ pub fn group_members_page_via<E: RelExec + ?Sized>(
                 RelParam::Text(after.to_string()),
             ],
             &MEMBER_KINDS,
-        )?
+        ).await?
     } else {
         exec.query_many(
             sql,
@@ -472,7 +474,7 @@ pub fn group_members_page_via<E: RelExec + ?Sized>(
                 RelParam::Int(limit),
             ],
             &MEMBER_KINDS,
-        )?
+        ).await?
     };
     map_member_rows(rows)
 }
@@ -492,7 +494,7 @@ const GROUP_SUMMARY_SQL: &str = "SELECT g.id, g.name, g.owner_uid, m.role, \
      FROM groups g JOIN group_members m ON m.group_id = g.id \
      WHERE m.user_id = ?1 ORDER BY g.created_at DESC";
 
-pub fn group_summary_via<E: RelExec + ?Sized>(exec: &E, me: &str) -> Result<Vec<GroupSummaryRow>> {
+pub async fn group_summary_via<E: RelExec + ?Sized>(exec: &E, me: &str) -> Result<Vec<GroupSummaryRow>> {
     let rows = exec.query_many(
         GROUP_SUMMARY_SQL,
         &[RelParam::Text(me.to_string())],
@@ -503,7 +505,7 @@ pub fn group_summary_via<E: RelExec + ?Sized>(exec: &E, me: &str) -> Result<Vec<
             RelKind::Text,
             RelKind::Int,
         ],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|mut row| {
             let member_count = row
