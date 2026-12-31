@@ -26,9 +26,10 @@ class TestTruthTest(unittest.TestCase):
         self.assertIn("找不到 ACTIONS 常量", text)
 
     def test_secret_forward_covers_both_production_fields(self) -> None:
-        text = _read("ui/src-tauri/tests/secret_chat.rs")
-        self.assertIn('["origin_conv", "from_conv"]', text)
-        self.assertIn("source_field", text)
+        # 转发源会话判定必须同时覆盖旧快照字段 origin_conv 与新桥字段 from_conv。
+        text = _read("ui/desktop-core/src/app_state/messaging.rs")
+        self.assertIn('.get("from_conv")', text)
+        self.assertIn('.get("origin_conv")', text)
 
 
 if __name__ == "__main__":

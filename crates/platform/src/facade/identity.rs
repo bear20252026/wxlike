@@ -358,7 +358,7 @@ impl AccountSessionsAsync for Platform {
         sid: &str,
     ) -> Result<bool> {
         if sid.is_empty() || sid.len() > 32 {
-            return Err(PlatformError::BadInput("sid malformed".into()));
+            return Err(PlatformError::BadInput("sid malformed"));
         }
         let Some(pool) = self.db().postgres_pool() else {
             let user = user_id.to_string();
