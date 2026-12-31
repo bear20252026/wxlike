@@ -487,7 +487,7 @@ impl SqliteStore {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
             })
             .map_err(map_sqlite)?;
-        Ok(rows.next().transpose().map_err(map_sqlite)?)
+        rows.next().transpose().map_err(map_sqlite)
     }
 
     /// 全部 scope 里的最高水位 seq。

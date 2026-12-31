@@ -143,8 +143,8 @@ impl AppState {
     ) -> Result<ClientCoreSendOutcome, String> {
         self.client_core_session()
             .ok_or_else(|| "client-core session 尚未就绪，已拒绝发送（fail-closed）".to_string())?;
-        let idem = wxlike_types::IdempotencyKey::parse(key)
-            .map_err(|err| format!("非法幂等键：{err}"))?;
+        let idem =
+            wxlike_types::IdempotencyKey::parse(key).map_err(|err| format!("非法幂等键：{err}"))?;
         let kind = wire
             .get("kind")
             .and_then(serde_json::Value::as_str)
@@ -173,17 +173,14 @@ impl AppState {
         }
         let action = wxlike_types::ActionId::parse("msg.send")
             .map_err(|err| format!("msg.send action id: {err}"))?;
-        let request = wxlike_types::ActionRequest::new(
-            action,
-            params,
-            wxlike_types::TraceId::derive(key),
-        )
-        .with_idempotency(idem);
+        let request =
+            wxlike_types::ActionRequest::new(action, params, wxlike_types::TraceId::derive(key))
+                .with_idempotency(idem);
         let outcome = self.dispatch_client_core(request)?;
         match outcome {
-            wxlike_types::ActionOutcome::Empty => Ok(ClientCoreSendOutcome::Accepted(
-                serde_json::json!({}),
-            )),
+            wxlike_types::ActionOutcome::Empty => {
+                Ok(ClientCoreSendOutcome::Accepted(serde_json::json!({})))
+            }
             wxlike_types::ActionOutcome::Ok { data }
                 if data.get("queued").and_then(serde_json::Value::as_bool) == Some(true) =>
             {
@@ -204,11 +201,14 @@ impl AppState {
             .client_core_session()
             .ok_or_else(|| "client-core session 尚未打开".to_string())?;
         let result = wait(session.dispatch(request));
-        result.into_payload().map_err(|err| err.to_string()).map(|data| {
-            data.map_or(wxlike_types::ActionOutcome::Empty, |data| {
-                wxlike_types::ActionOutcome::Ok { data }
+        result
+            .into_payload()
+            .map_err(|err| err.to_string())
+            .map(|data| {
+                data.map_or(wxlike_types::ActionOutcome::Empty, |data| {
+                    wxlike_types::ActionOutcome::Ok { data }
+                })
             })
-        })
     }
 }
 
@@ -223,13 +223,12 @@ pub(super) async fn open_client_core(
     let transport = Arc::new(HttpTransport::new(base_url));
     transport.set_token(token);
     let store = Arc::new(
-        SqliteStore::open(data_dir.join("client.db"))
-            .map_err(|err| format!("client.db: {err}"))?,
+        SqliteStore::open(data_dir.join("client.db")).map_err(|err| format!("client.db: {err}"))?,
     );
     let platform = Arc::new(FileLockPlatform::new(data_dir.join("client.lock")));
     let ports = Ports::new(
         transport.clone(),
-        store,
+        store.clone(),
         Arc::new(SystemClock::new()),
         secrets,
         platform,
@@ -261,9 +260,8 @@ mod tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
-        let secrets = Arc::new(
-            FileSecrets::open(dir.join("secrets.tsv")).expect("legacy file secrets"),
-        );
+        let secrets =
+            Arc::new(FileSecrets::open(dir.join("secrets.tsv")).expect("legacy file secrets"));
         let handle = open_client_core("http://127.0.0.1:1", &dir, secrets, Some("t".into()))
             .await
             .expect("open session");

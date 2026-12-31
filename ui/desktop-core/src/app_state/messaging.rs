@@ -95,7 +95,11 @@ pub(crate) fn rich_msg_body(kind: &str, body: &serde_json::Value) -> Result<MsgB
 
 impl AppState {
     /// 经共享核心执行一条 catalog 命令（内部助手；调用方负责规整 params）。
-    fn dispatch_action(&self, action: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    fn dispatch_action(
+        &self,
+        action: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
         let action_id = wxlike_types::ActionId::parse(action)
             .map_err(|err| format!("{action} action id: {err}"))?;
         let trace = wxlike_types::TraceId::derive(
@@ -107,7 +111,7 @@ impl AppState {
         let request = wxlike_types::ActionRequest::new(action_id, params, trace);
         match self.dispatch_client_core(request)? {
             wxlike_types::ActionOutcome::Empty => Ok(serde_json::json!({})),
-            wxlike_types::ActionOutcome::Ok { data } => Ok(data.unwrap_or(serde_json::json!({}))),
+            wxlike_types::ActionOutcome::Ok { data } => Ok(data),
             wxlike_types::ActionOutcome::Failed { error } => Err(error.to_string()),
         }
     }

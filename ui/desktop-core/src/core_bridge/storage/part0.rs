@@ -162,7 +162,9 @@ pub(crate) fn storage_media_dir(data_dir: &std::path::Path) -> std::path::PathBu
 }
 
 pub(crate) fn storage_db_path(state: &AppState) -> Option<std::path::PathBuf> {
-    with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf()))).ok()
+    with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf())))
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn act_storage_status<R: tauri::Runtime>(
@@ -613,7 +615,9 @@ pub(crate) fn act_backup_create<R: tauri::Runtime>(
     // WAL checkpoint 后原文件即完整快照；再复制一份，从副本里删掉本机凭据，
     // 绝不把 auth_token / 锁口令摘要带进备份。
     with_local(state, |s| {
-        let _ = s.lock_connection().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = s
+            .lock_connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     })?;
     let mut snapshot = path.as_os_str().to_owned();

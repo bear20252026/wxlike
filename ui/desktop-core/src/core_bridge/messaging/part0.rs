@@ -73,7 +73,7 @@ pub(crate) fn act_messaging_retry<R: tauri::Runtime>(
     let session = state
         .require_client_core_session()
         .map_err(BridgeError::Other)?;
-    let _ = wait(session.retry_outbox(&msg_id))
+    let _ = crate::util::wait(session.retry_outbox(&msg_id))
         .map_err(|e| BridgeError::Other(e.to_string()))?;
     Ok(json!({ "msg_id": msg_id, "state": "LOCAL_QUEUED" }))
 }
@@ -304,7 +304,8 @@ pub(crate) fn act_messaging_draft_clear<R: tauri::Runtime>(
 }
 
 pub(crate) fn outbox_pending(state: &AppState) -> i64 {
-    let guard = state.local_arc().lock().unwrap_or_else(PoisonError::into_inner);
+    let slot = state.local_arc();
+    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     guard
         .as_ref()
         .and_then(|store| store.outbox_pending_count().ok())

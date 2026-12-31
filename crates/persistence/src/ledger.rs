@@ -1,7 +1,7 @@
 //! 账本域跨后端 DTO（G00-04 PG repository）。
 //!
 //! 本模块只放回读行结构，不依赖 rusqlite / sqlx，也不定义端口 trait；账本仓储
-//! 异步端口 [`wxlike_ledger::repo::LedgerRepo`] 定义在 `wxlike-ledger`，
+//! 异步端口 `wxlike_ledger::repo::LedgerRepo` 定义在 `wxlike-ledger`，
 //! SQLite 与 PostgreSQL 实现分别为 `SqliteLedgerRepo` / `PgLedgerRepo`。
 //!
 //! 字段按**业务动作**口径对齐：金额一律最小单位 `i64`，时间一律 Unix 毫秒 `i64`。

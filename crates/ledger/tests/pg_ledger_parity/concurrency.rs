@@ -52,7 +52,7 @@ async fn pg_ledger_concurrency_no_overissue_and_idempotent() {
         }));
     }
     for h in handles {
-        match h.await.expect("join post_checked").unwrap() {
+        match h.await.expect("join post_checked") {
             Ok(_) => ok += 1,
             Err(LedgerError::InsufficientFunds(..)) => insufficient += 1,
             Err(e) => panic!("并发双写出现非预期错误: {e:?}"),

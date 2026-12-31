@@ -175,8 +175,8 @@ pub fn migrate_anonymous_scope_after_login(
         );
         return;
     };
-    let old_scope = persist_scope_key(server, None);
-    let new_scope = persist_scope_key(server, account_user_id);
+    let old_scope = persist_scope_key(&server, None);
+    let new_scope = persist_scope_key(&server, Some(account_user_id));
     match store.core_migrate_anonymous_scope(&old_scope, &new_scope) {
         Ok((events, watermarks)) => {
             if events + watermarks > 0 {

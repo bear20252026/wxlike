@@ -197,12 +197,12 @@ pub fn ensure_local<R: tauri::Runtime>(
 
 pub fn with_local<T>(
     state: &AppState,
-    f: impl FnOnce(&SqliteStore) -> anyhow::Result<T>,
+    f: impl FnOnce(&SqliteStore) -> Result<T, wxlike_client_core::ports::StoreError>,
 ) -> Result<T, BridgeError> {
     let slot = state.local_arc();
     let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     match guard.as_ref() {
-        Some(store) => f(store).map_err(|e| BridgeError::Other(format!("本地库操作失败：{e:#}"))),
+        Some(store) => f(store).map_err(|e| BridgeError::Other(format!("本地库操作失败：{e}"))),
         None => Err(BridgeError::Other("本地库未打开（先登录）".into())),
     }
 }
