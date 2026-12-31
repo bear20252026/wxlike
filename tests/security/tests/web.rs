@@ -221,22 +221,23 @@ async fn read_surfaces_return_json_not_html() {
 
 /// WEB-009：视频控制面的匿名闸门。没有认证器时**拒绝**（fail closed），
 /// 不是"不校验"。
-#[test]
-fn video_caller_requires_auth() {
+#[tokio::test]
+async fn video_caller_requires_auth() {
     let empty = axum::http::HeaderMap::new();
     // `VideoAuth` 是钩子；这里验证 trait 能拿到 header 层面的判断，
     // 真正的装配在 server 里（那边用平台会话表实现）。
     struct NeverAuth;
+    #[async_trait::async_trait]
     impl VideoAuth for NeverAuth {
-        fn caller(&self, _h: &axum::http::HeaderMap) -> Option<String> {
+        async fn caller(&self, _h: &axum::http::HeaderMap) -> Option<String> {
             None
         }
     }
-    assert!(NeverAuth.caller(&empty).is_none());
+    assert!(NeverAuth.caller(&empty).await.is_none());
     let mut with_token = axum::http::HeaderMap::new();
     with_token.insert(header::AUTHORIZATION, "Bearer x".parse().unwrap());
     assert!(
-        NeverAuth.caller(&with_token).is_none(),
+        NeverAuth.caller(&with_token).await.is_none(),
         "无凭据的请求不能被认成调用者"
     );
 }

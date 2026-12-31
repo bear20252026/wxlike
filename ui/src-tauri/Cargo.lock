@@ -8855,8 +8855,6 @@ dependencies = [
  "wxlike-commerce",
  "wxlike-core",
  "wxlike-desktop-core",
- "wxlike-mq",
- "wxlike-net",
  "wxlike-platform",
  "wxlike-server",
  "wxlike-translation",
