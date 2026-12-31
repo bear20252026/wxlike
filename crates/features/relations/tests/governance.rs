@@ -28,7 +28,9 @@ async fn freeze_blocks_member_writes_and_unfreeze_restores() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2", "u3"], group::Visibility::Public);
 
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
     assert!(!e.already);
     assert_eq!(e.before["state"], "active");
     assert_eq!(e.after["state"], "frozen");
@@ -44,7 +46,9 @@ async fn freeze_blocks_member_writes_and_unfreeze_restores() {
     assert!(!group::may_invite(&conn, "u1", &id, "u9").unwrap());
 
     // 解冻恢复写权限。
-    let un = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_200).await.unwrap();
+    let un = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_200)
+        .await
+        .unwrap();
     assert!(!un.already);
     assert_eq!(un.after["state"], "active");
     let g = group::groups_of(&conn, "u1")
@@ -59,11 +63,19 @@ async fn freeze_blocks_member_writes_and_unfreeze_restores() {
 async fn freeze_and_unfreeze_are_idempotent() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
-    let again = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200).await.unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
+    let again = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200)
+        .await
+        .unwrap();
     assert!(again.already);
-    governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).await.unwrap();
-    let again = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400).await.unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300)
+        .await
+        .unwrap();
+    let again = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400)
+        .await
+        .unwrap();
     assert!(again.already);
 }
 
@@ -120,7 +132,9 @@ async fn transfer_requires_new_owner_and_existing_member() {
 async fn dissolve_is_terminal_and_notifies_members() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2", "u3"], group::Visibility::Public);
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100).await.unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100)
+        .await
+        .unwrap();
     assert!(!e.already);
     assert_eq!(e.after["state"], "dissolved");
     assert!(e.events.iter().any(|ev| matches!(
@@ -158,8 +172,12 @@ async fn dissolve_is_terminal_and_notifies_members() {
 async fn frozen_group_can_be_dissolved_and_stays_dissolved() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200).await.unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200)
+        .await
+        .unwrap();
     assert_eq!(e.after["state"], "dissolved");
     // 解散后解冻被拒（终态优先）。
     assert!(matches!(
@@ -172,7 +190,9 @@ async fn frozen_group_can_be_dissolved_and_stays_dissolved() {
 async fn every_action_leaves_a_reviewable_reason() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
     let mut c = cmd(&id, GroupAction::Transfer);
     c.new_owner = Some("u2".into());
     c.reason = "原群主失联，移交运营".into();

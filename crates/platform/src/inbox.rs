@@ -31,11 +31,12 @@ async fn list(
     let me = authed.user_id.clone();
     let before_seq = q.before_seq;
     let limit = q.limit.unwrap_or(page::DEFAULT_PAGE);
-    let (items, next, has_more, unread) = async { let p = &platform; 
+    let (items, next, has_more, unread) = async {
+        let p = &platform;
         let (items, next, has_more) = p.notifications(&me, before_seq, limit).await?;
         let unread = p.unread_notifications(&me).await?;
         Ok::<_, crate::PlatformError>((items, next, has_more, unread))
-     }
+    }
     .await?;
     Ok(Json(serde_json::json!({
         "items": items,
@@ -62,11 +63,12 @@ async fn mark_read(
     let me = authed.user_id.clone();
     let up_to_seq = body.up_to_seq;
     let ids = body.ids;
-    let (changed, unread) = async { let p = &platform; 
+    let (changed, unread) = async {
+        let p = &platform;
         let changed = p.mark_notifications_read(&me, up_to_seq, &ids).await?;
         let unread = p.unread_notifications(&me).await?;
         Ok::<_, crate::PlatformError>((changed, unread))
-     }
+    }
     .await?;
     Ok(Json(serde_json::json!({
         "updated": changed,

@@ -109,12 +109,14 @@ fn flags_of(row: Option<&GovRow>, now: i64) -> (bool, bool) {
 
 /// 端口版：读治理行（无行 = 从未处置）。
 async fn load_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Option<GovRow>> {
-    let Some(row) = exec.query(
-        "SELECT suspended, disabled, suspended_until_ms FROM identity_user_governance \
+    let Some(row) = exec
+        .query(
+            "SELECT suspended, disabled, suspended_until_ms FROM identity_user_governance \
          WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int, ColKind::Int, ColKind::OptInt],
-    ).await?
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int, ColKind::Int, ColKind::OptInt],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -146,7 +148,8 @@ pub async fn user_state_with<E: SqlExec + ?Sized>(
     user_id: &str,
     now: i64,
 ) -> Result<UserState> {
-    Ok(load_with(exec, user_id).await?
+    Ok(load_with(exec, user_id)
+        .await?
         .map(|r| r.state(now))
         .unwrap_or(UserState::Active))
 }
@@ -186,7 +189,8 @@ pub struct GovernCommit {
 impl GovernCommit {
     /// 提交后发布：先镜像 `users` 补列，再派发进程内事件。
     pub async fn finish(self, port: &dyn PlatformGovernancePort) -> Result<GovernEffect> {
-        port.mirror_user_state(&self.target, self.suspended, self.disabled, self.until_ms).await?;
+        port.mirror_user_state(&self.target, self.suspended, self.disabled, self.until_ms)
+            .await?;
         port.dispatch(&self.effect.events);
         Ok(self.effect)
     }
@@ -204,23 +208,28 @@ async fn revoke_all_sessions_with<E: SqlExec + ?Sized>(
     target: &str,
     now: i64,
 ) -> Result<usize> {
-    let revoked = exec.exec(
-        "DELETE FROM sessions WHERE user_id = ?1",
-        &[SqlParam::Text(target.to_string())],
-    ).await?;
+    let revoked = exec
+        .exec(
+            "DELETE FROM sessions WHERE user_id = ?1",
+            &[SqlParam::Text(target.to_string())],
+        )
+        .await?;
     exec.exec(
         "DELETE FROM identity_session_meta WHERE user_id = ?1",
         &[SqlParam::Text(target.to_string())],
-    ).await?;
+    )
+    .await?;
     exec.exec(
         "DELETE FROM identity_session_token WHERE user_id = ?1",
         &[SqlParam::Text(target.to_string())],
-    ).await?;
+    )
+    .await?;
     crate::refresh::revoke_user_with(exec, target, now).await?;
     exec.exec(
         "DELETE FROM identity_step_up WHERE user_id = ?1",
         &[SqlParam::Text(target.to_string())],
-    ).await?;
+    )
+    .await?;
     Ok(revoked)
 }
 
@@ -366,7 +375,8 @@ async fn close_tx_with<E: SqlExec + ?Sized>(
             already,
             at: now,
         },
-    ).await?;
+    )
+    .await?;
     Ok(WriteOutcome {
         after_row,
         after_state,
@@ -442,7 +452,8 @@ async fn apply_suspend_mutation<E: SqlExec + ?Sized>(
             SqlParam::Text(prep.actor.to_string()),
             SqlParam::Int(now),
         ],
-    ).await?;
+    )
+    .await?;
     revoke_all_sessions_with(exec, &prep.target, now).await
 }
 
@@ -521,7 +532,8 @@ pub async fn unsuspend_tx<E: SqlExec + ?Sized>(
                 SqlParam::Text(prep.actor.to_string()),
                 SqlParam::Int(now),
             ],
-        ).await?;
+        )
+        .await?;
     }
     let out = close_tx_with(exec, &prep, "unsuspend", cmd, 0, already, now).await?;
     Ok(commit_of(&CommitOfInput {
@@ -591,7 +603,8 @@ pub async fn set_disabled_tx<E: SqlExec + ?Sized>(
                 SqlParam::Text(prep.actor.to_string()),
                 SqlParam::Int(now),
             ],
-        ).await?;
+        )
+        .await?;
         if disabled {
             sessions_revoked = revoke_all_sessions_with(exec, &prep.target, now).await?;
         }
@@ -636,7 +649,10 @@ pub async fn settle_expired(
 }
 
 /// 端口版到期结算：返回每个被结算用户的 [`GovernCommit`]，提交后逐个发布。
-pub async fn settle_expired_tx<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Vec<GovernCommit>> {
+pub async fn settle_expired_tx<E: SqlExec + ?Sized>(
+    exec: &E,
+    now: i64,
+) -> Result<Vec<GovernCommit>> {
     let expired = expired_suspensions_with(exec, now).await?;
     let mut commits = Vec::new();
     for user_id in expired {
@@ -665,12 +681,14 @@ pub async fn settle_expired_tx<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Resul
 }
 
 async fn expired_suspensions_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<Vec<String>> {
-    let rows = exec.query_many(
-        "SELECT user_id FROM identity_user_governance \
+    let rows = exec
+        .query_many(
+            "SELECT user_id FROM identity_user_governance \
          WHERE suspended = 1 AND suspended_until_ms IS NOT NULL AND suspended_until_ms <= ?1",
-        &[SqlParam::Int(now)],
-        &[ColKind::Text],
-    ).await?;
+            &[SqlParam::Int(now)],
+            &[ColKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| match row.into_iter().next() {
             Some(SqlValue::Text(v)) => Ok(v),
@@ -681,12 +699,14 @@ async fn expired_suspensions_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Re
 
 /// 解封一行；返回是否真的改到了（并发下可能已被别人结算）。
 async fn clear_expiry_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<bool> {
-    let n = exec.exec(
-        "UPDATE identity_user_governance SET suspended = 0, suspended_until_ms = NULL, \
+    let n = exec
+        .exec(
+            "UPDATE identity_user_governance SET suspended = 0, suspended_until_ms = NULL, \
          updated_at = ?2 WHERE user_id = ?1 AND suspended = 1 \
          AND suspended_until_ms IS NOT NULL AND suspended_until_ms <= ?2",
-        &[SqlParam::Text(user_id.to_string()), SqlParam::Int(now)],
-    ).await?;
+            &[SqlParam::Text(user_id.to_string()), SqlParam::Int(now)],
+        )
+        .await?;
     Ok(n > 0)
 }
 
@@ -713,7 +733,8 @@ async fn audit_expiry_with<E: SqlExec + ?Sized>(
             already: false,
             at: now,
         },
-    ).await
+    )
+    .await
 }
 
 /// 端口版打标签：一条语句，事务由调用方决定。
@@ -739,7 +760,8 @@ pub async fn add_label_with<E: SqlExec + ?Sized>(
             SqlParam::Text(label),
             SqlParam::Int(now),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -756,7 +778,8 @@ pub async fn remove_label_with<E: SqlExec + ?Sized>(
     exec.exec(
         "DELETE FROM identity_governance_label WHERE user_id = ?1 AND label = ?2",
         &[SqlParam::Text(target), SqlParam::Text(label.to_string())],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -797,9 +820,15 @@ mod tests {
     async fn no_row_means_active() {
         let conn = db();
         assert_eq!(
-            user_state_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1).await.unwrap(),
+            user_state_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1)
+                .await
+                .unwrap(),
             UserState::Active
         );
-        assert!(ensure_user_active_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1).await.is_ok());
+        assert!(
+            ensure_user_active_with(&crate::sqlport::SqliteExec(&conn), "nobody", 1)
+                .await
+                .is_ok()
+        );
     }
 }

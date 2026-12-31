@@ -92,7 +92,8 @@ pub async fn upsert_group_announcement_via<E: RelExec + ?Sized>(
             RelParam::Text(pinned_by.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 const GROUP_ANNOUNCEMENT_SQL: &str =
@@ -102,11 +103,13 @@ pub async fn group_announcement_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupAnnouncementRow>> {
-    let Some(mut row) = exec.query(
-        GROUP_ANNOUNCEMENT_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    ).await?
+    let Some(mut row) = exec
+        .query(
+            GROUP_ANNOUNCEMENT_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -141,7 +144,8 @@ pub async fn upsert_group_member_mute_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Int(until_ms),
         ],
-    ).await
+    )
+    .await
 }
 
 const DELETE_MEMBER_MUTE_SQL: &str = "DELETE FROM group_mutes WHERE group_id = ?1 AND user_id = ?2";
@@ -158,7 +162,8 @@ pub async fn delete_group_member_mute_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 const MUTE_UNTIL_SQL: &str =
@@ -169,14 +174,16 @@ pub async fn group_member_mute_until_via<E: RelExec + ?Sized>(
     group_id: &str,
     user_id: &str,
 ) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        MUTE_UNTIL_SQL,
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user_id.to_string()),
-        ],
-        &[RelKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            MUTE_UNTIL_SQL,
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user_id.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -205,19 +212,25 @@ pub async fn set_group_all_muted_via<E: RelExec + ?Sized>(
             RelParam::Int(on as i64),
             RelParam::Text(group_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 const ALL_MUTED_SQL: &str = "SELECT all_muted FROM groups WHERE id = ?1";
 
 /// 读全员禁言原始 0/1；群不存在返回 `None`（平台 repo 据此补 NotFound，
 /// 保持历史非 optional `query_row` 的错误映射）。
-pub async fn group_all_muted_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        ALL_MUTED_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Int],
-    ).await?
+pub async fn group_all_muted_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+) -> Result<Option<i64>> {
+    let Some(row) = exec
+        .query(
+            ALL_MUTED_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -246,7 +259,8 @@ pub async fn set_group_join_approval_via<E: RelExec + ?Sized>(
             RelParam::Int(on as i64),
             RelParam::Text(group_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 const JOIN_APPROVAL_SQL: &str = "SELECT approval FROM groups WHERE id = ?1";
@@ -256,11 +270,13 @@ pub async fn group_join_approval_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        JOIN_APPROVAL_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            JOIN_APPROVAL_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -294,7 +310,8 @@ pub async fn insert_group_invite_via<E: RelExec + ?Sized>(
             RelParam::Text(created_by.to_string()),
             RelParam::Int(expires_at),
         ],
-    ).await
+    )
+    .await
 }
 
 const INVITE_SQL: &str = "SELECT group_id, expires_at FROM group_invites WHERE token = ?1";
@@ -303,11 +320,13 @@ pub async fn group_invite_via<E: RelExec + ?Sized>(
     exec: &E,
     token: &str,
 ) -> Result<Option<GroupInviteRow>> {
-    let Some(mut row) = exec.query(
-        INVITE_SQL,
-        &[RelParam::Text(token.to_string())],
-        &[RelKind::Text, RelKind::Int],
-    ).await?
+    let Some(mut row) = exec
+        .query(
+            INVITE_SQL,
+            &[RelParam::Text(token.to_string())],
+            &[RelKind::Text, RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -338,7 +357,8 @@ pub async fn upsert_group_join_request_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 const JOIN_REQUESTS_SQL: &str = "SELECT user_id, requested_at FROM group_join_requests WHERE group_id = ?1 AND status = 'pending' ORDER BY requested_at";
@@ -347,11 +367,13 @@ pub async fn group_join_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Vec<GroupJoinRequestRow>> {
-    let rows = exec.query_many(
-        JOIN_REQUESTS_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text, RelKind::Int],
-    ).await?;
+    let rows = exec
+        .query_many(
+            JOIN_REQUESTS_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text, RelKind::Int],
+        )
+        .await?;
     rows.into_iter()
         .map(|mut row| {
             let requested_at = row
@@ -378,14 +400,16 @@ pub async fn group_join_request_status_via<E: RelExec + ?Sized>(
     group_id: &str,
     user_id: &str,
 ) -> Result<Option<String>> {
-    let Some(row) = exec.query(
-        JOIN_REQUEST_STATUS_SQL,
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user_id.to_string()),
-        ],
-        &[RelKind::Text],
-    ).await?
+    let Some(row) = exec
+        .query(
+            JOIN_REQUEST_STATUS_SQL,
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user_id.to_string()),
+            ],
+            &[RelKind::Text],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -414,7 +438,8 @@ pub async fn update_group_join_request_status_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -441,7 +466,8 @@ pub async fn insert_group_mention_via<E: RelExec + ?Sized>(
             RelParam::Text(mentioned_user_id.to_string()),
             RelParam::Int(created_at),
         ],
-    ).await
+    )
+    .await
 }
 
 const GROUP_MENTIONS_FOR_USER_SQL: &str = "SELECT message_id, group_id, sender_id, created_at FROM group_mentions WHERE group_id = ?1 AND mentioned_user_id = ?2 AND created_at > ?3 ORDER BY created_at ASC, message_id ASC LIMIT ?4";
@@ -454,16 +480,18 @@ pub async fn group_mentions_for_user_via<E: RelExec + ?Sized>(
     since_ms: i64,
     limit: i64,
 ) -> Result<Vec<GroupMentionRow>> {
-    let rows = exec.query_many(
-        GROUP_MENTIONS_FOR_USER_SQL,
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user_id.to_string()),
-            RelParam::Int(since_ms),
-            RelParam::Int(limit),
-        ],
-        &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    ).await?;
+    let rows = exec
+        .query_many(
+            GROUP_MENTIONS_FOR_USER_SQL,
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user_id.to_string()),
+                RelParam::Int(since_ms),
+                RelParam::Int(limit),
+            ],
+            &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
+        )
+        .await?;
     rows.into_iter()
         .map(|mut row| {
             let created_at = row
@@ -500,7 +528,9 @@ mod tests {
     use rusqlite::Connection;
 
     async fn seed_group(conn: &Connection, id: &str) {
-        insert_group_row_via(conn, id, "管理群", "u1", 1_000).await.unwrap();
+        insert_group_row_via(conn, id, "管理群", "u1", 1_000)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -510,11 +540,14 @@ mod tests {
         assert_eq!(group_announcement_via(&conn, "g1").await.unwrap(), None);
 
         assert_eq!(
-            upsert_group_announcement_via(&conn, "g1", "第一版", "m1", "u1", 1_000).await.unwrap(),
+            upsert_group_announcement_via(&conn, "g1", "第一版", "m1", "u1", 1_000)
+                .await
+                .unwrap(),
             1
         );
         let a = group_announcement_via(&conn, "g1")
-            .await.unwrap()
+            .await
+            .unwrap()
             .expect("announcement");
         assert_eq!(a.text, "第一版");
         assert_eq!(a.media_id, "m1");
@@ -522,9 +555,12 @@ mod tests {
         assert_eq!(a.updated_at, 1_000);
 
         // 同主键 UPSERT：更新而非新增。
-        upsert_group_announcement_via(&conn, "g1", "第二版", "", "u2", 2_000).await.unwrap();
+        upsert_group_announcement_via(&conn, "g1", "第二版", "", "u2", 2_000)
+            .await
+            .unwrap();
         let a = group_announcement_via(&conn, "g1")
-            .await.unwrap()
+            .await
+            .unwrap()
             .expect("announcement");
         assert_eq!(a.text, "第二版");
         assert_eq!(a.media_id, "");
@@ -537,28 +573,50 @@ mod tests {
         let conn = db();
         seed_group(&conn, "g1").await;
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
             None
         );
 
-        upsert_group_member_mute_via(&conn, "g1", "u2", 5_000).await.unwrap();
+        upsert_group_member_mute_via(&conn, "g1", "u2", 5_000)
+            .await
+            .unwrap();
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
             Some(5_000)
         );
 
         // 重复 UPSERT 覆盖截止时间。
-        upsert_group_member_mute_via(&conn, "g1", "u2", 9_000).await.unwrap();
+        upsert_group_member_mute_via(&conn, "g1", "u2", 9_000)
+            .await
+            .unwrap();
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
+            group_member_mute_until_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
             Some(9_000)
         );
 
         // 删除命中 1 行；重复删除 0 行。
-        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").await.unwrap(), 1);
-        assert_eq!(delete_group_member_mute_via(&conn, "g1", "u2").await.unwrap(), 0);
         assert_eq!(
-            group_member_mute_until_via(&conn, "g1", "u2").await.unwrap(),
+            delete_group_member_mute_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            delete_group_member_mute_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            group_member_mute_until_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
             None
         );
     }
@@ -572,16 +630,23 @@ mod tests {
         assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(0));
         assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(0));
         assert_eq!(group_all_muted_via(&conn, "missing").await.unwrap(), None);
-        assert_eq!(group_join_approval_via(&conn, "missing").await.unwrap(), None);
+        assert_eq!(
+            group_join_approval_via(&conn, "missing").await.unwrap(),
+            None
+        );
 
         set_group_all_muted_via(&conn, "g1", true).await.unwrap();
         assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(1));
         set_group_all_muted_via(&conn, "g1", false).await.unwrap();
         assert_eq!(group_all_muted_via(&conn, "g1").await.unwrap(), Some(0));
 
-        set_group_join_approval_via(&conn, "g1", true).await.unwrap();
+        set_group_join_approval_via(&conn, "g1", true)
+            .await
+            .unwrap();
         assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(1));
-        set_group_join_approval_via(&conn, "g1", false).await.unwrap();
+        set_group_join_approval_via(&conn, "g1", false)
+            .await
+            .unwrap();
         assert_eq!(group_join_approval_via(&conn, "g1").await.unwrap(), Some(0));
     }
 
@@ -591,8 +656,13 @@ mod tests {
         seed_group(&conn, "g1").await;
         assert_eq!(group_invite_via(&conn, "nope").await.unwrap(), None);
 
-        insert_group_invite_via(&conn, "tok1", "g1", "u1", 9_999).await.unwrap();
-        let inv = group_invite_via(&conn, "tok1").await.unwrap().expect("invite");
+        insert_group_invite_via(&conn, "tok1", "g1", "u1", 9_999)
+            .await
+            .unwrap();
+        let inv = group_invite_via(&conn, "tok1")
+            .await
+            .unwrap()
+            .expect("invite");
         assert_eq!(inv.group_id, "g1");
         assert_eq!(inv.expires_at, 9_999);
     }
@@ -604,19 +674,31 @@ mod tests {
 
         // 初始无申请。
         assert_eq!(
-            group_join_request_status_via(&conn, "g1", "u2").await.unwrap(),
+            group_join_request_status_via(&conn, "g1", "u2")
+                .await
+                .unwrap(),
             None
         );
-        assert!(group_join_requests_via(&conn, "g1").await.unwrap().is_empty());
+        assert!(group_join_requests_via(&conn, "g1")
+            .await
+            .unwrap()
+            .is_empty());
 
-        upsert_group_join_request_via(&conn, "g1", "u2", 1_000).await.unwrap();
-        upsert_group_join_request_via(&conn, "g1", "u3", 1_200).await.unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u2", 1_000)
+            .await
+            .unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u3", 1_200)
+            .await
+            .unwrap();
         // 重复提交重置为 pending 并刷新时间。
-        upsert_group_join_request_via(&conn, "g1", "u2", 1_500).await.unwrap();
+        upsert_group_join_request_via(&conn, "g1", "u2", 1_500)
+            .await
+            .unwrap();
 
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u2")
-                .await.unwrap()
+                .await
+                .unwrap()
                 .as_deref(),
             Some("pending")
         );
@@ -634,10 +716,13 @@ mod tests {
         assert_eq!(pending[1].requested_at, 1_500);
 
         // 批准后不再出现在 pending 列表；状态可读。
-        update_group_join_request_status_via(&conn, "g1", "u2", "approved").await.unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u2", "approved")
+            .await
+            .unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u2")
-                .await.unwrap()
+                .await
+                .unwrap()
                 .as_deref(),
             Some("approved")
         );
@@ -651,17 +736,23 @@ mod tests {
         );
 
         // 管理员可从 rejected 重新批准（无条件 UPDATE）。
-        update_group_join_request_status_via(&conn, "g1", "u3", "rejected").await.unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u3", "rejected")
+            .await
+            .unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u3")
-                .await.unwrap()
+                .await
+                .unwrap()
                 .as_deref(),
             Some("rejected")
         );
-        update_group_join_request_status_via(&conn, "g1", "u3", "approved").await.unwrap();
+        update_group_join_request_status_via(&conn, "g1", "u3", "approved")
+            .await
+            .unwrap();
         assert_eq!(
             group_join_request_status_via(&conn, "g1", "u3")
-                .await.unwrap()
+                .await
+                .unwrap()
                 .as_deref(),
             Some("approved")
         );
@@ -674,18 +765,28 @@ mod tests {
 
         // 同一 (message, mentioned) 重复落库：第二次 0 行（主键 DO NOTHING）。
         assert_eq!(
-            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).await.unwrap(),
+            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000)
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(
-            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000).await.unwrap(),
+            insert_group_mention_via(&conn, "g1", "m1", "u1", "u2", 1_000)
+                .await
+                .unwrap(),
             0
         );
-        insert_group_mention_via(&conn, "g1", "m2", "u1", "u2", 1_100).await.unwrap();
-        insert_group_mention_via(&conn, "g1", "m3", "u1", "u3", 1_200).await.unwrap();
+        insert_group_mention_via(&conn, "g1", "m2", "u1", "u2", 1_100)
+            .await
+            .unwrap();
+        insert_group_mention_via(&conn, "g1", "m3", "u1", "u3", 1_200)
+            .await
+            .unwrap();
 
         // 只拉发给 u2 的、since 严格大于 0，按 created_at ASC, message_id ASC。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 100).await.unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 100)
+            .await
+            .unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].message_id, "m1");
         assert_eq!(got[1].message_id, "m2");
@@ -693,7 +794,9 @@ mod tests {
         assert_eq!(got[0].sender_id, "u1");
 
         // 游标严格大于：since=1_000 只留 m2。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 1_000, 100).await.unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 1_000, 100)
+            .await
+            .unwrap();
         assert_eq!(
             got.iter()
                 .map(|m| m.message_id.as_str())
@@ -702,12 +805,16 @@ mod tests {
         );
 
         // limit 夹紧由调用方负责；这里验证 LIMIT 生效。
-        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 1).await.unwrap();
+        let got = group_mentions_for_user_via(&conn, "g1", "u2", 0, 1)
+            .await
+            .unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].message_id, "m1");
 
         // u3 只收到 m3（按 mentioned_user_id 隔离）。
-        let u3 = group_mentions_for_user_via(&conn, "g1", "u3", 0, 100).await.unwrap();
+        let u3 = group_mentions_for_user_via(&conn, "g1", "u3", 0, 100)
+            .await
+            .unwrap();
         assert_eq!(u3.len(), 1);
         assert_eq!(u3[0].message_id, "m3");
     }

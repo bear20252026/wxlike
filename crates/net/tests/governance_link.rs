@@ -343,7 +343,8 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     let grant = session::open(
         &conn,
         &operator,
@@ -353,7 +354,8 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
 
     // 受害者连上 hub（StaticAuth 下 token 即 user_id）。
     let mut peer = Peer::attach(&hub);
@@ -362,7 +364,8 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
 
     let receipt = state
         .admin_suspend_direct(&grant.access_token, &victim, "spam", None, "ops", "")
-        .await.expect("embedded admin direct suspend");
+        .await
+        .expect("embedded admin direct suspend");
     assert!(
         receipt["sessions_revoked"].as_u64().unwrap() >= 1,
         "封禁应撤销会话: {receipt}"

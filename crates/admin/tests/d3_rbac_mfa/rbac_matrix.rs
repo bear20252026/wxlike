@@ -292,7 +292,8 @@ async fn mute_action_carries_its_duration_and_ban_needs_superadmin() {
             wxlike_report::Reason::Fraud,
             "疑似诈骗号",
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     p.triage_report(&fresh.id, "seed", "先分诊").await.unwrap();
     let (status, body) = call(
         &router,

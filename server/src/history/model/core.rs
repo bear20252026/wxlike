@@ -44,7 +44,10 @@ pub async fn allowed_convs(
     archive: &dyn HistoryArchivePort,
     user_id: &str,
 ) -> Vec<String> {
-    let mut convs = platform.rel_groups_of_user(user_id).await.unwrap_or_default();
+    let mut convs = platform
+        .rel_groups_of_user(user_id)
+        .await
+        .unwrap_or_default();
     // 与旧实现 `if let Ok(all) = store.list_conversations()` 一致：归档会话列表
     // 故障时不阻断群聊可见性（群成员由 platform 权威裁决），仅跳过直聊补全。
     match archive.list_conversations().await {

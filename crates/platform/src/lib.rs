@@ -197,9 +197,12 @@ async fn audit_self(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = async { let p = &platform; p.audit_of(&actor, 100).await }
-        .await
-        .unwrap_or_default();
+    let rows = async {
+        let p = &platform;
+        p.audit_of(&actor, 100).await
+    }
+    .await
+    .unwrap_or_default();
     Ok(Json(serde_json::json!({
         "entries": rows.into_iter().map(|(at, action, target, detail)| {
             serde_json::json!({
@@ -534,7 +537,7 @@ impl Platform {
     }
 
     /// 好友判定；端口未装配时 fail-closed 为 `false`（生产由 server 注入）。
-    pub(crate) async fn rel_are_friends (&self, a: &str, b: &str) -> Result<bool> {
+    pub(crate) async fn rel_are_friends(&self, a: &str, b: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.are_friends(a, b).await,
             None => Ok(false),
@@ -542,7 +545,7 @@ impl Platform {
     }
 
     /// 拉黑判定；端口未装配时按"已拉黑"fail-closed（密钥认领等安全闸门）。
-    pub(crate) async fn rel_is_blocked (&self, user: &str, by: &str) -> Result<bool> {
+    pub(crate) async fn rel_is_blocked(&self, user: &str, by: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.is_blocked(user, by).await,
             None => Ok(true),
@@ -550,7 +553,7 @@ impl Platform {
     }
 
     /// 共同群 id；端口未装配时返回空列表（资料页同群富化降级为无同群）。
-    pub(crate) async fn rel_shared_group_ids (&self, a: &str, b: &str) -> Result<Vec<String>> {
+    pub(crate) async fn rel_shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
             Some(facts) => facts.shared_group_ids(a, b).await,
             None => Ok(Vec::new()),
@@ -558,7 +561,10 @@ impl Platform {
     }
 
     /// 群成员缓存快照；端口未装配时返回 `None`（调用方回退到频道/NotFound 路径）。
-    pub(crate) async fn rel_cached_group_members (&self, group_id: &str) -> Result<Option<Vec<String>>> {
+    pub(crate) async fn rel_cached_group_members(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<Vec<String>>> {
         match self.relation_facts() {
             Some(facts) => facts.cached_group_members(group_id).await,
             None => Ok(None),
@@ -566,7 +572,7 @@ impl Platform {
     }
 
     /// 群成员判定；端口未装配时 fail-closed 为 `false`（会话参与者闸门）。
-    pub async fn rel_is_group_member (&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.is_group_member(group_id, user_id).await,
             None => Ok(false),
@@ -574,7 +580,7 @@ impl Platform {
     }
 
     /// 用户所在群 id 列表；端口未装配时返回空列表。
-    pub async fn rel_groups_of_user (&self, user_id: &str) -> Result<Vec<String>> {
+    pub async fn rel_groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
             Some(facts) => facts.groups_of_user(user_id).await,
             None => Ok(Vec::new()),
@@ -582,7 +588,7 @@ impl Platform {
     }
 
     /// 群成员角色；端口未装配时按非成员返回 `Forbidden`（调用方 `.ok()` 降级）。
-    pub async fn rel_role_of (&self, group_id: &str, user_id: &str) -> Result<String> {
+    pub async fn rel_role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
         match self.relation_facts() {
             Some(facts) => facts.role_of(group_id, user_id).await,
             None => Err(PlatformError::Forbidden),
@@ -590,7 +596,7 @@ impl Platform {
     }
 
     /// 群是否存在；端口未装配时返回 `false`。
-    pub async fn rel_group_exists (&self, group_id: &str) -> Result<bool> {
+    pub async fn rel_group_exists(&self, group_id: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.group_exists(group_id).await,
             None => Ok(false),
@@ -598,7 +604,7 @@ impl Platform {
     }
 
     /// 群禁言判定；端口未装配时 fail-open 为 `false`（hub 投递策略自身再兜底）。
-    pub async fn rel_is_muted (&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.is_muted(group_id, user_id).await,
             None => Ok(false),
@@ -606,7 +612,7 @@ impl Platform {
     }
 
     /// 陌生人请求是否已接受；端口未装配时返回 `false`。
-    pub async fn rel_stranger_accepted (&self, from: &str, to: &str) -> Result<bool> {
+    pub async fn rel_stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
         match self.relation_facts() {
             Some(facts) => facts.stranger_accepted(from, to).await,
             None => Ok(false),
@@ -614,7 +620,7 @@ impl Platform {
     }
 
     /// 好友分组标签；端口未装配时返回 `None`。
-    pub async fn rel_friend_group (&self, owner: &str, friend: &str) -> Result<Option<String>> {
+    pub async fn rel_friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
         match self.relation_facts() {
             Some(facts) => facts.friend_group(owner, friend).await,
             None => Ok(None),
@@ -767,6 +773,15 @@ impl Platform {
 }
 
 #[cfg(test)]
+pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(f)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -823,13 +838,4 @@ mod tests {
         assert!(validate::id("deadbeef").is_ok());
         assert!(validate::id("../../etc/passwd").is_err());
     }
-}
-
-#[cfg(test)]
-pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime")
-        .block_on(f)
 }

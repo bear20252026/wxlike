@@ -71,7 +71,8 @@ impl Platform {
             enabled,
             ttl_ms as i64,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         Ok(SecretState {
             conv_id,
             enabled,
@@ -122,7 +123,9 @@ impl Platform {
 
     async fn identity_of(&self, user_id: &str) -> Result<String> {
         let c = self.db().acquire();
-        secret_repo::identity(&c, user_id).await?.ok_or(PlatformError::NotFound)
+        secret_repo::identity(&c, user_id)
+            .await?
+            .ok_or(PlatformError::NotFound)
     }
 
     /// 记录"我已核对过对方安全码"。`peer_identity` 与当前密钥不一致时拒绝，
@@ -147,12 +150,17 @@ impl Platform {
             user_id,
             peer_identity,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 
     /// 核对状态：`Some(at_ms)` 且密钥未变才算已核对。
-    pub(crate) async fn verification_of(&self, user_id: &str, peer_id: &str) -> Result<Option<i64>> {
+    pub(crate) async fn verification_of(
+        &self,
+        user_id: &str,
+        peer_id: &str,
+    ) -> Result<Option<i64>> {
         let conv = crate::direct_conv_id(user_id, peer_id);
         let current = self.identity_of(peer_id).await?;
         let c = self.db().acquire();

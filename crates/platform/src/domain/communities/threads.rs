@@ -108,13 +108,17 @@ impl Platform {
 
     async fn thread_community(&self, thread: &str) -> Result<String> {
         let c = self.db().acquire();
-        repo_thread_community(&c, thread).await?.ok_or(PlatformError::NotFound)
+        repo_thread_community(&c, thread)
+            .await?
+            .ok_or(PlatformError::NotFound)
     }
 
     /// 话题属于哪个频道：推送要挂回频道会话，客户端才认得这条信封。
     async fn thread_channel(&self, thread: &str) -> Result<String> {
         let c = self.db().acquire();
-        repo_thread_channel(&c, thread).await?.ok_or(PlatformError::NotFound)
+        repo_thread_channel(&c, thread)
+            .await?
+            .ok_or(PlatformError::NotFound)
     }
 
     /// 话题内回复的**写入部分**：落话题自持序列（绝不写频道信箱，不变式 3），
@@ -134,19 +138,15 @@ impl Platform {
         let thread = validate::id(thread)?;
         let actor = validate::id(actor)?;
         let channel = self.thread_channel(thread).await?;
-        self.require_in_channel(&channel, actor, crate::domain::perms::Perm::PostMessage).await?;
+        self.require_in_channel(&channel, actor, crate::domain::perms::Perm::PostMessage)
+            .await?;
         if text.is_empty() || text.chars().count() > 5_000 {
             return Err(PlatformError::BadInput("text required"));
         }
         let seq = {
             let c = self.db().acquire();
-            repo_insert_thread_message(
-                &c,
-                thread,
-                actor,
-                text,
-                wxlike_core::types::now_ms() as i64,
-            ).await?
+            repo_insert_thread_message(&c, thread, actor, text, wxlike_core::types::now_ms() as i64)
+                .await?
         };
         let to: Vec<String> = {
             let roster = self.thread_fanout(thread).await?;
@@ -242,7 +242,10 @@ async fn insert_thread_with_subs(
     actor: &str,
     now: i64,
 ) -> Result<()> {
-    db.with_tx(move |c| async move { repo_insert_thread(&c, id, channel, root_seq, title, actor, now).await }).await
+    db.with_tx(move |c| async move {
+        repo_insert_thread(&c, id, channel, root_seq, title, actor, now).await
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -271,7 +274,8 @@ mod security_tests {
         let community = p.create_community(&owner, "社群", 10).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(p.create_thread(&channel, &owner, 1, "   ").await.is_err());
         assert!(p.create_thread(&channel, &owner, 1, "").await.is_err());
     }

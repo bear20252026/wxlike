@@ -6,12 +6,20 @@ use crate::Platform;
 /// Messaging 门面的免打扰切片：hub 决策层查会话级通知规则。
 #[async_trait::async_trait]
 pub trait MessagingPrefs {
-    async fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>>;
+    async fn notification_rule(
+        &self,
+        user: &str,
+        conv: &str,
+    ) -> Result<Option<crate::NotificationRule>>;
 }
 
 #[async_trait::async_trait]
 impl MessagingPrefs for Platform {
-    async fn notification_rule(&self, user: &str, conv: &str) -> Result<Option<crate::NotificationRule>> {
+    async fn notification_rule(
+        &self,
+        user: &str,
+        conv: &str,
+    ) -> Result<Option<crate::NotificationRule>> {
         Platform::notification_rule(self, user, conv).await
     }
 }

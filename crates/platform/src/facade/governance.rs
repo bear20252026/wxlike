@@ -56,7 +56,11 @@ impl ModerationDesk for Platform {
 #[async_trait::async_trait]
 pub trait AuditTrail {
     async fn audit(&self, actor: &str, action: &str, target: &str, detail: &str);
-    async fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>>;
+    async fn audit_of(
+        &self,
+        actor: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, String)>>;
 }
 
 #[async_trait::async_trait]
@@ -65,7 +69,11 @@ impl AuditTrail for Platform {
         Platform::audit(self, actor, action, target, detail).await
     }
 
-    async fn audit_of(&self, actor: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>> {
+    async fn audit_of(
+        &self,
+        actor: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, String, String, String)>> {
         Platform::audit_of(self, actor, limit).await
     }
 }
@@ -83,9 +91,17 @@ pub trait ReportDesk {
     ) -> Result<wxlike_report::Ticket>;
     async fn report(&self, id: &str) -> Result<Option<wxlike_report::Ticket>>;
     async fn reports_by(&self, reporter: &str, limit: usize) -> Result<Vec<wxlike_report::Ticket>>;
-    async fn report_queue(&self, state: Option<&str>, limit: usize)
-        -> Result<Vec<wxlike_report::Ticket>>;
-    async fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
+    async fn report_queue(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<wxlike_report::Ticket>>;
+    async fn triage_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket>;
     async fn act_on_report(
         &self,
         id: &str,
@@ -93,8 +109,18 @@ pub trait ReportDesk {
         action: wxlike_report::Action,
         note: &str,
     ) -> Result<wxlike_report::Ticket>;
-    async fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
-    async fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket>;
+    async fn close_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket>;
+    async fn reject_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket>;
 }
 
 #[async_trait::async_trait]
@@ -126,7 +152,12 @@ impl ReportDesk for Platform {
         Platform::report_queue(self, state, limit).await
     }
 
-    async fn triage_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+    async fn triage_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket> {
         Platform::triage_report(self, id, actor, note).await
     }
 
@@ -140,11 +171,21 @@ impl ReportDesk for Platform {
         Platform::act_on_report(self, id, actor, action, note).await
     }
 
-    async fn close_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+    async fn close_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket> {
         Platform::close_report(self, id, actor, note).await
     }
 
-    async fn reject_report(&self, id: &str, actor: &str, note: &str) -> Result<wxlike_report::Ticket> {
+    async fn reject_report(
+        &self,
+        id: &str,
+        actor: &str,
+        note: &str,
+    ) -> Result<wxlike_report::Ticket> {
         Platform::reject_report(self, id, actor, note).await
     }
 }

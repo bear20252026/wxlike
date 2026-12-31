@@ -12,8 +12,8 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusqlite::Connection;
 use rusqlite::params_from_iter;
+use rusqlite::Connection;
 use sqlx::pool::PoolConnection;
 use sqlx::{PgPool, Postgres};
 use tokio::sync::Mutex as TokioMutex;
@@ -30,7 +30,7 @@ pub mod sql_port;
 // #684 3B-2f：`params!` 与存储行扩展供 server 关系挂载仓储复用，提升为 `pub`。
 // `params!` 以 `#[macro_export]` 定义在 port.rs，落在 crate 根后在此再导出到 `storage`。
 pub use crate::params;
-pub use port::{OwnedRow, OptionalExt, Param, Params, SqliteValue, StorageRow, ToParam};
+pub use port::{OptionalExt, OwnedRow, Param, Params, SqliteValue, StorageRow, ToParam};
 #[path = "db/schema.rs"]
 mod schema;
 
@@ -335,7 +335,6 @@ pub enum StorageConnection {
         conn: Arc<TokioMutex<PoolConnection<Postgres>>>,
     },
 }
-
 
 /// SQLite 阻塞任务：先在 async 侧取 gate（普通操作），再把 rusqlite 闭包
 /// 丢到阻塞池执行；闭包产出 owned 值后回 async 线程。

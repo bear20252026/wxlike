@@ -6,8 +6,8 @@
 //! history / media / discover / stack hub）经这些窄 trait 访问关系事实，
 //! 不直接依赖具体服务类型。
 
-use wxlike_platform::Result;
 use async_trait::async_trait;
+use wxlike_platform::Result;
 
 use super::domain::friends::{ChangeRow, FriendRow, RequestRow};
 use super::domain::groups::GroupQrJoinability;
@@ -62,7 +62,11 @@ pub trait SocialRelations {
     async fn friends(&self, me: &str) -> Result<Vec<FriendRow>>;
     async fn changes(&self, me: &str, since: i64, limit: i64) -> Result<Vec<ChangeRow>>;
     async fn changes_head(&self, me: &str) -> Result<i64>;
-    async fn may_message(&self, from: &str, to: &str) -> Result<wxlike_relations::port::MessageGate>;
+    async fn may_message(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<wxlike_relations::port::MessageGate>;
     async fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>>;
 }
 
@@ -80,7 +84,11 @@ impl SocialRelations for RelationsService {
         self.changes_head(me).await
     }
 
-    async fn may_message(&self, from: &str, to: &str) -> Result<wxlike_relations::port::MessageGate> {
+    async fn may_message(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<wxlike_relations::port::MessageGate> {
         self.may_message(from, to).await
     }
 
@@ -93,7 +101,11 @@ impl SocialRelations for RelationsService {
 #[async_trait]
 pub trait GroupMembership {
     async fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>>;
-    async fn group_qr_joinability(&self, group_id: &str, user_id: &str) -> Result<GroupQrJoinability>;
+    async fn group_qr_joinability(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> Result<GroupQrJoinability>;
     async fn may_join_by_qr(&self, group_id: &str, user_id: &str) -> Result<bool>;
 }
 
@@ -103,7 +115,11 @@ impl GroupMembership for RelationsService {
         self.groups_of_user(user_id).await
     }
 
-    async fn group_qr_joinability(&self, group_id: &str, user_id: &str) -> Result<GroupQrJoinability> {
+    async fn group_qr_joinability(
+        &self,
+        group_id: &str,
+        user_id: &str,
+    ) -> Result<GroupQrJoinability> {
         self.group_qr_joinability(group_id, user_id).await
     }
 
@@ -141,7 +157,13 @@ pub trait GroupModeration {
     async fn is_muted(&self, group: &str, user: &str) -> Result<bool>;
 
     /// 管理员设置群成员禁言到 `until_ms`；`0` 表示解除。
-    async fn set_member_mute(&self, group: &str, actor: &str, target: &str, until_ms: u64) -> Result<()>;
+    async fn set_member_mute(
+        &self,
+        group: &str,
+        actor: &str,
+        target: &str,
+        until_ms: u64,
+    ) -> Result<()>;
 }
 
 #[async_trait]
@@ -150,7 +172,13 @@ impl GroupModeration for RelationsService {
         self.is_muted(group, user).await
     }
 
-    async fn set_member_mute(&self, group: &str, actor: &str, target: &str, until_ms: u64) -> Result<()> {
+    async fn set_member_mute(
+        &self,
+        group: &str,
+        actor: &str,
+        target: &str,
+        until_ms: u64,
+    ) -> Result<()> {
         self.set_member_mute(group, actor, target, until_ms).await
     }
 }
@@ -202,7 +230,8 @@ impl wxlike_platform::RelationFacts for RelationsService {
     async fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
         // 复用好友列表（含 friend_group 标签），不重写 SQL。
         Ok(self
-            .friends(owner).await?
+            .friends(owner)
+            .await?
             .into_iter()
             .find(|f| f.friend_id == friend)
             .map(|f| f.friend_group)

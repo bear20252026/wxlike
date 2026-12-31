@@ -100,14 +100,9 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let pending = governance::suspend_tx(
-            &StorageSqlExec(&c),
-            operator_token,
-            cmd,
-            now,
-        )
-        .await
-        .map_err(PlatformError::from)?;
+        let pending = governance::suspend_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+            .await
+            .map_err(PlatformError::from)?;
         pending.finish(&self.governance).await.map_err(id_err)
     }
 
@@ -119,14 +114,9 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let pending = governance::unsuspend_tx(
-            &StorageSqlExec(&c),
-            operator_token,
-            cmd,
-            now,
-        )
-        .await
-        .map_err(PlatformError::from)?;
+        let pending = governance::unsuspend_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+            .await
+            .map_err(PlatformError::from)?;
         pending.finish(&self.governance).await.map_err(id_err)
     }
 
@@ -138,14 +128,9 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let effect = governance::revoke_device_tx(
-            &StorageSqlExec(&c),
-            operator_token,
-            cmd,
-            now,
-        )
-        .await
-        .map_err(PlatformError::from)?;
+        let effect = governance::revoke_device_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+            .await
+            .map_err(PlatformError::from)?;
         // 事件必须在事务提交后派发：提交失败时不能先告诉平台"设备已下线"。
         self.governance.dispatch(&effect.events);
         Ok(effect)
@@ -297,7 +282,8 @@ impl Platform {
             &format!("admin.privacy.{kind}.start"),
             target,
             &format!("trace={trace} reason={reason}"),
-        ).await;
+        )
+        .await;
         Ok(view)
     }
 

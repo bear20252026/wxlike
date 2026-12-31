@@ -93,7 +93,8 @@ async fn scalar_int<E: RelExec + ?Sized>(
     what: &'static str,
 ) -> Result<i64> {
     let row = exec
-        .query(sql, params, &[RelKind::Int]).await?
+        .query(sql, params, &[RelKind::Int])
+        .await?
         .ok_or_else(|| RelError::Corrupt(what))?;
     row.into_iter()
         .next()
@@ -112,11 +113,13 @@ pub async fn group_header_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupHeaderRow>> {
-    let Some(row) = exec.query(
-        GROUP_HEADER_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            GROUP_HEADER_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text, RelKind::Text, RelKind::Text, RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -154,7 +157,8 @@ pub async fn group_exists_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> 
             GROUP_EXISTS_SQL,
             &[RelParam::Text(group_id.to_string())],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .is_some())
 }
 
@@ -168,11 +172,13 @@ pub async fn group_members_version_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        GROUP_MEMBERS_VERSION_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            GROUP_MEMBERS_VERSION_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Int],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -187,12 +193,17 @@ pub async fn group_members_version_via<E: RelExec + ?Sized>(
 /// 群主 id（平台 `owner_of`；群不存在 `None`）。
 const GROUP_OWNER_SQL: &str = "SELECT owner_uid FROM groups WHERE id = ?1";
 
-pub async fn group_owner_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Option<String>> {
-    let Some(row) = exec.query(
-        GROUP_OWNER_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text],
-    ).await?
+pub async fn group_owner_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+) -> Result<Option<String>> {
+    let Some(row) = exec
+        .query(
+            GROUP_OWNER_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -211,11 +222,13 @@ pub async fn group_meta_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Option<GroupMetaRow>> {
-    let Some(row) = exec.query(
-        GROUP_META_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text, RelKind::OptInt],
-    ).await?
+    let Some(row) = exec
+        .query(
+            GROUP_META_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text, RelKind::OptInt],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -250,14 +263,16 @@ pub async fn group_member_role_via<E: RelExec + ?Sized>(
     group_id: &str,
     user_id: &str,
 ) -> Result<Option<String>> {
-    let Some(row) = exec.query(
-        GROUP_MEMBER_ROLE_SQL,
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user_id.to_string()),
-        ],
-        &[RelKind::Text],
-    ).await?
+    let Some(row) = exec
+        .query(
+            GROUP_MEMBER_ROLE_SQL,
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user_id.to_string()),
+            ],
+            &[RelKind::Text],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -277,11 +292,13 @@ pub async fn group_members_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
 ) -> Result<Vec<GroupMemberRow>> {
-    let rows = exec.query_many(
-        GROUP_MEMBERS_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &MEMBER_KINDS,
-    ).await?;
+    let rows = exec
+        .query_many(
+            GROUP_MEMBERS_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &MEMBER_KINDS,
+        )
+        .await?;
     map_member_rows(rows)
 }
 
@@ -292,12 +309,17 @@ pub async fn group_members_via<E: RelExec + ?Sized>(
 const GROUP_MEMBER_IDS_SQL: &str =
     "SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY joined_at";
 
-pub async fn group_member_ids_via<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
-    let rows = exec.query_many(
-        GROUP_MEMBER_IDS_SQL,
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text],
-    ).await?;
+pub async fn group_member_ids_via<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+) -> Result<Vec<String>> {
+    let rows = exec
+        .query_many(
+            GROUP_MEMBER_IDS_SQL,
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -352,7 +374,8 @@ pub async fn group_has_member_via<E: RelExec + ?Sized>(
                 RelParam::Text(user_id.to_string()),
             ],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .is_some())
 }
 
@@ -360,12 +383,17 @@ pub async fn group_has_member_via<E: RelExec + ?Sized>(
 const GROUP_IDS_OF_USER_SQL: &str =
     "SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id";
 
-pub async fn group_ids_of_user_via<E: RelExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<String>> {
-    let rows = exec.query_many(
-        GROUP_IDS_OF_USER_SQL,
-        &[RelParam::Text(user_id.to_string())],
-        &[RelKind::Text],
-    ).await?;
+pub async fn group_ids_of_user_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+) -> Result<Vec<String>> {
+    let rows = exec
+        .query_many(
+            GROUP_IDS_OF_USER_SQL,
+            &[RelParam::Text(user_id.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -425,26 +453,30 @@ pub async fn group_members_page_via<E: RelExec + ?Sized>(
     let Some(after) = after_user.filter(|u| !u.is_empty()) else {
         let sql = members_page_sql_via(false, unlimited);
         let rows = if unlimited {
-            exec.query_many(sql, &[RelParam::Text(group_id.to_string())], &MEMBER_KINDS).await?
+            exec.query_many(sql, &[RelParam::Text(group_id.to_string())], &MEMBER_KINDS)
+                .await?
         } else {
             exec.query_many(
                 sql,
                 &[RelParam::Text(group_id.to_string()), RelParam::Int(limit)],
                 &MEMBER_KINDS,
-            ).await?
+            )
+            .await?
         };
         return map_member_rows(rows);
     };
 
     // 先取游标行的 joined_at；游标不存在（已退群 / 被踢）→ 空页。
-    let cursor = exec.query(
-        "SELECT joined_at FROM group_members WHERE group_id = ?1 AND user_id = ?2",
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(after.to_string()),
-        ],
-        &[RelKind::Int],
-    ).await?;
+    let cursor = exec
+        .query(
+            "SELECT joined_at FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(after.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?;
     let Some(mut cursor_row) = cursor else {
         return Ok(Vec::new());
     };
@@ -463,7 +495,8 @@ pub async fn group_members_page_via<E: RelExec + ?Sized>(
                 RelParam::Text(after.to_string()),
             ],
             &MEMBER_KINDS,
-        ).await?
+        )
+        .await?
     } else {
         exec.query_many(
             sql,
@@ -474,7 +507,8 @@ pub async fn group_members_page_via<E: RelExec + ?Sized>(
                 RelParam::Int(limit),
             ],
             &MEMBER_KINDS,
-        ).await?
+        )
+        .await?
     };
     map_member_rows(rows)
 }
@@ -494,18 +528,23 @@ const GROUP_SUMMARY_SQL: &str = "SELECT g.id, g.name, g.owner_uid, m.role, \
      FROM groups g JOIN group_members m ON m.group_id = g.id \
      WHERE m.user_id = ?1 ORDER BY g.created_at DESC";
 
-pub async fn group_summary_via<E: RelExec + ?Sized>(exec: &E, me: &str) -> Result<Vec<GroupSummaryRow>> {
-    let rows = exec.query_many(
-        GROUP_SUMMARY_SQL,
-        &[RelParam::Text(me.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    ).await?;
+pub async fn group_summary_via<E: RelExec + ?Sized>(
+    exec: &E,
+    me: &str,
+) -> Result<Vec<GroupSummaryRow>> {
+    let rows = exec
+        .query_many(
+            GROUP_SUMMARY_SQL,
+            &[RelParam::Text(me.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     rows.into_iter()
         .map(|mut row| {
             let member_count = row
@@ -547,12 +586,18 @@ mod tests {
     use rusqlite::Connection;
 
     async fn seed_group(conn: &Connection, id: &str, owner: &str, created_at: i64) {
-        insert_group_row_via(conn, id, &format!("群{id}"), owner, created_at).await.unwrap();
-        insert_group_member_via(conn, id, owner, "owner", created_at).await.unwrap();
+        insert_group_row_via(conn, id, &format!("群{id}"), owner, created_at)
+            .await
+            .unwrap();
+        insert_group_member_via(conn, id, owner, "owner", created_at)
+            .await
+            .unwrap();
     }
 
     async fn seed_member(conn: &Connection, group: &str, user: &str, role: &str, joined_at: i64) {
-        insert_group_member_via(conn, group, user, role, joined_at).await.unwrap();
+        insert_group_member_via(conn, group, user, role, joined_at)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -563,23 +608,37 @@ mod tests {
         assert!(group_exists_via(&conn, "g1").await.unwrap());
         assert!(!group_exists_via(&conn, "missing").await.unwrap());
 
-        let header = group_header_via(&conn, "g1").await.unwrap().expect("header");
+        let header = group_header_via(&conn, "g1")
+            .await
+            .unwrap()
+            .expect("header");
         assert_eq!(header.id, "g1");
         assert_eq!(header.name, "群g1");
         assert_eq!(header.owner_uid, "u1");
         assert_eq!(header.created_at, 1_000);
         assert_eq!(group_header_via(&conn, "missing").await.unwrap(), None);
 
-        assert_eq!(group_owner_via(&conn, "g1").await.unwrap().as_deref(), Some("u1"));
+        assert_eq!(
+            group_owner_via(&conn, "g1").await.unwrap().as_deref(),
+            Some("u1")
+        );
         assert_eq!(group_owner_via(&conn, "missing").await.unwrap(), None);
 
         // 规范 schema 幂等补列默认 0（与平台 `INTEGER NOT NULL DEFAULT 0` 对齐）。
-        assert_eq!(group_members_version_via(&conn, "g1").await.unwrap(), Some(0));
-        assert_eq!(group_members_version_via(&conn, "missing").await.unwrap(), None);
+        assert_eq!(
+            group_members_version_via(&conn, "g1").await.unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            group_members_version_via(&conn, "missing").await.unwrap(),
+            None
+        );
 
         // 无 group_meta 行 → None（平台折成 public / 未解散）。
         assert_eq!(group_meta_via(&conn, "g1").await.unwrap(), None);
-        mark_group_dissolved_via(&conn, "g1", 2_000, "u1").await.unwrap();
+        mark_group_dissolved_via(&conn, "g1", 2_000, "u1")
+            .await
+            .unwrap();
         let meta = group_meta_via(&conn, "g1").await.unwrap().expect("meta");
         assert_eq!(meta.visibility, "public");
         assert_eq!(meta.dissolved_at, Some(2_000));
@@ -614,10 +673,16 @@ mod tests {
         assert!(group_has_member_via(&conn, "g1", "u2").await.unwrap());
         assert!(!group_has_member_via(&conn, "g1", "nobody").await.unwrap());
         assert_eq!(
-            group_member_role_via(&conn, "g1", "u3").await.unwrap().as_deref(),
+            group_member_role_via(&conn, "g1", "u3")
+                .await
+                .unwrap()
+                .as_deref(),
             Some("admin")
         );
-        assert_eq!(group_member_role_via(&conn, "g1", "nobody").await.unwrap(), None);
+        assert_eq!(
+            group_member_role_via(&conn, "g1", "nobody").await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
@@ -639,25 +704,33 @@ mod tests {
         );
 
         // 游标之后 limit=2（游标行 joined_at 来自库内查询）。
-        let p2 = group_members_page_via(&conn, "g1", Some("m1"), 2).await.unwrap();
+        let p2 = group_members_page_via(&conn, "g1", Some("m1"), 2)
+            .await
+            .unwrap();
         assert_eq!(
             p2.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(),
             vec!["m2", "m3"]
         );
 
         // 游标之后不限量（负数哨兵 → 省略 LIMIT）。
-        let p3 = group_members_page_via(&conn, "g1", Some("m3"), -1).await.unwrap();
+        let p3 = group_members_page_via(&conn, "g1", Some("m3"), -1)
+            .await
+            .unwrap();
         assert_eq!(
             p3.iter().map(|m| m.user_id.as_str()).collect::<Vec<_>>(),
             vec!["m4", "m5"]
         );
 
         // 最后一人之后 → 空页。
-        let p4 = group_members_page_via(&conn, "g1", Some("m5"), 10).await.unwrap();
+        let p4 = group_members_page_via(&conn, "g1", Some("m5"), 10)
+            .await
+            .unwrap();
         assert!(p4.is_empty());
 
         // 死游标（不在群里）→ 空页，不从头给。
-        let pz = group_members_page_via(&conn, "g1", Some("outsider"), 10).await.unwrap();
+        let pz = group_members_page_via(&conn, "g1", Some("outsider"), 10)
+            .await
+            .unwrap();
         assert!(pz.is_empty());
 
         // limit=0 → 空页。
@@ -665,7 +738,9 @@ mod tests {
         assert!(p0.is_empty());
 
         // 空串游标等同无游标。
-        let pempty = group_members_page_via(&conn, "g1", Some(""), 1).await.unwrap();
+        let pempty = group_members_page_via(&conn, "g1", Some(""), 1)
+            .await
+            .unwrap();
         assert_eq!(pempty.len(), 1);
     }
 

@@ -23,11 +23,13 @@ async fn channel_unread_ack_and_sync_over_http() {
 
     let cid = state
         .create_community(&alice, "team", 100)
-        .await.expect("community");
+        .await
+        .expect("community");
     state.join_community(&cid, &bob).await.expect("join");
     let ch = state
         .create_channel(&cid, &alice, "general", "text")
-        .await.expect("channel");
+        .await
+        .expect("channel");
 
     for i in 0..3 {
         state
@@ -168,7 +170,10 @@ async fn group_conv_mailbox_requires_membership() {
     let (bob, tb) = signup(&router, "bob").await;
     let (_eve, te) = signup(&router, "eve").await;
 
-    let g = state.create_group(&alice, "g", &[bob]).await.expect("group");
+    let g = state
+        .create_group(&alice, "g", &[bob])
+        .await
+        .expect("group");
 
     let (status, body) = common::call(
         &router,
@@ -196,11 +201,13 @@ async fn channel_conv_mailbox_requires_membership() {
 
     let cid = state
         .create_community(&alice, "team", 100)
-        .await.expect("community");
+        .await
+        .expect("community");
     state.join_community(&cid, &bob).await.expect("join");
     let ch = state
         .create_channel(&cid, &alice, "general", "text")
-        .await.expect("channel");
+        .await
+        .expect("channel");
 
     let (status, body) = common::call(
         &router,

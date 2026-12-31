@@ -216,10 +216,7 @@ impl AdminOpsDesk for Platform {
         reason: &str,
         trace: &str,
     ) -> std::result::Result<Value, ApiError> {
-        json(Platform::admin_privacy_start(
-            self, token, target, kind, actor, reason, trace,
-        )
-        .await?)
+        json(Platform::admin_privacy_start(self, token, target, kind, actor, reason, trace).await?)
     }
 
     async fn admin_privacy_job_direct(
@@ -256,8 +253,8 @@ impl AdminOpsDesk for Platform {
         target: &str,
         job: &str,
     ) -> std::result::Result<Vec<u8>, ApiError> {
-        let (kind, reference) = Platform::admin_privacy_artifact_ref(self, token, target, job)
-            .await?;
+        let (kind, reference) =
+            Platform::admin_privacy_artifact_ref(self, token, target, job).await?;
         if kind == "delete" {
             Ok(reference.into_bytes())
         } else {

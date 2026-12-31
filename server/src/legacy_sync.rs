@@ -22,16 +22,16 @@ where
                     let rt = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
-                        .expect("legacy sync bridge runtime");
+                        .unwrap_or_else(|err| panic!("legacy sync bridge runtime: {err}"));
                     rt.block_on(fut)
                 })
                 .join()
-                .expect("legacy sync bridge thread")
+                .unwrap_or_else(|_| panic!("legacy sync bridge thread panicked"))
         });
     }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("legacy sync bridge runtime");
+        .unwrap_or_else(|err| panic!("legacy sync bridge runtime: {err}"));
     rt.block_on(fut)
 }

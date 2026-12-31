@@ -119,7 +119,11 @@ pub trait AccountSessions {
     async fn revoke_session(&self, token: &str) -> Result<()>;
 
     /// 列出该用户的会话；`current_token` 标出“当前会话”。
-    async fn sessions_of(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::SessionRow>>;
+    async fn sessions_of(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::SessionRow>>;
 
     /// 按 `sid` 吊销一条会话；`false` = 本来就不存在/已吊销。
     async fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool>;
@@ -149,7 +153,8 @@ pub trait AccountSessions {
         audience: &str,
         ttl_ms: u64,
     ) -> Result<SessionPair> {
-        self.issue_session_pair_with_device(user_id, audience, ttl_ms, None).await
+        self.issue_session_pair_with_device(user_id, audience, ttl_ms, None)
+            .await
     }
 
     /// 同 [`Self::issue_session_pair`]，额外落设备明细到平台 `sessions` 行；
@@ -171,7 +176,8 @@ pub trait AccountSessions {
         ttl_ms: u64,
         device: Option<&SessionDevice>,
     ) -> Result<SessionPair> {
-        self.issue_session_pair_with_device(user_id, "admin", ttl_ms, device).await
+        self.issue_session_pair_with_device(user_id, "admin", ttl_ms, device)
+            .await
     }
 
     /// 用 refresh token 旋转签发新的 access + refresh：旧 refresh 立即失效
@@ -261,12 +267,13 @@ impl AccountSessionsAsync for Platform {
         let Some(pool) = self.db().postgres_pool() else {
             let user = user_id.to_string();
             let token = current_token.to_string();
-            return async { let p = &self; 
+            return async {
+                let p = &self;
                 p.touch_session(&token).await?;
                 let sessions = p.sessions_of(&user, &token).await?;
                 let devices = p.devices_of(&user).await?;
                 Ok((sessions, devices))
-             }
+            }
             .await;
         };
         let now = wxlike_core::types::now_ms() as i64;
@@ -425,11 +432,13 @@ impl AccountSessionsAsync for Platform {
         let Some(pool) = self.db().postgres_pool() else {
             let user = user_id.to_string();
             let token = keep_token.to_string();
-            return async { let p = &self; 
+            return async {
+                let p = &self;
                 let n = p.revoke_other_sessions(&user, &token).await?;
-                p.audit(&user, "session.revoke_others", "", &n.to_string()).await;
+                p.audit(&user, "session.revoke_others", "", &n.to_string())
+                    .await;
                 Ok(n)
-             }
+            }
             .await;
         };
         let keep = crate::auth::token_digest(keep_token);
@@ -464,7 +473,12 @@ impl AccountSessionsAsync for Platform {
         let Some(pool) = self.db().postgres_pool() else {
             let user = user_id.to_string();
             let token = current_token.to_string();
-            return async { let p = &self; p.device_views(&user, &token) }.await.await;
+            return async {
+                let p = &self;
+                p.device_views(&user, &token)
+            }
+            .await
+            .await;
         };
         let now = wxlike_core::types::now_ms() as i64;
         let digest = crate::auth::token_digest(current_token);
@@ -553,7 +567,11 @@ impl AccountSessions for Platform {
         Platform::revoke_session(self, token).await
     }
 
-    async fn sessions_of(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::SessionRow>> {
+    async fn sessions_of(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::SessionRow>> {
         Platform::sessions_of(self, user_id, current_token).await
     }
 
@@ -602,7 +620,8 @@ impl AccountSessions for Platform {
             &device_name,
             &ip,
             aud,
-        ).await?;
+        )
+        .await?;
         let expires_at = wxlike_core::types::now_ms() as i64 + ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
@@ -621,7 +640,9 @@ impl AccountSessions for Platform {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
             let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token).await?.map(|row| row.audience)
+            wxlike_identity::refresh::find_with(&exec, refresh_token)
+                .await?
+                .map(|row| row.audience)
         };
         let Some(audience) = audience else {
             return Err(PlatformError::Unauthorized);
@@ -656,7 +677,9 @@ impl AccountSessions for Platform {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
             let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token).await?.map(|row| row.audience)
+            wxlike_identity::refresh::find_with(&exec, refresh_token)
+                .await?
+                .map(|row| row.audience)
         };
         let Some(row_audience) = row_audience else {
             return Err(PlatformError::Unauthorized);
@@ -691,7 +714,11 @@ pub trait AccountDevices {
     async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize>;
 
     /// 该用户的脱敏设备列表（`current_token` 用于标记当前设备）。
-    async fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>>;
+    async fn device_views(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>>;
 }
 
 #[async_trait::async_trait]
@@ -708,7 +735,11 @@ impl AccountDevices for Platform {
         Platform::revoke_device(self, user_id, device_id).await
     }
 
-    async fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>> {
+    async fn device_views(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>> {
         Platform::device_views(self, user_id, current_token).await
     }
 }

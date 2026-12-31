@@ -218,7 +218,11 @@ pub async fn create_with<E: QrExec + ?Sized>(exec: &E, now: i64) -> Result<Ticke
 ///
 /// 建票只写 `secret_hash`（手机扫码凭据）与 pending 状态；PKCE verifier 由桌面端
 /// 生成并在 `bind_with` 提交，设备信息也在 bind 时落库——建票阶段不伪造设备。
-pub async fn create_with_ttl<E: QrExec + ?Sized>(exec: &E, now: i64, ttl_ms: i64) -> Result<Ticket> {
+pub async fn create_with_ttl<E: QrExec + ?Sized>(
+    exec: &E,
+    now: i64,
+    ttl_ms: i64,
+) -> Result<Ticket> {
     let ttl = if ttl_ms > 0 { ttl_ms } else { QR_TTL_MS };
     let id = random_hex(CHALLENGE_ID_BYTES);
     let secret = random_hex(CHALLENGE_BYTES);

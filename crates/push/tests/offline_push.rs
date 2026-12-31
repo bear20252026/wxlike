@@ -35,7 +35,8 @@ impl DeviceDirectory for PlatformDirectory {
     async fn devices_of(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
         Ok(self
             .0
-            .devices_of(user_id).await?
+            .devices_of(user_id)
+            .await?
             .into_iter()
             .map(|d| (d.platform, d.device_token))
             .collect())
@@ -75,7 +76,8 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "old-phone-token".into(),
             },
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     platform
         .register_device(
             &bob_id,
@@ -84,7 +86,8 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "new-phone-token".into(),
             },
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     platform
         .register_device(
             &bob_id,
@@ -93,7 +96,8 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "tablet-token".into(),
             },
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(platform.devices_of(&bob_id).await.unwrap().len(), 2);
 
     let provider = Arc::new(RecordingProvider::default());

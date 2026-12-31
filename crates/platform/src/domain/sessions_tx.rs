@@ -28,14 +28,18 @@ impl Platform {
         let c = self.db().acquire();
         let sid = BackendSessionsRepo::new(&c).sid_by_token(&digest).await?;
         let Some(sid) = sid.filter(|s| !s.is_empty()) else {
-            BackendSessionsRepo::new(&c).delete_by_token(&digest).await?;
+            BackendSessionsRepo::new(&c)
+                .delete_by_token(&digest)
+                .await?;
             return Ok(());
         };
         match wxlike_identity::session::logout_with(&StorageSqlExec(&c), user_id, &sid, now).await {
             Ok(_) => Ok(()),
             // 摘要行在同事务内已不存在/归属不符：退化为按摘要删除，保持幂等 204。
             Err(wxlike_identity::IdError::NotFound(_)) => {
-                BackendSessionsRepo::new(&c).delete_by_token(&digest).await?;
+                BackendSessionsRepo::new(&c)
+                    .delete_by_token(&digest)
+                    .await?;
                 Ok(())
             }
             Err(err) => Err(PlatformError::from(err)),
@@ -80,18 +84,20 @@ pub(crate) async fn insert_session_on(
     // 被封禁/停用的账号不再签发任何会话——登录、设备重登、内部签发全部
     // 经过这一个咽喉。临时封禁到期自动放行（域内惰性判定）。
     crate::domain::repo::sessions::ensure_active_port(c, user_id, now).await?;
-    BackendSessionsRepo::new(c).insert(&NewSession {
-        token: &token_digest,
-        user_id,
-        created_at: now,
-        expires_at: now.saturating_add(ttl_ms as i64),
-        sid: Some(&sid),
-        device_id,
-        device_name,
-        ip,
-        last_seen: now,
-        audience,
-    }).await?;
+    BackendSessionsRepo::new(c)
+        .insert(&NewSession {
+            token: &token_digest,
+            user_id,
+            created_at: now,
+            expires_at: now.saturating_add(ttl_ms as i64),
+            sid: Some(&sid),
+            device_id,
+            device_name,
+            ip,
+            last_seen: now,
+            audience,
+        })
+        .await?;
     Ok(token)
 }
 
@@ -103,7 +109,9 @@ pub(crate) async fn revoke_access_on_replay(
     sid: &str,
 ) -> Result<()> {
     if let Some(row) = refresh::find_with(&StorageSqlExec(c), raw).await? {
-        BackendSessionsRepo::new(c).revoke_by_sid(&row.user_id, sid).await?;
+        BackendSessionsRepo::new(c)
+            .revoke_by_sid(&row.user_id, sid)
+            .await?;
     }
     Ok(())
 }

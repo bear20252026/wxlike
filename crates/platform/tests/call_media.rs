@@ -66,7 +66,8 @@ async fn negotiation_through_relay_connects_and_carries_audio() {
             &alice,
             serde_json::from_value::<Signal>(invite).unwrap(),
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(dropped, 0);
 
     let inbox = state.take_call_signals(&conv, &bob).await.unwrap();
@@ -85,7 +86,8 @@ async fn negotiation_through_relay_connects_and_carries_audio() {
             &bob,
             serde_json::from_value::<Signal>(accept).unwrap(),
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     let inbox = state.take_call_signals(&conv, &alice).await.unwrap();
     assert_eq!(inbox.len(), 1);
     let SignalContent::Accept { sdp } = &inbox[0].content else {
@@ -143,7 +145,8 @@ async fn video_flag_survives_relay() {
     });
     state
         .post_call_signal(&conv, &alice, serde_json::from_value(body).unwrap())
-        .await.unwrap();
+        .await
+        .unwrap();
 
     let inbox = state.take_call_signals(&conv, &bob).await.unwrap();
     match &inbox[0].content {

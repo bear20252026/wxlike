@@ -65,30 +65,39 @@ const ACCOUNT_PURGE_RELATIONS_SQL: &[&str] = &[
 /// 半截删除）；本函数每条 DELETE 未命中返回 0、幂等可安全重跑。该环依赖精确时序，本地
 /// 无 PG 无法稳定复现，故不新增易 flaky 的 PG 死锁测试；CI 以 `--test-threads=1` 加
 /// env-gated `postgres_*` 用例覆盖串行化后的正常路径。
-pub async fn purge_account_relations_via<E: RelExec + ?Sized>(exec: &E, user_id: &str) -> Result<usize> {
+pub async fn purge_account_relations_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+) -> Result<usize> {
     let mut removed = 0usize;
     for sql in ACCOUNT_PURGE_RELATIONS_SQL {
-        removed += exec.exec(sql, &[RelParam::Text(user_id.to_string())]).await?;
+        removed += exec
+            .exec(sql, &[RelParam::Text(user_id.to_string())])
+            .await?;
     }
     // 先取该用户所属群并按 group_id 升序（同一事务内，快照一致）。
-    let group_ids = exec.query_many(
-        "SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id",
-        &[RelParam::Text(user_id.to_string())],
-        &[crate::exec::RelKind::Text],
-    ).await?;
+    let group_ids = exec
+        .query_many(
+            "SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id",
+            &[RelParam::Text(user_id.to_string())],
+            &[crate::exec::RelKind::Text],
+        )
+        .await?;
     for row in &group_ids {
         let group_id = row
             .first()
             .ok_or_else(|| crate::RelError::Corrupt("group_id column missing"))?
             .clone()
             .into_text()?;
-        removed += exec.exec(
-            "DELETE FROM group_members WHERE user_id = ?1 AND group_id = ?2",
-            &[
-                RelParam::Text(user_id.to_string()),
-                RelParam::Text(group_id),
-            ],
-        ).await?;
+        removed += exec
+            .exec(
+                "DELETE FROM group_members WHERE user_id = ?1 AND group_id = ?2",
+                &[
+                    RelParam::Text(user_id.to_string()),
+                    RelParam::Text(group_id),
+                ],
+            )
+            .await?;
     }
     Ok(removed)
 }
@@ -127,7 +136,9 @@ pub async fn purge_account_relations_labels_via<E: RelExec + ?Sized>(
 ) -> Result<usize> {
     let mut removed = 0usize;
     for sql in ACCOUNT_PURGE_RELATIONS_LABELS_SQL {
-        removed += exec.exec(sql, &[RelParam::Text(user_id.to_string())]).await?;
+        removed += exec
+            .exec(sql, &[RelParam::Text(user_id.to_string())])
+            .await?;
     }
     Ok(removed)
 }
@@ -299,7 +310,10 @@ mod tests {
         let conn = db();
 
         // 空库/不存在用户：6 条方向 DELETE 与群成员查询/删除全部 0 行，Ok 而非报错。
-        assert_eq!(purge_account_relations_via(&conn, "nobody").await.unwrap(), 0);
+        assert_eq!(
+            purge_account_relations_via(&conn, "nobody").await.unwrap(),
+            0
+        );
 
         conn.execute(
             "INSERT INTO friends(user_id, friend_id, created_at) VALUES(?1, ?2, ?3)",
@@ -435,7 +449,9 @@ mod tests {
         )
         .unwrap();
 
-        let removed = purge_account_relations_labels_via(&conn, "u1").await.unwrap();
+        let removed = purge_account_relations_labels_via(&conn, "u1")
+            .await
+            .unwrap();
         assert_eq!(removed, 14, "14 条 DELETE 各命中 1 行，合计 14");
 
         // 每张表的 u1 行都被清掉（方向列按平台原 WHERE 谓词）。
@@ -524,7 +540,12 @@ mod tests {
         );
 
         // 幂等：第二次清理全部 0 行，Ok 而非报错（注销重试安全）。
-        assert_eq!(purge_account_relations_labels_via(&conn, "u1").await.unwrap(), 0);
+        assert_eq!(
+            purge_account_relations_labels_via(&conn, "u1")
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -532,7 +553,9 @@ mod tests {
         let conn = db();
         // 空库/不存在用户：14 条 DELETE 全部 0 行，Ok。
         assert_eq!(
-            purge_account_relations_labels_via(&conn, "nobody").await.unwrap(),
+            purge_account_relations_labels_via(&conn, "nobody")
+                .await
+                .unwrap(),
             0
         );
 
@@ -542,8 +565,18 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(purge_account_relations_labels_via(&conn, "u1").await.unwrap(), 1);
-        assert_eq!(purge_account_relations_labels_via(&conn, "u1").await.unwrap(), 0);
+        assert_eq!(
+            purge_account_relations_labels_via(&conn, "u1")
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            purge_account_relations_labels_via(&conn, "u1")
+                .await
+                .unwrap(),
+            0
+        );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM user_stickers", &[]), 0);
     }
 
@@ -554,9 +587,7 @@ mod tests {
     }
 
     fn ready<T>(
-        fut: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<T>> + Send + '_>,
-        >,
+        fut: std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + Send + '_>>,
     ) -> Result<T> {
         use std::task::{Context, Poll};
         let waker = std::task::Waker::noop();
@@ -573,9 +604,8 @@ mod tests {
             &'b self,
             sql: &'b str,
             params: &'b [RelParam],
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<usize>> + Send + 'b>,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize>> + Send + 'b>>
+        {
             if sql.contains("DELETE FROM group_members") {
                 let texts: Vec<String> = params
                     .iter()
@@ -597,9 +627,8 @@ mod tests {
             kinds: &'b [crate::exec::RelKind],
         ) -> std::pin::Pin<
             Box<
-                dyn std::future::Future<
-                        Output = Result<Option<Vec<crate::exec::RelValue>>>,
-                    > + Send
+                dyn std::future::Future<Output = Result<Option<Vec<crate::exec::RelValue>>>>
+                    + Send
                     + 'b,
             >,
         > {
@@ -614,9 +643,8 @@ mod tests {
             kinds: &'b [crate::exec::RelKind],
         ) -> std::pin::Pin<
             Box<
-                dyn std::future::Future<
-                        Output = Result<Vec<Vec<crate::exec::RelValue>>>,
-                    > + Send
+                dyn std::future::Future<Output = Result<Vec<Vec<crate::exec::RelValue>>>>
+                    + Send
                     + 'b,
             >,
         > {
@@ -629,9 +657,7 @@ mod tests {
             sql: &'b str,
             params: &'b [RelParam],
             returning_col: &'b str,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<i64>> + Send + 'b>,
-        > {
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<i64>> + Send + 'b>> {
             let res = ready(self.conn.insert_returning(sql, params, returning_col));
             Box::pin(std::future::ready(res))
         }
@@ -662,19 +688,20 @@ mod tests {
         let removed = purge_account_relations_via(&recorder, "u1").await.unwrap();
         assert_eq!(removed, 3, "三个群成员行各删 1 行，合计 3");
 
-        let deletes = recorder.group_deletes.borrow();
-        assert_eq!(deletes.len(), 3, "每个群一条定向 DELETE");
-        let order: Vec<&str> = deletes.iter().map(|p| p[1].as_str()).collect();
-        assert_eq!(
-            order,
-            vec!["g1", "g10", "g2"],
-            "必须按 group_id 字典序升序，统一并发注销的 groups 行加锁顺序"
-        );
-        for params in deletes.iter() {
-            assert_eq!(params[0], "u1", "每条定向删除都绑定被注销用户");
-            assert_eq!(params.len(), 2, "user_id + group_id 两个参数");
+        {
+            let deletes = recorder.group_deletes.borrow();
+            assert_eq!(deletes.len(), 3, "每个群一条定向 DELETE");
+            let order: Vec<&str> = deletes.iter().map(|p| p[1].as_str()).collect();
+            assert_eq!(
+                order,
+                vec!["g1", "g10", "g2"],
+                "必须按 group_id 字典序升序，统一并发注销的 groups 行加锁顺序"
+            );
+            for params in deletes.iter() {
+                assert_eq!(params[0], "u1", "每条定向删除都绑定被注销用户");
+                assert_eq!(params.len(), 2, "user_id + group_id 两个参数");
+            }
         }
-        drop(deletes);
 
         assert_eq!(
             count(
@@ -698,7 +725,10 @@ mod tests {
             conn: &conn,
             group_deletes: std::cell::RefCell::new(Vec::new()),
         };
-        assert_eq!(purge_account_relations_via(&recorder2, "u1").await.unwrap(), 0);
+        assert_eq!(
+            purge_account_relations_via(&recorder2, "u1").await.unwrap(),
+            0
+        );
         assert!(recorder2.group_deletes.borrow().is_empty());
     }
 }

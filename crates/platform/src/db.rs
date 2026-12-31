@@ -127,7 +127,8 @@ impl Db {
                 let conn = s.inner();
                 let _guard = gate.lock_owned().await;
                 crate::storage::sqlite_blocking(conn.clone(), None, |c| {
-                    c.execute_batch("BEGIN IMMEDIATE").map_err(PlatformError::from)
+                    c.execute_batch("BEGIN IMMEDIATE")
+                        .map_err(PlatformError::from)
                 })
                 .await?;
                 let outcome = body(StorageConnection::SqliteTx { conn: conn.clone() }).await;
@@ -460,8 +461,8 @@ mod zero_rows_rule {
 #[cfg(test)]
 mod pg_profile_tests {
     use super::Db;
-    use crate::storage::{StorageConnection, StorageProfile};
     use crate::storage::params;
+    use crate::storage::{StorageConnection, StorageProfile};
 
     /// SQLite 事务：成功提交、错误回滚。
     #[tokio::test]

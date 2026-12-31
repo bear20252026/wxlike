@@ -47,7 +47,9 @@ pub async fn revoke_device_tx<E: SqlExec + ?Sized>(
     let actor = check_actor(&cmd.actor)?;
     authenticate_operator_with(exec, operator_token, now).await?;
 
-    let row = device::get_with(exec, &device_id).await?.ok_or(IdError::NotFound("device"))?;
+    let row = device::get_with(exec, &device_id)
+        .await?
+        .ok_or(IdError::NotFound("device"))?;
     let user_id = row.user_id.clone();
     let already = !row.is_active();
     let before = serde_json::json!({
@@ -78,7 +80,8 @@ pub async fn revoke_device_tx<E: SqlExec + ?Sized>(
             already,
             now,
         }),
-    ).await?;
+    )
+    .await?;
 
     Ok(GovernEffect {
         reference: reference("device.revoke", seq),
@@ -154,10 +157,10 @@ fn revoke_draft<'a>(input: &RevokeDraftInput<'a>) -> AuditDraft<'a> {
 
 #[cfg(test)]
 mod tests {
-    use async_trait::async_trait;
     use super::*;
     use crate::testing::db;
     use crate::{device::Registration, Audience};
+    use async_trait::async_trait;
 
     struct NoopPort;
     #[async_trait]
@@ -185,11 +188,13 @@ mod tests {
             "dev-ops00001",
             &reg,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let grant =
             crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
-                .await.unwrap();
+                .await
+                .unwrap();
         grant.access_token
     }
 
@@ -219,13 +224,17 @@ mod tests {
             "dev-aaaa1111",
             &reg,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let grant =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .await.unwrap();
+                .await
+                .unwrap();
 
-        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100).await.unwrap();
+        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100)
+            .await
+            .unwrap();
         assert_eq!(effect.sessions_revoked, 1);
         assert!(!effect.already);
         assert!(crate::session::authenticate_with(
@@ -233,10 +242,13 @@ mod tests {
             &grant.access_token,
             Audience::User,
             1_200
-        ).await
+        )
+        .await
         .is_err());
 
-        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300).await.unwrap();
+        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300)
+            .await
+            .unwrap();
         assert!(again.already);
         assert_eq!(again.sessions_revoked, 0);
     }
@@ -254,11 +266,13 @@ mod tests {
             "dev-aaaa1111",
             &reg,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .await.unwrap();
+                .await
+                .unwrap();
         let err = revoke_device(
             &conn,
             &user.access_token,
@@ -266,11 +280,13 @@ mod tests {
             &NoopPort,
             1_100,
         )
-        .await.unwrap_err();
+        .await
+        .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
         // 设备仍然活跃（越权没有产生效果）。
         assert!(
-            device::get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111").await
+            device::get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111")
+                .await
                 .unwrap()
                 .unwrap()
                 .is_active()
@@ -281,7 +297,9 @@ mod tests {
     async fn unknown_device_is_not_found() {
         let conn = db();
         let token = admin_token(&conn).await;
-        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100).await.unwrap_err();
+        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100)
+            .await
+            .unwrap_err();
         assert!(matches!(err, IdError::NotFound(_)));
     }
 }

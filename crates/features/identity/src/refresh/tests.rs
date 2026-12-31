@@ -37,7 +37,8 @@ async fn rotation_advances_generation() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     let second = rotate(&conn, &first, 1_100).await.unwrap();
     assert_eq!(second.generation, 2);
@@ -45,7 +46,8 @@ async fn rotation_advances_generation() {
     let third = rotate(&conn, &second.refresh_token, 1_200).await.unwrap();
     assert_eq!(third.generation, 3);
     assert_eq!(
-        chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
+        chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+            .await
             .unwrap()
             .len(),
         3
@@ -65,14 +67,17 @@ async fn grace_reissues_after_lost_response() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     let _second = rotate(&conn, &first, 1_100).await.unwrap();
     // 客户端没收到响应，120 秒内用旧令牌重试 → 补发一枚新后继。
     let recovered = rotate(&conn, &first, 1_200).await.unwrap();
     assert_eq!(recovered.generation, 3);
     // 补发的令牌本身可用，链继续往下走。
-    let next = rotate(&conn, &recovered.refresh_token, 1_250).await.unwrap();
+    let next = rotate(&conn, &recovered.refresh_token, 1_250)
+        .await
+        .unwrap();
     assert_eq!(next.generation, 4);
 }
 
@@ -88,7 +93,8 @@ async fn second_grace_replay_kills_the_chain() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     let _second = rotate(&conn, &first, 1_100).await.unwrap();
     let recovered = rotate(&conn, &first, 1_200).await.unwrap();
@@ -113,7 +119,8 @@ async fn replay_after_grace_window_kills_the_chain() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     let second = rotate(&conn, &first, 1_100).await.unwrap();
     let late = 1_100 + REFRESH_GRACE_MS + 1;
@@ -137,7 +144,8 @@ async fn successor_expiry_slides_forward() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     let later = 1_900;
     let rotated = rotate(&conn, &first, later).await.unwrap();
@@ -158,9 +166,13 @@ async fn expired_and_unknown_are_rejected() {
         Audience::User,
         10,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
-    assert!(matches!(rotate(&conn, &raw, 5_000).await, Err(IdError::Expired)));
+    assert!(matches!(
+        rotate(&conn, &raw, 5_000).await,
+        Err(IdError::Expired)
+    ));
     assert!(matches!(
         rotate(&conn, "not-a-token", 1_000).await,
         Err(IdError::Unauthorized(_))
@@ -289,9 +301,11 @@ async fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
         Audience::User,
         0,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
-    let row = find_with(&crate::sqlport::SqliteExec(&conn), &raw).await
+    let row = find_with(&crate::sqlport::SqliteExec(&conn), &raw)
+        .await
         .unwrap()
         .expect("row");
     assert_eq!(row.expires_at, 1_000 + REFRESH_TTL_MS);
@@ -305,7 +319,8 @@ async fn lifetime_zero_uses_default_and_negative_refuses_to_issue() {
             Audience::User,
             -1,
             1_000
-        ).await,
+        )
+        .await,
         Err(IdError::Expired)
     ));
     let rows: i64 = conn
@@ -325,7 +340,8 @@ async fn temp_auth_chain_is_killed_instead_of_rotated() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     // 直接落一条带 `L` 的侧车行：等价于 `session::open_temp` 的产物，
     // 但不必把 device 注册那套搬进本模块的测试里。
@@ -340,7 +356,8 @@ async fn temp_auth_chain_is_killed_instead_of_rotated() {
         "{err:?}"
     );
     // 整条链作废：再来一次也只能是失败，而不是"又试一次"。
-    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
+    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+        .await
         .unwrap()
         .iter()
         .all(|row| row.revoked_at.is_some()));
@@ -357,7 +374,8 @@ async fn device_revocation_kills_refresh() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     assert_eq!(
         revoke_device_with(
@@ -365,7 +383,8 @@ async fn device_revocation_kills_refresh() {
             "u1",
             "dev-aaaa1111",
             1_100
-        ).await
+        )
+        .await
         .unwrap(),
         1
     );
@@ -386,7 +405,8 @@ async fn deleting_the_session_kills_refresh() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     conn.execute("DELETE FROM sessions WHERE sid = 's1'", [])
         .unwrap();
@@ -410,7 +430,8 @@ async fn grace_replay_after_access_deleted_does_not_mint_successor() {
         "dev-aaaa1111",
         Audience::User,
         1_000,
-    ).await
+    )
+    .await
     .unwrap();
     // 先正常轮换一次：raw 变为已使用（used_at 落值），进入宽限窗口语义。
     let _second = rotate(&conn, &raw, 1_100).await.unwrap();
@@ -419,7 +440,8 @@ async fn grace_replay_after_access_deleted_does_not_mint_successor() {
         .unwrap();
     let err = rotate(&conn, &raw, 1_200).await.unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(_)), "{err:?}");
-    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1").await
+    assert!(chain_of_with(&crate::sqlport::SqliteExec(&conn), "s1")
+        .await
         .unwrap()
         .iter()
         .all(|row| row.revoked_at.is_some()));

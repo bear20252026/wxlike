@@ -22,7 +22,8 @@ pub(crate) async fn insert_block(
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 显式指定错误转换目标：本函数返回 `Result<()>`，若用 `map_err(Into::into)?`
     // 作语句，`Into` 的目标类型会在 `?` 上下文里因多个 `From<_>` 实现而歧义。
-    wxlike_relations::friend::insert_block_via(&exec, user, target, now).await
+    wxlike_relations::friend::insert_block_via(&exec, user, target, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -35,7 +36,9 @@ pub(crate) async fn insert_block(
 /// `ensure_updated` 仍在 `Platform::unblock_user`。
 pub(crate) async fn delete_block(c: &StorageConnection, user: &str, target: &str) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::delete_block_via(&exec, user, target).await.map_err(Into::into)
+    wxlike_relations::friend::delete_block_via(&exec, user, target)
+        .await
+        .map_err(Into::into)
 }
 
 /// 某用户拉黑的全部 id（按拉黑时间升序）。
@@ -45,7 +48,9 @@ pub(crate) async fn delete_block(c: &StorageConnection, user: &str, target: &str
 /// `RelExecAdapter`，并把关系域错误映射到平台错误，返回值与排序语义不变。
 pub(crate) async fn blocked_ids(c: &StorageConnection, user: &str) -> Result<Vec<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::blocked_ids_via(&exec, user).await.map_err(Into::into)
+    wxlike_relations::friend::blocked_ids_via(&exec, user)
+        .await
+        .map_err(Into::into)
 }
 
 /// 单方向拉黑判定：`user` 是否被 `by` 拉黑（方向敏感）。
@@ -57,7 +62,9 @@ pub(crate) async fn blocked_ids(c: &StorageConnection, user: &str) -> Result<Vec
 /// 的 `(by, target)`。
 pub(crate) async fn blocked(c: &StorageConnection, user: &str, by: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::is_blocked_via(&exec, by, user).await.map_err(Into::into)
+    wxlike_relations::friend::is_blocked_via(&exec, by, user)
+        .await
+        .map_err(Into::into)
 }
 
 /// 同 from→to 已有 pending 则更新文本与时间；其余请求行不动。
@@ -75,7 +82,8 @@ pub(crate) async fn upsert_request(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::stranger::upsert_message_request_via(&exec, id, from, to, text, now).await
+    wxlike_relations::stranger::upsert_message_request_via(&exec, id, from, to, text, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -85,16 +93,21 @@ pub(crate) async fn upsert_request(
 /// 这里把 relations 中立行搬运回平台 [`StrangerRequest`]，字段与顺序不变。
 pub(crate) async fn requests_in(c: &StorageConnection, user: &str) -> Result<Vec<StrangerRequest>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::stranger::incoming_message_requests_via(&exec, user).await
+    let rows = wxlike_relations::stranger::incoming_message_requests_via(&exec, user)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(stranger_request_from).collect())
 }
 
 /// 发件箱：`user` 发出的全部状态请求（倒序、LIMIT 50）。
 /// SQL 收敛到 [`wxlike_relations::stranger::outgoing_message_requests_via`]。
-pub(crate) async fn requests_out(c: &StorageConnection, user: &str) -> Result<Vec<StrangerRequest>> {
+pub(crate) async fn requests_out(
+    c: &StorageConnection,
+    user: &str,
+) -> Result<Vec<StrangerRequest>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::stranger::outgoing_message_requests_via(&exec, user).await
+    let rows = wxlike_relations::stranger::outgoing_message_requests_via(&exec, user)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(stranger_request_from).collect())
 }
@@ -122,7 +135,8 @@ pub(crate) async fn decide_request(
     status: &str,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::stranger::decide_message_request_via(&exec, status, id, user).await
+    wxlike_relations::stranger::decide_message_request_via(&exec, status, id, user)
+        .await
         .map_err(Into::into)
 }
 
@@ -130,14 +144,18 @@ pub(crate) async fn decide_request(
 /// [`wxlike_relations::stranger::accepted_message_request_via`]。
 pub(crate) async fn accepted_request(c: &StorageConnection, from: &str, to: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::stranger::accepted_message_request_via(&exec, from, to).await.map_err(Into::into)
+    wxlike_relations::stranger::accepted_message_request_via(&exec, from, to)
+        .await
+        .map_err(Into::into)
 }
 
 /// 读取陌生人开关原始值（无设置行返回 `None`，平台域层据此默认允许）。
 /// SQL 收敛到 [`wxlike_relations::stranger::allow_strangers_via`]。
 pub(crate) async fn allow_strangers(c: &StorageConnection, user: &str) -> Result<Option<i64>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::stranger::allow_strangers_via(&exec, user).await.map_err(Into::into)
+    wxlike_relations::stranger::allow_strangers_via(&exec, user)
+        .await
+        .map_err(Into::into)
 }
 
 /// UPSERT 陌生人开关。SQL 收敛到
@@ -148,7 +166,8 @@ pub(crate) async fn set_allow_strangers(
     allow: bool,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::stranger::set_allow_strangers_via(&exec, user, allow).await
+    wxlike_relations::stranger::set_allow_strangers_via(&exec, user, allow)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -177,7 +196,8 @@ pub(crate) async fn patch_friend_meta(
         starred,
         tags_json.as_deref(),
         group.as_deref(),
-    ).await
+    )
+    .await
     .map_err(Into::into)
 }
 
@@ -196,7 +216,9 @@ pub(crate) async fn message_gate(
     to: &str,
 ) -> Result<wxlike_relations::port::MessageGate> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::port::message_gate_via(&exec, from, to).await.map_err(Into::into)
+    wxlike_relations::port::message_gate_via(&exec, from, to)
+        .await
+        .map_err(Into::into)
 }
 
 /// 两人共同的、未解散的群 id（按建群时间升序，非成员拿不到任何行）。
@@ -204,9 +226,15 @@ pub(crate) async fn message_gate(
 /// 规则与 SQL 收敛到 [`wxlike_relations::group::common_group_ids_via`]（经
 /// `RelExec` 端口，SQLite/PG 同一份）；这里只把 `StorageConnection` 适配成
 /// `RelExecAdapter`，并把关系域错误映射到平台错误，返回值语义不变。
-pub(crate) async fn shared_group_ids(c: &StorageConnection, a: &str, b: &str) -> Result<Vec<String>> {
+pub(crate) async fn shared_group_ids(
+    c: &StorageConnection,
+    a: &str,
+    b: &str,
+) -> Result<Vec<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::common_group_ids_via(&exec, a, b).await.map_err(Into::into)
+    wxlike_relations::group::common_group_ids_via(&exec, a, b)
+        .await
+        .map_err(Into::into)
 }
 
 #[cfg(test)]
@@ -238,7 +266,8 @@ mod pg_tests {
             "DELETE FROM friends WHERE user_id LIKE ?1 OR friend_id LIKE ?1",
         ] {
             conn.execute(sql, params![format!("{PREFIX}%")])
-                .await.expect("cleanup relations");
+                .await
+                .expect("cleanup relations");
         }
     }
 
@@ -264,33 +293,57 @@ mod pg_tests {
 
         // 陌生人请求：同 from→to pending 重复 UPSERT 覆盖文本。
         let req_id = format!("{PREFIX}req1");
-        upsert_request(&conn, &req_id, &a, &b, "hi", 100).await.expect("upsert req");
+        upsert_request(&conn, &req_id, &a, &b, "hi", 100)
+            .await
+            .expect("upsert req");
         let incoming = requests_in(&conn, &b).await.expect("incoming");
         assert_eq!(incoming.len(), 1);
         assert_eq!(incoming[0].text, "hi");
         assert_eq!(incoming[0].status, "pending");
         assert_eq!(requests_out(&conn, &a).await.expect("outgoing").len(), 1);
-        upsert_request(&conn, &req_id, &a, &b, "hi2", 200).await.expect("upsert req2");
-        assert_eq!(requests_in(&conn, &b).await.expect("incoming2")[0].text, "hi2");
+        upsert_request(&conn, &req_id, &a, &b, "hi2", 200)
+            .await
+            .expect("upsert req2");
+        assert_eq!(
+            requests_in(&conn, &b).await.expect("incoming2")[0].text,
+            "hi2"
+        );
 
         // 决定仅命中 pending；accepted 后直发许可为真，重复决定 0 行。
         assert_eq!(
-            decide_request(&conn, &b, &req_id, "accepted").await.expect("decide"),
+            decide_request(&conn, &b, &req_id, "accepted")
+                .await
+                .expect("decide"),
             1
         );
         assert!(accepted_request(&conn, &a, &b).await.expect("accepted"));
         assert_eq!(
-            decide_request(&conn, &b, &req_id, "accepted").await.expect("decide again"),
+            decide_request(&conn, &b, &req_id, "accepted")
+                .await
+                .expect("decide again"),
             0
         );
 
         // 陌生人开关：无行 None → false 落 0 → true 落 1。
         let setting_user = format!("{PREFIX}set");
-        assert_eq!(allow_strangers(&conn, &setting_user).await.expect("none"), None);
-        set_allow_strangers(&conn, &setting_user, false).await.expect("set false");
-        assert_eq!(allow_strangers(&conn, &setting_user).await.expect("0"), Some(0));
-        set_allow_strangers(&conn, &setting_user, true).await.expect("set true");
-        assert_eq!(allow_strangers(&conn, &setting_user).await.expect("1"), Some(1));
+        assert_eq!(
+            allow_strangers(&conn, &setting_user).await.expect("none"),
+            None
+        );
+        set_allow_strangers(&conn, &setting_user, false)
+            .await
+            .expect("set false");
+        assert_eq!(
+            allow_strangers(&conn, &setting_user).await.expect("0"),
+            Some(0)
+        );
+        set_allow_strangers(&conn, &setting_user, true)
+            .await
+            .expect("set true");
+        assert_eq!(
+            allow_strangers(&conn, &setting_user).await.expect("1"),
+            Some(1)
+        );
 
         // 消息闸门：自己放行；无关系为陌生人请求；双向好友放行；拉黑优先拒绝。
         assert!(matches!(
@@ -302,9 +355,11 @@ mod pg_tests {
             MessageGate::StrangerRequest
         ));
         crate::relations_mount::repo::friends::ensure_friend(&conn, &a, &b, "manual", 100)
-            .await.expect("friend a->b");
+            .await
+            .expect("friend a->b");
         crate::relations_mount::repo::friends::ensure_friend(&conn, &b, &a, "manual", 100)
-            .await.expect("friend b->a");
+            .await
+            .expect("friend b->a");
         assert!(matches!(
             message_gate(&conn, &a, &b).await.expect("friend gate"),
             MessageGate::Allowed
@@ -321,28 +376,33 @@ mod pg_tests {
             "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![g, "PG 关系群", &a, 1_i64],
         )
-        .await.expect("seed group");
+        .await
+        .expect("seed group");
         conn.execute(
             "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
              VALUES(?1, ?2, 'member', '', ?3)",
             params![g, &a, 1_i64],
         )
-        .await.expect("seed member a");
+        .await
+        .expect("seed member a");
         conn.execute(
             "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
              VALUES(?1, ?2, 'member', '', ?3)",
             params![g, &b, 2_i64],
         )
-        .await.expect("seed member b");
+        .await
+        .expect("seed member b");
         conn.execute(
             "INSERT INTO group_meta(group_id, visibility, dissolved_at) VALUES(?1, 'public', NULL)",
             params![g],
         )
-        .await.expect("seed group_meta");
+        .await
+        .expect("seed group_meta");
         let shared = shared_group_ids(&conn, &a, &b).await.expect("shared");
         assert!(shared.contains(&g));
         assert!(shared_group_ids(&conn, &a, &c)
-            .await.expect("shared none")
+            .await
+            .expect("shared none")
             .is_empty());
 
         cleanup(&conn).await;

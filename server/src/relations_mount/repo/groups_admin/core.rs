@@ -44,7 +44,8 @@ pub(crate) async fn upsert_announcement(
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     wxlike_relations::group::upsert_group_announcement_via(
         &exec, group, text, media_id, pinned_by, now,
-    ).await
+    )
+    .await
     .map_err(PlatformError::from)
     .map(|_| ())
 }
@@ -54,7 +55,8 @@ pub(crate) async fn announcement(
     group: &str,
 ) -> Result<Option<AnnouncementRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let row = wxlike_relations::group::group_announcement_via(&exec, group).await
+    let row = wxlike_relations::group::group_announcement_via(&exec, group)
+        .await
         .map_err(PlatformError::from)?;
     Ok(row.map(|r| AnnouncementRecord {
         text: r.text,
@@ -71,7 +73,8 @@ pub(crate) async fn upsert_member_mute(
     until_ms: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::upsert_group_member_mute_via(&exec, group, target, until_ms).await
+    wxlike_relations::group::upsert_group_member_mute_via(&exec, group, target, until_ms)
+        .await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
@@ -82,14 +85,16 @@ pub(crate) async fn delete_member_mute(
     target: &str,
 ) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::group::delete_group_member_mute_via(&exec, group, target).await
+    let changed = wxlike_relations::group::delete_group_member_mute_via(&exec, group, target)
+        .await
         .map_err(PlatformError::from)?;
     Ok(changed == 1)
 }
 
 pub(crate) async fn set_all_muted(c: &StorageConnection, group: &str, on: bool) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::set_group_all_muted_via(&exec, group, on).await
+    wxlike_relations::group::set_group_all_muted_via(&exec, group, on)
+        .await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
@@ -98,7 +103,8 @@ pub(crate) async fn all_muted(c: &StorageConnection, group: &str) -> Result<bool
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 历史口径：群不存在时 query_row 直接 NotFound（未用 .optional()）；
     // via 对无行返回 None，这里补回同样的错误映射。
-    let all = wxlike_relations::group::group_all_muted_via(&exec, group).await
+    let all = wxlike_relations::group::group_all_muted_via(&exec, group)
+        .await
         .map_err(PlatformError::from)?
         .ok_or(PlatformError::NotFound)?;
     Ok(all != 0)
@@ -110,13 +116,16 @@ pub(crate) async fn mute_until(
     user: &str,
 ) -> Result<Option<i64>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::group_member_mute_until_via(&exec, group, user).await
+    wxlike_relations::group::group_member_mute_until_via(&exec, group, user)
+        .await
         .map_err(PlatformError::from)
 }
 
 pub(crate) async fn member_count(c: &StorageConnection, group: &str) -> Result<i64> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::group_member_count_via(&exec, group).await.map_err(PlatformError::from)
+    wxlike_relations::group::group_member_count_via(&exec, group)
+        .await
+        .map_err(PlatformError::from)
 }
 
 pub(crate) use wxlike_platform::domain::repo::users::user_exists;
@@ -133,14 +142,16 @@ pub(crate) async fn insert_member_direct(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::insert_group_member_via(&exec, group, user, role, now).await
+    wxlike_relations::group::insert_group_member_via(&exec, group, user, role, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
 pub(crate) async fn set_join_approval(c: &StorageConnection, group: &str, on: bool) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::set_group_join_approval_via(&exec, group, on).await
+    wxlike_relations::group::set_group_join_approval_via(&exec, group, on)
+        .await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
@@ -153,15 +164,17 @@ pub(crate) async fn insert_invite(
     expires_at: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::insert_group_invite_via(&exec, token, group, created_by, expires_at).await
+    wxlike_relations::group::insert_group_invite_via(&exec, token, group, created_by, expires_at)
+        .await
         .map_err(PlatformError::from)
         .map(|_| ())
 }
 
 pub(crate) async fn invite(c: &StorageConnection, token: &str) -> Result<Option<InviteRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let row =
-        wxlike_relations::group::group_invite_via(&exec, token).await.map_err(PlatformError::from)?;
+    let row = wxlike_relations::group::group_invite_via(&exec, token)
+        .await
+        .map_err(PlatformError::from)?;
     Ok(row.map(|r| InviteRecord {
         group_id: r.group_id,
         expires_at: r.expires_at,
@@ -171,7 +184,8 @@ pub(crate) async fn invite(c: &StorageConnection, token: &str) -> Result<Option<
 pub(crate) async fn join_approval(c: &StorageConnection, group: &str) -> Result<i64> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     // 同 `all_muted`：历史非 optional 读取，群不存在补 NotFound。
-    wxlike_relations::group::group_join_approval_via(&exec, group).await
+    wxlike_relations::group::group_join_approval_via(&exec, group)
+        .await
         .map_err(PlatformError::from)?
         .ok_or(PlatformError::NotFound)
 }
@@ -181,7 +195,8 @@ pub(crate) async fn join_requests(
     group: &str,
 ) -> Result<Vec<JoinRequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::group::group_join_requests_via(&exec, group).await
+    let rows = wxlike_relations::group::group_join_requests_via(&exec, group)
+        .await
         .map_err(PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -268,7 +283,8 @@ pub(crate) async fn insert_group_mention(
         sender_id,
         mentioned_user_id,
         created_at,
-    ).await
+    )
+    .await
     .map_err(PlatformError::from)
 }
 
@@ -283,7 +299,8 @@ pub(crate) async fn group_mentions_for_user(
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
     let rows = wxlike_relations::group::group_mentions_for_user_via(
         &exec, group_id, user_id, since_ms, limit,
-    ).await
+    )
+    .await
     .map_err(PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -329,7 +346,8 @@ mod pg_tests {
             "DELETE FROM groups WHERE id LIKE ?1",
         ] {
             conn.execute(sql, params![format!("{PREFIX}%")])
-                .await.expect("cleanup groups_admin");
+                .await
+                .expect("cleanup groups_admin");
         }
     }
 
@@ -348,19 +366,26 @@ mod pg_tests {
             "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![g, "PG 管理群", &u, 1_i64],
         )
-        .await.expect("seed group");
+        .await
+        .expect("seed group");
 
         // 公告：首次写入与重复 UPSERT 覆盖。
-        upsert_announcement(&conn, &g, "公告", "media-1", "admin", 100).await.expect("announce");
+        upsert_announcement(&conn, &g, "公告", "media-1", "admin", 100)
+            .await
+            .expect("announce");
         let a = announcement(&conn, &g)
-            .await.expect("announcement")
+            .await
+            .expect("announcement")
             .expect("some");
         assert_eq!(a.text, "公告");
         assert_eq!(a.media_id, "media-1");
         assert_eq!(a.pinned_by, "admin");
-        upsert_announcement(&conn, &g, "公告2", "media-2", "admin", 200).await.expect("announce2");
+        upsert_announcement(&conn, &g, "公告2", "media-2", "admin", 200)
+            .await
+            .expect("announce2");
         let a2 = announcement(&conn, &g)
-            .await.expect("announcement2")
+            .await
+            .expect("announcement2")
             .expect("some");
         assert_eq!(a2.text, "公告2");
         assert_eq!(a2.media_id, "media-2");
@@ -368,8 +393,12 @@ mod pg_tests {
         // 单人禁言：UPSERT 写入、读取、删除幂等。
         upsert_member_mute(&conn, &g, &u, 500).await.expect("mute");
         assert_eq!(mute_until(&conn, &g, &u).await.expect("until"), Some(500));
-        assert!(delete_member_mute(&conn, &g, &u).await.expect("delete mute"));
-        assert!(!delete_member_mute(&conn, &g, &u).await.expect("delete mute again"));
+        assert!(delete_member_mute(&conn, &g, &u)
+            .await
+            .expect("delete mute"));
+        assert!(!delete_member_mute(&conn, &g, &u)
+            .await
+            .expect("delete mute again"));
 
         // 全员禁言开关落 groups.all_muted。
         assert!(!all_muted(&conn, &g).await.expect("all muted initial"));
@@ -380,16 +409,22 @@ mod pg_tests {
 
         // 入群审批开关落 groups.approval。
         assert_eq!(join_approval(&conn, &g).await.expect("approval initial"), 0);
-        set_join_approval(&conn, &g, true).await.expect("approval on");
+        set_join_approval(&conn, &g, true)
+            .await
+            .expect("approval on");
         assert_eq!(join_approval(&conn, &g).await.expect("approval on"), 1);
 
         // 申请：幂等插入、pending 列表、事务内锁行 + CAS 翻 approved。
         assert_eq!(
-            insert_join_request_pending_if_absent(&conn, &g, &u, 100).await.expect("insert req"),
+            insert_join_request_pending_if_absent(&conn, &g, &u, 100)
+                .await
+                .expect("insert req"),
             1
         );
         assert_eq!(
-            insert_join_request_pending_if_absent(&conn, &g, &u, 100).await.expect("dup req"),
+            insert_join_request_pending_if_absent(&conn, &g, &u, 100)
+                .await
+                .expect("dup req"),
             0
         );
         let reqs = join_requests(&conn, &g).await.expect("requests");
@@ -398,35 +433,48 @@ mod pg_tests {
         let g_tx = g.clone();
         let u_tx = u.clone();
         db.with_tx(move |c| async move {
-            let status = lock_join_request_status(&c, &g_tx, &u_tx).await?.expect("pending row");
+            let status = lock_join_request_status(&c, &g_tx, &u_tx)
+                .await?
+                .expect("pending row");
             assert_eq!(status, "pending");
             let changed = cas_join_request_status(&c, &g_tx, &u_tx, "pending", "approved").await?;
             assert_eq!(changed, 1);
             Ok(())
         })
-        .await.expect("tx cas");
+        .await
+        .expect("tx cas");
         assert!(join_requests(&conn, &g)
-            .await.expect("requests after approve")
+            .await
+            .expect("requests after approve")
             .is_empty());
 
         // 邀请 token。
-        insert_invite(&conn, "pgtest-adm-tok-1", &g, "admin", 999).await.expect("invite");
+        insert_invite(&conn, "pgtest-adm-tok-1", &g, "admin", 999)
+            .await
+            .expect("invite");
         let inv = invite(&conn, "pgtest-adm-tok-1")
-            .await.expect("invite read")
+            .await
+            .expect("invite read")
             .expect("some");
         assert_eq!(inv.group_id, g);
         assert_eq!(inv.expires_at, 999);
 
         // @提及：同消息同被提及者幂等，增量读取。
         assert_eq!(
-            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100).await.expect("mention"),
+            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100)
+                .await
+                .expect("mention"),
             1
         );
         assert_eq!(
-            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100).await.expect("dup mention"),
+            insert_group_mention(&conn, &g, "msg-1", "sender", &u2, 100)
+                .await
+                .expect("dup mention"),
             0
         );
-        let mentions = group_mentions_for_user(&conn, &g, &u2, 0, 10).await.expect("mentions");
+        let mentions = group_mentions_for_user(&conn, &g, &u2, 0, 10)
+            .await
+            .expect("mentions");
         assert_eq!(mentions.len(), 1);
         assert_eq!(mentions[0].message_id, "msg-1");
         assert_eq!(mentions[0].sender_id, "sender");

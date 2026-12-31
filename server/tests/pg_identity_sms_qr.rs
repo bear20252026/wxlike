@@ -185,15 +185,10 @@ async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
         )
         .await
         .expect("issue + deliver SMS challenge on PG");
-        let verified = login_challenge::verify_with(
-            &exec,
-            &issued.id,
-            &issued.code,
-            pepper,
-            now + 1_000,
-        )
-        .await
-        .expect("verify SMS challenge on PG");
+        let verified =
+            login_challenge::verify_with(&exec, &issued.id, &issued.code, pepper, now + 1_000)
+                .await
+                .expect("verify SMS challenge on PG");
         (issued.id, verified.phone_e164)
     };
 
@@ -342,7 +337,8 @@ async fn postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg() {
     //    本身仍是真实 HTTP + PG 消费 + 平台会话签发）。
     let actor = platform
         .register(&format!("pgqr_{suffix}"), "pw")
-        .await.expect("register approving actor");
+        .await
+        .expect("register approving actor");
     {
         let conn = platform.db().acquire();
         let exec = StorageSqlExec(&conn);

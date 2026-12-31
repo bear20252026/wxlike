@@ -133,18 +133,23 @@ async fn lifecycle_direct_moves_through_every_state() {
     // 处置
     let ticket = p
         .act_on_report(&id, "mod-alice", Action::Warn, "警告一次")
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(ticket.state, State::Actioned);
 
     // 关闭
-    let ticket = p.close_report(&id, "mod-alice", "已通知举报人").await.unwrap();
+    let ticket = p
+        .close_report(&id, "mod-alice", "已通知举报人")
+        .await
+        .unwrap();
     assert_eq!(ticket.state, State::Closed);
     assert_eq!(ticket.history.len(), 3);
 
     // 终态之后不能再改判：稳定 4xx。
     let err = p
         .reject_report(&id, "mod-alice", "改判")
-        .await.expect_err("终态后的非法流转必须是错误");
+        .await
+        .expect_err("终态后的非法流转必须是错误");
     assert!(
         err.status().is_client_error(),
         "终态后的非法流转必须是 4xx（客户端要能区分「操作错了」与「服务炸了」），拿到 {}: {err:?}",
@@ -166,7 +171,8 @@ async fn acting_before_triage_is_a_client_error_not_a_500() {
 
     let err = p
         .act_on_report(&id, "mod-alice", Action::Ban, "跳过分诊")
-        .await.expect_err("未分诊直接处置应当失败");
+        .await
+        .expect_err("未分诊直接处置应当失败");
     assert!(
         err.status().is_client_error(),
         "未分诊直接处置应当是 4xx，实际 {}: {err:?}",

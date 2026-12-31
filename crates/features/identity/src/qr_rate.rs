@@ -90,20 +90,22 @@ pub async fn count_and_check_with<E: SqlExec + ?Sized>(
 ) -> Result<QrCreateQuota> {
     let bucket_start = aligned_bucket_start(now, window_ms);
     let expires_at = bucket_start.saturating_add(window_ms);
-    let row = exec.query(
-        "INSERT INTO identity_qr_create_counter(key, bucket_start, count, expires_at) \
+    let row = exec
+        .query(
+            "INSERT INTO identity_qr_create_counter(key, bucket_start, count, expires_at) \
          VALUES(?1, ?2, 1, ?3) \
          ON CONFLICT(key, bucket_start) DO UPDATE SET \
              count = count + 1, \
              expires_at = excluded.expires_at \
          RETURNING count",
-        &[
-            SqlParam::Text(key.to_string()),
-            SqlParam::Int(bucket_start),
-            SqlParam::Int(expires_at),
-        ],
-        &[ColKind::Int],
-    ).await?;
+            &[
+                SqlParam::Text(key.to_string()),
+                SqlParam::Int(bucket_start),
+                SqlParam::Int(expires_at),
+            ],
+            &[ColKind::Int],
+        )
+        .await?;
     let count = row
         .and_then(|rows| rows.into_iter().next())
         .ok_or(IdError::Corrupt("identity_qr_create_counter.count missing"))?
@@ -122,7 +124,11 @@ pub async fn count_and_check_with<E: SqlExec + ?Sized>(
 ///
 /// 用复合主键 `(key, bucket_start)` 的行值子查询定位，避免只按 `key` 删到
 /// 同一 key 的当前活桶；SQLite 与 PG 均支持 `(a,b) IN (SELECT ...)`。
-pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
+pub async fn sweep_expired_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    now: i64,
+    limit: i64,
+) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_qr_create_counter \
          WHERE (key, bucket_start) IN ( \
@@ -130,7 +136,8 @@ pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: 
              WHERE expires_at <= ?1 LIMIT ?2 \
          )",
         &[SqlParam::Int(now), SqlParam::Int(limit)],
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -152,7 +159,8 @@ mod tests {
                 now,
                 QR_CREATE_LIMIT,
                 QR_CREATE_WINDOW_MS,
-            ).await
+            )
+            .await
             .unwrap();
             assert_eq!(q.count, i);
             assert!(q.allowed());
@@ -163,7 +171,8 @@ mod tests {
             now,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(rejected.count, QR_CREATE_LIMIT + 1);
         assert!(!rejected.allowed());
@@ -183,7 +192,8 @@ mod tests {
                 1_000_000,
                 QR_CREATE_LIMIT,
                 QR_CREATE_WINDOW_MS,
-            ).await
+            )
+            .await
             .unwrap();
         }
         // 窗口滑过：新桶从 1 开始，放行。
@@ -193,7 +203,8 @@ mod tests {
             1_060_001,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(fresh.count, 1);
         assert!(fresh.allowed());
@@ -212,7 +223,8 @@ mod tests {
             1_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        ).await
+        )
+        .await
         .unwrap();
         count_and_check_with(
             &exec,
@@ -220,7 +232,8 @@ mod tests {
             2_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        ).await
+        )
+        .await
         .unwrap();
         // now=2_000_000：旧桶过期、新桶未过期；limit=1 只删一行。
         let deleted = sweep_expired_with(&exec, 2_000_000, 1).await.unwrap();
@@ -232,12 +245,15 @@ mod tests {
             2_000_000,
             QR_CREATE_LIMIT,
             QR_CREATE_WINDOW_MS,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(q.bucket_start, 1_980_000);
         assert_eq!(q.count, 2);
         // 到新桶过期点后全量清理。
-        let deleted = sweep_expired_with(&exec, 2_040_000, QR_CREATE_SWEEP_LIMIT).await.unwrap();
+        let deleted = sweep_expired_with(&exec, 2_040_000, QR_CREATE_SWEEP_LIMIT)
+            .await
+            .unwrap();
         assert_eq!(deleted, 1);
     }
 

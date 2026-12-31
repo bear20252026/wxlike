@@ -18,9 +18,12 @@ async fn desktop(conn: &Connection, now: i64) -> (Ticket, String) {
         "dev-desk0001",
         &reg,
         now,
-    ).await
+    )
+    .await
     .unwrap();
-    let ticket = create_with(&crate::sqlport::SqliteExec(conn), now).await.unwrap();
+    let ticket = create_with(&crate::sqlport::SqliteExec(conn), now)
+        .await
+        .unwrap();
     bind_with(
         &crate::sqlport::SqliteExec(conn),
         &QrBindInput {
@@ -33,7 +36,8 @@ async fn desktop(conn: &Connection, now: i64) -> (Ticket, String) {
             ip_hint: "192.0.2.10",
             now,
         },
-    ).await
+    )
+    .await
     .unwrap();
     (ticket, VERIFIER.to_string())
 }
@@ -48,7 +52,8 @@ async fn happy_path_grants_a_session() {
             &ticket.id,
             &verifier,
             1_100
-        ).await
+        )
+        .await
         .unwrap(),
         PollState::Pending
     );
@@ -57,7 +62,8 @@ async fn happy_path_grants_a_session() {
         &ticket.secret,
         "u1",
         1_200,
-    ).await
+    )
+    .await
     .unwrap();
     assert_eq!(view.label, "MacBook Pro");
     assert_eq!(
@@ -66,11 +72,14 @@ async fn happy_path_grants_a_session() {
             &ticket.id,
             &verifier,
             1_300
-        ).await
+        )
+        .await
         .unwrap(),
         PollState::Scanned
     );
-    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_400).await.unwrap();
+    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_400)
+        .await
+        .unwrap();
     let grant = exchange_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.id,
@@ -78,14 +87,16 @@ async fn happy_path_grants_a_session() {
         Audience::User,
         "192.0.2.10",
         1_500,
-    ).await
+    )
+    .await
     .unwrap();
     let ctx = crate::session::authenticate_with(
         &crate::sqlport::SqliteExec(&conn),
         &grant.access_token,
         Audience::User,
         1_600,
-    ).await
+    )
+    .await
     .unwrap();
     assert_eq!(ctx.user_id, "u1");
     assert_eq!(ctx.device_id, "dev-desk0001");
@@ -101,16 +112,20 @@ async fn qr_copier_cannot_steal_the_session() {
         &ticket.secret,
         "u1",
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
-    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).await.unwrap();
+    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200)
+        .await
+        .unwrap();
     assert!(matches!(
         poll_with(
             &crate::sqlport::SqliteExec(&conn),
             &ticket.id,
             "attacker-verifier-012345678901234567890123456789",
             1_300
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
     assert!(matches!(
@@ -121,7 +136,8 @@ async fn qr_copier_cannot_steal_the_session() {
             Audience::User,
             "",
             1_300
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -135,7 +151,8 @@ async fn scan_alone_is_not_approval() {
         &ticket.secret,
         "u1",
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
     assert!(
         matches!(
@@ -146,7 +163,8 @@ async fn scan_alone_is_not_approval() {
                 Audience::User,
                 "",
                 1_200
-            ).await,
+            )
+            .await,
             Err(IdError::Conflict(_))
         ),
         "已扫码 ≠ 已授权"
@@ -162,16 +180,20 @@ async fn reject_and_expiry_are_terminal() {
         &ticket.secret,
         "u1",
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
-    reject_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).await.unwrap();
+    reject_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200)
+        .await
+        .unwrap();
     assert_eq!(
         poll_with(
             &crate::sqlport::SqliteExec(&conn),
             &ticket.id,
             &verifier,
             1_300
-        ).await
+        )
+        .await
         .unwrap(),
         PollState::Rejected
     );
@@ -182,7 +204,8 @@ async fn reject_and_expiry_are_terminal() {
         Audience::User,
         "",
         1_400
-    ).await
+    )
+    .await
     .is_err());
 
     let (stale, v2) = desktop(&conn, 2_000).await;
@@ -192,7 +215,8 @@ async fn reject_and_expiry_are_terminal() {
             &stale.id,
             &v2,
             2_000 + QR_TTL_MS + 1
-        ).await
+        )
+        .await
         .unwrap(),
         PollState::Expired
     );
@@ -207,9 +231,12 @@ async fn two_desktops_race_only_one_wins() {
         &ticket.secret,
         "u1",
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
-    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200).await.unwrap();
+    approve_with(&crate::sqlport::SqliteExec(&conn), &ticket.id, "u1", 1_200)
+        .await
+        .unwrap();
     exchange_with(
         &crate::sqlport::SqliteExec(&conn),
         &ticket.id,
@@ -217,7 +244,8 @@ async fn two_desktops_race_only_one_wins() {
         Audience::User,
         "",
         1_300,
-    ).await
+    )
+    .await
     .unwrap();
     assert!(matches!(
         exchange_with(
@@ -227,7 +255,8 @@ async fn two_desktops_race_only_one_wins() {
             Audience::User,
             "",
             1_400
-        ).await,
+        )
+        .await,
         Err(IdError::Conflict(_))
     ));
 }
@@ -241,7 +270,8 @@ async fn refresh_kills_the_old_code() {
         &ticket.id,
         &verifier,
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
     assert_ne!(fresh.id, ticket.id);
     assert!(matches!(
@@ -250,7 +280,8 @@ async fn refresh_kills_the_old_code() {
             &ticket.secret,
             "u1",
             1_200
-        ).await,
+        )
+        .await,
         Err(IdError::Expired) | Err(IdError::NotFound(_))
     ));
     scan_with(
@@ -258,14 +289,17 @@ async fn refresh_kills_the_old_code() {
         &fresh.secret,
         "u1",
         1_300,
-    ).await
+    )
+    .await
     .unwrap();
 }
 
 #[tokio::test]
 async fn unbound_and_wrong_scanner_are_rejected() {
     let conn = db();
-    let ticket = create_with(&crate::sqlport::SqliteExec(&conn), 1_000).await.unwrap();
+    let ticket = create_with(&crate::sqlport::SqliteExec(&conn), 1_000)
+        .await
+        .unwrap();
     assert!(
         matches!(
             scan_with(
@@ -273,7 +307,8 @@ async fn unbound_and_wrong_scanner_are_rejected() {
                 &ticket.secret,
                 "u1",
                 1_100
-            ).await,
+            )
+            .await,
             Err(IdError::Conflict(_))
         ),
         "没绑设备的码不能扫"
@@ -284,7 +319,8 @@ async fn unbound_and_wrong_scanner_are_rejected() {
         &bound.secret,
         "u1",
         2_100,
-    ).await
+    )
+    .await
     .unwrap();
     assert!(matches!(
         approve_with(&crate::sqlport::SqliteExec(&conn), &bound.id, "u2", 2_200).await,
@@ -320,7 +356,8 @@ async fn public_bind_requires_secret_and_is_idempotent() {
                 ip_hint: "",
                 now: 1_000,
             },
-        ).await,
+        )
+        .await,
         Err(QrBindError::BadSecret)
     ));
     // 正确 secret + verifier → 首次绑定。
@@ -336,7 +373,8 @@ async fn public_bind_requires_secret_and_is_idempotent() {
             ip_hint: "1.2.3.4",
             now: 1_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     assert!(first.newly_bound);
     // 同 secret+verifier 重复 → 幂等成功（不覆盖、不报错）。
@@ -352,7 +390,8 @@ async fn public_bind_requires_secret_and_is_idempotent() {
             ip_hint: "1.2.3.4",
             now: 1_001,
         },
-    ).await
+    )
+    .await
     .unwrap();
     assert!(!again.newly_bound);
     // 不同 verifier → 409 冲突，不覆盖既有 pkce_hash。
@@ -370,7 +409,8 @@ async fn public_bind_requires_secret_and_is_idempotent() {
                 ip_hint: "",
                 now: 1_002,
             },
-        ).await,
+        )
+        .await,
         Err(QrBindError::AlreadyBound)
     ));
     // 不存在 → NotFound。
@@ -387,7 +427,8 @@ async fn public_bind_requires_secret_and_is_idempotent() {
                 ip_hint: "",
                 now: 1_000,
             },
-        ).await,
+        )
+        .await,
         Err(QrBindError::NotFound)
     ));
 }
@@ -411,14 +452,17 @@ async fn public_bind_rejects_expired_and_consumed() {
                 ip_hint: "",
                 now: 1_200,
             },
-        ).await,
+        )
+        .await,
         Err(QrBindError::Expired)
     ));
     // 已兑换（consumed）的票再 bind → AlreadyConsumed。
     let (ticket, verifier) = desktop(&conn, 5_000).await;
     scan_with(&exec, &ticket.secret, "u1", 5_100).await.unwrap();
     approve_with(&exec, &ticket.id, "u1", 5_200).await.unwrap();
-    exchange_with(&exec, &ticket.id, &verifier, Audience::User, "", 5_300).await.unwrap();
+    exchange_with(&exec, &ticket.id, &verifier, Audience::User, "", 5_300)
+        .await
+        .unwrap();
     assert!(matches!(
         bind_with_secret_with(
             &exec,
@@ -432,7 +476,8 @@ async fn public_bind_rejects_expired_and_consumed() {
                 ip_hint: "",
                 now: 5_400,
             },
-        ).await,
+        )
+        .await,
         Err(QrBindError::AlreadyConsumed)
     ));
 }
@@ -463,7 +508,9 @@ async fn consume_exchange_rejects_non_approved_states() {
 
     // scanned：手机只扫了一眼，尚未批准 → 绝不能兑换。
     let (scanned, v_scanned) = desktop(&conn, 1_000).await;
-    scan_with(&exec, &scanned.secret, "u1", 1_100).await.unwrap();
+    scan_with(&exec, &scanned.secret, "u1", 1_100)
+        .await
+        .unwrap();
     assert!(
         matches!(
             consume_exchange_with_device(&exec, &scanned.id, &v_scanned, 1_200, None).await,
@@ -474,7 +521,9 @@ async fn consume_exchange_rejects_non_approved_states() {
 
     // rejected：用户明确拒绝 → NotConfirmed（409 QR_NOT_CONFIRMED）。
     let (rejected, v_rejected) = desktop(&conn, 2_000).await;
-    scan_with(&exec, &rejected.secret, "u1", 2_100).await.unwrap();
+    scan_with(&exec, &rejected.secret, "u1", 2_100)
+        .await
+        .unwrap();
     reject_with(&exec, &rejected.id, "u1", 2_200).await.unwrap();
     assert!(matches!(
         consume_exchange_with_device(&exec, &rejected.id, &v_rejected, 2_300, None).await,
@@ -495,7 +544,8 @@ async fn consume_exchange_rejects_non_approved_states() {
             ip_hint: "",
             now: 3_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     scan_with(&exec, &stale.secret, "u1", 3_050).await.unwrap();
     approve_with(&exec, &stale.id, "u1", 3_080).await.unwrap();
@@ -506,9 +556,15 @@ async fn consume_exchange_rejects_non_approved_states() {
 
     // consumed：一次性票据第二次兑换 → AlreadyConsumed（409 QR_ALREADY_CONSUMED）。
     let (consumed, v_consumed) = desktop(&conn, 4_000).await;
-    scan_with(&exec, &consumed.secret, "u1", 4_100).await.unwrap();
-    approve_with(&exec, &consumed.id, "u1", 4_200).await.unwrap();
-    consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_300, None).await.unwrap();
+    scan_with(&exec, &consumed.secret, "u1", 4_100)
+        .await
+        .unwrap();
+    approve_with(&exec, &consumed.id, "u1", 4_200)
+        .await
+        .unwrap();
+    consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_300, None)
+        .await
+        .unwrap();
     assert!(matches!(
         consume_exchange_with_device(&exec, &consumed.id, &v_consumed, 4_400, None).await,
         Err(QrExchangeConsumeError::AlreadyConsumed)

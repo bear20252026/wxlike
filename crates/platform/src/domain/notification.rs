@@ -97,28 +97,39 @@ mod tests {
 
         // 设置 mention + 关键词
         p.set_notification_rule(&uid, conv, "mention", &["广告".into(), "加微".into()])
-            .await.unwrap();
+            .await
+            .unwrap();
         let rule = p.notification_rule(&uid, conv).await.unwrap().unwrap();
         assert_eq!(rule.level, "mention");
         assert_eq!(rule.keywords, vec!["广告".to_string(), "加微".to_string()]);
 
         // 覆盖更新
-        p.set_notification_rule(&uid, conv, "none", &[]).await.unwrap();
+        p.set_notification_rule(&uid, conv, "none", &[])
+            .await
+            .unwrap();
         let rule = p.notification_rule(&uid, conv).await.unwrap().unwrap();
         assert_eq!(rule.level, "none");
         assert!(rule.keywords.is_empty());
 
         // 非法级别/关键词被拒
-        assert!(p.set_notification_rule(&uid, conv, "loud", &[]).await.is_err());
+        assert!(p
+            .set_notification_rule(&uid, conv, "loud", &[])
+            .await
+            .is_err());
         assert!(p
             .set_notification_rule(&uid, conv, "all", &["".into()])
-            .await.is_err());
+            .await
+            .is_err());
         let many: Vec<String> = (0..33).map(|i| format!("k{i}")).collect();
-        assert!(p.set_notification_rule(&uid, conv, "all", &many).await.is_err());
+        assert!(p
+            .set_notification_rule(&uid, conv, "all", &many)
+            .await
+            .is_err());
 
         // 列表
         p.set_notification_rule(&uid, "g-other0000", "all", &[])
-            .await.unwrap();
+            .await
+            .unwrap();
         let all = p.notification_rules(&uid).await.unwrap();
         assert_eq!(all.len(), 2);
         // 他人隔离

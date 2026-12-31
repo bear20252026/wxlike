@@ -242,11 +242,13 @@ pub(crate) async fn require_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &s
     if !exec.table_exists("users").await? {
         return Ok(());
     }
-    let row = exec.query(
-        "SELECT COUNT(*) FROM users WHERE id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            "SELECT COUNT(*) FROM users WHERE id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int],
+        )
+        .await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(0)) => Err(IdError::NotFound("user")),
         Some(crate::sqlport::SqlValue::Int(_)) => Ok(()),
@@ -290,7 +292,8 @@ pub(crate) async fn append_audit_with<E: SqlExec + ?Sized>(
             SqlParam::Int(draft.at),
         ],
         "seq",
-    ).await
+    )
+    .await
 }
 
 /// 回执 reference：`gov:<action>:<audit seq>`，可据此回查审计行。

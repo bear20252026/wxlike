@@ -400,14 +400,24 @@ async fn check_forward_access(
         }
     }
     // 源端：转发会破坏"两端各持一份密钥"的前提，消失消息在第三方副本上也会失效。
-    if deps.platform.is_secret_conv(from_conv).await.map_err(internal)? {
+    if deps
+        .platform
+        .is_secret_conv(from_conv)
+        .await
+        .map_err(internal)?
+    {
         return Err((
             StatusCode::FORBIDDEN,
             "secret conversations cannot be forwarded".to_string(),
         ));
     }
     // 目标端：往秘密会话里塞普通消息，接收方会以为它受保护。
-    if deps.platform.is_secret_conv(to_conv).await.map_err(internal)? {
+    if deps
+        .platform
+        .is_secret_conv(to_conv)
+        .await
+        .map_err(internal)?
+    {
         return Err((
             StatusCode::FORBIDDEN,
             "cannot forward into a secret conversation".to_string(),

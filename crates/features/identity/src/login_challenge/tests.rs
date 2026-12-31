@@ -19,7 +19,8 @@ async fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
             limits: DEFAULT_LIMITS,
             now,
         },
-    ).await
+    )
+    .await
     .unwrap()
 }
 
@@ -66,7 +67,8 @@ async fn happy_path_consumes_once() {
         &c.code,
         PEPPER,
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
     assert_eq!(v.phone_e164, "+8613800000000");
     assert!(
@@ -77,7 +79,8 @@ async fn happy_path_consumes_once() {
                 &c.code,
                 PEPPER,
                 1_200
-            ).await,
+            )
+            .await,
             Err(IdError::Unauthorized(_))
         ),
         "重放必须失败"
@@ -95,7 +98,8 @@ async fn wrong_code_expiry_and_attempt_cap() {
             "000000",
             PEPPER,
             1_100
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
     // 用另一枚挑战测过期，避免被尝试次数影响。
@@ -111,7 +115,8 @@ async fn wrong_code_expiry_and_attempt_cap() {
             limits: DEFAULT_LIMITS,
             now: 2_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     assert!(matches!(
         verify_with(
@@ -120,7 +125,8 @@ async fn wrong_code_expiry_and_attempt_cap() {
             &stale.code,
             PEPPER,
             2_000 + DEFAULT_TTL_MS + 1
-        ).await,
+        )
+        .await,
         Err(IdError::Expired)
     ));
     let capped = issue_with(
@@ -135,7 +141,8 @@ async fn wrong_code_expiry_and_attempt_cap() {
             limits: DEFAULT_LIMITS,
             now: 3_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     for _ in 0..DEFAULT_MAX_ATTEMPTS {
         let _ = verify_with(
@@ -144,7 +151,8 @@ async fn wrong_code_expiry_and_attempt_cap() {
             "999999",
             PEPPER,
             3_100,
-        ).await;
+        )
+        .await;
     }
     assert!(matches!(
         verify_with(&crate::sqlport::SqliteExec(&conn),  &capped.id, &capped.code, PEPPER, 3_200).await,
@@ -164,7 +172,8 @@ async fn attempts_are_counted_only_on_failure() {
             "000000",
             PEPPER,
             1_100
-        ).await
+        )
+        .await
         .is_err());
     }
     let attempts: i64 = conn
@@ -182,7 +191,8 @@ async fn attempts_are_counted_only_on_failure() {
         &c.code,
         PEPPER,
         1_200,
-    ).await
+    )
+    .await
     .unwrap();
 }
 
@@ -206,7 +216,8 @@ async fn budget_locks_the_credential_across_codes() {
                 limits: DEFAULT_LIMITS,
                 now: 1_000 + round,
             },
-        ).await
+        )
+        .await
         .unwrap();
         for _ in 0..5 {
             assert!(verify_with(
@@ -215,12 +226,15 @@ async fn budget_locks_the_credential_across_codes() {
                 "000000",
                 PEPPER,
                 1_000 + round
-            ).await
+            )
+            .await
             .is_err());
         }
     }
     assert_eq!(
-        crate::throttle::budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &budget).await.unwrap(),
+        crate::throttle::budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &budget)
+            .await
+            .unwrap(),
         15,
         "重发不得清零预算（与上游 :0: 的分歧点）"
     );
@@ -236,7 +250,8 @@ async fn budget_locks_the_credential_across_codes() {
             limits: DEFAULT_LIMITS,
             now: 2_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     // 预算见底之后：**连码都不比**（顺序与上游一致），且正确的码也一样失败。
     assert!(matches!(
@@ -246,7 +261,8 @@ async fn budget_locks_the_credential_across_codes() {
             &last.code,
             PEPPER,
             2_001
-        ).await,
+        )
+        .await,
         Err(IdError::RateLimited { .. })
     ));
 }
@@ -267,7 +283,8 @@ async fn success_retires_sibling_codes_of_the_same_credential() {
             limits: DEFAULT_LIMITS,
             now: 1_001,
         },
-    ).await
+    )
+    .await
     .unwrap();
     verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -275,7 +292,8 @@ async fn success_retires_sibling_codes_of_the_same_credential() {
         &a.code,
         PEPPER,
         1_100,
-    ).await
+    )
+    .await
     .unwrap();
     // 同一手机号+用途下的另一枚码即便自己没被用过，也不能再换会话。
     assert!(matches!(
@@ -285,7 +303,8 @@ async fn success_retires_sibling_codes_of_the_same_credential() {
             &b.code,
             PEPPER,
             1_101
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -311,7 +330,8 @@ async fn issuing_sweeps_expired_rows() {
             limits: DEFAULT_LIMITS,
             now: horizon,
         },
-    ).await
+    )
+    .await
     .unwrap();
     let left: i64 = conn
         .query_row(
@@ -340,7 +360,8 @@ async fn code_is_bound_to_device_and_purpose() {
             limits: DEFAULT_LIMITS,
             now: 1_000,
         },
-    ).await
+    )
+    .await
     .unwrap();
     assert!(verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -348,7 +369,8 @@ async fn code_is_bound_to_device_and_purpose() {
         &c.code,
         PEPPER,
         1_100
-    ).await
+    )
+    .await
     .is_err());
 }
 
@@ -367,7 +389,8 @@ async fn resend_invalidates_old_code() {
         DEFAULT_LIMITS,
         1_000 + DEFAULT_RESEND_MS,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     assert_ne!(c2.id, c.id);
     assert!(verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -375,7 +398,8 @@ async fn resend_invalidates_old_code() {
         &c.code,
         PEPPER,
         1_000 + DEFAULT_RESEND_MS + 1
-    ).await
+    )
+    .await
     .is_err());
     verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -383,7 +407,8 @@ async fn resend_invalidates_old_code() {
         &c2.code,
         PEPPER,
         1_000 + DEFAULT_RESEND_MS + 2,
-    ).await
+    )
+    .await
     .unwrap();
 }
 
@@ -406,7 +431,8 @@ async fn per_phone_rate_limit_blocks_sixth_sms() {
                 limits: DEFAULT_LIMITS,
                 now: 2_000,
             },
-        ).await,
+        )
+        .await,
         Err(IdError::RateLimited { .. })
     ));
 }
@@ -420,7 +446,8 @@ async fn unknown_challenge_is_generic() {
         "123456",
         PEPPER,
         1_000,
-    ).await
+    )
+    .await
     .unwrap_err();
     assert!(matches!(
         err,
@@ -444,7 +471,8 @@ async fn bad_purpose_rejected() {
                 limits: DEFAULT_LIMITS,
                 now: 1_000,
             },
-        ).await,
+        )
+        .await,
         Err(IdError::BadInput("purpose"))
     ));
 }

@@ -14,7 +14,8 @@ pub(in crate::domain) async fn token(
         "SELECT device_token FROM devices WHERE user_id = ?1 AND platform = ?2",
         params![user_id, platform],
         |r| r.get::<_, String>(0),
-    ).await
+    )
+    .await
     .optional()
 }
 
@@ -41,13 +42,15 @@ pub(in crate::domain) async fn list(
     let stmt = conn.prepare(
         "SELECT platform, device_token, last_seen FROM devices WHERE user_id = ?1 ORDER BY last_seen DESC",
     )?;
-    let rows = stmt.query_map(params![user_id], |r| {
-        Ok(DeviceRow {
-            platform: r.get(0)?,
-            device_token: r.get(1)?,
-            last_seen: r.get(2)?,
+    let rows = stmt
+        .query_map(params![user_id], |r| {
+            Ok(DeviceRow {
+                platform: r.get(0)?,
+                device_token: r.get(1)?,
+                last_seen: r.get(2)?,
+            })
         })
-    }).await?;
+        .await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
@@ -61,7 +64,8 @@ pub(in crate::domain) async fn delete(
     conn.execute(
         "DELETE FROM devices WHERE user_id = ?1 AND platform = ?2",
         params![user_id, platform],
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -82,7 +86,8 @@ mod pg_tests {
             "DELETE FROM devices WHERE user_id LIKE ?1",
             params![format!("{PREFIX}%")],
         )
-        .await.expect("cleanup devices");
+        .await
+        .expect("cleanup devices");
     }
 
     /// 原生 PG 读写：UPSERT 冲突目标 (user_id, platform)、多平台并存、
@@ -95,23 +100,35 @@ mod pg_tests {
 
         let user = format!("{PREFIX}u1");
         assert_eq!(
-            register(&conn, &user, "android", "tok-a", 100).await.expect("register"),
+            register(&conn, &user, "android", "tok-a", 100)
+                .await
+                .expect("register"),
             None
         );
         assert_eq!(
-            token(&conn, &user, "android").await.expect("token").as_deref(),
+            token(&conn, &user, "android")
+                .await
+                .expect("token")
+                .as_deref(),
             Some("tok-a")
         );
 
         // 同 (user_id, platform) 重复注册走 ON CONFLICT DO UPDATE，返回旧 token。
-        let old = register(&conn, &user, "android", "tok-b", 200).await.expect("re-register");
+        let old = register(&conn, &user, "android", "tok-b", 200)
+            .await
+            .expect("re-register");
         assert_eq!(old.as_deref(), Some("tok-a"));
         assert_eq!(
-            token(&conn, &user, "android").await.expect("token").as_deref(),
+            token(&conn, &user, "android")
+                .await
+                .expect("token")
+                .as_deref(),
             Some("tok-b")
         );
 
-        register(&conn, &user, "ios", "tok-i", 150).await.expect("register ios");
+        register(&conn, &user, "ios", "tok-i", 150)
+            .await
+            .expect("register ios");
         let rows = list(&conn, &user).await.expect("list");
         assert_eq!(rows.len(), 2);
         // ORDER BY last_seen DESC：android(200) 在 ios(150) 前。

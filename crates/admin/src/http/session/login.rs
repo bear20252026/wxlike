@@ -148,7 +148,8 @@ pub(in crate::http) async fn login(
         mfa = local_session.mfa,
         "后台登录"
     );
-    let reply = issue_platform_login_reply(&app, local_session, &legacy_token, &ip, user_agent).await?;
+    let reply =
+        issue_platform_login_reply(&app, local_session, &legacy_token, &ip, user_agent).await?;
     Ok(Json(reply))
 }
 
@@ -178,7 +179,9 @@ async fn issue_platform_login_reply(
         device_name: user_agent,
         ip: Some(ip.to_string()),
     };
-    let pair = issuer.issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device)).await?;
+    let pair = issuer
+        .issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))
+        .await?;
 
     // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
     //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。

@@ -14,12 +14,7 @@ pub(in crate::domain) async fn request_export(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_export_with(
-        &StorageSqlExec(conn),
-        user_id,
-        now,
-    )
-    .await?)
+    Ok(preferences::request_export_with(&StorageSqlExec(conn), user_id, now).await?)
 }
 
 pub(in crate::domain) async fn request_delete(
@@ -27,12 +22,7 @@ pub(in crate::domain) async fn request_delete(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_delete_with(
-        &StorageSqlExec(conn),
-        user_id,
-        now,
-    )
-    .await?)
+    Ok(preferences::request_delete_with(&StorageSqlExec(conn), user_id, now).await?)
 }
 
 pub(in crate::domain) async fn job(conn: &StorageConnection, job_id: &str) -> Result<Option<Job>> {
@@ -49,13 +39,7 @@ pub(in crate::domain) async fn cancel(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::cancel_with(
-        &StorageSqlExec(conn),
-        job_id,
-        user_id,
-        now,
-    )
-    .await?)
+    Ok(preferences::cancel_with(&StorageSqlExec(conn), job_id, user_id, now).await?)
 }
 
 pub(in crate::domain) async fn claim(conn: &StorageConnection, now: i64) -> Result<Option<Job>> {
@@ -69,14 +53,7 @@ pub(in crate::domain) async fn finish(
     bytes: i64,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::finish_with(
-        &StorageSqlExec(conn),
-        job_id,
-        artifact,
-        bytes,
-        now,
-    )
-    .await?)
+    Ok(preferences::finish_with(&StorageSqlExec(conn), job_id, artifact, bytes, now).await?)
 }
 
 pub(in crate::domain) async fn fail(
@@ -85,13 +62,7 @@ pub(in crate::domain) async fn fail(
     reason: &str,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::fail_with(
-        &StorageSqlExec(conn),
-        job_id,
-        reason,
-        now,
-    )
-    .await?)
+    Ok(preferences::fail_with(&StorageSqlExec(conn), job_id, reason, now).await?)
 }
 
 pub(in crate::domain) async fn redeem_link(
@@ -99,12 +70,7 @@ pub(in crate::domain) async fn redeem_link(
     raw: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::redeem_link_with(
-        &StorageSqlExec(conn),
-        raw,
-        now,
-    )
-    .await?)
+    Ok(preferences::redeem_link_with(&StorageSqlExec(conn), raw, now).await?)
 }
 
 pub(in crate::domain) async fn export_link(
@@ -113,13 +79,7 @@ pub(in crate::domain) async fn export_link(
     user_id: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::export_link_with(
-        &StorageSqlExec(conn),
-        job_id,
-        user_id,
-        now,
-    )
-    .await?)
+    Ok(preferences::export_link_with(&StorageSqlExec(conn), job_id, user_id, now).await?)
 }
 
 #[cfg(test)]
@@ -138,26 +98,36 @@ mod pg_tests {
         let user = "pg-acct-jobs";
         let conn = db.acquire();
         conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user])
-            .await.expect("clean jobs");
+            .await
+            .expect("clean jobs");
         drop(conn);
 
         let created = db
             .with_tx(|c| async move { request_export(&c, user, 1_000).await })
-            .await.expect("request export");
+            .await
+            .expect("request export");
         assert_eq!(created.status, JobStatus::Queued);
-        let listed = db.with_tx(|c| async move { list(&c, user).await }).await.expect("list");
+        let listed = db
+            .with_tx(|c| async move { list(&c, user).await })
+            .await
+            .expect("list");
         assert_eq!(listed.len(), 1);
         let id_for_job = created.id.clone();
-        let found = db.with_tx(|c| async move { job(&c, &id_for_job).await }).await.expect("job");
+        let found = db
+            .with_tx(|c| async move { job(&c, &id_for_job).await })
+            .await
+            .expect("job");
         assert_eq!(found.expect("row").id, created.id);
         let id_for_cancel = created.id.clone();
         let cancelled = db
             .with_tx(|c| async move { cancel(&c, &id_for_cancel, user, 1_100).await })
-            .await.expect("cancel");
+            .await
+            .expect("cancel");
         assert_eq!(cancelled.status, JobStatus::Cancelled);
         let delete_job = db
             .with_tx(|c| async move { request_delete(&c, user, 1_200).await })
-            .await.expect("request delete");
+            .await
+            .expect("request delete");
         assert_ne!(delete_job.id, created.id);
         assert!(matches!(
             delete_job.kind,

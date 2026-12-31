@@ -53,12 +53,8 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
             };
             let conn = p.db().acquire();
             let exec = StorageSqlExec(&conn);
-            let _ = qr_rate::sweep_expired_with(
-                &exec,
-                now_ms(),
-                qr_rate::QR_CREATE_SWEEP_LIMIT,
-            )
-            .await;
+            let _ =
+                qr_rate::sweep_expired_with(&exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT).await;
         }
     });
 }
@@ -110,21 +106,11 @@ pub(super) async fn sms_resend_allowed(
 ) -> Result<bool, Response> {
     let conn = platform.db().acquire();
     let exec = StorageSqlExec(&conn);
-    let allowed = sms_cooldown::check_and_record_with(
-        &exec,
-        &key,
-        now,
-        SMS_RESEND_COOLDOWN_MS,
-    )
-    .await
-    .map_err(|e| id_error_response(&e))?;
+    let allowed = sms_cooldown::check_and_record_with(&exec, &key, now, SMS_RESEND_COOLDOWN_MS)
+        .await
+        .map_err(|e| id_error_response(&e))?;
     if allowed {
-        let _ = sms_cooldown::sweep_expired_with(
-            &exec,
-            now,
-            SMS_COOLDOWN_SWEEP_LIMIT,
-        )
-        .await;
+        let _ = sms_cooldown::sweep_expired_with(&exec, now, SMS_COOLDOWN_SWEEP_LIMIT).await;
     }
     Ok(allowed)
 }

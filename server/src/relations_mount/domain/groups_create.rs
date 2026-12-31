@@ -83,10 +83,16 @@ impl crate::relations_mount::RelationsService {
         Ok(())
     }
 
-    pub async fn create_group(&self, owner: &str, name: &str, member_ids: &[String]) -> Result<String> {
+    pub async fn create_group(
+        &self,
+        owner: &str,
+        name: &str,
+        member_ids: &[String],
+    ) -> Result<String> {
         // 无幂等键时守卫必为 Fresh，不可能产生 Replay；用 let-else 收敛。
-        let GroupCreateOutcome::Done { group_id, .. } =
-            self.create_group_with_idem(owner, name, member_ids, None).await?
+        let GroupCreateOutcome::Done { group_id, .. } = self
+            .create_group_with_idem(owner, name, member_ids, None)
+            .await?
         else {
             unreachable!("无幂等键的建群不可能产生 Replay")
         };
@@ -103,8 +109,9 @@ impl crate::relations_mount::RelationsService {
         member_ids: &[String],
         idem: Option<IdemCtx<'_>>,
     ) -> Result<GroupCreateOutcome> {
-        let (outcome, _) =
-            self.create_group_with_idem_inner(owner, name, member_ids, idem, true).await?;
+        let (outcome, _) = self
+            .create_group_with_idem_inner(owner, name, member_ids, idem, true)
+            .await?;
         Ok(outcome)
     }
 
@@ -117,7 +124,8 @@ impl crate::relations_mount::RelationsService {
         member_ids: &[String],
         idem: Option<IdemCtx<'_>>,
     ) -> Result<(GroupCreateOutcome, Option<PendingMemberSnapshot>)> {
-        self.create_group_with_idem_inner(owner, name, member_ids, idem, false).await
+        self.create_group_with_idem_inner(owner, name, member_ids, idem, false)
+            .await
     }
 
     async fn create_group_with_idem_inner(
@@ -131,43 +139,47 @@ impl crate::relations_mount::RelationsService {
         let prep = Self::prepare_group_create(owner, name, member_ids).await?;
         let creator_id = prep.owner.clone();
         let key = idem.as_ref().map(|c| c.key.to_string());
-        let outcome = self.db().with_tx( move |port| async move {
-            let now = wxlike_core::types::now_ms() as i64;
-            if let Some(replay) =
-                idem_guard(&port, IDEM_TABLE_GENERIC, &prep.owner, idem.as_ref(), now).await?
-            {
-                return Ok(GroupCreateOutcome::Replay(replay));
-            }
-            Self::insert_group_rows(&port, &prep).await?;
-            // 测试故障点：群行/成员行写入后、回执与提交前失败 → 整笔回滚，
-            // 模拟进程在 commit 前崩溃（占位与群行一起消失，重试不重复建群）。
-            if self
-                .fault_after_group_create
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                return Err(PlatformError::Internal(
-                    "fault injection: crash after group insert before commit".into(),
-                ));
-            }
-            let reply = serde_json::json!({
-                "group_id": prep.id,
-                "members": prep.requested.len() + 1,
-            });
-            if let Some(key) = &key {
-                idem_complete(
-                    &port,
-                    IDEM_TABLE_GENERIC,
-                    &prep.owner,
-                    key,
-                    &reply.to_string(),
-                ).await?;
-            }
-            Ok(GroupCreateOutcome::Done {
-                group_id: prep.id.clone(),
-                creator_name: String::new(),
-                reply,
+        let outcome = self
+            .db()
+            .with_tx(move |port| async move {
+                let now = wxlike_core::types::now_ms() as i64;
+                if let Some(replay) =
+                    idem_guard(&port, IDEM_TABLE_GENERIC, &prep.owner, idem.as_ref(), now).await?
+                {
+                    return Ok(GroupCreateOutcome::Replay(replay));
+                }
+                Self::insert_group_rows(&port, &prep).await?;
+                // 测试故障点：群行/成员行写入后、回执与提交前失败 → 整笔回滚，
+                // 模拟进程在 commit 前崩溃（占位与群行一起消失，重试不重复建群）。
+                if self
+                    .fault_after_group_create
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(PlatformError::Internal(
+                        "fault injection: crash after group insert before commit".into(),
+                    ));
+                }
+                let reply = serde_json::json!({
+                    "group_id": prep.id,
+                    "members": prep.requested.len() + 1,
+                });
+                if let Some(key) = &key {
+                    idem_complete(
+                        &port,
+                        IDEM_TABLE_GENERIC,
+                        &prep.owner,
+                        key,
+                        &reply.to_string(),
+                    )
+                    .await?;
+                }
+                Ok(GroupCreateOutcome::Done {
+                    group_id: prep.id.clone(),
+                    creator_name: String::new(),
+                    reply,
+                })
             })
-        }).await?;
+            .await?;
 
         let GroupCreateOutcome::Done {
             group_id, reply, ..
@@ -177,7 +189,8 @@ impl crate::relations_mount::RelationsService {
         };
         // 提交后的缓存/信箱副作用：必须在事务提交后做，避免锁内重入。
         self.invalidate_group(&group_id).await;
-        self.set_owner_kind(&group_id, wxlike_message::OwnerType::Group).await?;
+        self.set_owner_kind(&group_id, wxlike_message::OwnerType::Group)
+            .await?;
         let snapshot = if sync_snapshot {
             self.sync_mailbox_members(&group_id).await;
             None

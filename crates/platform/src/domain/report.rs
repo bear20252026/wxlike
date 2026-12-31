@@ -42,7 +42,8 @@ impl Platform {
         )
         .map_err(map_report_error)?;
         self.save_report(&ticket).await?;
-        self.audit(reporter, "report.create", &id, target_kind).await;
+        self.audit(reporter, "report.create", &id, target_kind)
+            .await;
         Ok(ticket)
     }
 
@@ -73,7 +74,11 @@ impl Platform {
     }
 
     /// 处置队列：按状态过滤（`open` / `triaged` / 空 = 全部未终结）。
-    pub(crate) async fn report_queue(&self, state: Option<&str>, limit: usize) -> Result<Vec<Ticket>> {
+    pub(crate) async fn report_queue(
+        &self,
+        state: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Ticket>> {
         let ids: Vec<String> = {
             let c = self.db().acquire();
             let limit = limit.clamp(1, 200) as i64;
@@ -110,7 +115,8 @@ impl Platform {
         t.act(actor, action, note, wxlike_core::types::now_ms())
             .map_err(map_report_error)?;
         self.save_report(&t).await?;
-        self.audit(actor, "report.action", id, &format!("{:?}", t.action)).await;
+        self.audit(actor, "report.action", id, &format!("{:?}", t.action))
+            .await;
         Ok(t)
     }
 

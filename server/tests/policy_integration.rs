@@ -396,11 +396,13 @@ async fn redpackets_from_muted_members_are_also_gated() {
     let group = stack
         .relations
         .create_group(&owner, "rp", std::slice::from_ref(&loud))
-        .await.unwrap();
+        .await
+        .unwrap();
     stack
         .relations
         .set_member_mute(&group, &owner, &loud, wxlike_core::types::now_ms() + 5_000)
-        .await.unwrap();
+        .await
+        .unwrap();
 
     let loud_c = Client::connect(stack.quic_addr, "localhost", &loud_tok)
         .await

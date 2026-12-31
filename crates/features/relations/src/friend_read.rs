@@ -83,14 +83,16 @@ pub async fn friend_request_by_pair_via<E: RelExec + ?Sized>(
     from_uid: &str,
     to_uid: &str,
 ) -> Result<Option<(String, String)>> {
-    let row = exec.query(
-        FRIEND_REQUEST_BY_PAIR_SQL,
-        &[
-            RelParam::Text(from_uid.to_string()),
-            RelParam::Text(to_uid.to_string()),
-        ],
-        &[RelKind::Text, RelKind::Text],
-    ).await?;
+    let row = exec
+        .query(
+            FRIEND_REQUEST_BY_PAIR_SQL,
+            &[
+                RelParam::Text(from_uid.to_string()),
+                RelParam::Text(to_uid.to_string()),
+            ],
+            &[RelKind::Text, RelKind::Text],
+        )
+        .await?;
     match row {
         Some(values) => {
             let mut it = values.into_iter();
@@ -117,18 +119,20 @@ pub async fn friend_request_by_id_via<E: RelExec + ?Sized>(
     exec: &E,
     req_id: &str,
 ) -> Result<Option<FriendRequestRow>> {
-    let row = exec.query(
-        FRIEND_REQUEST_BY_ID_SQL,
-        &[RelParam::Text(req_id.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    ).await?;
+    let row = exec
+        .query(
+            FRIEND_REQUEST_BY_ID_SQL,
+            &[RelParam::Text(req_id.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     row.map(read_friend_request_row).transpose()
 }
 
@@ -143,18 +147,20 @@ pub async fn incoming_friend_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     me: &str,
 ) -> Result<Vec<FriendRequestRow>> {
-    let rows = exec.query_many(
-        INCOMING_FRIEND_REQUESTS_SQL,
-        &[RelParam::Text(me.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    ).await?;
+    let rows = exec
+        .query_many(
+            INCOMING_FRIEND_REQUESTS_SQL,
+            &[RelParam::Text(me.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     rows.into_iter().map(read_friend_request_row).collect()
 }
 
@@ -169,18 +175,20 @@ pub async fn outgoing_friend_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     me: &str,
 ) -> Result<Vec<FriendRequestRow>> {
-    let rows = exec.query_many(
-        OUTGOING_FRIEND_REQUESTS_SQL,
-        &[RelParam::Text(me.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    ).await?;
+    let rows = exec
+        .query_many(
+            OUTGOING_FRIEND_REQUESTS_SQL,
+            &[RelParam::Text(me.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     rows.into_iter().map(read_friend_request_row).collect()
 }
 
@@ -195,14 +203,16 @@ pub async fn friend_exists_via<E: RelExec + ?Sized>(
     user_id: &str,
     friend_id: &str,
 ) -> Result<bool> {
-    let row = exec.query(
-        FRIEND_EXISTS_SQL,
-        &[
-            RelParam::Text(user_id.to_string()),
-            RelParam::Text(friend_id.to_string()),
-        ],
-        &[RelKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            FRIEND_EXISTS_SQL,
+            &[
+                RelParam::Text(user_id.to_string()),
+                RelParam::Text(friend_id.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?;
     Ok(row.is_some())
 }
 
@@ -239,10 +249,16 @@ mod tests {
             friend_request_by_pair_via(&conn, "u1", "u3").await.unwrap(),
             Some(("r2".to_string(), "declined".to_string()))
         );
-        assert_eq!(friend_request_by_pair_via(&conn, "u9", "u9").await.unwrap(), None);
+        assert_eq!(
+            friend_request_by_pair_via(&conn, "u9", "u9").await.unwrap(),
+            None
+        );
 
         // by_id：六列原文搬运，declined 不被富命令 Status 枚举判坏。
-        let r2 = friend_request_by_id_via(&conn, "r2").await.unwrap().unwrap();
+        let r2 = friend_request_by_id_via(&conn, "r2")
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(r2.id, "r2");
         assert_eq!(r2.from_uid, "u1");
         assert_eq!(r2.to_uid, "u3");
@@ -250,7 +266,8 @@ mod tests {
         assert_eq!(r2.status, "declined");
         assert_eq!(r2.created_at, 2_000);
         assert!(friend_request_by_id_via(&conn, "missing")
-            .await.unwrap()
+            .await
+            .unwrap()
             .is_none());
 
         // 收件箱：仅 pending 且 to_uid=u2，created_at DESC（r5,r4,r1），无 LIMIT。
@@ -275,7 +292,9 @@ mod tests {
 
         // 单向好友存在判断：只写 u1→u2 一行时，正向 true、反向 false、双向互友 false。
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 6_000).await.unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 6_000)
+                .await
+                .unwrap(),
             1
         );
         assert!(friend_exists_via(&conn, "u1", "u2").await.unwrap());
@@ -283,7 +302,9 @@ mod tests {
         assert!(!mutual_friends_via(&conn, "u1", "u2").await.unwrap());
         // 补反向行后双向互友成立。
         assert_eq!(
-            ensure_friend_via(&conn, "u2", "u1", "request", 6_100).await.unwrap(),
+            ensure_friend_via(&conn, "u2", "u1", "request", 6_100)
+                .await
+                .unwrap(),
             1
         );
         assert!(friend_exists_via(&conn, "u2", "u1").await.unwrap());

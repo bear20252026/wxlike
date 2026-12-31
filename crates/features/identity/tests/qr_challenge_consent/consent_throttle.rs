@@ -18,7 +18,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
             now: 1_000,
         },
     )
-    .await.expect("record");
+    .await
+    .expect("record");
     assert_eq!(r.version, "1.0.0");
     assert!(consent::has_accepted_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -26,7 +27,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
         "terms",
         "1.0.0"
     )
-    .await.unwrap());
+    .await
+    .unwrap());
     assert!(
         consent::has_accepted_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -34,7 +36,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
             "terms",
             "0.9.0"
         )
-        .await.unwrap(),
+        .await
+        .unwrap(),
         "旧版本要求已满足"
     );
     assert!(
@@ -44,7 +47,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
             "terms",
             "2.0.0"
         )
-        .await.unwrap(),
+        .await
+        .unwrap(),
         "新版本必须重新征同意"
     );
     // 另一份文件与另一个人都不算数。
@@ -54,14 +58,16 @@ async fn consent_is_versioned_and_purpose_scoped() {
         "privacy",
         "1.0.0"
     )
-    .await.unwrap());
+    .await
+    .unwrap());
     assert!(!consent::has_accepted_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         "u2",
         "terms",
         "1.0.0"
     )
-    .await.unwrap());
+    .await
+    .unwrap());
 
     // 重复提交同一版本不产生第二条回执（同意记录是法律凭证，要能对上）。
     let again = consent::record_with(
@@ -76,7 +82,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
             now: 2_000,
         },
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     assert_eq!(again.agreed_at, 1_000, "已存在的同意不许被改写时间");
     let n: i64 = conn
         .query_row("SELECT COUNT(*) FROM identity_consent", [], |r| r.get(0))
@@ -103,7 +110,8 @@ async fn consent_is_versioned_and_purpose_scoped() {
                         ip_hash: "h",
                         now: 3_000,
                     },
-                ).await,
+                )
+                .await,
                 Err(IdError::BadInput(_))
             ),
             "{doc}/{purpose}/{version} 应被拒"
@@ -136,10 +144,12 @@ async fn throttle_locks_the_bucket_then_recovers() {
         limit,
         1_000,
     )
-    .await.expect("empty bucket is open");
+    .await
+    .expect("empty bucket is open");
     assert!(
         throttle::status_with(&wxlike_identity::sqlport::SqliteExec(&conn), &key)
-            .await.unwrap()
+            .await
+            .unwrap()
             .is_none(),
         "没有记录就不该有状态"
     );
@@ -151,7 +161,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
             limit,
             2_000 + i * 100,
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     }
     let e = throttle::check_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -159,7 +170,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
         limit,
         2_600,
     )
-    .await.expect_err("超阈值必须封");
+    .await
+    .expect_err("超阈值必须封");
     let retry_after = match e {
         IdError::RateLimited { retry_after_ms } => retry_after_ms,
         other => panic!("期望限速，实际: {other}"),
@@ -167,17 +179,21 @@ async fn throttle_locks_the_bucket_then_recovers() {
     assert!(retry_after > 0 && retry_after <= limit.block_ms);
 
     // 成功一次即清零：不惩罚已经改正的用户。
-    throttle::reset_with(&wxlike_identity::sqlport::SqliteExec(&conn), &key).await.unwrap();
+    throttle::reset_with(&wxlike_identity::sqlport::SqliteExec(&conn), &key)
+        .await
+        .unwrap();
     throttle::check_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &key,
         limit,
         2_700,
     )
-    .await.expect("清零后放行");
+    .await
+    .expect("清零后放行");
     assert!(
         throttle::status_with(&wxlike_identity::sqlport::SqliteExec(&conn), &key)
-            .await.unwrap()
+            .await
+            .unwrap()
             .is_none()
     );
 
@@ -189,7 +205,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
         limit,
         2_800,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     for i in 0..limit.max_attempts {
         throttle::record_failure_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -197,7 +214,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
             limit,
             3_000 + i * 100,
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     }
     assert!(throttle::check_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -205,14 +223,16 @@ async fn throttle_locks_the_bucket_then_recovers() {
         limit,
         3_500
     )
-    .await.is_err());
+    .await
+    .is_err());
     throttle::check_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &other,
         limit,
         3_500,
     )
-    .await.expect("别的 IP 不该连坐");
+    .await
+    .expect("别的 IP 不该连坐");
     let far = 3_000 + limit.window_ms + limit.block_ms + 1;
     throttle::check_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -220,7 +240,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
         limit,
         far,
     )
-    .await.expect("窗口过去后要恢复");
+    .await
+    .expect("窗口过去后要恢复");
 
     // step-up 的授权与限速桶彼此独立，别在这里串味。
     assert!(matches!(
@@ -230,7 +251,8 @@ async fn throttle_locks_the_bucket_then_recovers() {
             "sid-x",
             "not-a-purpose",
             4_000
-        ).await,
+        )
+        .await,
         Err(IdError::BadInput(_))
     ));
 }
@@ -238,51 +260,58 @@ async fn throttle_locks_the_bucket_then_recovers() {
 /// #684 3B-2b：同意版本化/用途范围与限流桶阻断在真实 PostgreSQL 上的 parity。
 #[tokio::test]
 async fn postgres_consent_versioned_and_throttle_blocks() {
-    let Some(()) = pg::with_pg(|exec| Box::pin(async move {
-        let user = pg::unique_tag("pg-consent");
-        pg::seed_user(exec, &user, 1_000).await;
-        let receipt = wxlike_identity::consent::record_with(
-            exec,
-            &wxlike_identity::consent::ConsentRecordInput {
-                user_id: &user,
-                doc: "terms",
-                version: "1.0.0",
-                purpose: "signup",
-                locale: "zh-CN",
-                ip_hash: "iphash",
-                now: 1_000,
-            },
-        )
-        .await.expect("record consent on pg");
-        assert_eq!(receipt.version, "1.0.0");
-        assert!(
-            wxlike_identity::consent::has_accepted_with(exec, &user, "terms", "1.0.0")
-                .await.expect("has_accepted on pg")
-        );
-
-        // 限流桶：连续失败达到阈值后，第三次返回的状态必须带未来阻断时间。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let bucket =
-            wxlike_identity::throttle::key_phone(&format!("+86139{:08}", nanos % 100_000_000));
-        let limit = wxlike_identity::throttle::Limit {
-            max_attempts: 3,
-            window_ms: 60_000,
-            block_ms: 60_000,
-        };
-        let mut last = None;
-        for _ in 0..3 {
-            last = Some(
-                wxlike_identity::throttle::record_failure_with(exec, &bucket, limit, 1_000)
-                    .await.expect("record failure on pg"),
+    let Some(()) = pg::with_pg(|exec| {
+        Box::pin(async move {
+            let user = pg::unique_tag("pg-consent");
+            pg::seed_user(exec, &user, 1_000).await;
+            let receipt = wxlike_identity::consent::record_with(
+                exec,
+                &wxlike_identity::consent::ConsentRecordInput {
+                    user_id: &user,
+                    doc: "terms",
+                    version: "1.0.0",
+                    purpose: "signup",
+                    locale: "zh-CN",
+                    ip_hash: "iphash",
+                    now: 1_000,
+                },
+            )
+            .await
+            .expect("record consent on pg");
+            assert_eq!(receipt.version, "1.0.0");
+            assert!(
+                wxlike_identity::consent::has_accepted_with(exec, &user, "terms", "1.0.0")
+                    .await
+                    .expect("has_accepted on pg")
             );
-        }
-        let status = last.expect("three failure records");
-        assert!(status.blocked_until > 1_000, "达到阈值后必须在 PG 上阻断");
-        pg::cleanup_user(exec, &user).await;
-    })).await else {
+
+            // 限流桶：连续失败达到阈值后，第三次返回的状态必须带未来阻断时间。
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let bucket =
+                wxlike_identity::throttle::key_phone(&format!("+86139{:08}", nanos % 100_000_000));
+            let limit = wxlike_identity::throttle::Limit {
+                max_attempts: 3,
+                window_ms: 60_000,
+                block_ms: 60_000,
+            };
+            let mut last = None;
+            for _ in 0..3 {
+                last = Some(
+                    wxlike_identity::throttle::record_failure_with(exec, &bucket, limit, 1_000)
+                        .await
+                        .expect("record failure on pg"),
+                );
+            }
+            let status = last.expect("three failure records");
+            assert!(status.blocked_until > 1_000, "达到阈值后必须在 PG 上阻断");
+            pg::cleanup_user(exec, &user).await;
+        })
+    })
+    .await
+    else {
         return;
     };
 }

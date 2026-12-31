@@ -49,10 +49,10 @@ async fn start(
 ) -> std::result::Result<Json<StartReply>, ApiError> {
     let actor = authed.user_id.clone();
     let recording = body.recording;
-    let session = async { let p = &platform; 
+    let session = async {
+        let p = &platform;
         p.start_live(&channel, &actor, recording).await
-
-     }
+    }
     .await?;
     // 凭据签名绑定公开 channel_id 与私有 stream_key（#669 HIGH #4）：
     // 边缘按路径 channel + 请求头 stream_key 验签，A 频道 token 不能推 B 频道。
@@ -73,7 +73,11 @@ async fn stop(
     Path(channel): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    async { let p = &platform; p.stop_live(&channel, &actor).await }.await?;
+    async {
+        let p = &platform;
+        p.stop_live(&channel, &actor).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -83,7 +87,11 @@ async fn state(
     Path(channel): Path<String>,
 ) -> std::result::Result<Json<LiveState>, ApiError> {
     let actor = authed.user_id.clone();
-    let live = async { let p = &platform; p.live_state(&channel, &actor).await }.await?;
+    let live = async {
+        let p = &platform;
+        p.live_state(&channel, &actor).await
+    }
+    .await?;
     Ok(Json(live))
 }
 
@@ -93,7 +101,11 @@ async fn join(
     Path(channel): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let viewers = async { let p = &platform; p.join_live(&channel, &actor).await }.await?;
+    let viewers = async {
+        let p = &platform;
+        p.join_live(&channel, &actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({ "viewers": viewers })))
 }
 
@@ -103,7 +115,11 @@ async fn leave(
     Path(channel): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let viewers = async { let p = &platform; p.leave_live(&channel, &actor).await }.await?;
+    let viewers = async {
+        let p = &platform;
+        p.leave_live(&channel, &actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({ "viewers": viewers })))
 }
 
@@ -127,10 +143,10 @@ async fn authorize_ingest(
     let stream_key = body.stream_key;
     let token = body.token;
     let now = wxlike_core::types::now_ms();
-    async { let p = &platform; 
+    async {
+        let p = &platform;
         p.verify_ingest(&stream_key, &token, now).await
-
-     }
+    }
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }

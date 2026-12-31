@@ -141,11 +141,13 @@ pub async fn common_group_ids_via<E: RelExec + ?Sized>(
     b: &str,
 ) -> Result<Vec<String>> {
     let sql = format!("SELECT g.id {ACTIVE_COMMON_GROUP_FROM} ORDER BY g.created_at ASC");
-    let rows = exec.query_many(
-        &sql,
-        &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
-        &[RelKind::Text],
-    ).await?;
+    let rows = exec
+        .query_many(
+            &sql,
+            &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -162,14 +164,19 @@ pub async fn common_group_ids_via<E: RelExec + ?Sized>(
 /// 排除已解散群、兼容无 `group_meta` 行的老群（视为未解散）、无共同群返回
 /// `false`。平台 `repo::keys::shares_group` 经 平台异步 RelExec 适配器 复用本函数，
 /// 不再在 platform 侧手抄一份存在性 SQL；`COUNT(*) > 0` 与 id 列表非空等价。
-pub async fn shares_active_group_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+pub async fn shares_active_group_via<E: RelExec + ?Sized>(
+    exec: &E,
+    a: &str,
+    b: &str,
+) -> Result<bool> {
     let sql = format!("SELECT COUNT(*) {ACTIVE_COMMON_GROUP_FROM}");
     let row = exec
         .query(
             &sql,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .ok_or_else(|| RelError::Corrupt("common group count missing"))?;
     let n = row
         .into_iter()
@@ -263,7 +270,8 @@ pub async fn insert_group_row_via<E: RelExec + ?Sized>(
             RelParam::Text(owner_uid.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 改群名（平台 `rename_group`；`?1` 为新名，`?2` 为群 id）。
@@ -281,7 +289,8 @@ pub async fn rename_group_via<E: RelExec + ?Sized>(
             RelParam::Text(name.to_string()),
             RelParam::Text(group_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 写群可见性（平台 `set_visibility`；UPSERT `group_meta.visibility`）。
@@ -301,5 +310,6 @@ pub async fn set_group_visibility_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(visibility.to_string()),
         ],
-    ).await
+    )
+    .await
 }

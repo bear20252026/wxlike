@@ -199,8 +199,10 @@ pub async fn exchange_with<E: QrExec + ?Sized>(
         &row.platform,
         &row.label,
         now,
-    ).await?;
-    crate::session::open_default_with(exec, &row.scanned_by, &row.device_id, audience, ip, now).await
+    )
+    .await?;
+    crate::session::open_default_with(exec, &row.scanned_by, &row.device_id, audience, ip, now)
+        .await
 }
 
 /// 端口版 `refresh`：**调用方负责事务**（作废旧码与写入新码必须一起成功）。
@@ -417,7 +419,8 @@ async fn load_exchange_row<E: QrExec + ?Sized>(
         select_sql,
         &[QrParam::Text(id.to_string())],
         &EXCHANGE_KINDS,
-    ).await
+    )
+    .await
     .map_err(QrExchangeConsumeError::from)?
     .map(decode_exchange)
     .transpose()

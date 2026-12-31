@@ -150,7 +150,8 @@ async fn purge_expired_rows_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Res
     exec.exec(
         "DELETE FROM identity_challenge WHERE expires_at <= ?1 AND consumed_at IS NULL",
         &[SqlParam::Int(now)],
-    ).await
+    )
+    .await
 }
 
 /// 生成好的挑战材料（id/code/摘要/两个时间点）。
@@ -269,15 +270,18 @@ pub async fn issue_with<E: SqlExec + ?Sized>(
         device_id,
         limits.max_attempts,
         now,
-    ).await?;
+    )
+    .await?;
     // 预算上弦：有行只续期不清零（与上游的 `":0:"` 是不同的，理由见 arm_budget）。
     crate::throttle::arm_budget_with(
         exec,
         &crate::throttle::key_credential("phone", &phone),
         crate::throttle::CODE_BUDGET,
         now,
-    ).await?;
-    crate::throttle::record_failure_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now).await?;
+    )
+    .await?;
+    crate::throttle::record_failure_with(exec, &phone_bucket, crate::throttle::SMS_PHONE, now)
+        .await?;
     crate::throttle::record_failure_with(exec, &ip_bucket, crate::throttle::SMS_IP, now).await?;
     Ok(issued(prepared))
 }
@@ -370,7 +374,8 @@ pub async fn verify_with<E: SqlExec + ?Sized>(
 
     // 第二层：跨重发累计的预算桶（见 `throttle::CODE_BUDGET`）。同样在比对之前判。
     let budget_bucket = crate::throttle::key_credential("phone", &phone);
-    crate::throttle::check_budget_with(exec, &budget_bucket, crate::throttle::CODE_BUDGET, now).await?;
+    crate::throttle::check_budget_with(exec, &budget_bucket, crate::throttle::CODE_BUDGET, now)
+        .await?;
     let candidate = code_hash(pepper, &id, &phone, &purpose, &device_id, code)?;
     if !crate::ct_eq(candidate.as_bytes(), stored_hash.as_bytes()) {
         // 只有**失败**才计数（上游 `parts[0] != code` 才 `count+1`）。
@@ -382,7 +387,8 @@ pub async fn verify_with<E: SqlExec + ?Sized>(
             &budget_bucket,
             crate::throttle::CODE_BUDGET,
             now,
-        ).await?;
+        )
+        .await?;
         return Err(IdError::Unauthorized("invalid or expired code"));
     }
     if !consume_challenge_with(exec, &id, now).await? {
@@ -440,10 +446,12 @@ fn check_open(
 
 /// 标记消费；返回 false 表示已被并发请求抢先消费。
 async fn consume_challenge_with<E: SqlExec + ?Sized>(exec: &E, id: &str, now: i64) -> Result<bool> {
-    let n = exec.exec(
-        "UPDATE identity_challenge SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
-        &[SqlParam::Text(id.to_string()), SqlParam::Int(now)],
-    ).await?;
+    let n = exec
+        .exec(
+            "UPDATE identity_challenge SET consumed_at = ?2 WHERE id = ?1 AND consumed_at IS NULL",
+            &[SqlParam::Text(id.to_string()), SqlParam::Int(now)],
+        )
+        .await?;
     Ok(n == 1)
 }
 
@@ -482,7 +490,8 @@ async fn bump_attempts_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<(
     exec.exec(
         "UPDATE identity_challenge SET attempts = attempts + 1 WHERE id = ?1",
         &[SqlParam::Text(id.to_string())],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -538,7 +547,9 @@ pub async fn challenge_phone_with<E: SqlExec + ?Sized>(
     exec: &E,
     challenge_id: &str,
 ) -> Result<Option<String>> {
-    Ok(resend_target_with(exec, challenge_id).await?.map(|target| target.phone))
+    Ok(resend_target_with(exec, challenge_id)
+        .await?
+        .map(|target| target.phone))
 }
 
 /// 重发：旧码立即作废，新码绑定同一手机号/用途/设备。
@@ -593,11 +604,13 @@ pub async fn resend_with<E: SqlExec + ?Sized>(
         &crate::throttle::key_credential("phone", &phone),
         crate::throttle::CODE_BUDGET,
         now,
-    ).await?;
+    )
+    .await?;
     exec.exec(
         "UPDATE identity_challenge SET consumed_at = ?2 WHERE id = ?1",
         &[SqlParam::Text(challenge_id.to_string()), SqlParam::Int(now)],
-    ).await?;
+    )
+    .await?;
     insert_row_with(
         exec,
         &prepared,
@@ -606,7 +619,8 @@ pub async fn resend_with<E: SqlExec + ?Sized>(
         &device_id,
         limits.max_attempts,
         now,
-    ).await?;
+    )
+    .await?;
     Ok(issued(prepared))
 }
 

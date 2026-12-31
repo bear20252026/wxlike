@@ -71,7 +71,8 @@ async fn add_member_direct_on(
     // 锁内完成，并发邀请/审批直入不会在 READ COMMITTED 下突破成员上限（#652 HIGH 6）。
     // 锁 helper 同时完成群存在性判断，群缺失直接 NotFound。
     lock_group_row(c, group).await?;
-    if member_count(c, group).await? as usize >= crate::relations_mount::domain::groups::MAX_GROUP_MEMBERS
+    if member_count(c, group).await? as usize
+        >= crate::relations_mount::domain::groups::MAX_GROUP_MEMBERS
     {
         return Err(PlatformError::BadInput("group member limit exceeded"));
     }
@@ -85,7 +86,8 @@ async fn add_member_direct_on(
         user,
         crate::relations_mount::domain::groups::ROLE_MEMBER,
         now,
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -173,7 +175,9 @@ async fn decide_join_request_in_tx(
     if actor_role.as_deref() != Some(ROLE_OWNER) && actor_role.as_deref() != Some(ROLE_ADMIN) {
         return Err(PlatformError::Forbidden);
     }
-    let status = lock_join_request_status(c, group, user).await?.ok_or(PlatformError::NotFound)?;
+    let status = lock_join_request_status(c, group, user)
+        .await?
+        .ok_or(PlatformError::NotFound)?;
     if approve {
         decide_approve_in_tx(c, group, user, &status).await
     } else {
@@ -215,11 +219,13 @@ async fn join_by_token_create_or_pending(
         return Ok("joined");
     }
     let inserted =
-        insert_join_request_pending_if_absent(c, group, user, wxlike_core::types::now_ms() as i64).await?;
+        insert_join_request_pending_if_absent(c, group, user, wxlike_core::types::now_ms() as i64)
+            .await?;
     if inserted == 1 {
         return Ok("pending");
     }
-    let current = lock_join_request_status(c, group, user).await?
+    let current = lock_join_request_status(c, group, user)
+        .await?
         .ok_or_else(|| PlatformError::Storage("join request vanished after insert".into()))?;
     match current.as_str() {
         "pending" => Ok("pending"),
@@ -248,7 +254,9 @@ async fn join_by_token_in_tx(
     }
     // 无 group_meta 行的既有群按 ("public", false) 处理（与旧 group_meta_of 一致），
     // 不得因缺 meta 行返回 NotFound；群不存在已由前面的 lock_group_row 保证。
-    let dissolved_at = meta_of(c, group).await?.and_then(|(_, dissolved_at)| dissolved_at);
+    let dissolved_at = meta_of(c, group)
+        .await?
+        .and_then(|(_, dissolved_at)| dissolved_at);
     if dissolved_at.is_some() {
         return Err(PlatformError::Blocked("group dissolved"));
     }
@@ -279,20 +287,21 @@ impl crate::relations_mount::RelationsService {
             media_id,
             actor,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 
     pub(crate) async fn announcement(&self, group: &str) -> Result<Option<GroupAnnouncement>> {
         let group = validate::id(group)?;
-        Ok(
-            announcement(&self.db().acquire(), group).await?.map(|r| GroupAnnouncement {
+        Ok(announcement(&self.db().acquire(), group)
+            .await?
+            .map(|r| GroupAnnouncement {
                 text: r.text,
                 media_id: r.media_id,
                 pinned_by: r.pinned_by,
                 updated_at: r.updated_at,
-            }),
-        )
+            }))
     }
 
     // ---------------------------------------------------------------------------
@@ -322,7 +331,12 @@ impl crate::relations_mount::RelationsService {
         Ok(())
     }
 
-    pub(crate) async fn clear_member_mute(&self, group: &str, actor: &str, target: &str) -> Result<()> {
+    pub(crate) async fn clear_member_mute(
+        &self,
+        group: &str,
+        actor: &str,
+        target: &str,
+    ) -> Result<()> {
         let (group, target) = (validate::id(group)?, validate::id(target)?);
         self.assert_manager(group, actor).await?;
         if !delete_member_mute(&self.db().acquire(), group, target).await? {
@@ -419,7 +433,8 @@ impl crate::relations_mount::RelationsService {
         let group_tx = group.clone();
         let state = self
             .db()
-            .with_tx(move |c| async move { join_by_token_in_tx(&c, &group_tx, user).await }).await?;
+            .with_tx(move |c| async move { join_by_token_in_tx(&c, &group_tx, user).await })
+            .await?;
         Ok((state, group))
     }
 
@@ -442,7 +457,8 @@ impl crate::relations_mount::RelationsService {
     pub async fn join_requests(&self, group: &str, actor: &str) -> Result<Vec<(String, String)>> {
         let group = validate::id(group)?;
         self.assert_manager(group, actor).await?;
-        Ok(join_requests(&self.db().acquire(), group).await?
+        Ok(join_requests(&self.db().acquire(), group)
+            .await?
             .into_iter()
             .map(|r| (r.user_id, r.requested_at.to_string()))
             .collect())
@@ -466,7 +482,10 @@ impl crate::relations_mount::RelationsService {
         let user_tx = user.clone();
         let outcome = self
             .db()
-            .with_tx(move |c| async move { decide_join_request_in_tx(&c, &group_tx, actor, &user_tx, approve).await }).await?;
+            .with_tx(move |c| async move {
+                decide_join_request_in_tx(&c, &group_tx, actor, &user_tx, approve).await
+            })
+            .await?;
         Ok((outcome, group, user))
     }
 
@@ -479,7 +498,9 @@ impl crate::relations_mount::RelationsService {
         user: &str,
         approve: bool,
     ) -> Result<Option<wxlike_platform::PendingMemberSnapshot>> {
-        let (outcome, group, user) = self.decide_join_request_tx(group, actor, user, approve).await?;
+        let (outcome, group, user) = self
+            .decide_join_request_tx(group, actor, user, approve)
+            .await?;
         // 缓存失效与审计一律在事务提交后执行。
         match outcome {
             DecideOutcome::ApprovedTransition => {
@@ -506,7 +527,9 @@ impl crate::relations_mount::RelationsService {
         user: &str,
         approve: bool,
     ) -> Result<()> {
-        let (outcome, group, user) = self.decide_join_request_tx(group, actor, user, approve).await?;
+        let (outcome, group, user) = self
+            .decide_join_request_tx(group, actor, user, approve)
+            .await?;
         // 缓存失效与审计一律在事务提交后执行。
         match outcome {
             DecideOutcome::ApprovedTransition => {
@@ -557,7 +580,8 @@ impl crate::relations_mount::RelationsService {
             .db()
             .offload_port(move |port| async move {
                 // 版本先于锁读取：群不存在（None）→ 空名单，等价于旧 group_exists 早退。
-                let Some(version) = repo_group_members_version(&port, &group_for_task).await? else {
+                let Some(version) = repo_group_members_version(&port, &group_for_task).await?
+                else {
                     return Ok(Vec::new());
                 };
                 // 锁内只读快照；版本一致才命中，避免持锁跨 DB。
@@ -603,7 +627,8 @@ impl crate::relations_mount::RelationsService {
         };
         // 先落库再扇出：落库失败则不发实时帧、不返回成功，避免"只在前端高亮"。
         let msg_id = hex::encode(env.msg_id);
-        self.record_group_mentions(&group, actor, &msg_id, &members).await?;
+        self.record_group_mentions(&group, actor, &msg_id, &members)
+            .await?;
         self.emit(env).await;
         Ok(text.to_string())
     }
@@ -706,7 +731,11 @@ async fn validate_message_id(s: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt")
+            .block_on(f)
     }
     use super::invite_expires_at;
     use std::sync::{Arc, Barrier, Mutex};
@@ -780,13 +809,16 @@ mod tests {
         let suffix = wxlike_platform::auth::random_hex(8);
         let owner = p
             .register(&format!("pg652o_{suffix}"), "pw")
-            .await.expect("register owner");
+            .await
+            .expect("register owner");
         let cand = p
             .register(&format!("pg652c_{suffix}"), "pw")
-            .await.expect("register candidate");
+            .await
+            .expect("register candidate");
         let gid = p
             .create_group(&owner, "pg652-decide", &[])
-            .await.expect("create group");
+            .await
+            .expect("create group");
         {
             let c = p.db().acquire();
             c.execute(
@@ -794,7 +826,8 @@ mod tests {
                  VALUES(?1, ?2, 'pending', 1)",
                 params![gid, cand],
             )
-            .await.expect("seed join request");
+            .await
+            .expect("seed join request");
         }
 
         let barrier = Arc::new(Barrier::new(2));
@@ -811,7 +844,9 @@ mod tests {
                         Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                             .expect("open worker PG platform"),
                     ));
-                    worker.decide_join_request(&gid, &owner, &cand, approve).await
+                    worker
+                        .decide_join_request(&gid, &owner, &cand, approve)
+                        .await
                 })
             }));
         }
@@ -836,14 +871,16 @@ mod tests {
                 params![gid, cand],
                 |r| r.get(0),
             )
-            .await.expect("request row");
+            .await
+            .expect("request row");
         let members: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND user_id = ?2",
                 params![gid, cand],
                 |r| r.get(0),
             )
-            .await.expect("member count");
+            .await
+            .expect("member count");
         match status.as_str() {
             "approved" => assert_eq!(members, 1, "approved 必须有成员行"),
             "rejected" => assert_eq!(members, 0, "rejected 必须无成员行"),
@@ -856,18 +893,23 @@ mod tests {
             "DELETE FROM group_members WHERE group_id = ?1",
             params![gid],
         )
-        .await.expect("cleanup members");
+        .await
+        .expect("cleanup members");
         c.execute(
             "DELETE FROM group_join_requests WHERE group_id = ?1",
             params![gid],
         )
-        .await.expect("cleanup requests");
+        .await
+        .expect("cleanup requests");
         c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
-            .await.expect("cleanup group");
+            .await
+            .expect("cleanup group");
         c.execute("DELETE FROM users WHERE id = ?1", params![owner])
-            .await.expect("cleanup owner");
+            .await
+            .expect("cleanup owner");
         c.execute("DELETE FROM users WHERE id = ?1", params![cand])
-            .await.expect("cleanup cand");
+            .await
+            .expect("cleanup cand");
     }
 
     /// #652 任务 6：两个并发注销共享多个群时，按 group_id 升序逐群删除不得触发
@@ -878,12 +920,20 @@ mod tests {
         let suffix = wxlike_platform::auth::random_hex(8);
         let ua = p
             .register(&format!("pg652a_{suffix}"), "pw")
-            .await.expect("register ua");
+            .await
+            .expect("register ua");
         let ub = p
             .register(&format!("pg652b_{suffix}"), "pw")
-            .await.expect("register ub");
-        let g1 = p.create_group(&ua, "pg652-g1", &[]).await.expect("create g1");
-        let g2 = p.create_group(&ua, "pg652-g2", &[]).await.expect("create g2");
+            .await
+            .expect("register ub");
+        let g1 = p
+            .create_group(&ua, "pg652-g1", &[])
+            .await
+            .expect("create g1");
+        let g2 = p
+            .create_group(&ua, "pg652-g2", &[])
+            .await
+            .expect("create g2");
         {
             let c = p.db().acquire();
             for g in [&g1, &g2] {
@@ -892,7 +942,8 @@ mod tests {
                      VALUES(?1, ?2, 'member', '', 1)",
                     params![g, ub],
                 )
-                .await.expect("seed ub membership");
+                .await
+                .expect("seed ub membership");
             }
         }
 
@@ -907,11 +958,14 @@ mod tests {
                         Platform::open_with(None, wxlike_platform::PlatformOptions::default())
                             .expect("open worker PG platform"),
                     ));
-                    worker.db().with_tx(move |c| async move {
-                        purge_account_relations_via(&RelExecAdapter(&c), &uid)
-                            .await
-                            .map_err(|e| PlatformError::Storage(format!("purge: {e}")))
-                    }).await
+                    worker
+                        .db()
+                        .with_tx(move |c| async move {
+                            purge_account_relations_via(&RelExecAdapter(&c), &uid)
+                                .await
+                                .map_err(|e| PlatformError::Storage(format!("purge: {e}")))
+                        })
+                        .await
                 })
             }));
         }
@@ -931,7 +985,8 @@ mod tests {
                     params![uid],
                     |r| r.get(0),
                 )
-                .await.expect("count");
+                .await
+                .expect("count");
             assert_eq!(n, 0, "purge must remove all group_members for {uid}");
         }
         drop(c);
@@ -939,13 +994,17 @@ mod tests {
         let c = p.db().acquire();
         for g in [&g1, &g2] {
             c.execute("DELETE FROM group_members WHERE group_id = ?1", params![g])
-                .await.expect("cleanup members");
+                .await
+                .expect("cleanup members");
             c.execute("DELETE FROM groups WHERE id = ?1", params![g])
-                .await.expect("cleanup group");
+                .await
+                .expect("cleanup group");
         }
         c.execute("DELETE FROM users WHERE id = ?1", params![ua])
-            .await.expect("cleanup ua");
+            .await
+            .expect("cleanup ua");
         c.execute("DELETE FROM users WHERE id = ?1", params![ub])
-            .await.expect("cleanup ub");
+            .await
+            .expect("cleanup ub");
     }
 }

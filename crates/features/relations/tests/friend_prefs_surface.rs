@@ -243,7 +243,10 @@ async fn prefs_never_grant_or_change_permissions() {
     prefs::set_remark(&conn, "u1", "u2", "老板").unwrap();
     prefs::set_star(&conn, "u1", "u2", true).unwrap();
     prefs::set_tags(&conn, "u1", "u2", &["VIP".into()]).unwrap();
-    assert_eq!(port::message_gate_via(&conn, "u1", "u2").await.unwrap(), before);
+    assert_eq!(
+        port::message_gate_via(&conn, "u1", "u2").await.unwrap(),
+        before
+    );
     assert_eq!(
         group::role_of(&conn, &gid, "u2").unwrap(),
         Some(group::Role::Member),

@@ -64,29 +64,35 @@ pub async fn check_and_record_with<E: SqlExec + ?Sized>(
     window_ms: i64,
 ) -> Result<bool> {
     let expires_at = now.saturating_add(window_ms);
-    let row = exec.query(
-        "INSERT INTO identity_sms_resend_cooldown(key, last_sent_at, expires_at) \
+    let row = exec
+        .query(
+            "INSERT INTO identity_sms_resend_cooldown(key, last_sent_at, expires_at) \
          VALUES(?1, ?2, ?3) \
          ON CONFLICT(key) DO UPDATE SET \
              last_sent_at = excluded.last_sent_at, \
              expires_at = excluded.expires_at \
          WHERE excluded.last_sent_at - identity_sms_resend_cooldown.last_sent_at >= ?4 \
          RETURNING key",
-        &[
-            SqlParam::Text(key.to_string()),
-            SqlParam::Int(now),
-            SqlParam::Int(expires_at),
-            SqlParam::Int(window_ms),
-        ],
-        &[ColKind::Text],
-    ).await?;
+            &[
+                SqlParam::Text(key.to_string()),
+                SqlParam::Int(now),
+                SqlParam::Int(expires_at),
+                SqlParam::Int(window_ms),
+            ],
+            &[ColKind::Text],
+        )
+        .await?;
     Ok(row.is_some_and(|rows| !rows.is_empty()))
 }
 
 /// 删除过期冷却行（`expires_at <= now`），限量；返回删除行数。
 ///
 /// 用主键 `key` 的子查询定位，SQLite 与 PG 均支持 `IN (SELECT ... LIMIT)`。
-pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: i64) -> Result<usize> {
+pub async fn sweep_expired_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    now: i64,
+    limit: i64,
+) -> Result<usize> {
     exec.exec(
         "DELETE FROM identity_sms_resend_cooldown \
          WHERE key IN ( \
@@ -94,7 +100,8 @@ pub async fn sweep_expired_with<E: SqlExec + ?Sized>(exec: &E, now: i64, limit: 
              WHERE expires_at <= ?1 LIMIT ?2 \
          )",
         &[SqlParam::Int(now), SqlParam::Int(limit)],
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -109,14 +116,19 @@ mod tests {
         let exec = SqliteExec(&conn);
         let key = "phone:+8613800000001";
 
-        assert!(check_and_record_with(&exec, key, 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
+        assert!(
+            check_and_record_with(&exec, key, 1_000, SMS_RESEND_COOLDOWN_MS)
+                .await
+                .unwrap()
+        );
         // 窗口内（差 59_999ms）拒绝，且不刷新时间。
         assert!(!check_and_record_with(
             &exec,
             key,
             1_000 + SMS_RESEND_COOLDOWN_MS - 1,
             SMS_RESEND_COOLDOWN_MS
-        ).await
+        )
+        .await
         .unwrap());
         // 恰好窗口边界（>=）放行。
         assert!(check_and_record_with(
@@ -124,7 +136,8 @@ mod tests {
             key,
             1_000 + SMS_RESEND_COOLDOWN_MS,
             SMS_RESEND_COOLDOWN_MS
-        ).await
+        )
+        .await
         .unwrap());
     }
 
@@ -132,8 +145,16 @@ mod tests {
     async fn different_keys_are_independent() {
         let conn = db();
         let exec = SqliteExec(&conn);
-        assert!(check_and_record_with(&exec, "phone:a", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
-        assert!(check_and_record_with(&exec, "phone:b", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
+        assert!(
+            check_and_record_with(&exec, "phone:a", 1_000, SMS_RESEND_COOLDOWN_MS)
+                .await
+                .unwrap()
+        );
+        assert!(
+            check_and_record_with(&exec, "phone:b", 1_000, SMS_RESEND_COOLDOWN_MS)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -141,17 +162,27 @@ mod tests {
         let conn = db();
         let exec = SqliteExec(&conn);
         // old：expires=61_000；fresh：expires=62_000。
-        check_and_record_with(&exec, "old", 1_000, SMS_RESEND_COOLDOWN_MS).await.unwrap();
-        check_and_record_with(&exec, "fresh", 2_000, SMS_RESEND_COOLDOWN_MS).await.unwrap();
+        check_and_record_with(&exec, "old", 1_000, SMS_RESEND_COOLDOWN_MS)
+            .await
+            .unwrap();
+        check_and_record_with(&exec, "fresh", 2_000, SMS_RESEND_COOLDOWN_MS)
+            .await
+            .unwrap();
 
         let deleted = sweep_expired_with(&exec, 61_000, 1).await.unwrap();
         assert_eq!(deleted, 1, "limit=1 只删最早过期的一行");
 
         // fresh 仍在窗口内（61_000 - 2_000 = 59_000 < 60_000），再查被拒。
-        assert!(!check_and_record_with(&exec, "fresh", 61_000, SMS_RESEND_COOLDOWN_MS).await.unwrap());
+        assert!(
+            !check_and_record_with(&exec, "fresh", 61_000, SMS_RESEND_COOLDOWN_MS)
+                .await
+                .unwrap()
+        );
 
         // 到 fresh 过期点后全量清理。
-        let deleted = sweep_expired_with(&exec, 62_000, SMS_COOLDOWN_SWEEP_LIMIT).await.unwrap();
+        let deleted = sweep_expired_with(&exec, 62_000, SMS_COOLDOWN_SWEEP_LIMIT)
+            .await
+            .unwrap();
         assert_eq!(deleted, 1);
     }
 }

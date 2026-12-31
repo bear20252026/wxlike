@@ -131,7 +131,10 @@ pub struct AdminGroupView {
 /// 读群当前状态（含已冻结/已解散）。**鉴权由调用方先做**（平台 HTTP 面复用
 /// identity 的 Admin audience 校验）；本函数只负责服务端复读，绝不接受调用方
 /// 自带的状态。
-pub async fn group_view_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<AdminGroupView> {
+pub async fn group_view_with<E: RelExec + ?Sized>(
+    exec: &E,
+    group_id: &str,
+) -> Result<AdminGroupView> {
     let group_id = check_target(group_id)?;
     let g = load_with(exec, &group_id).await?;
     let state = state_of(&g).to_string();
@@ -223,7 +226,9 @@ async fn load_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<grou
     ];
     let sql = "SELECT g.id, g.name, g.owner_uid, g.created_at, m.visibility, m.dissolved_at, \
          m.frozen_at FROM groups g LEFT JOIN group_meta m ON m.group_id = g.id WHERE g.id = ?1";
-    let raw = exec.query(sql, &[RelParam::Text(group_id.to_string())], &kinds).await?;
+    let raw = exec
+        .query(sql, &[RelParam::Text(group_id.to_string())], &kinds)
+        .await?;
     let Some(mut raw) = raw else {
         return Err(RelError::NotFound("group"));
     };
@@ -279,7 +284,11 @@ fn take_opt_int(values: &mut Vec<RelValue>) -> Result<Option<i64>> {
 
 /// 群治理入口。audience 鉴权由 identity 域在 HTTP 面完成（本函数收到的是已鉴权
 /// 命令）；这里做目标/理由/状态校验、幂等写入、留痕与事件产出。
-pub async fn govern(conn: &Connection, cmd: &GroupGovernCommand, now: i64) -> Result<GroupGovernEffect> {
+pub async fn govern(
+    conn: &Connection,
+    cmd: &GroupGovernCommand,
+    now: i64,
+) -> Result<GroupGovernEffect> {
     let tx = conn.unchecked_transaction()?;
     let effect = govern_with(&*tx, cmd, now).await?;
     tx.commit()?;
@@ -325,7 +334,8 @@ pub async fn govern_with<E: RelExec + ?Sized>(
             RelParam::Text(kind),
             RelParam::Int(now),
         ],
-    ).await?;
+    )
+    .await?;
     // 治理理由单独落一条可复核记录（relations_audit 只有 kind，理由进 detail 表）。
     let seq = append_reason_with(
         exec,
@@ -335,7 +345,8 @@ pub async fn govern_with<E: RelExec + ?Sized>(
         &reason,
         &cmd.trace,
         now,
-    ).await?;
+    )
+    .await?;
 
     events.push(GroupGovernanceEvent::CacheClear {
         scope: "group".to_string(),
@@ -420,21 +431,24 @@ async fn transfer_with<E: RelExec + ?Sized>(
             RelParam::Text(g.id.clone()),
             RelParam::Text(new_owner.to_string()),
         ],
-    ).await?;
+    )
+    .await?;
     exec.exec(
         "UPDATE group_members SET role = 'admin' WHERE group_id = ?1 AND user_id = ?2",
         &[
             RelParam::Text(g.id.clone()),
             RelParam::Text(old_owner.clone()),
         ],
-    ).await?;
+    )
+    .await?;
     exec.exec(
         "UPDATE groups SET owner_uid = ?2 WHERE id = ?1",
         &[
             RelParam::Text(g.id.clone()),
             RelParam::Text(new_owner.to_string()),
         ],
-    ).await?;
+    )
+    .await?;
     // 位行同步：新群主给 O，原群主收回 O（避免两个 owner 的位残留）。
     // 只改已存在的显式位行；没有显式行的成员走角色缺省位，角色已更新即可。
     set_owner_bit_with(exec, &g.id, new_owner, true, now).await?;
@@ -475,14 +489,16 @@ async fn set_owner_bit_with<E: RelExec + ?Sized>(
     give: bool,
     now: i64,
 ) -> Result<()> {
-    let given_raw = exec.query(
-        "SELECT mode_given FROM group_member_acs WHERE group_id = ?1 AND user_id = ?2",
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user.to_string()),
-        ],
-        &[RelKind::Text],
-    ).await?;
+    let given_raw = exec
+        .query(
+            "SELECT mode_given FROM group_member_acs WHERE group_id = ?1 AND user_id = ?2",
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user.to_string()),
+            ],
+            &[RelKind::Text],
+        )
+        .await?;
     let Some(mut row) = given_raw else {
         return Ok(());
     };
@@ -504,7 +520,8 @@ async fn set_owner_bit_with<E: RelExec + ?Sized>(
                 RelParam::Text(given.masked().to_flags()),
                 RelParam::Int(now),
             ],
-        ).await?;
+        )
+        .await?;
     }
     Ok(())
 }
@@ -536,7 +553,8 @@ async fn upsert_meta_with<E: RelExec + ?Sized>(
                 None => RelParam::NullInt,
             },
         ],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -562,7 +580,8 @@ async fn append_reason_with<E: RelExec + ?Sized>(
             RelParam::Int(now),
         ],
         "seq",
-    ).await
+    )
+    .await
 }
 
 async fn role_of_with<E: RelExec + ?Sized>(
@@ -570,14 +589,16 @@ async fn role_of_with<E: RelExec + ?Sized>(
     group_id: &str,
     user: &str,
 ) -> Result<Option<group::Role>> {
-    let raw = exec.query(
-        "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2",
-        &[
-            RelParam::Text(group_id.to_string()),
-            RelParam::Text(user.to_string()),
-        ],
-        &[RelKind::Text],
-    ).await?;
+    let raw = exec
+        .query(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND user_id = ?2",
+            &[
+                RelParam::Text(group_id.to_string()),
+                RelParam::Text(user.to_string()),
+            ],
+            &[RelKind::Text],
+        )
+        .await?;
     let Some(mut row) = raw else {
         return Ok(None);
     };
@@ -588,12 +609,14 @@ async fn role_of_with<E: RelExec + ?Sized>(
 }
 
 async fn members_with<E: RelExec + ?Sized>(exec: &E, group_id: &str) -> Result<Vec<String>> {
-    let rows = exec.query_many(
-        "SELECT user_id FROM group_members WHERE group_id = ?1 \
+    let rows = exec
+        .query_many(
+            "SELECT user_id FROM group_members WHERE group_id = ?1 \
          ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, joined_at ASC",
-        &[RelParam::Text(group_id.to_string())],
-        &[RelKind::Text],
-    ).await?;
+            &[RelParam::Text(group_id.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|mut row| row.remove(0).into_text())
         .collect()
@@ -659,7 +682,9 @@ mod tests {
         let before = group_view_with(&conn, &id).await.unwrap();
         assert_eq!(before.state, "active");
         assert_eq!(before.owner_uid, "u1");
-        govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
+        govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+            .await
+            .unwrap();
         let frozen = group_view_with(&conn, &id).await.unwrap();
         assert_eq!(frozen.state, "frozen");
         assert_eq!(frozen.group_id, id);
@@ -670,7 +695,9 @@ mod tests {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
-        let e = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).await.unwrap();
+        let e = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+            .await
+            .unwrap();
         assert!(!e.already);
         assert_eq!(e.after["state"], "frozen");
         // 冻结后成员只读。
@@ -678,10 +705,14 @@ mod tests {
         let acs = group::member_acs(&conn, &id, "u2", &g).unwrap();
         assert!(acs.is_reader() && !acs.is_writer());
         // 幂等：再冻一次 already。
-        let again = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200).await.unwrap();
+        let again = govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200)
+            .await
+            .unwrap();
         assert!(again.already);
         // 解冻恢复。
-        let un = govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).await.unwrap();
+        let un = govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300)
+            .await
+            .unwrap();
         assert!(!un.already);
         assert_eq!(un.after["state"], "active");
         let g = load(&conn, &id).await.unwrap();
@@ -689,7 +720,8 @@ mod tests {
         // 幂等：再解一次 already。
         assert!(
             govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400)
-                .await.unwrap()
+                .await
+                .unwrap()
                 .already
         );
     }
@@ -738,12 +770,15 @@ mod tests {
         let conn = db();
         migrate(&conn).unwrap();
         let id = seed(&conn);
-        let e = govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100).await.unwrap();
+        let e = govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100)
+            .await
+            .unwrap();
         assert!(!e.already);
         assert_eq!(e.after["state"], "dissolved");
         assert!(
             govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200)
-                .await.unwrap()
+                .await
+                .unwrap()
                 .already
         );
         // 解散后不能再冻结/解冻/转让。

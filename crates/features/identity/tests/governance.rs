@@ -80,7 +80,8 @@ async fn two_sessions(conn: &rusqlite::Connection, user: &str) -> (String, Strin
     let (a, _) = login(conn, user, DEV1, Audience::User).await;
     add_device(conn, user, DEV2).await;
     let b = session::open_default(conn, user, DEV2, Audience::User, "", 1_000)
-        .await.unwrap()
+        .await
+        .unwrap()
         .access_token;
     (a, b)
 }
@@ -92,7 +93,9 @@ async fn suspend_revokes_all_sessions_and_blocks_access() {
     let (a, b) = two_sessions(&conn, "u1").await;
     let port = RecordingPort::default();
 
-    let effect = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100).await.unwrap();
+    let effect = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100)
+        .await
+        .unwrap();
     assert_eq!(effect.sessions_revoked, 2, "封禁必须连带踢掉全部会话");
     assert!(!effect.already);
     assert_eq!(effect.after["state"], "suspended");
@@ -105,21 +108,24 @@ async fn suspend_revokes_all_sessions_and_blocks_access() {
         Audience::User,
         1_200
     )
-    .await.is_err());
+    .await
+    .is_err());
     assert!(session::authenticate_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &b,
         Audience::User,
         1_200
     )
-    .await.is_err());
+    .await
+    .is_err());
     // 登录闸门也挡住（重新登录不行）。
     assert!(matches!(
         governance::ensure_user_active_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
             "u1",
             1_200
-        ).await,
+        )
+        .await,
         Err(IdError::Forbidden(_))
     ));
 
@@ -139,10 +145,14 @@ async fn unsuspend_restores_access_and_leaves_trail() {
     let (a, _) = two_sessions(&conn, "u1").await;
     let port = RecordingPort::default();
 
-    governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100).await.unwrap();
+    governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100)
+        .await
+        .unwrap();
     let mut undo = cmd("u1");
     undo.reason = "误封：证据不足".into();
-    let effect = governance::unsuspend(&conn, &token, &undo, &port, 1_200).await.unwrap();
+    let effect = governance::unsuspend(&conn, &token, &undo, &port, 1_200)
+        .await
+        .unwrap();
     assert!(!effect.already);
     assert_eq!(effect.after["state"], "active");
     assert!(governance::ensure_user_active_with(
@@ -150,7 +160,8 @@ async fn unsuspend_restores_access_and_leaves_trail() {
         "u1",
         1_300
     )
-    .await.is_ok());
+    .await
+    .is_ok());
 
     // 留痕：suspend 与 unsuspend 两条审计都在，理由可读。
     let rows: Vec<(String, String)> = {
@@ -173,7 +184,8 @@ async fn unsuspend_restores_access_and_leaves_trail() {
         Audience::User,
         1_300
     )
-    .await.is_err());
+    .await
+    .is_err());
 }
 
 #[tokio::test]
@@ -181,12 +193,15 @@ async fn user_token_cannot_suspend_and_effect_is_closed() {
     let conn = db();
     let (user_token, _) = login(&conn, "u1", DEV1, Audience::User).await;
     let port = RecordingPort::default();
-    let err = governance::suspend(&conn, &user_token, &cmd("u1"), &port, 1_100).await.unwrap_err();
+    let err = governance::suspend(&conn, &user_token, &cmd("u1"), &port, 1_100)
+        .await
+        .unwrap_err();
     assert!(matches!(err, IdError::Unauthorized(_)));
     // 越权没有产生任何效果：状态仍 active，无镜像、无会话撤销。
     assert_eq!(
         governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_200)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         governance::UserState::Active
     );
     assert!(port.mirrors.lock().unwrap().is_empty());
@@ -199,15 +214,20 @@ async fn repeated_suspend_is_idempotent() {
     two_sessions(&conn, "u1").await;
     let port = RecordingPort::default();
 
-    let first = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100).await.unwrap();
+    let first = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_100)
+        .await
+        .unwrap();
     assert_eq!(first.sessions_revoked, 2);
-    let again = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_200).await.unwrap();
+    let again = governance::suspend(&conn, &token, &cmd("u1"), &port, 1_200)
+        .await
+        .unwrap();
     assert!(again.already, "重复封禁必须幂等命中");
     assert_eq!(again.sessions_revoked, 0, "幂等命中不再二次撤销会话");
     // 状态没有二次变化。
     assert_eq!(
         governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_300)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         governance::UserState::Suspended
     );
 }
@@ -221,11 +241,15 @@ async fn extending_suspension_is_a_new_action() {
 
     let mut c = cmd("u1");
     c.until_ms = Some(5_000);
-    governance::suspend(&conn, &token, &c, &port, 1_100).await.unwrap();
+    governance::suspend(&conn, &token, &c, &port, 1_100)
+        .await
+        .unwrap();
     // 改期（延长）= 新处置：already=false。
     let mut longer = cmd("u1");
     longer.until_ms = Some(9_000);
-    let effect = governance::suspend(&conn, &token, &longer, &port, 1_200).await.unwrap();
+    let effect = governance::suspend(&conn, &token, &longer, &port, 1_200)
+        .await
+        .unwrap();
     assert!(!effect.already);
     assert_eq!(effect.after["suspended_until_ms"], 9_000);
 }
@@ -239,14 +263,17 @@ async fn temporary_suspension_expires_lazily() {
 
     let mut c = cmd("u1");
     c.until_ms = Some(2_000);
-    governance::suspend(&conn, &token, &c, &port, 1_100).await.unwrap();
+    governance::suspend(&conn, &token, &c, &port, 1_100)
+        .await
+        .unwrap();
     // 期内：封禁生效。
     assert!(matches!(
         governance::ensure_user_active_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
             "u1",
             1_500
-        ).await,
+        )
+        .await,
         Err(IdError::Forbidden(_))
     ));
     // 到期：惰性判定立即放行（不等后台清扫）。
@@ -255,10 +282,12 @@ async fn temporary_suspension_expires_lazily() {
         "u1",
         2_000
     )
-    .await.is_ok());
+    .await
+    .is_ok());
     assert_eq!(
         governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 2_000)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         governance::UserState::Expired
     );
     // 旧会话不会因到期复活（已删，需重新登录）。
@@ -268,14 +297,18 @@ async fn temporary_suspension_expires_lazily() {
         Audience::User,
         2_100
     )
-    .await.is_err());
+    .await
+    .is_err());
 
     // 物理结算：落 suspend.expire 审计并镜像平台。
-    let n = governance::settle_expired(&conn, &port, 2_500).await.unwrap();
+    let n = governance::settle_expired(&conn, &port, 2_500)
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     assert_eq!(
         governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 2_600)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         governance::UserState::Active
     );
     let expired_audits: i64 = conn
@@ -314,24 +347,32 @@ async fn disable_is_independent_of_suspension() {
     two_sessions(&conn, "u1").await;
     let port = RecordingPort::default();
 
-    let effect = governance::set_disabled(&conn, &token, &cmd("u1"), true, &port, 1_100).await.unwrap();
+    let effect = governance::set_disabled(&conn, &token, &cmd("u1"), true, &port, 1_100)
+        .await
+        .unwrap();
     assert_eq!(effect.sessions_revoked, 2);
     assert_eq!(effect.after["state"], "disabled");
     // 解封不清停用（独立处置）。
-    governance::unsuspend(&conn, &token, &cmd("u1"), &port, 1_200).await.unwrap();
+    governance::unsuspend(&conn, &token, &cmd("u1"), &port, 1_200)
+        .await
+        .unwrap();
     assert_eq!(
         governance::user_state_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_300)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         governance::UserState::Disabled
     );
     // 启用恢复。
-    governance::set_disabled(&conn, &token, &cmd("u1"), false, &port, 1_400).await.unwrap();
+    governance::set_disabled(&conn, &token, &cmd("u1"), false, &port, 1_400)
+        .await
+        .unwrap();
     assert!(governance::ensure_user_active_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         "u1",
         1_500
     )
-    .await.is_ok());
+    .await
+    .is_ok());
 }
 
 /// 跨域计数端口 fixture（群数/举报数由平台装配注入）。
@@ -355,7 +396,9 @@ async fn admin_view_is_metadata_only_and_reflects_state() {
 
     let mut c = cmd("u1");
     c.until_ms = Some(9_000);
-    governance::suspend(&conn, &token, &c, &port, 1_100).await.unwrap();
+    governance::suspend(&conn, &token, &c, &port, 1_100)
+        .await
+        .unwrap();
     governance::add_label_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &token,
@@ -363,7 +406,8 @@ async fn admin_view_is_metadata_only_and_reflects_state() {
         "高风险",
         1_150,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     governance::add_label_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &token,
@@ -371,7 +415,8 @@ async fn admin_view_is_metadata_only_and_reflects_state() {
         "高风险",
         1_160,
     )
-    .await.unwrap(); // 幂等
+    .await
+    .unwrap(); // 幂等
 
     let view = governance::user_view_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -380,7 +425,8 @@ async fn admin_view_is_metadata_only_and_reflects_state() {
         &FixedCounts,
         1_200,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     assert_eq!(view.user_id, "u1");
     assert_eq!(view.state, "suspended");
     assert_eq!(view.suspended_until_ms, Some(9_000));
@@ -413,7 +459,9 @@ async fn device_revoke_via_governance_kills_device_sessions() {
 
     let mut c = cmd(DEV1);
     c.reason = "设备丢失".into();
-    let effect = governance::revoke_device(&conn, &token, &c, &port, 1_100).await.unwrap();
+    let effect = governance::revoke_device(&conn, &token, &c, &port, 1_100)
+        .await
+        .unwrap();
     assert_eq!(effect.sessions_revoked, 1);
     assert!(!effect.already);
     assert!(session::authenticate_with(
@@ -422,9 +470,12 @@ async fn device_revoke_via_governance_kills_device_sessions() {
         Audience::User,
         1_200
     )
-    .await.is_err());
+    .await
+    .is_err());
     // 幂等。
-    let again = governance::revoke_device(&conn, &token, &c, &port, 1_300).await.unwrap();
+    let again = governance::revoke_device(&conn, &token, &c, &port, 1_300)
+        .await
+        .unwrap();
     assert!(again.already);
     assert_eq!(again.sessions_revoked, 0);
 }
@@ -437,40 +488,50 @@ mod pg;
 /// `ensure_user_active_with` 端口读路径，覆盖 PG 上的 SELECT 与状态推导。
 #[tokio::test]
 async fn postgres_governance_suspend_blocks_and_unsuspend_restores() {
-    let Some(()) = pg::with_pg(|exec| Box::pin(async move {
-        let user = pg::unique_tag("pg-gov");
-        pg::seed_user(exec, &user, 1_000).await;
-        let uid = wxlike_identity::sqlport::SqlParam::Text(user.clone());
-        exec.exec(
-            "INSERT INTO identity_user_governance(user_id, suspended, disabled, \
+    let Some(()) = pg::with_pg(|exec| {
+        Box::pin(async move {
+            let user = pg::unique_tag("pg-gov");
+            pg::seed_user(exec, &user, 1_000).await;
+            let uid = wxlike_identity::sqlport::SqlParam::Text(user.clone());
+            exec.exec(
+                "INSERT INTO identity_user_governance(user_id, suspended, disabled, \
              suspended_until_ms, reason, actor, updated_at) \
              VALUES(?1, 1, 0, 9999999999999, 'pg-test', 'pg-actor', 1000) \
              ON CONFLICT (user_id) DO UPDATE SET suspended = 1, disabled = 0, \
              suspended_until_ms = 9999999999999, updated_at = 1000",
-            std::slice::from_ref(&uid),
-        )
-        .await
-        .expect("seed suspended governance row on pg");
+                std::slice::from_ref(&uid),
+            )
+            .await
+            .expect("seed suspended governance row on pg");
 
-        let state = governance::user_state_with(exec, &user, 2_000).await.expect("state on pg");
-        assert_eq!(state.as_str(), "suspended");
-        assert!(matches!(
-            governance::ensure_user_active_with(exec, &user, 2_000).await,
-            Err(wxlike_identity::IdError::Forbidden(_))
-        ));
+            let state = governance::user_state_with(exec, &user, 2_000)
+                .await
+                .expect("state on pg");
+            assert_eq!(state.as_str(), "suspended");
+            assert!(matches!(
+                governance::ensure_user_active_with(exec, &user, 2_000).await,
+                Err(wxlike_identity::IdError::Forbidden(_))
+            ));
 
-        exec.exec(
-            "UPDATE identity_user_governance SET suspended = 0, suspended_until_ms = NULL, \
+            exec.exec(
+                "UPDATE identity_user_governance SET suspended = 0, suspended_until_ms = NULL, \
              updated_at = 3000 WHERE user_id = ?1",
-            &[uid],
-        )
-        .await
-        .expect("unsuspend on pg");
-        let state = governance::user_state_with(exec, &user, 3_000).await.expect("state after unsuspend");
-        assert_eq!(state.as_str(), "active");
-        governance::ensure_user_active_with(exec, &user, 3_000).await.expect("active after unsuspend");
-        pg::cleanup_user(exec, &user).await;
-    })).await else {
+                &[uid],
+            )
+            .await
+            .expect("unsuspend on pg");
+            let state = governance::user_state_with(exec, &user, 3_000)
+                .await
+                .expect("state after unsuspend");
+            assert_eq!(state.as_str(), "active");
+            governance::ensure_user_active_with(exec, &user, 3_000)
+                .await
+                .expect("active after unsuspend");
+            pg::cleanup_user(exec, &user).await;
+        })
+    })
+    .await
+    else {
         return;
     };
 }

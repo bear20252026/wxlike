@@ -61,7 +61,7 @@ impl<'a> BackendUsersRepo<'a> {
     }
 
     pub async fn load_credentials(&self, name: &str) -> Result<Option<UserCredentials>> {
-        Ok(self
+        self
             .conn()
             .query_row(
                 "SELECT id, pw_salt, pw_hash, pw_rounds, pw_algo FROM users WHERE name = ?1 AND deleted_at IS NULL",
@@ -77,11 +77,11 @@ impl<'a> BackendUsersRepo<'a> {
                 },
             )
             .await
-            .optional()?)
+            .optional()
     }
 
     pub async fn load_profile(&self, user_id: &str) -> Result<Option<UserProfileRow>> {
-        Ok(self
+        self
             .conn()
             .query_row(
                 "SELECT name, avatar, signature FROM users WHERE id = ?1",
@@ -95,7 +95,7 @@ impl<'a> BackendUsersRepo<'a> {
                 },
             )
             .await
-            .optional()?)
+            .optional()
     }
 
     pub async fn active_exists(&self, user_id: &str) -> Result<bool> {

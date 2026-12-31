@@ -23,7 +23,8 @@ impl Platform {
     }
 
     pub(crate) async fn require_member(&self, community: &str, user: &str) -> Result<i64> {
-        self.community_role(community, user).await?
+        self.community_role(community, user)
+            .await?
             .ok_or(PlatformError::Forbidden)
     }
 
@@ -70,13 +71,17 @@ impl Platform {
         let tx_id = id.clone();
         let now = wxlike_core::types::now_ms() as i64;
         self.db()
-            .with_tx(move |c| async move { repo_create_community(&c, &tx_id, name, owner, member_limit, now).await })
+            .with_tx(move |c| async move {
+                repo_create_community(&c, &tx_id, name, owner, member_limit, now).await
+            })
             .await?;
         Ok(id)
     }
 
     pub(crate) async fn join_community(&self, community: &str, user: &str) -> Result<&'static str> {
-        let state = self.join_community_without_snapshot(community, user).await?;
+        let state = self
+            .join_community_without_snapshot(community, user)
+            .await?;
         if state == "joined" {
             // 锁/事务必须在 sync 之前放掉：sync 自己还要开一次连接，std Mutex 不可重入。
             self.sync_community_channels(community).await?;
@@ -101,32 +106,35 @@ impl Platform {
         // （#654 HIGH：并发超员）。SQLite 由 Mutex 串行，PG 由社区行写锁串行。
         // 入社区恒为 ROLE_MEMBER：被踢者重进也不会恢复旧社区管理员；频道级旧授权
         // 由 kick 清理 + effective_channel_role 成员资格闸双重保证不复活。
-        self.db().with_tx( move |c| async move { 
-            let locked = repo_lock_community_for_join(&c, community).await?;
-            if locked == 0 {
-                return Err(PlatformError::NotFound);
-            }
-            let Some((limit, current)) = repo_join_limits(&c, community).await? else {
-                return Err(PlatformError::NotFound);
-            };
-            if current >= limit {
-                return Err(PlatformError::BadInput("community member limit reached"));
-            }
-            let inserted = repo_insert_community_member(
-                &c,
-                community,
-                user,
-                ROLE_MEMBER,
-                wxlike_core::types::now_ms() as i64,
-            ).await?;
-            if inserted != 1 {
-                // 并发下主键冲突等异常：不静默当成加入成功。
-                return Err(PlatformError::Storage(
-                    "community member insert affected unexpected rows".into(),
-                ));
-            }
-            Ok(())
-         } ).await?;
+        self.db()
+            .with_tx(move |c| async move {
+                let locked = repo_lock_community_for_join(&c, community).await?;
+                if locked == 0 {
+                    return Err(PlatformError::NotFound);
+                }
+                let Some((limit, current)) = repo_join_limits(&c, community).await? else {
+                    return Err(PlatformError::NotFound);
+                };
+                if current >= limit {
+                    return Err(PlatformError::BadInput("community member limit reached"));
+                }
+                let inserted = repo_insert_community_member(
+                    &c,
+                    community,
+                    user,
+                    ROLE_MEMBER,
+                    wxlike_core::types::now_ms() as i64,
+                )
+                .await?;
+                if inserted != 1 {
+                    // 并发下主键冲突等异常：不静默当成加入成功。
+                    return Err(PlatformError::Storage(
+                        "community member insert affected unexpected rows".into(),
+                    ));
+                }
+                Ok(())
+            })
+            .await?;
         Ok("joined")
     }
 
@@ -202,8 +210,12 @@ mod security_tests {
         p.join_community(&community, &bob).await.unwrap();
         // owner 把 bob 提为社区管理员。
         p.set_member_role(&community, &owner, &bob, "admin")
-            .await.unwrap();
-        assert_eq!(p.require_member(&community, &bob).await.unwrap(), ROLE_ADMIN);
+            .await
+            .unwrap();
+        assert_eq!(
+            p.require_member(&community, &bob).await.unwrap(),
+            ROLE_ADMIN
+        );
 
         p.kick_member(&community, &owner, &bob).await.unwrap();
         assert!(p.require_member(&community, &bob).await.is_err());

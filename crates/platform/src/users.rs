@@ -50,13 +50,15 @@ async fn register(
     let device_name = req.device_name;
     let client_for_task = client.clone();
     let session_ttl = platform.options().session_ttl_ms;
-    platform.risk_gate(
-        wxlike_risk::Action::Register,
-        &register_key,
-        captcha
-            .as_ref()
-            .map(|(id, answer)| (id.as_str(), answer.as_str())),
-    ).await?;
+    platform
+        .risk_gate(
+            wxlike_risk::Action::Register,
+            &register_key,
+            captcha
+                .as_ref()
+                .map(|(id, answer)| (id.as_str(), answer.as_str())),
+        )
+        .await?;
     let user_id = platform.register(&name, &password).await?;
     platform.risk_record(wxlike_risk::Action::Register, &register_key)?;
     let token = platform
@@ -93,10 +95,12 @@ async fn totp_enable(
     let actor = authed.user_id.clone();
     let code = body.code;
     let password = body.password;
-    let secret = async { let p = &platform; 
+    let secret = async {
+        let p = &platform;
         if p.totp_enabled(&actor).await? {
             if !p.confirm_identity(&actor, &code, &password).await? {
-                p.audit(&actor, "user.2fa.re_enroll", &actor, "denied").await;
+                p.audit(&actor, "user.2fa.re_enroll", &actor, "denied")
+                    .await;
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
                     "re-enrolling 2FA requires the current code or password",
@@ -105,8 +109,7 @@ async fn totp_enable(
             p.audit(&actor, "user.2fa.re_enroll", &actor, "ok").await;
         }
         p.totp_enable(&actor).await.map_err(ApiError::from)
-
-     }
+    }
     .await?;
     Ok(Json(serde_json::json!({ "secret": secret })))
 }
@@ -123,7 +126,11 @@ async fn totp_confirm(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let code = body.code;
-    async { let p = &platform; p.totp_confirm(&actor, &code).await }.await?;
+    async {
+        let p = &platform;
+        p.totp_confirm(&actor, &code).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -134,7 +141,11 @@ async fn totp_disable(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let code = body.code;
-    async { let p = &platform; p.totp_disable(&actor, &code).await }.await?;
+    async {
+        let p = &platform;
+        p.totp_disable(&actor, &code).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -207,7 +218,8 @@ async fn login_risk_gate(
             .captcha
             .as_ref()
             .map(|(id, answer)| (id.as_str(), answer.as_str())),
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -220,7 +232,9 @@ async fn login_inner(
     attempt: LoginAttempt,
 ) -> std::result::Result<AuthReply, ApiError> {
     login_risk_gate(p, &attempt).await?;
-    let verified = p.verify_credentials(&attempt.name, &attempt.password).await?;
+    let verified = p
+        .verify_credentials(&attempt.name, &attempt.password)
+        .await?;
     let Some(user_id) = verified else {
         login_failed(p, &attempt, "failed").await?;
         return Err(ApiError::new(
@@ -228,7 +242,10 @@ async fn login_inner(
             "invalid credentials",
         ));
     };
-    if let Err(err) = p.totp_check_login(&user_id, attempt.totp_code.as_deref()).await {
+    if let Err(err) = p
+        .totp_check_login(&user_id, attempt.totp_code.as_deref())
+        .await
+    {
         login_failed(p, &attempt, "totp_failed").await?;
         return Err(err.into());
     }
@@ -254,7 +271,11 @@ async fn me(
     authed: Authed,
 ) -> std::result::Result<Json<Profile>, ApiError> {
     let actor = authed.user_id.clone();
-    let profile = async { let p = &platform; p.profile_of(&actor).await }.await?;
+    let profile = async {
+        let p = &platform;
+        p.profile_of(&actor).await
+    }
+    .await?;
     Ok(Json(profile))
 }
 
@@ -274,12 +295,14 @@ async fn update_profile(
         ));
     }
     let actor = authed.user_id.clone();
-    let profile = async { let p = &platform; 
+    let profile = async {
+        let p = &platform;
         let profile = p.update_profile(&actor, &patch).await?;
         // 审计记**改了哪些字段**，不记改成什么：昵称/签名/头像路径都是个人数据。
-        p.audit(&actor, "profile.update", "profile", &changed.join(",")).await;
+        p.audit(&actor, "profile.update", "profile", &changed.join(","))
+            .await;
         Ok::<_, crate::PlatformError>(profile)
-     }
+    }
     .await?;
     Ok(Json(profile))
 }
@@ -304,7 +327,8 @@ async fn set_avatar(
 ) -> std::result::Result<Json<Profile>, ApiError> {
     let actor = authed.user_id.clone();
     let media_id = body.media_id;
-    let profile = async { let p = &platform; 
+    let profile = async {
+        let p = &platform;
         p.set_avatar(&actor, &media_id).await.map_err(|e| match e {
             PlatformError::NotFound => ApiError::with_code(
                 StatusCode::NOT_FOUND,
@@ -323,7 +347,7 @@ async fn set_avatar(
             ),
             other => ApiError::from(other),
         })
-     }
+    }
     .await?;
     Ok(Json(profile))
 }
@@ -341,10 +365,12 @@ async fn public_profile(
 ) -> std::result::Result<Json<ProfileView>, ApiError> {
     let user_id = validate::id(&user_id)?.to_string();
     let viewer = authed.map(|a| a.user_id);
-    let view = async { let p = &platform; 
+    let view = async {
+        let p = &platform;
         p.profile_view(viewer.as_deref(), &user_id)
-            .await.map_err(ApiError::from)
-     }
+            .await
+            .map_err(ApiError::from)
+    }
     .await?;
     Ok(Json(view))
 }

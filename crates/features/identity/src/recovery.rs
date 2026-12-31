@@ -63,7 +63,8 @@ pub async fn issue_token_with<E: crate::sqlport::SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(now.saturating_add(RESET_TTL_MS)),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(raw)
 }
 
@@ -75,11 +76,13 @@ pub async fn consume_token_with<E: crate::sqlport::SqlExec + ?Sized>(
 ) -> Result<String> {
     use crate::sqlport::{ColKind, SqlParam};
     let hash = digest(raw);
-    let n = exec.exec(
-        "UPDATE identity_reset_token SET used_at = ?2 \
+    let n = exec
+        .exec(
+            "UPDATE identity_reset_token SET used_at = ?2 \
          WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
-        &[SqlParam::Text(hash.clone()), SqlParam::Int(now)],
-    ).await?;
+            &[SqlParam::Text(hash.clone()), SqlParam::Int(now)],
+        )
+        .await?;
     if n != 1 {
         return Err(crate::IdError::Unauthorized(
             "invalid or expired reset token",
@@ -101,7 +104,8 @@ pub async fn consume_token_with<E: crate::sqlport::SqlExec + ?Sized>(
         "UPDATE identity_reset_token SET used_at = ?2 \
          WHERE user_id = ?1 AND used_at IS NULL",
         &[SqlParam::Text(user_id.clone()), SqlParam::Int(now)],
-    ).await?;
+    )
+    .await?;
     Ok(user_id)
 }
 
@@ -118,14 +122,16 @@ mod tests {
             "id:alice",
             crate::throttle::SMS_PHONE,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let unknown = should_issue_with(
             &crate::sqlport::SqliteExec(&conn),
             "id:nobody",
             crate::throttle::SMS_PHONE,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert!(known && unknown);
         assert_eq!(response(), response());
@@ -141,11 +147,13 @@ mod tests {
             block_ms: 60_000,
         };
         assert!(
-            should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 1_000).await
+            should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 1_000)
+                .await
                 .unwrap()
         );
         assert!(
-            !should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 2_000).await
+            !should_issue_with(&crate::sqlport::SqliteExec(&conn), "id:alice", limit, 2_000)
+                .await
                 .unwrap()
         );
         // 对外仍是"已受理"。
@@ -155,29 +163,54 @@ mod tests {
     #[tokio::test]
     async fn token_is_single_use_and_short_lived() {
         let conn = db();
-        let raw = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).await.unwrap();
+        let raw = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000)
+            .await
+            .unwrap();
         assert_eq!(
-            consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_100).await.unwrap(),
+            consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_100)
+                .await
+                .unwrap(),
             "u1"
         );
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_200).await.is_err());
+        assert!(
+            consume_token_with(&crate::sqlport::SqliteExec(&conn), &raw, 1_200)
+                .await
+                .is_err()
+        );
 
-        let stale = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 2_000).await.unwrap();
+        let stale = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 2_000)
+            .await
+            .unwrap();
         assert!(consume_token_with(
             &crate::sqlport::SqliteExec(&conn),
             &stale,
             2_000 + RESET_TTL_MS + 1
-        ).await
+        )
+        .await
         .is_err());
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), "forged", 2_100).await.is_err());
+        assert!(
+            consume_token_with(&crate::sqlport::SqliteExec(&conn), "forged", 2_100)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
     async fn consuming_one_token_kills_the_others() {
         let conn = db();
-        let a = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).await.unwrap();
-        let b = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000).await.unwrap();
-        consume_token_with(&crate::sqlport::SqliteExec(&conn), &a, 1_100).await.unwrap();
-        assert!(consume_token_with(&crate::sqlport::SqliteExec(&conn), &b, 1_200).await.is_err());
+        let a = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000)
+            .await
+            .unwrap();
+        let b = issue_token_with(&crate::sqlport::SqliteExec(&conn), "u1", 1_000)
+            .await
+            .unwrap();
+        consume_token_with(&crate::sqlport::SqliteExec(&conn), &a, 1_100)
+            .await
+            .unwrap();
+        assert!(
+            consume_token_with(&crate::sqlport::SqliteExec(&conn), &b, 1_200)
+                .await
+                .is_err()
+        );
     }
 }

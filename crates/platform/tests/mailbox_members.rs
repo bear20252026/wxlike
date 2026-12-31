@@ -36,7 +36,8 @@ async fn create_group_seeds_the_mailbox_snapshot() {
     let (p, alice, bob) = setup().await;
     let g = p
         .create_group(&alice, "team", std::slice::from_ref(&bob))
-        .await.expect("group");
+        .await
+        .expect("group");
     let mut got = members(&p, &g).await;
     got.sort();
     let mut want = vec![alice.clone(), bob.clone()];
@@ -51,7 +52,8 @@ async fn add_and_remove_keep_the_snapshot_in_sync() {
     assert_eq!(members(&p, &g).await, vec![alice.clone()], "只有群主");
 
     p.add_members(&g, &alice, std::slice::from_ref(&bob))
-        .await.expect("add");
+        .await
+        .expect("add");
     let after_add = members(&p, &g).await;
     assert!(
         after_add.contains(&bob),
@@ -71,7 +73,8 @@ async fn leaving_removes_the_member_from_the_snapshot() {
     let (p, alice, bob) = setup().await;
     let g = p
         .create_group(&alice, "team", std::slice::from_ref(&bob))
-        .await.expect("group");
+        .await
+        .expect("group");
     assert!(members(&p, &g).await.contains(&bob));
 
     p.leave_group(&g, &bob).await.expect("leave");
@@ -420,11 +423,17 @@ async fn deleting_channel_clears_its_mailbox_snapshot() {
     let router = app(p.clone());
     let (alice, alice_tok) = signup(&router, "alice").await;
     let (bob, _) = signup(&router, "bob").await;
-    let community = p.create_community(&alice, "圈", 10).await.expect("community");
-    p.join_community(&community, &bob).await.expect("join community");
+    let community = p
+        .create_community(&alice, "圈", 10)
+        .await
+        .expect("community");
+    p.join_community(&community, &bob)
+        .await
+        .expect("join community");
     let channel = p
         .create_channel(&community, &alice, "综合", "text")
-        .await.expect("channel");
+        .await
+        .expect("channel");
     let mut before = p
         .message_port()
         .expect("mailbox")

@@ -58,7 +58,8 @@ pub(crate) async fn request_by_pair(
     to_uid: &str,
 ) -> Result<Option<(String, String)>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend_read::friend_request_by_pair_via(&exec, from_uid, to_uid).await
+    wxlike_relations::friend_read::friend_request_by_pair_via(&exec, from_uid, to_uid)
+        .await
         .map_err(Into::into)
 }
 
@@ -74,7 +75,8 @@ pub(crate) async fn insert_request(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now).await
+    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -88,7 +90,8 @@ pub(crate) async fn reopen_request(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now).await
+    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -101,7 +104,8 @@ pub(crate) async fn request_by_id(
     req_id: &str,
 ) -> Result<Option<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let row = wxlike_relations::friend_read::friend_request_by_id_via(&exec, req_id).await
+    let row = wxlike_relations::friend_read::friend_request_by_id_via(&exec, req_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(request_record_from))
 }
@@ -111,7 +115,8 @@ pub(crate) async fn request_by_id(
 /// [`wxlike_relations::friend::accept_friend_request_via`]。
 pub(crate) async fn accept_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id).await
+    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
@@ -120,7 +125,8 @@ pub(crate) async fn accept_request(c: &StorageConnection, req_id: &str) -> Resul
 /// SQL 收敛到 [`wxlike_relations::friend::decline_friend_request_via`]。
 pub(crate) async fn decline_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id).await
+    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
@@ -135,25 +141,34 @@ pub(crate) async fn ensure_friend(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now).await
+    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
 
 /// 收件箱：pending 申请，创建时间倒序（无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::incoming_friend_requests_via`]。
-pub(crate) async fn incoming_requests(c: &StorageConnection, me: &str) -> Result<Vec<RequestRecord>> {
+pub(crate) async fn incoming_requests(
+    c: &StorageConnection,
+    me: &str,
+) -> Result<Vec<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me).await
+    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
 }
 
 /// 发件箱：全部状态申请，创建时间倒序（无状态过滤、无 LIMIT）。SQL 收敛到
 /// [`wxlike_relations::friend_read::outgoing_friend_requests_via`]。
-pub(crate) async fn outgoing_requests(c: &StorageConnection, me: &str) -> Result<Vec<RequestRecord>> {
+pub(crate) async fn outgoing_requests(
+    c: &StorageConnection,
+    me: &str,
+) -> Result<Vec<RequestRecord>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me).await
+    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
 }
@@ -181,22 +196,25 @@ pub(crate) async fn friends(c: &StorageConnection, me: &str) -> Result<Vec<Frien
         "SELECT f.friend_id, f.remark, f.source, f.created_at, f.starred, f.tags, f.friend_group, u.name, u.avatar, u.signature, u.gender, u.region FROM friends f LEFT JOIN {users_table} u ON u.{users_id_col} = f.friend_id WHERE f.user_id = ?1 ORDER BY f.created_at"
     );
     let stmt = c.prepare(&sql)?;
-    let rows = stmt.query_map(params![me], |r| {
-        Ok(FriendRecord {
-            friend_id: r.get(0)?,
-            remark: r.get(1)?,
-            source: r.get(2)?,
-            created_at: r.get(3)?,
-            starred: r.get::<_, i64>(4)? != 0,
-            tags: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or(serde_json::json!([])),
-            friend_group: r.get(6)?,
-            nickname: r.get(7)?,
-            avatar: r.get(8)?,
-            signature: r.get(9)?,
-            gender: r.get(10)?,
-            region: r.get(11)?,
+    let rows = stmt
+        .query_map(params![me], |r| {
+            Ok(FriendRecord {
+                friend_id: r.get(0)?,
+                remark: r.get(1)?,
+                source: r.get(2)?,
+                created_at: r.get(3)?,
+                starred: r.get::<_, i64>(4)? != 0,
+                tags: serde_json::from_str(&r.get::<_, String>(5)?)
+                    .unwrap_or(serde_json::json!([])),
+                friend_group: r.get(6)?,
+                nickname: r.get(7)?,
+                avatar: r.get(8)?,
+                signature: r.get(9)?,
+                gender: r.get(10)?,
+                region: r.get(11)?,
+            })
         })
-    }).await?;
+        .await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
@@ -206,7 +224,9 @@ pub(crate) async fn friends(c: &StorageConnection, me: &str) -> Result<Vec<Frien
 /// 移除好友前的方向预检、陌生人首条消息短路都用本函数。
 pub(crate) async fn are_friends(c: &StorageConnection, a: &str, b: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend_read::friend_exists_via(&exec, a, b).await.map_err(Into::into)
+    wxlike_relations::friend_read::friend_exists_via(&exec, a, b)
+        .await
+        .map_err(Into::into)
 }
 
 /// 更新某方向好友备注，返回是否命中（调用方据 `false` 转 NotFound）。
@@ -218,7 +238,8 @@ pub(crate) async fn set_remark(
     remark: &str,
 ) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend).await
+    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
 }
@@ -231,7 +252,8 @@ pub(crate) async fn delete_friend(
     friend_id: &str,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id).await
+    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -247,25 +269,29 @@ pub(crate) async fn changes(
     let stmt = c.prepare(
         "SELECT seq, subject_id, kind, changed_at FROM contact_log WHERE user_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
     )?;
-    let rows = stmt.query_map(params![me, since, limit], |r| {
-        Ok(ChangeRecord {
-            seq: r.get(0)?,
-            subject_id: r.get(1)?,
-            kind: r.get(2)?,
-            changed_at: r.get(3)?,
+    let rows = stmt
+        .query_map(params![me, since, limit], |r| {
+            Ok(ChangeRecord {
+                seq: r.get(0)?,
+                subject_id: r.get(1)?,
+                kind: r.get(2)?,
+                changed_at: r.get(3)?,
+            })
         })
-    }).await?;
+        .await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 /// 当前最大变更序号（无记录时为 0），供客户端初始化游标。
 /// 保留在平台 repo，原因见 [`log`]。
 pub(crate) async fn changes_head(c: &StorageConnection, me: &str) -> Result<i64> {
-    let seq = c.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM contact_log WHERE user_id = ?1",
-        params![me],
-        |r| r.get(0),
-    ).await?;
+    let seq = c
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM contact_log WHERE user_id = ?1",
+            params![me],
+            |r| r.get(0),
+        )
+        .await?;
     Ok(seq)
 }
 
@@ -293,7 +319,8 @@ mod pg_tests {
             "DELETE FROM identity_user WHERE user_id LIKE ?1",
         ] {
             conn.execute(sql, params![format!("{PREFIX}%")])
-                .await.expect("cleanup friends");
+                .await
+                .expect("cleanup friends");
         }
     }
 
@@ -309,14 +336,20 @@ mod pg_tests {
         let pal = format!("{PREFIX}pal");
 
         // 通讯录变更日志：全局 IDENTITY seq，按用户过滤 + 游标增量。
-        log(&conn, &me, &pal, "friend.add", 100).await.expect("log add");
-        log(&conn, &me, "pgtest-fr-x", "friend.remove", 200).await.expect("log remove");
+        log(&conn, &me, &pal, "friend.add", 100)
+            .await
+            .expect("log add");
+        log(&conn, &me, "pgtest-fr-x", "friend.remove", 200)
+            .await
+            .expect("log remove");
         let head = changes_head(&conn, &me).await.expect("head");
         assert!(head > 0);
         let all = changes(&conn, &me, 0, 10).await.expect("changes");
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].subject_id, pal);
-        let since = changes(&conn, &me, all[0].seq, 10).await.expect("changes since");
+        let since = changes(&conn, &me, all[0].seq, 10)
+            .await
+            .expect("changes since");
         assert_eq!(since.len(), 1);
         assert_eq!(since[0].kind, "friend.remove");
 
@@ -325,8 +358,11 @@ mod pg_tests {
             "INSERT INTO identity_user(user_id, name, pw_hash, created_at) VALUES(?1, ?2, ?3, ?4)",
             params![pal, "PG 好友", "phc", 1_i64],
         )
-        .await.expect("seed pal");
-        ensure_friend(&conn, &me, &pal, "manual", 100).await.expect("ensure friend");
+        .await
+        .expect("seed pal");
+        ensure_friend(&conn, &me, &pal, "manual", 100)
+            .await
+            .expect("ensure friend");
         let list = friends(&conn, &me).await.expect("friends");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].friend_id, pal);
@@ -343,7 +379,8 @@ mod pg_tests {
             Some(r#"["vip"]"#.to_string()),
             Some("同事".to_string()),
         )
-        .await.expect("patch meta");
+        .await
+        .expect("patch meta");
         let list2 = friends(&conn, &me).await.expect("friends2");
         assert_eq!(list2.len(), 1);
         assert!(list2[0].starred);
@@ -352,9 +389,12 @@ mod pg_tests {
 
         // 好友申请：按对查 pending、收件箱、条件接受。
         let req_id = format!("{PREFIX}req1");
-        insert_request(&conn, &req_id, &me, &pal, "hi", 300).await.expect("insert request");
+        insert_request(&conn, &req_id, &me, &pal, "hi", 300)
+            .await
+            .expect("insert request");
         let pair = request_by_pair(&conn, &me, &pal)
-            .await.expect("pair")
+            .await
+            .expect("pair")
             .expect("some");
         assert_eq!(pair.0, req_id);
         assert_eq!(pair.1, "pending");
@@ -363,7 +403,8 @@ mod pg_tests {
         assert_eq!(incoming[0].message, "hi");
         assert!(accept_request(&conn, &req_id).await.expect("accept"));
         let pair_after = request_by_pair(&conn, &me, &pal)
-            .await.expect("pair after")
+            .await
+            .expect("pair after")
             .expect("some");
         assert_eq!(pair_after.1, "accepted");
 

@@ -75,7 +75,6 @@ impl DirectPrivacyPort {
             token: token.into(),
         }
     }
-
 }
 
 #[async_trait]
@@ -93,14 +92,7 @@ impl PrivacyPort for DirectPrivacyPort {
         let kind_str = kind.as_str();
         let body = self
             .platform
-            .admin_privacy_start_direct(
-                &self.token,
-                &target,
-                kind_str,
-                actor,
-                reason,
-                trace,
-            )
+            .admin_privacy_start_direct(&self.token, &target, kind_str, actor, reason, trace)
             .await
             .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))?;
         job_from(body)

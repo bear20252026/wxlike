@@ -149,7 +149,8 @@ pub async fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str)
             BLOCKED_EITHER_SQL,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .ok_or_else(|| RelError::Corrupt("blocks count missing"))?;
     let n = row
         .into_iter()
@@ -161,11 +162,7 @@ pub async fn blocked_either_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str)
 
 /// 是否有一方拉黑了另一方（任一方向都算；本 crate 富命令路径的 rusqlite 直连读取）。
 pub fn blocked_either(conn: &Connection, a: &str, b: &str) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        BLOCKED_EITHER_SQL,
-        params![a, b],
-        |r| r.get(0),
-    )?;
+    let n: i64 = conn.query_row(BLOCKED_EITHER_SQL, params![a, b], |r| r.get(0))?;
     Ok(n > 0)
 }
 
@@ -187,7 +184,8 @@ pub async fn is_blocked_via<E: RelExec + ?Sized>(exec: &E, by: &str, target: &st
                 RelParam::Text(target.to_string()),
             ],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .ok_or_else(|| RelError::Corrupt("blocks count missing"))?;
     let n = row
         .into_iter()
@@ -213,11 +211,13 @@ const BLOCKED_IDS_SQL: &str =
 /// 经 [`RelExec`] 列出 `user` 拉黑的全部 id（按 `created_at` 升序）；`exec`
 /// 由调用方提供（rusqlite `Connection` 或平台 平台异步 RelExec 适配器）。
 pub async fn blocked_ids_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Vec<String>> {
-    let rows = exec.query_many(
-        BLOCKED_IDS_SQL,
-        &[RelParam::Text(user.to_string())],
-        &[RelKind::Text],
-    ).await?;
+    let rows = exec
+        .query_many(
+            BLOCKED_IDS_SQL,
+            &[RelParam::Text(user.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -247,7 +247,8 @@ pub async fn insert_block_via<E: RelExec + ?Sized>(
             RelParam::Text(target.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 取消拉黑的唯一 SQL：按方向删除，返回受影响行数（未拉黑为 0）。
@@ -255,14 +256,19 @@ const DELETE_BLOCK_SQL: &str = "DELETE FROM blocks WHERE user_id = ?1 AND blocke
 
 /// 经 [`RelExec`] 删除一条拉黑关系，返回受影响行数（未拉黑为 0；是否把 0 行
 /// 转成错误由调用方决定，平台侧由 `ensure_updated` 处理）。
-pub async fn delete_block_via<E: RelExec + ?Sized>(exec: &E, user: &str, target: &str) -> Result<usize> {
+pub async fn delete_block_via<E: RelExec + ?Sized>(
+    exec: &E,
+    user: &str,
+    target: &str,
+) -> Result<usize> {
     exec.exec(
         DELETE_BLOCK_SQL,
         &[
             RelParam::Text(user.to_string()),
             RelParam::Text(target.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -298,7 +304,8 @@ pub async fn insert_friend_request_via<E: RelExec + ?Sized>(
             RelParam::Text(message.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 重新打开一条申请：无条件把状态置回 `pending` 并更新附言/时间（平台
@@ -321,7 +328,8 @@ pub async fn reopen_friend_request_via<E: RelExec + ?Sized>(
             RelParam::Text(message.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 接受申请的条件 UPDATE：仅 `pending` 行被置为 `accepted`，返回命中行数
@@ -330,11 +338,15 @@ const ACCEPT_FRIEND_REQUEST_SQL: &str =
     "UPDATE friend_requests SET status = 'accepted' WHERE id = ?1 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件接受一条好友申请，返回受影响行数（0 = 已被决定）。
-pub async fn accept_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+pub async fn accept_friend_request_via<E: RelExec + ?Sized>(
+    exec: &E,
+    req_id: &str,
+) -> Result<usize> {
     exec.exec(
         ACCEPT_FRIEND_REQUEST_SQL,
         &[RelParam::Text(req_id.to_string())],
-    ).await
+    )
+    .await
 }
 
 /// 拒绝申请的条件 UPDATE：仅 `pending` 行被置为 `declined`。
@@ -345,11 +357,15 @@ const DECLINE_FRIEND_REQUEST_SQL: &str =
     "UPDATE friend_requests SET status = 'declined' WHERE id = ?1 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件拒绝一条好友申请，返回受影响行数（0 = 已被决定）。
-pub async fn decline_friend_request_via<E: RelExec + ?Sized>(exec: &E, req_id: &str) -> Result<usize> {
+pub async fn decline_friend_request_via<E: RelExec + ?Sized>(
+    exec: &E,
+    req_id: &str,
+) -> Result<usize> {
     exec.exec(
         DECLINE_FRIEND_REQUEST_SQL,
         &[RelParam::Text(req_id.to_string())],
-    ).await
+    )
+    .await
 }
 
 /// 幂等写入一条好友关系行（`ON CONFLICT(user_id, friend_id) DO NOTHING`，
@@ -374,7 +390,8 @@ pub async fn ensure_friend_via<E: RelExec + ?Sized>(
             RelParam::Text(source.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 更新好友备注（平台 `set_remark`；`?1` 为备注，`?2/?3` 为方向谓词）。
@@ -396,7 +413,8 @@ pub async fn set_friend_remark_via<E: RelExec + ?Sized>(
             RelParam::Text(me.to_string()),
             RelParam::Text(friend_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 按方向删除一条好友关系（平台 `delete_friend`；单向删除，双向由平台移除流程
@@ -415,7 +433,8 @@ pub async fn delete_friend_via<E: RelExec + ?Sized>(
             RelParam::Text(user_id.to_string()),
             RelParam::Text(friend_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 好友私有元数据局部更新 SQL（平台 `patch_friend_meta`）：星标 / 标签 JSON /
@@ -458,7 +477,8 @@ pub async fn patch_friend_meta_via<E: RelExec + ?Sized>(
                 None => RelParam::NullText,
             },
         ],
-    ).await
+    )
+    .await
 }
 
 /// 互为好友的唯一 SQL：两个方向的好友行都在（COUNT == 2）。
@@ -478,7 +498,8 @@ pub async fn mutual_friends_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str)
             MUTUAL_FRIENDS_SQL,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        ).await?
+        )
+        .await?
         .ok_or_else(|| RelError::Corrupt("friends count missing"))?;
     let n = row
         .into_iter()
@@ -1246,7 +1267,9 @@ mod tests {
         let conn = db();
 
         // 新建 pending 申请：命中 1 行，load 可读出 pending 与附言。
-        let n = insert_friend_request_via(&conn, "r1", "u1", "u2", "你好", 1_000).await.unwrap();
+        let n = insert_friend_request_via(&conn, "r1", "u1", "u2", "你好", 1_000)
+            .await
+            .unwrap();
         assert_eq!(n, 1);
         let req = load(&conn, "r1").unwrap().unwrap();
         assert_eq!(req.status, Status::Pending);
@@ -1258,7 +1281,9 @@ mod tests {
         assert_eq!(load(&conn, "r1").unwrap().unwrap().status, Status::Accepted);
 
         // 拒绝走平台字面量 'declined'（富命令模型用 'rejected'，薄 via 不转换）。
-        insert_friend_request_via(&conn, "r2", "u1", "u3", "", 1_100).await.unwrap();
+        insert_friend_request_via(&conn, "r2", "u1", "u3", "", 1_100)
+            .await
+            .unwrap();
         assert_eq!(decline_friend_request_via(&conn, "r2").await.unwrap(), 1);
         assert_eq!(decline_friend_request_via(&conn, "r2").await.unwrap(), 0);
         let status: String = conn
@@ -1272,7 +1297,9 @@ mod tests {
 
         // 平台 reopen 无旧状态守卫：declined 行也被无条件置回 pending 并更新附言/时间。
         assert_eq!(
-            reopen_friend_request_via(&conn, "r2", "再申请", 1_200).await.unwrap(),
+            reopen_friend_request_via(&conn, "r2", "再申请", 1_200)
+                .await
+                .unwrap(),
             1
         );
         let req = load(&conn, "r2").unwrap().unwrap();
@@ -1282,11 +1309,15 @@ mod tests {
 
         // ensure_friend 单向幂等：首次 1 行，重复 0 行；薄 via 不自动写反向。
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_300).await.unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_300)
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_400).await.unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_400)
+                .await
+                .unwrap(),
             0
         );
         let friend_count = |a: &str, b: &str| -> i64 {
@@ -1301,7 +1332,12 @@ mod tests {
         assert_eq!(friend_count("u2", "u1"), 0, "双向由平台接受流程调用两次");
 
         // 备注按方向更新；不存在的方向命中 0 行。
-        assert_eq!(set_friend_remark_via(&conn, "老板", "u1", "u2").await.unwrap(), 1);
+        assert_eq!(
+            set_friend_remark_via(&conn, "老板", "u1", "u2")
+                .await
+                .unwrap(),
+            1
+        );
         let remark: String = conn
             .query_row(
                 "SELECT remark FROM friends WHERE user_id = 'u1' AND friend_id = 'u2'",
@@ -1310,7 +1346,10 @@ mod tests {
             )
             .unwrap();
         assert_eq!(remark, "老板");
-        assert_eq!(set_friend_remark_via(&conn, "x", "u9", "u8").await.unwrap(), 0);
+        assert_eq!(
+            set_friend_remark_via(&conn, "x", "u9", "u8").await.unwrap(),
+            0
+        );
 
         // 单向删除：命中 1 行，重复删除 0 行。
         assert_eq!(delete_friend_via(&conn, "u1", "u2").await.unwrap(), 1);
@@ -1329,14 +1368,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ensure_friend_via(&conn, "u1", "u2", "request", 1_000).await.unwrap(),
+            ensure_friend_via(&conn, "u1", "u2", "request", 1_000)
+                .await
+                .unwrap(),
             1
         );
 
         // 全量覆盖：星标 / 标签 JSON / 分组同时写入。
         assert_eq!(
             patch_friend_meta_via(&conn, "u1", "u2", Some(1), Some("[\"同事\"]"), Some("工作"))
-                .await.unwrap(),
+                .await
+                .unwrap(),
             1
         );
         let read_meta = || {
@@ -1361,7 +1403,9 @@ mod tests {
 
         // 局部 PATCH：starred/tags 传 None（SQL NULL）由 COALESCE 保留，仅改分组。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u1", "u2", None, None, Some("新组")).await.unwrap(),
+            patch_friend_meta_via(&conn, "u1", "u2", None, None, Some("新组"))
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(
@@ -1371,7 +1415,9 @@ mod tests {
 
         // 仅改星标为 0：tags/分组保留（COALESCE 区分 None 与显式 0）。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u1", "u2", Some(0), None, None).await.unwrap(),
+            patch_friend_meta_via(&conn, "u1", "u2", Some(0), None, None)
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(
@@ -1381,12 +1427,16 @@ mod tests {
 
         // 不存在的方向命中 0 行（平台据此 ensure_updated 转 NotFound）。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u9", "u8", Some(1), None, None).await.unwrap(),
+            patch_friend_meta_via(&conn, "u9", "u8", Some(1), None, None)
+                .await
+                .unwrap(),
             0
         );
         // 方向隔离：反向无好友行同样 0 行，不影响 u1→u2。
         assert_eq!(
-            patch_friend_meta_via(&conn, "u2", "u1", Some(1), None, None).await.unwrap(),
+            patch_friend_meta_via(&conn, "u2", "u1", Some(1), None, None)
+                .await
+                .unwrap(),
             0
         );
         assert_eq!(read_meta().0, 0);

@@ -29,8 +29,11 @@ async fn corrupt_session_audience(conn: &Connection, raw: &str) -> String {
         },
         1_000,
     )
-    .await.expect("register");
-    let grant = session::open_default(conn, "u1", DEV, Audience::User, "ip", 1_000).await.expect("open");
+    .await
+    .expect("register");
+    let grant = session::open_default(conn, "u1", DEV, Audience::User, "ip", 1_000)
+        .await
+        .expect("open");
     conn.execute(
         "UPDATE sessions SET audience = ?2 WHERE sid = ?1",
         rusqlite::params![grant.sid, raw],
@@ -44,9 +47,10 @@ async fn session_list_refuses_to_label_an_unreadable_audience_as_user() {
     let conn = db();
     // 展示面必须报错。折成 User 的话，一条管理面会话会在"我的登录设备"里
     // 被显示成普通登录，用户据此决定撤销谁——列表撒谎就是误导撤销。
-    let _ = corrupt_session_audience(&conn, "userr");
+    let _ = corrupt_session_audience(&conn, "userr").await;
     let err = session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_500)
-        .await.expect_err("坏受众不能折成 User");
+        .await
+        .expect_err("坏受众不能折成 User");
     assert!(matches!(err, IdError::Corrupt(_)), "实际: {err}");
     // 而鉴权路径早就 fail-closed 了：两条路的口径必须一致。
     let rows_ok = {
@@ -61,8 +65,11 @@ async fn session_list_refuses_to_label_an_unreadable_audience_as_user() {
             },
             1_000,
         )
-        .await.unwrap();
-        let g = session::open_default(&c2, "u1", DEV, Audience::Admin, "ip", 1_000).await.unwrap();
+        .await
+        .unwrap();
+        let g = session::open_default(&c2, "u1", DEV, Audience::Admin, "ip", 1_000)
+            .await
+            .unwrap();
         c2.execute(
             "UPDATE sessions SET audience = '' WHERE sid = ?1",
             rusqlite::params![g.sid],
@@ -74,7 +81,8 @@ async fn session_list_refuses_to_label_an_unreadable_audience_as_user() {
                 &g.access_token,
                 Audience::Admin,
                 1_500
-            ).await,
+            )
+            .await,
             Err(IdError::Unauthorized(_))
         )
     };
@@ -94,9 +102,11 @@ async fn refresh_chain_corrupt_audience_cannot_be_demoted_to_user() {
         },
         1_000,
     )
-    .await.expect("register");
-    let grant =
-        session::open_default(&conn, "u1", DEV, Audience::Admin, "ip", 1_000).await.expect("open");
+    .await
+    .expect("register");
+    let grant = session::open_default(&conn, "u1", DEV, Audience::Admin, "ip", 1_000)
+        .await
+        .expect("open");
     conn.execute(
         "UPDATE identity_refresh SET audience = 'adminn' WHERE sid = ?1",
         rusqlite::params![grant.sid],
@@ -106,12 +116,14 @@ async fn refresh_chain_corrupt_audience_cannot_be_demoted_to_user() {
     // 轮换会带着 audience 去写**下一代**令牌：折成 User 之后这条链永远回不到
     // 管理面，而且没有任何地方记录它曾经是什么。必须当场失败。
     let err = common::rotate_refresh(&conn, &grant.refresh_token, 2_000)
-        .await.expect_err("坏受众不能折成 User 后继续轮换");
+        .await
+        .expect_err("坏受众不能折成 User 后继续轮换");
     assert!(matches!(err, IdError::Corrupt(_)), "实际: {err}");
 
     // 链视图同样不许撒谎，而且不许留下半次轮换：链仍然只有第一代那一条。
     let err = refresh::chain_of_with(&wxlike_identity::sqlport::SqliteExec(&conn), &grant.sid)
-        .await.expect_err("链视图不能折成 User");
+        .await
+        .expect_err("链视图不能折成 User");
     assert!(matches!(err, IdError::Corrupt(_)), "实际: {err}");
     let rows: i64 = conn
         .query_row("SELECT COUNT(*) FROM identity_refresh", [], |r| r.get(0))
@@ -132,16 +144,22 @@ async fn well_known_audiences_still_round_trip() {
         },
         1_000,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     for aud in [Audience::User, Audience::Admin] {
-        let g = session::open_default(&conn, "u1", DEV, aud, "ip", 1_100).await.unwrap();
-        let rows =
-            session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_200).await.unwrap();
+        let g = session::open_default(&conn, "u1", DEV, aud, "ip", 1_100)
+            .await
+            .unwrap();
+        let rows = session::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_200)
+            .await
+            .unwrap();
         assert!(
             rows.iter().any(|r| r.audience == aud),
             "{aud:?} 必须能如实读回来"
         );
-        let rotated = common::rotate_refresh(&conn, &g.refresh_token, 1_300).await.unwrap();
+        let rotated = common::rotate_refresh(&conn, &g.refresh_token, 1_300)
+            .await
+            .unwrap();
         assert_eq!(rotated.audience, aud, "轮换必须原样带上受众");
     }
 }
@@ -149,8 +167,9 @@ async fn well_known_audiences_still_round_trip() {
 #[tokio::test]
 async fn qr_state_that_cannot_be_read_is_not_pending() {
     let conn = db();
-    let t =
-        qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).await.expect("create");
+    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000)
+        .await
+        .expect("create");
     let verifier = "v".repeat(48);
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -165,7 +184,8 @@ async fn qr_state_that_cannot_be_read_is_not_pending() {
             now: 1_000,
         },
     )
-    .await.expect("bind");
+    .await
+    .expect("bind");
 
     // 把它改成一条读不懂的原文（模拟别的写入方 / 半途迁移）。
     conn.execute(
@@ -180,7 +200,8 @@ async fn qr_state_that_cannot_be_read_is_not_pending() {
         &verifier,
         1_500,
     )
-    .await.expect_err("读不懂的状态不能当 pending 继续轮询");
+    .await
+    .expect_err("读不懂的状态不能当 pending 继续轮询");
     assert!(matches!(err, IdError::Corrupt(_)), "实际: {err}");
     let err = qr_login::refresh_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -188,7 +209,8 @@ async fn qr_state_that_cannot_be_read_is_not_pending() {
         &verifier,
         1_500,
     )
-    .await.expect_err("换码路径尤其不许把坏值当未完成");
+    .await
+    .expect_err("换码路径尤其不许把坏值当未完成");
     assert!(matches!(err, IdError::Corrupt(_)), "实际: {err}");
     // 换码失败不许产生第二张码。
     let n: i64 = conn
@@ -202,7 +224,9 @@ async fn a_rejected_qr_stays_rejected() {
     // 这条不是坏数据，而是同一道闸门的正常侧：用户点"拒绝"之后，
     // 桌面不能靠"换一张码"把这次拒绝冲掉。
     let conn = db();
-    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).await.unwrap();
+    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000)
+        .await
+        .unwrap();
     let verifier = "a".repeat(48);
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -217,21 +241,24 @@ async fn a_rejected_qr_stays_rejected() {
             now: 1_000,
         },
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     qr_login::scan_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &t.secret,
         "phone-user",
         1_100,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     qr_login::reject_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &t.id,
         "phone-user",
         1_200,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
 
     let err = qr_login::refresh_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -239,7 +266,8 @@ async fn a_rejected_qr_stays_rejected() {
         &verifier,
         1_300,
     )
-    .await.expect_err("已拒绝的码不许换码重来");
+    .await
+    .expect_err("已拒绝的码不许换码重来");
     assert!(matches!(err, IdError::Conflict(_)), "实际: {err}");
     assert!(matches!(
         qr_login::approve_with(
@@ -247,7 +275,8 @@ async fn a_rejected_qr_stays_rejected() {
             &t.id,
             "phone-user",
             1_300
-        ).await,
+        )
+        .await,
         Err(IdError::Conflict(_))
     ));
     assert!(matches!(
@@ -258,7 +287,8 @@ async fn a_rejected_qr_stays_rejected() {
             Audience::User,
             "ip",
             1_300
-        ).await,
+        )
+        .await,
         Err(IdError::Conflict(_)),
     ));
     assert_eq!(
@@ -273,7 +303,9 @@ async fn a_rejected_qr_stays_rejected() {
 async fn unknown_qr_state_strings_are_all_rejected_on_read() {
     let conn = db();
     for bad in ["", "PENDING", "used", "pending ", "审核中"] {
-        let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).await.unwrap();
+        let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000)
+            .await
+            .unwrap();
         let verifier = "z".repeat(50);
         qr_login::bind_with(
             &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -288,7 +320,8 @@ async fn unknown_qr_state_strings_are_all_rejected_on_read() {
                 now: 1_000,
             },
         )
-        .await.ok();
+        .await
+        .ok();
         conn.execute(
             "UPDATE identity_qr SET state = ?2 WHERE id = ?1",
             rusqlite::params![t.id, bad],
@@ -300,7 +333,8 @@ async fn unknown_qr_state_strings_are_all_rejected_on_read() {
             &verifier,
             1_500,
         )
-        .await.err()
+        .await
+        .err()
         .unwrap_or_else(|| panic!("状态 {bad:?} 必须报错，不该被读成 pending"));
         assert!(
             matches!(
@@ -319,40 +353,49 @@ mod pg;
 /// 不能折成"看着还行"的会话（对应本文件 SQLite 坏行用例的同一语义）。
 #[tokio::test]
 async fn postgres_qr_exchange_wrong_verifier_rejected() {
-    let Some(()) = pg::with_pg(|exec| Box::pin(async move {
-        let user = pg::unique_tag("pg-corrupt");
-        let dev = format!("{user}-dev");
-        pg::seed_user(exec, &user, 1_000).await;
-        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).await.expect("create on pg");
-        wxlike_identity::qr_login::bind_with(
-            exec,
-            &wxlike_identity::qr_login::QrBindInput {
-                id: &ticket.id,
-                secret: "",
-                verifier: "0123456789abcdef0123456789abcdef0123456789ab",
-                device_id: &dev,
-                platform: "desktop",
-                label: "pg",
-                ip_hint: "127.0.0.1",
-                now: 1_000,
-            },
-        )
-        .await.expect("bind on pg");
-        wxlike_identity::qr_login::scan_with(exec, &ticket.secret, &user, 1_100)
-            .await.expect("scan on pg");
-        wxlike_identity::qr_login::approve_with(exec, &ticket.id, &user, 1_200)
-            .await.expect("approve on pg");
-        let wrong = wxlike_identity::qr_login::exchange_with(
-            exec,
-            &ticket.id,
-            "wrong-verifier-value-padded-to-the-min-length-xx",
-            wxlike_identity::Audience::User,
-            "127.0.0.1",
-            1_300,
-        );
-        assert!(wrong.await.is_err(), "错误 verifier 必须在 PG 上被拒绝");
-        pg::cleanup_user(exec, &user).await;
-    })).await else {
+    let Some(()) = pg::with_pg(|exec| {
+        Box::pin(async move {
+            let user = pg::unique_tag("pg-corrupt");
+            let dev = format!("{user}-dev");
+            pg::seed_user(exec, &user, 1_000).await;
+            let ticket = wxlike_identity::qr_login::create_with(exec, 1_000)
+                .await
+                .expect("create on pg");
+            wxlike_identity::qr_login::bind_with(
+                exec,
+                &wxlike_identity::qr_login::QrBindInput {
+                    id: &ticket.id,
+                    secret: "",
+                    verifier: "0123456789abcdef0123456789abcdef0123456789ab",
+                    device_id: &dev,
+                    platform: "desktop",
+                    label: "pg",
+                    ip_hint: "127.0.0.1",
+                    now: 1_000,
+                },
+            )
+            .await
+            .expect("bind on pg");
+            wxlike_identity::qr_login::scan_with(exec, &ticket.secret, &user, 1_100)
+                .await
+                .expect("scan on pg");
+            wxlike_identity::qr_login::approve_with(exec, &ticket.id, &user, 1_200)
+                .await
+                .expect("approve on pg");
+            let wrong = wxlike_identity::qr_login::exchange_with(
+                exec,
+                &ticket.id,
+                "wrong-verifier-value-padded-to-the-min-length-xx",
+                wxlike_identity::Audience::User,
+                "127.0.0.1",
+                1_300,
+            );
+            assert!(wrong.await.is_err(), "错误 verifier 必须在 PG 上被拒绝");
+            pg::cleanup_user(exec, &user).await;
+        })
+    })
+    .await
+    else {
         return;
     };
 }

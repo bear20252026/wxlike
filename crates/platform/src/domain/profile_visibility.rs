@@ -233,7 +233,11 @@ impl Platform {
     /// * 已登录：加载目标 profile（不存在 → [`PlatformError::NotFound`] 404），
     ///   取好友/同群关系事实，经 `decide_profile_access` + `fields_for`
     ///   投影后返回。
-    pub(crate) async fn profile_view(&self, viewer: Option<&str>, target: &str) -> Result<ProfileView> {
+    pub(crate) async fn profile_view(
+        &self,
+        viewer: Option<&str>,
+        target: &str,
+    ) -> Result<ProfileView> {
         // 匿名在任何 DB 查询之前统一拒绝（`ok_or` + `?` 立即返回），保证
         // existing/nonexistent 响应不可区分：这是反枚举的关键顺序。
         let actor = viewer.ok_or(PlatformError::Unauthorized)?;

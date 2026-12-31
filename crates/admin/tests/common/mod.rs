@@ -86,37 +86,43 @@ pub async fn seed(p: &PlatformState) -> Seed {
     // 副作用（成员信箱快照 / 审计 / owner_kind），不另写 SQL 占位。
     let group = wxlike_server::relations_mount::RelationsService::new(p.clone())
         .create_group(&alice, "研发大群", &[bob.clone(), carol])
-        .await.unwrap();
+        .await
+        .unwrap();
     // 命令审计的形状（`audit_mw.rs`）：action = "cmd.<id>"
     p.audit(
         &alice,
         "cmd.group.create",
         "/api/groups",
         "status=200 method=POST",
-    ).await;
+    )
+    .await;
     p.audit(
         &bob,
         "cmd.msg.send",
         "/api/conv/g-1/send",
         "status=200 method=POST",
-    ).await;
+    )
+    .await;
     p.audit(
         &bob,
         "cmd.msg.send",
         "/api/conv/g-1/send",
         "status=200 method=POST",
-    ).await;
+    )
+    .await;
     p.audit(&alice, "user.login", &alice, "ok").await;
     // #684：旧 platform 钱包 fund/transfer 已删除，资金归 commerce/ledger；
     // 本夹具只构造举报/审核/审计数据，不再播种旧钱包余额。
     // 举报人用 dave：不自举报，形状更接近真实工单
     let ticket = p
         .create_report(&dave, "user", &bob, wxlike_report::Reason::Spam, "广告轰炸")
-        .await.unwrap();
+        .await
+        .unwrap();
     // 先审后发：这条会进 moderation_queue（平台的默认模式就是 PreReview）
     let verdict = p
         .moderate_for_send(&bob, &format!("d-{alice}~{bob}"), "加我微信领红包")
-        .await.unwrap();
+        .await
+        .unwrap();
     let held_id = verdict
         .queued_id
         .clone()

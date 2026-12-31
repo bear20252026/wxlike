@@ -81,7 +81,10 @@ async fn qr_joinability_matrix() {
     assert!(!state.may_join_by_qr(&id, &stranger).await.unwrap());
 
     // 不存在的群：exists=false、joinable=false，不报错
-    let j = state.group_qr_joinability("gnope", &stranger).await.unwrap();
+    let j = state
+        .group_qr_joinability("gnope", &stranger)
+        .await
+        .unwrap();
     assert!(!j.exists);
     assert!(!j.joinable);
     assert_eq!(j.visibility, "");

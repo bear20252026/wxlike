@@ -105,7 +105,8 @@ async fn admin_session(path: &str, user_id: &str) -> String {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     session::open(
         &conn,
         user_id,
@@ -115,7 +116,8 @@ async fn admin_session(path: &str, user_id: &str) -> String {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
-    .await.unwrap()
+    .await
+    .unwrap()
     .access_token
 }
 

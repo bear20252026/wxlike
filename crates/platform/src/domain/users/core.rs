@@ -118,7 +118,9 @@ impl Platform {
     /// 是否允许继续操作由各自的授权路径判断。
     pub async fn user_id_by_name(&self, name: &str) -> Result<Option<String>> {
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c).find_id_by_name(name, true, None).await
+        BackendUsersRepo::new(&c)
+            .find_id_by_name(name, true, None)
+            .await
     }
 
     /// 只读判断用户是否存在（不区分注销状态）。
@@ -207,7 +209,10 @@ impl Platform {
         }
         // 透明升级：老算法成功一次即重哈希（失败不阻断登录）
         if creds.pw_algo != "argon2id" {
-            if let Err(err) = self.upgrade_password_to_argon2id(&creds.user_id, password).await {
+            if let Err(err) = self
+                .upgrade_password_to_argon2id(&creds.user_id, password)
+                .await
+            {
                 tracing::warn!(user = %creds.user_id, "argon2 upgrade failed: {err}");
             }
         }
@@ -287,13 +292,18 @@ impl Platform {
                 .map(|v| validate::normalize_phone(v))
                 .transpose()?;
             if let Some(name) = name {
-                if repo.find_id_by_name(name, false, Some(user_id)).await?.is_some() {
+                if repo
+                    .find_id_by_name(name, false, Some(user_id))
+                    .await?
+                    .is_some()
+                {
                     return Err(PlatformError::Conflict("name".into()));
                 }
             }
             // 先验完再写：仓储层用一个事务写三条 UPDATE，避免畸形 signature
             // 留下已经改掉的 name。
-            repo.update_profile(user_id, name, avatar, signature).await?;
+            repo.update_profile(user_id, name, avatar, signature)
+                .await?;
             // 扩展列走 platform 自有仓储（UsersRepo 端口不含这三列）。
             users_repo::update_profile_ext(&c, user_id, gender, region, phone.as_deref()).await?;
         }
@@ -322,7 +332,9 @@ impl Platform {
         port.verify_avatar(user_id, media_id)
             .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c).update_avatar(user_id, media_id).await?;
+        BackendUsersRepo::new(&c)
+            .update_avatar(user_id, media_id)
+            .await?;
         drop(c);
         self.profile_of(user_id).await
     }

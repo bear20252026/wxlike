@@ -159,10 +159,12 @@ pub(crate) async fn store_callback(
                 attempts: body.attempts as i64,
                 at,
             },
-        ).await?;
+        )
+        .await?;
     }
     platform
-        .video_ref(&result.video_id).await?
+        .video_ref(&result.video_id)
+        .await?
         .ok_or(PlatformError::NotFound)
 }
 

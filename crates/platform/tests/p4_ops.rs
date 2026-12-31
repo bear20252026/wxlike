@@ -65,9 +65,13 @@ async fn recovery_code_resets_password_and_revokes_sessions() {
     // 错误恢复码不能重置
     assert!(p
         .reset_password_with_code("alice", "0000-0000-0000-0000", "newpw")
-        .await.is_err());
+        .await
+        .is_err());
 
-    let reset_uid = p.reset_password_with_code("alice", &code, "newpw").await.unwrap();
+    let reset_uid = p
+        .reset_password_with_code("alice", &code, "newpw")
+        .await
+        .unwrap();
     assert_eq!(reset_uid, uid);
 
     // 旧会话被吊销、旧密码失效、新密码可用
@@ -78,7 +82,10 @@ async fn recovery_code_resets_password_and_revokes_sessions() {
         Some(uid.clone())
     );
     // 恢复码已作废
-    assert!(p.reset_password_with_code("alice", &code, "third").await.is_err());
+    assert!(p
+        .reset_password_with_code("alice", &code, "third")
+        .await
+        .is_err());
     assert!(!p.has_recovery_code(&uid).await.unwrap());
 }
 
@@ -88,9 +95,15 @@ async fn captcha_is_single_use_and_wrong_answer_rejected() {
     let (id, question) = p.issue_captcha().await.unwrap();
     let answer = solve(&question);
 
-    assert!(p.solve_captcha(&id, "99999").await.is_err(), "错答案必须拒绝");
+    assert!(
+        p.solve_captcha(&id, "99999").await.is_err(),
+        "错答案必须拒绝"
+    );
     assert!(p.solve_captcha(&id, &answer).await.is_ok());
-    assert!(p.solve_captcha(&id, &answer).await.is_err(), "同一题不能二次使用");
+    assert!(
+        p.solve_captcha(&id, &answer).await.is_err(),
+        "同一题不能二次使用"
+    );
 }
 
 /// issue #19：共享出口（同一 IP）上注册几个账号**不该**触发人机校验。
@@ -137,10 +150,12 @@ async fn sessions_list_marks_current_and_revokes_other() {
     let uid = p.register("alice", "pw").await.unwrap();
     let phone = p
         .create_session_for_device(&uid, 60_000, "dev-phone", "Pixel", "10.0.0.1")
-        .await.unwrap();
+        .await
+        .unwrap();
     let desk = p
         .create_session_for_device(&uid, 60_000, "dev-desk", "ThinkPad", "10.0.0.2")
-        .await.unwrap();
+        .await
+        .unwrap();
 
     let list = p.sessions_of(&uid, &phone).await.unwrap();
     assert_eq!(list.len(), 2);
@@ -219,7 +234,10 @@ async fn secret_chat_ttl_validation_and_membership() {
     let b = p.register("bob", "pw").await.unwrap();
     let conv = wxlike_platform::direct_conv_id(&a, &b);
 
-    let st = p.set_secret_chat(&a, &conv, true, 60 * 60 * 1000).await.unwrap();
+    let st = p
+        .set_secret_chat(&a, &conv, true, 60 * 60 * 1000)
+        .await
+        .unwrap();
     assert!(st.enabled);
     assert_eq!(p.secret_state(&conv).await.unwrap().ttl_ms, 60 * 60 * 1000);
     assert!(p.is_secret_conv(&conv).await.unwrap());
@@ -245,7 +263,8 @@ async fn pre_review_holds_and_release_returns_text() {
     let p = Platform::in_memory().unwrap();
     let v = p
         .moderate_for_send("alice", "d-a~b", "加我微信 带你刷单")
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(v.decision.outcome, wxlike_moderation::Outcome::Hold);
     let queued = v.queued_id.expect("挂起必须入队");
 
@@ -261,7 +280,8 @@ async fn pre_review_holds_and_release_returns_text() {
 #[tokio::test]
 async fn post_review_publishes_flagged_and_hard_block_never_publishes() {
     let p = Platform::in_memory().unwrap();
-    p.set_moderation_mode(wxlike_moderation::Mode::PostReview).await;
+    p.set_moderation_mode(wxlike_moderation::Mode::PostReview)
+        .await;
 
     let soft = p.moderate_for_send("alice", "d-a~b", "傻逼").await.unwrap();
     assert_eq!(
@@ -282,13 +302,15 @@ async fn report_lifecycle_and_illegal_transition() {
 
     let t = p
         .create_report(&a, "user", &target, wxlike_report::Reason::Spam, "刷屏")
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(t.state, wxlike_report::State::Open);
 
     // 未分诊直接处置必须失败
     assert!(p
         .act_on_report(&t.id, "mod1", wxlike_report::Action::Warn, "直接处罚")
-        .await.is_err());
+        .await
+        .is_err());
 
     let t = p.triage_report(&t.id, "mod1", "受理").await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Triaged);
@@ -301,7 +323,8 @@ async fn report_lifecycle_and_illegal_transition() {
             },
             "禁言 1 小时",
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(t.state, wxlike_report::State::Actioned);
     let t = p.close_report(&t.id, "mod1", "已通知").await.unwrap();
     assert_eq!(t.state, wxlike_report::State::Closed);
@@ -330,7 +353,8 @@ async fn admin_moderation_reject_route_is_retired_and_direct_desk_works() {
     let p = Platform::in_memory_with(opts).unwrap();
     let v = p
         .moderate_for_send("alice", "d-a~b", "加我微信 带你刷单")
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(v.decision.outcome, wxlike_moderation::Outcome::Hold);
     let queued = v.queued_id.expect("挂起必须入队");
     let state = p.shared();

@@ -125,7 +125,11 @@ impl<'b> QrExec for StorageSqlExec<'b> {
         sql: &'a str,
         params: &'a [QrParam],
         kinds: &'a [QrKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a,
+        >,
+    > {
         Box::pin(async move {
             let bound = Params::new(params.iter().map(param).collect());
             let row = self
@@ -151,7 +155,9 @@ impl<'b> QrExec for StorageSqlExec<'b> {
         sql: &'a str,
         params: &'a [QrParam],
         kinds: &'a [QrKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Vec<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a>,
+    > {
         Box::pin(async move {
             let bound = Params::new(params.iter().map(param).collect());
             let stmt = self.0.prepare(sql).map_err(db_err)?;
@@ -185,10 +191,7 @@ impl<'b> QrExec for StorageSqlExec<'b> {
                     // 单 gate + 单次阻塞任务内完成 INSERT 与 last_insert_rowid，
                     // 避免两次取 gate 之间被插队。
                     let bound = Params::new(params.iter().map(param).collect());
-                    self.0
-                        .execute_last_rowid(sql, bound)
-                        .await
-                        .map_err(db_err)
+                    self.0.execute_last_rowid(sql, bound).await.map_err(db_err)
                 }
                 StorageDialect::Postgres => {
                     // 列名由调用方按目标表主键显式给出（当前均为 `seq`），不再硬编码。
@@ -313,18 +316,20 @@ impl<'b> RelExec for RelExecAdapter<'b> {
         sql: &'a str,
         params: &'a [RelParam],
         kinds: &'a [RelKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<RelValue>>, wxlike_relations::RelError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<Vec<RelValue>>, wxlike_relations::RelError>>
+                + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
             let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
-            let rows = <StorageSqlExec as QrExec>::query(
-                &StorageSqlExec(self.0),
-                sql,
-                &bound,
-                &kinds,
-            )
-            .await
-            .map_err(rel_err)?;
+            let rows =
+                <StorageSqlExec as QrExec>::query(&StorageSqlExec(self.0), sql, &bound, &kinds)
+                    .await
+                    .map_err(rel_err)?;
             Ok(rows.map(|row| row.into_iter().map(rel_value).collect()))
         })
     }
@@ -334,7 +339,11 @@ impl<'b> RelExec for RelExecAdapter<'b> {
         sql: &'a str,
         params: &'a [RelParam],
         kinds: &'a [RelKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<RelValue>>, wxlike_relations::RelError>> + Send + 'a>> {
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Vec<Vec<RelValue>>, wxlike_relations::RelError>> + Send + 'a,
+        >,
+    > {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
             let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();

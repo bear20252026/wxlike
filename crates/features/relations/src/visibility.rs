@@ -124,15 +124,17 @@ pub async fn friend_in_group_via<E: RelExec + ?Sized>(
     viewer: &str,
     group: &str,
 ) -> Result<bool> {
-    let row = exec.query(
-        FRIEND_IN_GROUP_SQL,
-        &[
-            RelParam::Text(author.to_string()),
-            RelParam::Text(viewer.to_string()),
-            RelParam::Text(group.to_string()),
-        ],
-        &[RelKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            FRIEND_IN_GROUP_SQL,
+            &[
+                RelParam::Text(author.to_string()),
+                RelParam::Text(viewer.to_string()),
+                RelParam::Text(group.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?;
     Ok(row.is_some())
 }
 
@@ -209,7 +211,9 @@ mod tests {
         // 空分组精确匹配空串行。
         assert!(friend_in_group_via(&conn, "a", "c", "").await.unwrap());
         // 完全不存在的好友方向。
-        assert!(!friend_in_group_via(&conn, "a", "zzz", "close").await.unwrap());
+        assert!(!friend_in_group_via(&conn, "a", "zzz", "close")
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

@@ -117,7 +117,11 @@ pub(super) async fn moderation(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
     let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-    let page = app.read.moderation(&filter).await.map_err(AdminError::from)?;
+    let page = app
+        .read
+        .moderation(&filter)
+        .await
+        .map_err(AdminError::from)?;
     Ok(Json(to_value(page)?))
 }
 

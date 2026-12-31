@@ -66,6 +66,8 @@ impl MediaAssetPort for AdminExportAssets {
 }
 
 /// 经 identity 域签发 Admin audience 会话（与生产 adminx 的信任模型一致）。
+// sqlite 单连接测试夹具：锁只在这个准备会话的 helper 内串行持有，不进入被测请求路径。
+#[allow(clippy::await_holding_lock)]
 async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
     let now = wxlike_core::types::now_ms() as i64;
     let c = st.db().lock().expect("db lock");
@@ -83,7 +85,8 @@ async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
         &reg,
         now,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     session::open(
         &c,
         operator_user_id,
@@ -93,7 +96,8 @@ async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
         "127.0.0.1",
         now,
     )
-    .await.unwrap()
+    .await
+    .unwrap()
     .access_token
 }
 
@@ -109,7 +113,8 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     // 1) 发起：回执是域侧作业 handle，不是"已完成"。
     let view = st
         .admin_privacy_start_direct(&admin, &alice, "export", "ops-root", "本人申请导出", "t-1")
-        .await.expect("start export");
+        .await
+        .expect("start export");
     assert_eq!(view["kind"], "export", "{view}");
     assert_eq!(view["status"], "queued", "{view}");
     assert_eq!(view["download_ready"], false, "{view}");
@@ -126,7 +131,8 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     let done = st
         .admin_privacy_job_direct(&admin, &alice, &job)
-        .await.expect("privacy job view");
+        .await
+        .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
     assert_eq!(done["download_ready"], true, "{done}");
     assert!(done["bytes"].as_i64().unwrap() > 0, "{done}");
@@ -148,13 +154,15 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     let (bob, _) = signup(&app, "bob").await;
     let err = st
         .admin_privacy_job_direct(&admin, &bob, &job)
-        .await.expect_err("other user's job must 404");
+        .await
+        .expect_err("other user's job must 404");
     assert_eq!(err.status, StatusCode::NOT_FOUND);
 
     // 6) 普通用户令牌进不来（受众分离）。
     let err = st
         .admin_privacy_job_direct(&alice_token, &alice, &job)
-        .await.expect_err("user token must be rejected");
+        .await
+        .expect_err("user token must be rejected");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 }
 
@@ -171,7 +179,8 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     // 发起注销：当场撤销全部会话。
     let view = st
         .admin_privacy_start_direct(&admin, &bob, "delete", "ops-root", "本人注销", "t-2")
-        .await.expect("start delete");
+        .await
+        .expect("start delete");
     assert_eq!(view["kind"], "delete", "{view}");
     assert!(view["revoked_sessions"].as_u64().unwrap() >= 1, "{view}");
     let job = view["job_id"].as_str().unwrap().to_string();
@@ -191,7 +200,8 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     let done = st
         .admin_privacy_job_direct(&admin, &bob, &job)
-        .await.expect("privacy job view");
+        .await
+        .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
 
     let bytes = st
@@ -211,7 +221,8 @@ async fn admin_privacy_endpoints_refuse_a_non_admin_operator() {
     // 拿用户令牌冒充管理端令牌：受众不对，401。
     let err = st
         .admin_privacy_start_direct(&token, &carol, "export", "carol", "试试", "t-3")
-        .await.expect_err("user token must be rejected");
+        .await
+        .expect_err("user token must be rejected");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED, "{err:?}");
     assert!(
         st.run_account_jobs().await.unwrap() == 0,

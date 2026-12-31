@@ -53,7 +53,8 @@ pub async fn grant_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(expires_at)
 }
 
@@ -77,17 +78,19 @@ pub async fn consume_with<E: SqlExec + ?Sized>(
     now: i64,
 ) -> Result<()> {
     check_purpose(purpose)?;
-    let n = exec.exec(
-        "UPDATE identity_step_up SET consumed_at = ?4 \
+    let n = exec
+        .exec(
+            "UPDATE identity_step_up SET consumed_at = ?4 \
          WHERE user_id = ?1 AND sid = ?2 AND purpose = ?3 \
            AND consumed_at IS NULL AND expires_at > ?4",
-        &[
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Text(sid.to_string()),
-            SqlParam::Text(purpose.to_string()),
-            SqlParam::Int(now),
-        ],
-    ).await?;
+            &[
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Text(sid.to_string()),
+                SqlParam::Text(purpose.to_string()),
+                SqlParam::Int(now),
+            ],
+        )
+        .await?;
     if n != 1 {
         return Err(IdError::Unauthorized("step-up required"));
     }
@@ -104,18 +107,20 @@ pub async fn require_with<E: crate::sqlport::SqlExec + ?Sized>(
 ) -> Result<()> {
     use crate::sqlport::{ColKind, SqlParam};
     check_purpose(purpose)?;
-    let alive = exec.query(
-        "SELECT 1 FROM identity_step_up \
+    let alive = exec
+        .query(
+            "SELECT 1 FROM identity_step_up \
          WHERE user_id = ?1 AND sid = ?2 AND purpose = ?3 \
            AND consumed_at IS NULL AND expires_at > ?4",
-        &[
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Text(sid.to_string()),
-            SqlParam::Text(purpose.to_string()),
-            SqlParam::Int(now),
-        ],
-        &[ColKind::Int],
-    ).await?;
+            &[
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Text(sid.to_string()),
+                SqlParam::Text(purpose.to_string()),
+                SqlParam::Int(now),
+            ],
+            &[ColKind::Int],
+        )
+        .await?;
     match alive {
         Some(_) => Ok(()),
         None => Err(IdError::Unauthorized("step-up required")),
@@ -127,7 +132,8 @@ pub async fn revoke_all_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Re
     exec.exec(
         "DELETE FROM identity_step_up WHERE user_id = ?1",
         &[SqlParam::Text(user_id.to_string())],
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -144,7 +150,8 @@ mod tests {
             "s1",
             "password.change",
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         require_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -152,7 +159,8 @@ mod tests {
             "s1",
             "password.change",
             1_100,
-        ).await
+        )
+        .await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -160,7 +168,8 @@ mod tests {
             "s1",
             "password.change",
             1_200,
-        ).await
+        )
+        .await
         .unwrap();
         assert!(matches!(
             consume_with(
@@ -169,7 +178,8 @@ mod tests {
                 "s1",
                 "password.change",
                 1_300
-            ).await,
+            )
+            .await,
             Err(IdError::Unauthorized(_))
         ));
     }
@@ -184,7 +194,8 @@ mod tests {
             "device.revoke",
             10,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert!(matches!(
             consume_with(
@@ -193,7 +204,8 @@ mod tests {
                 "s1",
                 "device.revoke",
                 5_000
-            ).await,
+            )
+            .await,
             Err(IdError::Unauthorized(_))
         ));
         grant_default_with(
@@ -202,7 +214,8 @@ mod tests {
             "s1",
             "device.revoke",
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert!(
             matches!(
@@ -212,7 +225,8 @@ mod tests {
                     "s2",
                     "device.revoke",
                     1_100
-                ).await,
+                )
+                .await,
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定会话，不能跨会话复用"
@@ -225,7 +239,8 @@ mod tests {
                     "s1",
                     "password.change",
                     1_100
-                ).await,
+                )
+                .await,
                 Err(IdError::Unauthorized(_))
             ),
             "授权绑定用途"
@@ -242,7 +257,8 @@ mod tests {
                 "s1",
                 "transfer.all.money",
                 1_000
-            ).await,
+            )
+            .await,
             Err(IdError::BadInput(_))
         ));
     }
@@ -256,7 +272,8 @@ mod tests {
             "s1",
             "account.export",
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -264,7 +281,8 @@ mod tests {
             "s1",
             "account.export",
             1_100,
-        ).await
+        )
+        .await
         .unwrap();
         grant_default_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -272,7 +290,8 @@ mod tests {
             "s1",
             "account.export",
             1_200,
-        ).await
+        )
+        .await
         .unwrap();
         consume_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -280,10 +299,13 @@ mod tests {
             "s1",
             "account.export",
             1_300,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(
-            revoke_all_with(&crate::sqlport::SqliteExec(&conn), "u1").await.unwrap(),
+            revoke_all_with(&crate::sqlport::SqliteExec(&conn), "u1")
+                .await
+                .unwrap(),
             1
         );
     }

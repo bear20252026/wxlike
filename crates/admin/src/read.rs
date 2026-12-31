@@ -189,14 +189,16 @@ mod tests {
             "cmd.group.create",
             "/api/groups",
             "status=200 method=POST",
-        ).await;
+        )
+        .await;
         p.audit(&alice, "user.login", &alice, "ok").await;
         p.audit(
             &bob,
             "cmd.msg.send",
             "/api/conv/g-1/send",
             "status=200 method=POST",
-        ).await;
+        )
+        .await;
         let read = PlatformRead::open(&path).unwrap();
         if hold {
             (dir, read, Some(p))
@@ -264,15 +266,20 @@ mod tests {
         // "bob_" 里的 _ 是单字符通配：不转义就会同时命中 bobby
         let hit = read
             .users(&ListFilter::new(Some("bob_".into()), Some(10), Some(0)))
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(hit.total, 1, "_ 不能当通配用: {:?}", hit.rows);
         assert_eq!(hit.rows[0].name, "bob_x");
         // 真正的前缀搜索仍然有效
         let prefix = read
             .users(&ListFilter::new(Some("bob".into()), Some(10), Some(0)))
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(prefix.total, 2, "bob_x + bobby: {:?}", prefix.rows);
-        let all = read.users(&ListFilter::new(None, None, None)).await.unwrap();
+        let all = read
+            .users(&ListFilter::new(None, None, None))
+            .await
+            .unwrap();
         assert_eq!(all.total, 3);
     }
 
@@ -287,7 +294,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(hits.total, 1);
         assert_eq!(hits.rows[0].action, "cmd.group.create");
         assert_eq!(hits.rows[0].target, "/api/groups");
@@ -296,7 +304,8 @@ mod tests {
         // command + actor 组合：alice 没发过 msg.send
         let alice = read
             .users(&ListFilter::new(Some("alice".into()), None, None))
-            .await.unwrap();
+            .await
+            .unwrap();
         let uid = alice.rows[0].id.clone();
         let none = read
             .audit(
@@ -307,7 +316,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(none.total, 0);
         // alice 的三条：register（平台落的）+ cmd.group.create + user.login
         let alice_rows = read
@@ -318,7 +328,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(alice_rows.total, 3);
         let alice_cmds = read
             .audit(
@@ -329,7 +340,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(alice_cmds.total, 1);
         let by_target = read
             .audit(
@@ -339,7 +351,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(by_target.total, 1);
     }
 
@@ -356,7 +369,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(all.total, 6);
         let future = read
             .audit(
@@ -366,7 +380,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(future.total, 0, "未来窗口就该是空");
         let reversed = AuditQuery {
             from: Some(now),
@@ -391,7 +406,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(page.total, 6);
         assert_eq!(page.rows.len(), 2);
         assert!(page.rows[0].id > page.rows[1].id, "新的在前");
@@ -404,7 +420,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(rest.rows.len(), 2);
         assert_eq!(rest.total, 6);
         // 翻页不重不漏：第二页最老的一条必须严格小于第一页最老的一条
@@ -433,16 +450,19 @@ mod tests {
             let alice = p.register("alice", "pw").await.unwrap();
             let t = p
                 .create_report(&alice, "user", "bob", Reason::Spam, "广告轰炸")
-                .await.unwrap();
+                .await
+                .unwrap();
             p.triage_report(&t.id, "ops", "先看").await.unwrap();
             p.act_on_report(&t.id, "ops", Action::Warn, "警告一次")
-                .await.unwrap();
+                .await
+                .unwrap();
             t.id
         };
         let read = PlatformRead::open(&path).unwrap();
         let page = read
             .reports(&ReportFilter::new(ReportQuery::default()).unwrap())
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(page.total, 1);
         let t = &page.rows[0].ticket;
         assert_eq!(t.id, ticket_id);
@@ -464,7 +484,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(closed.total, 0);
         let open_only = read
             .reports(
@@ -474,7 +495,8 @@ mod tests {
                 })
                 .unwrap(),
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(open_only.total, 1, "actioned 也是未终结");
     }
 
@@ -488,7 +510,8 @@ mod tests {
             let alice = p.register("alice", "pw").await.unwrap();
             let t = p
                 .create_report(&alice, "user", "bob", Reason::Spam, "x")
-                .await.unwrap();
+                .await
+                .unwrap();
             // 用平台自己的连接改坏（adminx 只读，改坏它也没用——这正是设计）
             p.db()
                 .lock()
@@ -502,7 +525,8 @@ mod tests {
         let read = PlatformRead::open(&path).unwrap();
         let err = read
             .reports(&ReportFilter::new(ReportQuery::default()).unwrap())
-            .await.unwrap_err();
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("state"), "{err}");
     }
 

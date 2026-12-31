@@ -5215,6 +5215,7 @@ dependencies = [
 name = "wxlike-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "serde",
  "serde_json",
@@ -5359,6 +5360,7 @@ dependencies = [
 name = "wxlike-identity"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -5367,6 +5369,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "tokio",
  "wxlike-core",
 ]
 
@@ -5393,6 +5396,7 @@ version = "0.1.0"
 name = "wxlike-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "hex",
  "hmac 0.12.1",
@@ -5583,12 +5587,14 @@ dependencies = [
 name = "wxlike-relations"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "rand 0.8.8",
  "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "wxlike-core",
 ]
 

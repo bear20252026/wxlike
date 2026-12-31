@@ -318,7 +318,10 @@ mod tests {
     #[tokio::test]
     async fn member_sees_authoritative_snapshot_from_server() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
@@ -342,9 +345,15 @@ mod tests {
     #[tokio::test]
     async fn non_member_gets_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
-        let carol = platform.register("carol", "pw").await.expect("register carol");
+        let carol = platform
+            .register("carol", "pw")
+            .await
+            .expect("register carol");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [8u8; 16];
@@ -367,9 +376,15 @@ mod tests {
     #[tokio::test]
     async fn cross_conversation_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
-        let carol = platform.register("carol", "pw").await.expect("register carol");
+        let carol = platform
+            .register("carol", "pw")
+            .await
+            .expect("register carol");
         let conv_ab = format!("d-{alice}~{bob}");
         let conv_ac = format!("d-{alice}~{carol}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
@@ -394,7 +409,10 @@ mod tests {
     #[tokio::test]
     async fn withdrawn_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
@@ -421,12 +439,16 @@ mod tests {
     #[tokio::test]
     async fn expired_secret_message_is_none_but_fresh_visible() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         platform
             .set_secret_chat(&alice, &conv, true, 30_000)
-            .await.expect("enable secret chat");
+            .await
+            .expect("enable secret chat");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let now = wxlike_core::types::now_ms();
         let old_id = [11u8; 16];
@@ -458,7 +480,10 @@ mod tests {
     #[tokio::test]
     async fn unknown_message_id_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").await.expect("register alice");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
         let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));

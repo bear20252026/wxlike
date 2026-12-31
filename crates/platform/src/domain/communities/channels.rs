@@ -90,7 +90,9 @@ impl Platform {
         let user = user.to_owned();
         self.db()
             .offload_port(move |port| async move {
-                require_channel_perm_on_port(&port, &channel, &user, perm).await.map(|_| ())
+                require_channel_perm_on_port(&port, &channel, &user, perm)
+                    .await
+                    .map(|_| ())
             })
             .await
     }
@@ -103,7 +105,9 @@ impl Platform {
         name: &str,
         kind: &str,
     ) -> Result<String> {
-        let id = self.create_channel_without_snapshot(community, actor, name, kind).await?;
+        let id = self
+            .create_channel_without_snapshot(community, actor, name, kind)
+            .await?;
         // 频道的扇出名单从社区成员来（C3）——不落这一步，频道时间线只有作者
         // 自己看得见未读，别人永远收不到。
         self.sync_channel_members(&id).await?;
@@ -137,14 +141,20 @@ impl Platform {
             name,
             kind,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         drop(c);
         // 信箱按属主组织，HTTP 拿到的是 conv_id，所以要落一张映射
-        self.set_owner_kind(&id, wxlike_message::OwnerType::Channel).await?;
+        self.set_owner_kind(&id, wxlike_message::OwnerType::Channel)
+            .await?;
         Ok(id)
     }
 
-    pub(crate) async fn list_channels(&self, community: &str, user: &str) -> Result<Vec<ChannelRow>> {
+    pub(crate) async fn list_channels(
+        &self,
+        community: &str,
+        user: &str,
+    ) -> Result<Vec<ChannelRow>> {
         self.require_member(community, user).await?;
         let c = self.db().acquire();
         repo_list_channels(&c, community).await
@@ -223,7 +233,8 @@ impl Platform {
         if sender == actor {
             mail_port(store.withdraw(owner, msg_id, actor).await)?;
         } else {
-            self.require_in_channel(channel, actor, crate::domain::perms::Perm::DeleteAnyMessage).await?;
+            self.require_in_channel(channel, actor, crate::domain::perms::Perm::DeleteAnyMessage)
+                .await?;
             mail_port(store.withdraw_as(owner, msg_id, actor).await)?;
         }
         self.audit(actor, "channel.recall", channel, msg_id).await;
@@ -231,12 +242,18 @@ impl Platform {
     }
 
     /// 频道角色名单：所有社区成员都在列，`role` 是**有效**角色（行覆盖 or 继承）。
-    pub(crate) async fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<ChannelRoleRow>> {
+    pub(crate) async fn channel_roles(
+        &self,
+        channel: &str,
+        actor: &str,
+    ) -> Result<Vec<ChannelRoleRow>> {
         let channel = validate::id(channel)?;
-        self.effective_channel_role(channel, actor).await?
+        self.effective_channel_role(channel, actor)
+            .await?
             .ok_or(PlatformError::Forbidden)?;
         let community = self
-            .channel_community(channel).await?
+            .channel_community(channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let c = self.db().acquire();
         let rows = repo_channel_roles_raw(&c, channel, &community).await?;
@@ -278,7 +295,8 @@ impl Platform {
         }
         self.require_grantor(channel, actor).await?;
         let community = self
-            .channel_community(channel).await?
+            .channel_community(channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let current = self.require_member(&community, target).await?;
         if current == ROLE_OWNER {
@@ -292,7 +310,8 @@ impl Platform {
             parsed.as_str(),
             actor,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         drop(c);
         self.audit(actor, "channel.set_role", target, role).await;
         Ok(parsed)
@@ -317,7 +336,8 @@ impl Platform {
 
     async fn require_grantor(&self, channel: &str, actor: &str) -> Result<ChannelRole> {
         let actor = validate::id(actor)?;
-        self.require_in_channel(channel, actor, crate::domain::perms::Perm::ManageRoles).await
+        self.require_in_channel(channel, actor, crate::domain::perms::Perm::ManageRoles)
+            .await
     }
 
     pub(crate) async fn fetch_channel_messages(
@@ -334,9 +354,11 @@ impl Platform {
         let user_owned = user.to_owned();
         self.db()
             .offload_port(move |port| async move {
-                let community =
-                    repo_channel_community(&port, &channel_owned).await?.ok_or(PlatformError::NotFound)?;
-                repo_community_role(&port, &community, &user_owned).await?
+                let community = repo_channel_community(&port, &channel_owned)
+                    .await?
+                    .ok_or(PlatformError::NotFound)?;
+                repo_community_role(&port, &community, &user_owned)
+                    .await?
                     .ok_or(PlatformError::Forbidden)?;
                 Ok(())
             })
@@ -468,8 +490,9 @@ async fn require_channel_perm_on_port(
     user: &str,
     perm: crate::domain::perms::Perm,
 ) -> Result<ChannelRole> {
-    let role =
-        effective_channel_role_on_port(port, channel, user).await?.ok_or(PlatformError::Forbidden)?;
+    let role = effective_channel_role_on_port(port, channel, user)
+        .await?
+        .ok_or(PlatformError::Forbidden)?;
     if channel_role_perms(role).contains(&perm) {
         Ok(role)
     } else {
@@ -501,7 +524,8 @@ async fn send_allowed_on_port(
             channel,
             user,
             crate::domain::perms::Perm::PostInAnnounce,
-        ).await?;
+        )
+        .await?;
     }
     Ok(())
 }
@@ -523,12 +547,14 @@ mod security_tests {
         p.join_community(&community, &bob).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
-            .await.unwrap();
+            .await
+            .unwrap();
 
         // owner 把 bob 提为频道 moderator（显式覆盖行），先确认提权生效。
         let granted = p
             .set_channel_role(&channel, &owner, &bob, "moderator")
-            .await.unwrap();
+            .await
+            .unwrap();
         assert_eq!(granted, ChannelRole::Moderator);
         assert_eq!(
             p.effective_channel_role(&channel, &bob).await.unwrap(),
@@ -536,7 +562,8 @@ mod security_tests {
         );
         assert!(p
             .can_in_channel(&channel, &bob, Perm::DeleteAnyMessage)
-            .await.unwrap());
+            .await
+            .unwrap());
 
         // owner 踢掉 bob：成员资格先于覆盖行，残留 channel_role 不再有效。
         p.kick_member(&community, &owner, &bob).await.unwrap();
@@ -545,10 +572,14 @@ mod security_tests {
             None,
             "被踢者即使残留 channel_role 行也不得有有效角色"
         );
-        assert!(!p.can_in_channel(&channel, &bob, Perm::PostMessage).await.unwrap());
+        assert!(!p
+            .can_in_channel(&channel, &bob, Perm::PostMessage)
+            .await
+            .unwrap());
         assert!(p
             .require_in_channel(&channel, &bob, Perm::PostMessage)
-            .await.is_err());
+            .await
+            .is_err());
         // async 生产路径走 blocking port 版判定，同样不得被残留覆盖行绕过。
         assert!(p
             .send_channel_message(&channel, &bob, "text", "越权消息")
@@ -571,6 +602,7 @@ mod security_tests {
         );
         assert!(!p
             .can_in_channel(&channel, &bob, Perm::DeleteAnyMessage)
-            .await.unwrap());
+            .await
+            .unwrap());
     }
 }

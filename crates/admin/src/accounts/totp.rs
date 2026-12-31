@@ -160,12 +160,11 @@ impl AccountStore {
             self.record_totp_failure(name, now);
             return Err(invalid_error);
         };
-        let outcome: std::result::Result<u64, Option<AdminError>> =
-            match action(&tx, step as i64) {
-                Ok(n) if n == 1 => Ok(step),
-                Ok(_) => Err(None),
-                Err(err) => Err(Some(err)),
-            };
+        let outcome: std::result::Result<u64, Option<AdminError>> = match action(&tx, step as i64) {
+            Ok(1) => Ok(step),
+            Ok(_) => Err(None),
+            Err(err) => Err(Some(err)),
+        };
         let step = match outcome {
             Ok(step) => step,
             Err(None) => {

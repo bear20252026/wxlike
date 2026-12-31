@@ -136,10 +136,11 @@ pub async fn gate(
     // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
     // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
     // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
-    if let Err(err) = async { let p = &platform; 
+    if let Err(err) = async {
+        let p = &platform;
         p.risk_gate_reserve(action, &user_id).await?;
         Ok::<(), crate::PlatformError>(())
-     }
+    }
     .await
     {
         return ApiError::from(err).into_response();

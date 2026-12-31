@@ -98,7 +98,9 @@ async fn concurrent_rotation_lets_one_through_and_treats_the_other_as_replay() {
     // ——但绝不会更多：`grace_at IS NULL` 的条件更新只放行一次补发。
     let mk = |at: i64| -> Action {
         let rt = rt.clone();
-        Arc::new(move |c: &Connection| block_on(async { common::rotate_refresh(c, &rt, at).await.map(|_| ()) }))
+        Arc::new(move |c: &Connection| {
+            block_on(async { common::rotate_refresh(c, &rt, at).await.map(|_| ()) })
+        })
     };
     let out = race(&db, vec![mk(2_000), mk(2_001)]);
     let ok = out.iter().filter(|r| r.is_ok()).count();

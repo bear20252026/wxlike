@@ -624,7 +624,10 @@ mod tests {
         assert!(!via.contains(&g4.id));
 
         // 非成员拿不到任何行（不泄漏私有群的存在）。
-        assert!(common_group_ids_via(&conn, "u1", "u9").await.unwrap().is_empty());
+        assert!(common_group_ids_via(&conn, "u1", "u9")
+            .await
+            .unwrap()
+            .is_empty());
 
         // 解散（软删）后从共同群 id 中排除。
         dissolve(&conn, "u1", &g2.id, 6_000).unwrap();
@@ -693,7 +696,10 @@ mod tests {
 
         // 无共同群：false 且 id 列表为空。
         assert!(!shares_active_group_via(&conn, "u1", "u9").await.unwrap());
-        assert!(common_group_ids_via(&conn, "u1", "u9").await.unwrap().is_empty());
+        assert!(common_group_ids_via(&conn, "u1", "u9")
+            .await
+            .unwrap()
+            .is_empty());
 
         // 多群 + 无 group_meta 老群：存在性为 true，与 id 列表非空严格等价，
         // 且三个共同群都在（g_c 缺 meta 行被兼容为活跃）。
@@ -704,7 +710,10 @@ mod tests {
         // 方向隔离：u3 与 u2、u1 与 u4 没有共同群（单边群不授予）。
         assert!(!shares_active_group_via(&conn, "u3", "u2").await.unwrap());
         assert!(!shares_active_group_via(&conn, "u1", "u4").await.unwrap());
-        assert!(common_group_ids_via(&conn, "u3", "u2").await.unwrap().is_empty());
+        assert!(common_group_ids_via(&conn, "u3", "u2")
+            .await
+            .unwrap()
+            .is_empty());
 
         // 对称性：a,b 互换结果一致（成员 JOIN 取交集，本就无方向）。
         assert_eq!(
@@ -740,7 +749,10 @@ mod tests {
         dissolve(&conn, "u1", &g_b.id, 7_000).unwrap();
         dissolve(&conn, "u1", &g_c.id, 8_000).unwrap();
         assert!(!shares_active_group_via(&conn, "u1", "u3").await.unwrap());
-        assert!(common_group_ids_via(&conn, "u1", "u3").await.unwrap().is_empty());
+        assert!(common_group_ids_via(&conn, "u1", "u3")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -768,13 +780,17 @@ mod tests {
         let g = create(&conn, "u1", "群", &[], Visibility::Public, 1_000).unwrap();
 
         // 首次加成员命中 1 行，角色可读为 member。
-        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_100).await.unwrap();
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_100)
+            .await
+            .unwrap();
         assert_eq!(n, 1);
         assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Member));
         assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
 
         // 重复加入走 ON CONFLICT DO NOTHING：0 行但 Ok（幂等，不触发唯一约束错误）。
-        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_200).await.unwrap();
+        let n = insert_group_member_via(&conn, &g.id, "u2", "member", 1_200)
+            .await
+            .unwrap();
         assert_eq!(n, 0);
         assert_eq!(members(&conn, &g.id).unwrap().len(), 2);
 
@@ -833,7 +849,9 @@ mod tests {
 
         // 建群行：普通 INSERT 命中 1 行，字段逐字落库。
         assert_eq!(
-            insert_group_row_via(&conn, "g2", "二号群", "u1", 1_050).await.unwrap(),
+            insert_group_row_via(&conn, "g2", "二号群", "u1", 1_050)
+                .await
+                .unwrap(),
             1
         );
         let (name, owner, created): (String, String, i64) = conn
@@ -860,18 +878,24 @@ mod tests {
 
         // 角色任免：u2 member→admin；非成员 0 行。
         assert_eq!(
-            set_group_member_role_via(&conn, "admin", &g.id, "u2").await.unwrap(),
+            set_group_member_role_via(&conn, "admin", &g.id, "u2")
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(role_of(&conn, &g.id, "u2").unwrap(), Some(Role::Admin));
         assert_eq!(
-            set_group_member_role_via(&conn, "member", &g.id, "u9").await.unwrap(),
+            set_group_member_role_via(&conn, "member", &g.id, "u9")
+                .await
+                .unwrap(),
             0
         );
 
         // 个人备注按群 + 用户更新；非成员 0 行。
         assert_eq!(
-            set_group_member_remark_via(&conn, "老板", &g.id, "u2").await.unwrap(),
+            set_group_member_remark_via(&conn, "老板", &g.id, "u2")
+                .await
+                .unwrap(),
             1
         );
         let remark: String = conn
@@ -883,17 +907,23 @@ mod tests {
             .unwrap();
         assert_eq!(remark, "老板");
         assert_eq!(
-            set_group_member_remark_via(&conn, "x", &g.id, "u9").await.unwrap(),
+            set_group_member_remark_via(&conn, "x", &g.id, "u9")
+                .await
+                .unwrap(),
             0
         );
 
         // 可见性 UPSERT：首次与重复都命中 1 行，值被更新。
         assert_eq!(
-            set_group_visibility_via(&conn, &g.id, "private").await.unwrap(),
+            set_group_visibility_via(&conn, &g.id, "private")
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(
-            set_group_visibility_via(&conn, &g.id, "private").await.unwrap(),
+            set_group_visibility_via(&conn, &g.id, "private")
+                .await
+                .unwrap(),
             1
         );
         let visibility: String = conn
@@ -907,7 +937,9 @@ mod tests {
 
         // 解散标记：CONFLICT 分支只更新 dissolved_at/by，不覆盖既有 visibility。
         assert_eq!(
-            mark_group_dissolved_via(&conn, &g.id, 2_000, "u1").await.unwrap(),
+            mark_group_dissolved_via(&conn, &g.id, 2_000, "u1")
+                .await
+                .unwrap(),
             1
         );
         let (dissolved_at, dissolved_by, visibility): (i64, String, String) = conn
@@ -922,7 +954,9 @@ mod tests {
         assert_eq!(visibility, "private", "ON CONFLICT 不重写 visibility");
         // 再次解散更新时间戳（excluded 引用）。
         assert_eq!(
-            mark_group_dissolved_via(&conn, &g.id, 2_100, "u1").await.unwrap(),
+            mark_group_dissolved_via(&conn, &g.id, 2_100, "u1")
+                .await
+                .unwrap(),
             1
         );
         let dissolved_at: i64 = conn

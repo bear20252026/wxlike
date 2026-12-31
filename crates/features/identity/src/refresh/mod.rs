@@ -199,7 +199,8 @@ pub async fn issue_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(now.saturating_add(ttl_ms)),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(raw)
 }
 
@@ -218,7 +219,8 @@ pub async fn issue_default_with<E: SqlExec + ?Sized>(
 /// 端口版 `find`。
 pub async fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Option<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
-    exec.query(&sql, &[SqlParam::Text(digest(raw))], &RAW_KINDS).await?
+    exec.query(&sql, &[SqlParam::Text(digest(raw))], &RAW_KINDS)
+        .await?
         .map(raw_values)
         .transpose()?
         .map(decode)
@@ -226,9 +228,13 @@ pub async fn find_with<E: SqlExec + ?Sized>(exec: &E, raw: &str) -> Result<Optio
 }
 
 /// 按摘要读行（并发输家重读同一行用）。
-async fn find_by_hash_with<E: SqlExec + ?Sized>(exec: &E, token_hash: &str) -> Result<Option<ChainRow>> {
+async fn find_by_hash_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    token_hash: &str,
+) -> Result<Option<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE token_hash = ?1");
-    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS).await?
+    exec.query(&sql, &[SqlParam::Text(token_hash.to_string())], &RAW_KINDS)
+        .await?
         .map(raw_values)
         .transpose()?
         .map(decode)
@@ -335,7 +341,8 @@ async fn replay_outcome<E: SqlExec + ?Sized>(
             sid: row.sid.clone(),
         },
         now,
-    ).await?;
+    )
+    .await?;
     Ok(Some(rejected))
 }
 
@@ -398,7 +405,8 @@ async fn finish_rotation<E: SqlExec + ?Sized>(
             sid: row.sid.clone(),
         },
         now,
-    ).await
+    )
+    .await
 }
 
 /// `FeatureNoLogin`（`L`）：临时认证**不得**换出永久会话。
@@ -406,11 +414,13 @@ async fn finish_rotation<E: SqlExec + ?Sized>(
 /// 命中时由调用方顺手作废整条链：一个带 `L` 的会话出现在刷新链上，
 /// 只可能是有人拿错了令牌在试。
 async fn is_temp_auth_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<bool> {
-    let features = exec.query(
-        "SELECT features FROM identity_session_meta WHERE sid = ?1",
-        &[SqlParam::Text(sid.to_string())],
-        &[ColKind::Text],
-    ).await?;
+    let features = exec
+        .query(
+            "SELECT features FROM identity_session_meta WHERE sid = ?1",
+            &[SqlParam::Text(sid.to_string())],
+            &[ColKind::Text],
+        )
+        .await?;
     let Some(values) = features else {
         return Ok(false);
     };
@@ -424,11 +434,13 @@ async fn is_temp_auth_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<b
 
 /// 访问会话已被删除（设备被移除 / 已登出）时，刷新令牌一并失效。
 async fn access_alive_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64) -> Result<bool> {
-    let alive = exec.query(
-        "SELECT expires_at FROM sessions WHERE sid = ?1",
-        &[SqlParam::Text(sid.to_string())],
-        &[ColKind::Int],
-    ).await?;
+    let alive = exec
+        .query(
+            "SELECT expires_at FROM sessions WHERE sid = ?1",
+            &[SqlParam::Text(sid.to_string())],
+            &[ColKind::Int],
+        )
+        .await?;
     let expires_at = alive
         .map(|values| {
             values
@@ -689,7 +701,8 @@ pub async fn revoke_sid_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, now: i64)
     exec.exec(
         "UPDATE identity_refresh SET revoked_at = ?2 WHERE sid = ?1 AND revoked_at IS NULL",
         &[SqlParam::Text(sid.to_string()), SqlParam::Int(now)],
-    ).await
+    )
+    .await
 }
 
 /// 端口版 `revoke_device`。
@@ -707,21 +720,28 @@ pub async fn revoke_device_with<E: SqlExec + ?Sized>(
             SqlParam::Text(device_id.to_string()),
             SqlParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 端口版 `revoke_user`。
-pub async fn revoke_user_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<usize> {
+pub async fn revoke_user_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    now: i64,
+) -> Result<usize> {
     exec.exec(
         "UPDATE identity_refresh SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
         &[SqlParam::Text(user_id.to_string()), SqlParam::Int(now)],
-    ).await
+    )
+    .await
 }
 
 /// 端口版 `chain_of`。
 pub async fn chain_of_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Vec<ChainRow>> {
     let sql = format!("{SELECT_ROW} WHERE sid = ?1 ORDER BY generation ASC");
-    exec.query_many(&sql, &[SqlParam::Text(sid.to_string())], &RAW_KINDS).await?
+    exec.query_many(&sql, &[SqlParam::Text(sid.to_string())], &RAW_KINDS)
+        .await?
         .into_iter()
         .map(raw_values)
         .collect::<Result<Vec<_>>>()?

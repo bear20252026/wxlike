@@ -22,11 +22,13 @@ async fn seed_channel(
 ) -> String {
     let cid = state
         .create_community(alice, "team", 100)
-        .await.expect("community");
+        .await
+        .expect("community");
     state.join_community(&cid, bob).await.expect("bob joins");
     let ch = state
         .create_channel(&cid, alice, "general", "text")
-        .await.expect("channel");
+        .await
+        .expect("channel");
     for i in 0..n {
         state
             .send_channel_message(&ch, alice, "text", &format!("m{i}"))

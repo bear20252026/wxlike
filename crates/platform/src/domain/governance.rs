@@ -186,7 +186,9 @@ impl GovernanceLinks {
     fn sidecar_conn(&self) -> Option<crate::storage::StorageConnection> {
         self.sidecar
             .as_ref()
-            .map(|m| crate::storage::StorageConnection::SqliteTx { conn: Arc::clone(m) })
+            .map(|m| crate::storage::StorageConnection::SqliteTx {
+                conn: Arc::clone(m),
+            })
     }
 }
 
@@ -209,7 +211,8 @@ impl PlatformGovernancePort for GovernanceLinks {
                 disabled,
                 until_ms,
             )
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
             return Ok(());
         }
         let Some(port) = self.sidecar_conn() else {
@@ -217,7 +220,8 @@ impl PlatformGovernancePort for GovernanceLinks {
             return Ok(());
         };
         governance_repo::mirror_user_state(&port, user_id, suspended, disabled, until_ms)
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
         Ok(())
     }
 
@@ -305,7 +309,8 @@ impl UserMetadataPort for GovernanceLinks {
                 &crate::storage::StorageConnection::Postgres(std::sync::Arc::clone(pg)),
                 user_id,
             )
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
         }
         let Some(port) = self.sidecar_conn() else {
             return Err(wxlike_identity::IdError::Storage(
@@ -313,7 +318,8 @@ impl UserMetadataPort for GovernanceLinks {
             ));
         };
         governance_repo::group_count(&port, user_id)
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
     }
 
     /// 针对该用户的举报工单数（平台 `reports` 表，按 target_kind='user'）。
@@ -323,7 +329,8 @@ impl UserMetadataPort for GovernanceLinks {
                 &crate::storage::StorageConnection::Postgres(std::sync::Arc::clone(pg)),
                 user_id,
             )
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
         }
         let Some(port) = self.sidecar_conn() else {
             return Err(wxlike_identity::IdError::Storage(
@@ -331,6 +338,7 @@ impl UserMetadataPort for GovernanceLinks {
             ));
         };
         governance_repo::report_count(&port, user_id)
-            .await.map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
+            .await
+            .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
     }
 }

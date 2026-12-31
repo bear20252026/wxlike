@@ -8,9 +8,9 @@
 //! 3. 缺表显式报错，不返回全 0 看板；工单状态用 `wxlike-report` 的类型解码。
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::PoisonError;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
@@ -515,11 +515,13 @@ struct Gauge {
 }
 
 async fn scalar(c: &StorageConnection, sql: &str) -> PlatformResult<i64> {
-    c.query_row(sql, Params::new(Vec::new()), |r| r.get(0)).await
+    c.query_row(sql, Params::new(Vec::new()), |r| r.get(0))
+        .await
 }
 
 async fn scalar1(c: &StorageConnection, sql: &str, v: i64) -> PlatformResult<i64> {
-    c.query_row(sql, Params::new(vec![Param::Int(v)]), |r| r.get(0)).await
+    c.query_row(sql, Params::new(vec![Param::Int(v)]), |r| r.get(0))
+        .await
 }
 
 async fn gauge_counts(c: &StorageConnection, now: i64, day: i64) -> PlatformResult<Gauge> {
@@ -529,12 +531,14 @@ async fn gauge_counts(c: &StorageConnection, now: i64, day: i64) -> PlatformResu
             c,
             "SELECT COUNT(*) FROM users WHERE created_at >= ?1",
             now - day,
-        ).await?,
+        )
+        .await?,
         active_sessions: scalar1(
             c,
             "SELECT COUNT(*) FROM sessions WHERE expires_at > ?1",
             now,
-        ).await?,
+        )
+        .await?,
         groups_total: scalar(c, "SELECT COUNT(*) FROM groups").await?,
         communities_total: scalar(c, "SELECT COUNT(*) FROM communities").await?,
         conversations: scalar(c, "SELECT COUNT(*) FROM owner_seq").await?,
@@ -542,18 +546,21 @@ async fn gauge_counts(c: &StorageConnection, now: i64, day: i64) -> PlatformResu
         reports_open: scalar(
             c,
             "SELECT COUNT(*) FROM reports WHERE state IN ('open','triaged','actioned')",
-        ).await?,
+        )
+        .await?,
         reports_over_24h: scalar1(
             c,
             "SELECT COUNT(*) FROM reports \
              WHERE state IN ('open','triaged','actioned') AND created_at < ?1",
             now - day,
-        ).await?,
+        )
+        .await?,
         moderation_held: scalar(c, "SELECT COUNT(*) FROM moderation_queue").await?,
         friend_requests_pending: scalar(
             c,
             "SELECT COUNT(*) FROM friend_requests WHERE status = 'pending'",
-        ).await?,
+        )
+        .await?,
     })
 }
 
@@ -563,7 +570,8 @@ async fn audit_in_sample(c: &StorageConnection, cutoff: i64) -> PlatformResult<i
          WHERE at_ms >= ?2",
         Params::new(vec![Param::Int(AUDIT_SAMPLE_ROWS), Param::Int(cutoff)]),
         |r| r.get(0),
-    ).await
+    )
+    .await
 }
 
 /// 只读 PG 连接包装：sqlx 的 `PoolConnection` 在 Drop 时会向 Tokio runtime
@@ -584,8 +592,11 @@ impl PgReadConn {
     }
 
     fn port(&self) -> StorageConnection {
+        let Some(conn) = self.conn.as_ref() else {
+            unreachable!("PgReadConn::conn is emptied only during Drop");
+        };
         StorageConnection::PostgresTx {
-            conn: Arc::clone(self.conn.as_ref().expect("PgReadConn conn present")),
+            conn: Arc::clone(conn),
         }
     }
 }
@@ -891,12 +902,8 @@ impl AdminRead {
         let id = id.to_string();
         let res = self
             .with_conn(move |c| async move {
-                c.query_row(
-                    &sql,
-                    Params::new(vec![Param::Text(id)]),
-                    decode_ticket_row,
-                )
-                .await
+                c.query_row(&sql, Params::new(vec![Param::Text(id)]), decode_ticket_row)
+                    .await
             })
             .await;
         match res {
@@ -1026,7 +1033,8 @@ mod tests {
         assert_eq!(read.open_mode(), "read_only");
         let err = read
             .debug_execute("UPDATE users SET name = 'pwned' WHERE name = 'alice'")
-            .await.unwrap_err();
+            .await
+            .unwrap_err();
         let detail = match &err {
             AdminReadError::Sqlite(e) => e.to_string(),
             other => other.to_string(),
@@ -1054,7 +1062,8 @@ mod tests {
         );
         assert!(read
             .debug_execute("INSERT INTO users(id) VALUES('x')")
-            .await.is_err());
+            .await
+            .is_err());
         cleanup(&path);
     }
 }

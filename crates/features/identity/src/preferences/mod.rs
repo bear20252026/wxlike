@@ -135,11 +135,13 @@ pub struct PrefRow {
 
 /// 端口版读取：偏好是键值对，按两列一次拉完。
 pub async fn get_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<ServerPrefs> {
-    let rows = exec.query_many(
-        "SELECT key, value FROM identity_pref WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Text, ColKind::Text],
-    ).await?;
+    let rows = exec
+        .query_many(
+            "SELECT key, value FROM identity_pref WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Text, ColKind::Text],
+        )
+        .await?;
     let mut values = BTreeMap::new();
     for row in rows {
         let mut it = row.into_iter();
@@ -212,7 +214,8 @@ pub async fn patch_with<E: SqlExec + ?Sized>(
                 SqlParam::Text(user_id.to_string()),
                 SqlParam::Text(probe_key),
             ],
-        ).await?;
+        )
+        .await?;
         exec.exec(
             "INSERT INTO identity_pref(seq, user_id, key, value, updated_at, device_id) VALUES(?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(user_id, key) DO UPDATE SET seq = excluded.seq, value = excluded.value, updated_at = excluded.updated_at, device_id = excluded.device_id",
             &[
@@ -282,11 +285,13 @@ pub async fn since_with<E: SqlExec + ?Sized>(
 
 /// 端口版游标上界。
 pub async fn head_seq_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
-    let row = exec.query(
-        "SELECT COALESCE(MAX(seq), 0) FROM identity_pref WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            "SELECT COALESCE(MAX(seq), 0) FROM identity_pref WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int],
+        )
+        .await?;
     row.and_then(|mut row| row.pop())
         .ok_or(IdError::Corrupt("pref head column"))?
         .into_int()
@@ -464,7 +469,8 @@ async fn find_open_with<E: SqlExec + ?Sized>(
             SqlParam::Text(kind.as_str().to_string()),
         ],
         &JOB_KINDS,
-    ).await?
+    )
+    .await?
     .map(raw_job_values)
     .transpose()?
     .map(decode_job)
@@ -472,7 +478,11 @@ async fn find_open_with<E: SqlExec + ?Sized>(
 }
 
 /// 端口版 `request_export`。
-pub async fn request_export_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<Job> {
+pub async fn request_export_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    now: i64,
+) -> Result<Job> {
     if let Some(job) = find_open_with(exec, user_id, JobKind::Export).await? {
         return Ok(job);
     }
@@ -480,7 +490,11 @@ pub async fn request_export_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, n
 }
 
 /// 端口版 `request_delete`：**调用方负责事务**（撤销凭证 + 排队必须一起成功）。
-pub async fn request_delete_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, now: i64) -> Result<Job> {
+pub async fn request_delete_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    now: i64,
+) -> Result<Job> {
     if let Some(job) = find_open_with(exec, user_id, JobKind::Delete).await? {
         return Ok(job);
     }
@@ -508,13 +522,16 @@ async fn enqueue_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
         ],
     ).await?;
-    find_open_with(exec, user_id, kind).await?.ok_or(IdError::NotFound("job"))
+    find_open_with(exec, user_id, kind)
+        .await?
+        .ok_or(IdError::NotFound("job"))
 }
 
 /// 端口版 `job`。
 pub async fn job_with<E: SqlExec + ?Sized>(exec: &E, id: &str) -> Result<Option<Job>> {
     let sql = format!("SELECT {JOB_COLS} FROM identity_job WHERE id = ?1");
-    exec.query(&sql, &[SqlParam::Text(id.to_string())], &JOB_KINDS).await?
+    exec.query(&sql, &[SqlParam::Text(id.to_string())], &JOB_KINDS)
+        .await?
         .map(raw_job_values)
         .transpose()?
         .map(decode_job)
@@ -594,7 +611,12 @@ pub async fn finish_with<E: SqlExec + ?Sized>(
 }
 
 /// 端口版 `fail`。
-pub async fn fail_with<E: SqlExec + ?Sized>(exec: &E, id: &str, reason: &str, now: i64) -> Result<()> {
+pub async fn fail_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    id: &str,
+    reason: &str,
+    now: i64,
+) -> Result<()> {
     let reason = crate::check_label(reason, "error")?;
     exec.exec(
         "UPDATE identity_job SET status = 'failed', error = ?2, finished_at = ?3 WHERE id = ?1",
@@ -603,7 +625,8 @@ pub async fn fail_with<E: SqlExec + ?Sized>(exec: &E, id: &str, reason: &str, no
             SqlParam::Text(reason),
             SqlParam::Int(now),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -635,7 +658,9 @@ pub async fn cancel_with<E: SqlExec + ?Sized>(
         // 并发：worker 正好在这一刻把它领走了。状态是一致的，但这次取消没做成。
         return Err(IdError::Conflict("job already claimed"));
     }
-    job_with(exec, job_id).await?.ok_or(IdError::NotFound("job"))
+    job_with(exec, job_id)
+        .await?
+        .ok_or(IdError::NotFound("job"))
 }
 
 /// 端口版 `list`。
@@ -643,7 +668,8 @@ pub async fn list_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<V
     let sql = format!(
         "SELECT {JOB_COLS} FROM identity_job WHERE user_id = ?1 ORDER BY requested_at DESC"
     );
-    exec.query_many(&sql, &[SqlParam::Text(user_id.to_string())], &JOB_KINDS).await?
+    exec.query_many(&sql, &[SqlParam::Text(user_id.to_string())], &JOB_KINDS)
+        .await?
         .into_iter()
         .map(raw_job_values)
         .map(|r| r.and_then(decode_job))
@@ -677,7 +703,11 @@ pub async fn export_link_with<E: SqlExec + ?Sized>(
 }
 
 /// 端口版 `redeem_link`：**调用方负责事务**（标记已用与读产物必须一起完成）。
-pub async fn redeem_link_with<E: SqlExec + ?Sized>(exec: &E, raw: &str, now: i64) -> Result<String> {
+pub async fn redeem_link_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    raw: &str,
+    now: i64,
+) -> Result<String> {
     let n = exec.exec(
         "UPDATE identity_export_link SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
         &[SqlParam::Text(crate::digest(raw)), SqlParam::Int(now)],

@@ -241,7 +241,8 @@ async fn history_denies_outsiders() {
     let group = stack
         .relations
         .create_group(&alice, "g", std::slice::from_ref(&bob))
-        .await.unwrap();
+        .await
+        .unwrap();
     send_text(&alice_c, &group, vec![bob.clone()], "group secret").await;
     wait_store_settles().await;
     let res = ureq::get(&format!("/api/history/{group}"))

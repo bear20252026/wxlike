@@ -26,14 +26,7 @@ pub(in crate::domain) async fn patch(
     device_id: &str,
     now: i64,
 ) -> Result<ServerPrefs> {
-    Ok(preferences::patch_with(
-        &StorageSqlExec(conn),
-        user_id,
-        patch,
-        device_id,
-        now,
-    )
-    .await?)
+    Ok(preferences::patch_with(&StorageSqlExec(conn), user_id, patch, device_id, now).await?)
 }
 
 pub(in crate::domain) async fn since(
@@ -42,13 +35,7 @@ pub(in crate::domain) async fn since(
     since_seq: i64,
     limit: i64,
 ) -> Result<Vec<PrefRow>> {
-    Ok(preferences::since_with(
-        &StorageSqlExec(conn),
-        user_id,
-        since_seq,
-        limit,
-    )
-    .await?)
+    Ok(preferences::since_with(&StorageSqlExec(conn), user_id, since_seq, limit).await?)
 }
 
 #[cfg(test)]
@@ -65,11 +52,14 @@ mod tests {
             "DELETE FROM identity_pref WHERE user_id = ?1",
             params!["pref-user"],
         )
-        .await.expect("clean");
+        .await
+        .expect("clean");
         let patch_map = [("notify.dm".to_string(), "on".to_string())]
             .into_iter()
             .collect();
-        patch(&conn, "pref-user", &patch_map, "dev-1", 10).await.expect("patch");
+        patch(&conn, "pref-user", &patch_map, "dev-1", 10)
+            .await
+            .expect("patch");
         let read = get(&conn, "pref-user").await.expect("get");
         assert_eq!(read.get("notify.dm"), Some("on"));
         let head = head_seq(&conn, "pref-user").await.expect("head");

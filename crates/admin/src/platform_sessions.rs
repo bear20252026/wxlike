@@ -63,7 +63,10 @@ pub trait AdminSessionIssuer: Send + Sync {
 
     /// 非破坏性读取一枚 refresh 的链信息；未知/查不到/查询出错都返回 `Ok(None)`
     /// （认证面 fail closed，不向调用方泄漏平台库细节）。
-    async fn refresh_chain(&self, refresh_token: &str) -> Result<Option<RefreshChainInfo>, AdminError>;
+    async fn refresh_chain(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<RefreshChainInfo>, AdminError>;
 
     /// 在**同一事务**内吊销一条 sid 的整条链：`identity_refresh.revoked_at` 置位
     /// 并删除 `sessions` 中同 sid 的 access 行。返回受影响行数合计。
@@ -103,7 +106,10 @@ impl AdminSessionIssuer for Platform {
             })
     }
 
-    async fn refresh_chain(&self, refresh_token: &str) -> Result<Option<RefreshChainInfo>, AdminError> {
+    async fn refresh_chain(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<RefreshChainInfo>, AdminError> {
         // 只读 SELECT；表缺失/令牌未知/摘要不匹配都按"查无此链"处理（fail closed）。
         // 走平台存储端口：SQLite 测试与 PG 主进程共用同一 SQL，不另开连接。
         let digest = token_digest(refresh_token);

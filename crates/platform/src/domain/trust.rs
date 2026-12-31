@@ -71,7 +71,8 @@ impl Platform {
                     decision: &decision_json,
                     now: wxlike_core::types::now_ms() as i64,
                 },
-            ).await?;
+            )
+            .await?;
             queued_id = Some(id);
         }
         Ok(SendVerdict {
@@ -100,18 +101,25 @@ impl Platform {
     /// 原子认领（#654 HIGH trust）：在单个事务内先读再按主键删除，并以删除行数
     /// 作为 CAS 裁决——只有实际删掉 1 行的调用方拿到原文；并发/重复放行时第二个
     /// 事务删除 0 行，返回 `None`，杜绝同一条审核项被两次放行/双投。
-    pub(crate) async fn release_moderated(&self, id: &str, actor: &str) -> Result<Option<QueuedItem>> {
-        let released = self.db().with_tx( move |port| async move { 
-            let Some(item) = trust_repo::item(&port, id).await? else {
-                return Ok(None);
-            };
-            let deleted = trust_repo::delete(&port, id).await?;
-            if deleted == 0 {
-                // 并发胜者已删除该行：本次放行幂等返回 None，不重复投递。
-                return Ok(None);
-            }
-            Ok(Some(item))
-         } ).await?;
+    pub(crate) async fn release_moderated(
+        &self,
+        id: &str,
+        actor: &str,
+    ) -> Result<Option<QueuedItem>> {
+        let released = self
+            .db()
+            .with_tx(move |port| async move {
+                let Some(item) = trust_repo::item(&port, id).await? else {
+                    return Ok(None);
+                };
+                let deleted = trust_repo::delete(&port, id).await?;
+                if deleted == 0 {
+                    // 并发胜者已删除该行：本次放行幂等返回 None，不重复投递。
+                    return Ok(None);
+                }
+                Ok(Some(item))
+            })
+            .await?;
         if released.is_some() {
             self.audit(actor, "moderation.release", id, "").await;
         }
@@ -149,7 +157,8 @@ mod security_tests {
                 now: 1_700_000_000_000,
             },
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -162,9 +171,17 @@ mod security_tests {
         assert_eq!(first.unwrap().id, "mod-1");
 
         // 第二次放行：行已删除 → None，不重复返回原文（防双投）。
-        assert!(p.release_moderated("mod-1", "mod1").await.unwrap().is_none());
+        assert!(p
+            .release_moderated("mod-1", "mod1")
+            .await
+            .unwrap()
+            .is_none());
         // 不存在的 id 同样返回 None。
-        assert!(p.release_moderated("missing", "mod1").await.unwrap().is_none());
+        assert!(p
+            .release_moderated("missing", "mod1")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -179,7 +196,8 @@ mod security_tests {
                 handles.push(scope.spawn(move || {
                     crate::test_block_on(async move {
                         p.release_moderated("mod-concurrent", "mod1")
-                            .await.map(|item| item.map(|queued| queued.id))
+                            .await
+                            .map(|item| item.map(|queued| queued.id))
                     })
                 }));
             }

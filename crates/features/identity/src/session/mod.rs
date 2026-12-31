@@ -225,7 +225,8 @@ pub async fn open(
             now,
             features: Features::empty(),
         },
-    ).await
+    )
+    .await
 }
 
 /// 令牌侧车的一行（借 `tokenLayout` 的字段：级别、特性位、序列号）。
@@ -242,11 +243,13 @@ pub struct TokenRecord {
 
 /// 端口版：同一份 SQL 在 SQLite / PG 上执行。
 pub async fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
-    let row = exec.query(
-        "SELECT serial FROM identity_token_serial WHERE id = 1",
-        &[],
-        &[crate::sqlport::ColKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            "SELECT serial FROM identity_token_serial WHERE id = 1",
+            &[],
+            &[crate::sqlport::ColKind::Int],
+        )
+        .await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
         Some(_) => Err(IdError::Corrupt("token serial column")),
@@ -261,14 +264,16 @@ pub async fn current_serial_with<E: SqlExec + ?Sized>(exec: &E) -> Result<i64> {
 /// 写出同一个新值——等于少作废一轮令牌。现在数据库行锁/UPSERT 决定顺序，
 /// 不再有 read-modify-write 窗口。
 pub async fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Result<i64> {
-    let row = exec.query(
-        "INSERT INTO identity_token_serial(id, serial, rotated_at) VALUES(1, 1, ?1) \
+    let row = exec
+        .query(
+            "INSERT INTO identity_token_serial(id, serial, rotated_at) VALUES(1, 1, ?1) \
          ON CONFLICT(id) DO UPDATE SET \
            serial = identity_token_serial.serial + 1, rotated_at = excluded.rotated_at \
          RETURNING serial",
-        &[SqlParam::Int(now)],
-        &[ColKind::Int],
-    ).await?;
+            &[SqlParam::Int(now)],
+            &[ColKind::Int],
+        )
+        .await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
         Some(_) => Err(IdError::Corrupt("token serial column")),
@@ -277,25 +282,30 @@ pub async fn rotate_serial_with<E: SqlExec + ?Sized>(exec: &E, now: i64) -> Resu
 }
 
 /// 端口版：会话侧车行。
-pub async fn token_record_with<E: SqlExec + ?Sized>(exec: &E, sid: &str) -> Result<Option<TokenRecord>> {
+pub async fn token_record_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    sid: &str,
+) -> Result<Option<TokenRecord>> {
     if sid.is_empty() {
         return Ok(None);
     }
     use crate::sqlport::{ColKind, SqlParam};
-    let Some(row) = exec.query(
-        "SELECT sid, user_id, auth_level, features, serial, issued_at, expires_at \
+    let Some(row) = exec
+        .query(
+            "SELECT sid, user_id, auth_level, features, serial, issued_at, expires_at \
          FROM identity_session_meta WHERE sid = ?1",
-        &[SqlParam::Text(sid.to_string())],
-        &[
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Int,
-            ColKind::Int,
-            ColKind::Int,
-        ],
-    ).await?
+            &[SqlParam::Text(sid.to_string())],
+            &[
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Int,
+                ColKind::Int,
+                ColKind::Int,
+            ],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -405,7 +415,8 @@ pub async fn open_tx_with<E: SqlExec + ?Sized>(
             audience,
             features,
         },
-    ).await?;
+    )
+    .await?;
     let refresh =
         crate::refresh::issue_default_with(exec, user_id, &sid, device_id, audience, now).await?;
     Ok(SessionGrant {
@@ -468,7 +479,8 @@ async fn write_session_rows_with<E: SqlExec + ?Sized>(
             SqlParam::Text(ip.to_string()),
             SqlParam::Text(audience.as_str().to_string()),
         ],
-    ).await?;
+    )
+    .await?;
     let serial = current_serial_with(exec).await?;
     exec.exec(
         "INSERT INTO identity_session_meta(sid, user_id, auth_level, features, serial, \
@@ -482,7 +494,8 @@ async fn write_session_rows_with<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -513,7 +526,8 @@ pub async fn open_temp(
         ttl_ms,
         ip,
         now,
-    ).await?;
+    )
+    .await?;
     tx.commit()?;
     Ok(grant)
 }
@@ -539,7 +553,8 @@ pub async fn open_temp_with<E: SqlExec + ?Sized>(
             now,
             features: Features::empty().with(Features::NO_LOGIN),
         },
-    ).await
+    )
+    .await
 }
 
 /// 默认 2 小时有效期的便捷入口。
@@ -578,7 +593,8 @@ pub async fn open_default_with<E: SqlExec + ?Sized>(
             now,
             features: Features::empty(),
         },
-    ).await
+    )
+    .await
 }
 
 /// 端口版鉴权：同一组规则在 SQLite / PG 上执行。
@@ -589,17 +605,19 @@ pub async fn authenticate_with<E: SqlExec + ?Sized>(
     now: i64,
 ) -> Result<AuthContext> {
     use crate::sqlport::{ColKind, SqlParam};
-    let Some(row) = exec.query(
-        "SELECT user_id, sid, device_id, expires_at, audience FROM sessions WHERE token = ?1",
-        &[SqlParam::Text(digest(access_token))],
-        &[
-            ColKind::Text,
-            ColKind::OptText,
-            ColKind::Text,
-            ColKind::Int,
-            ColKind::Text,
-        ],
-    ).await?
+    let Some(row) = exec
+        .query(
+            "SELECT user_id, sid, device_id, expires_at, audience FROM sessions WHERE token = ?1",
+            &[SqlParam::Text(digest(access_token))],
+            &[
+                ColKind::Text,
+                ColKind::OptText,
+                ColKind::Text,
+                ColKind::Int,
+                ColKind::Text,
+            ],
+        )
+        .await?
     else {
         return Err(IdError::Unauthorized("invalid or expired token"));
     };
@@ -617,7 +635,8 @@ pub async fn authenticate_with<E: SqlExec + ?Sized>(
         exec.exec(
             "DELETE FROM sessions WHERE token = ?1",
             &[SqlParam::Text(digest(access_token))],
-        ).await?;
+        )
+        .await?;
         return Err(IdError::Unauthorized("invalid or expired token"));
     }
     let stored = Audience::parse(&stored_audience).ok_or(IdError::Unauthorized("bad audience"))?;
@@ -674,11 +693,13 @@ async fn require_active_device_with<E: SqlExec + ?Sized>(
     device_id: &str,
 ) -> Result<()> {
     use crate::sqlport::{ColKind, SqlParam};
-    let Some(row) = exec.query(
-        "SELECT user_id, revoked_at FROM identity_device WHERE device_id = ?1",
-        &[SqlParam::Text(device_id.to_string())],
-        &[ColKind::Text, ColKind::OptInt],
-    ).await?
+    let Some(row) = exec
+        .query(
+            "SELECT user_id, revoked_at FROM identity_device WHERE device_id = ?1",
+            &[SqlParam::Text(device_id.to_string())],
+            &[ColKind::Text, ColKind::OptInt],
+        )
+        .await?
     else {
         return Err(IdError::NotFound("device"));
     };

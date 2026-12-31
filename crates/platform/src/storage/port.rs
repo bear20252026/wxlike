@@ -13,8 +13,8 @@
 //! 事务：`Db::with_tx` 是真正的 async 事务——SQLite 在专属 gate 内复用同一连接，
 //! PG 原生 sqlx `BEGIN/COMMIT/ROLLBACK` 跑在同一条池连接上。
 
-use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::params_from_iter;
+use rusqlite::types::{ToSqlOutput, ValueRef};
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row as _, ValueRef as _};
 
@@ -529,7 +529,9 @@ impl StorageRow {
 
 fn sqlite_json_value(values: &[SqliteValue], idx: usize) -> Result<serde_json::Value> {
     let Some(v) = values.get(idx) else {
-        return Err(PlatformError::Storage("sqlite row column out of range".into()));
+        return Err(PlatformError::Storage(
+            "sqlite row column out of range".into(),
+        ));
     };
     Ok(match v {
         SqliteValue::Null => serde_json::Value::Null,
@@ -730,10 +732,8 @@ impl StorageStatement {
                     params,
                 )
                 .await?;
-                let out: Vec<Result<T>> = owned
-                    .into_iter()
-                    .map(|row| map(&StorageRow(row)))
-                    .collect();
+                let out: Vec<Result<T>> =
+                    owned.into_iter().map(|row| map(&StorageRow(row))).collect();
                 Ok(out.into_iter())
             }
             StorageConnection::SqliteTx { conn } => {
@@ -744,10 +744,8 @@ impl StorageStatement {
                     params,
                 )
                 .await?;
-                let out: Vec<Result<T>> = owned
-                    .into_iter()
-                    .map(|row| map(&StorageRow(row)))
-                    .collect();
+                let out: Vec<Result<T>> =
+                    owned.into_iter().map(|row| map(&StorageRow(row))).collect();
                 Ok(out.into_iter())
             }
             StorageConnection::Postgres(pool) => {
@@ -852,10 +850,17 @@ impl StorageConnection {
     {
         let owned = match self {
             Self::Sqlite { conn, gate } => {
-                crate::storage::sqlite_query_row(conn.clone(), Some(gate.clone()), sql.to_string(), params).await?
+                crate::storage::sqlite_query_row(
+                    conn.clone(),
+                    Some(gate.clone()),
+                    sql.to_string(),
+                    params,
+                )
+                .await?
             }
             Self::SqliteTx { conn } => {
-                crate::storage::sqlite_query_row(conn.clone(), None, sql.to_string(), params).await?
+                crate::storage::sqlite_query_row(conn.clone(), None, sql.to_string(), params)
+                    .await?
             }
             Self::Postgres(pool) => {
                 let sql = pg_sql(sql);

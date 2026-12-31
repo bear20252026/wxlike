@@ -176,7 +176,8 @@ where
             limits,
             now,
         },
-    ).await?;
+    )
+    .await?;
     let phone_e164 = login_challenge::normalize_phone(phone_raw, default_cc)?;
     if let Err(source) = sender.send_code(&phone_e164, &issued.code, purpose) {
         // 没真正送达的码必须作废；best-effort，作废本身的错误不掩盖投递错误。
@@ -257,7 +258,8 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        ).await
+        )
+        .await
         .expect_err("未配置通道必须失败");
 
         match &err {
@@ -271,7 +273,11 @@ mod tests {
         assert!(!err.to_string().contains("code="));
 
         // 挑战已被作废：随便给个码也校验不过（consumed_at 已置）。
-        assert!(login_challenge::verify_with(&exec, "unused", "000000", PEPPER, 1_100).await.is_err());
+        assert!(
+            login_challenge::verify_with(&exec, "unused", "000000", PEPPER, 1_100)
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]
@@ -292,17 +298,21 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        ).await
+        )
+        .await
         .expect("假 sender 投递成功");
 
-        let sent = sender.sent.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "+8613800000000", "投递的是 E.164 号码");
-        assert_eq!(sent[0].1, issued.code);
-        assert_eq!(sent[0].2, SmsPurpose::Login);
+        {
+            let sent = sender.sent.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0].0, "+8613800000000", "投递的是 E.164 号码");
+            assert_eq!(sent[0].1, issued.code);
+            assert_eq!(sent[0].2, SmsPurpose::Login);
+        }
 
         // 真实状态机：投递成功的码可以校验通过并签发 Verified。
-        let verified = login_challenge::verify_with(&exec, &issued.id, &issued.code, PEPPER, 1_200).await
+        let verified = login_challenge::verify_with(&exec, &issued.id, &issued.code, PEPPER, 1_200)
+            .await
             .expect("投递成功的验证码应可校验");
         assert_eq!(verified.phone_e164, "+8613800000000");
     }
@@ -325,7 +335,8 @@ mod tests {
                 limits: login_challenge::DEFAULT_LIMITS,
                 now: 1_000,
             },
-        ).await
+        )
+        .await
         .expect_err("供应商拒绝必须上抛");
         let challenge_id = match err {
             SmsIssueError::Delivery {
@@ -339,7 +350,9 @@ mod tests {
         };
         // 作废后该挑战不能再被校验。
         assert!(
-            login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100).await.is_err()
+            login_challenge::verify_with(&exec, &challenge_id, "123456", PEPPER, 1_100)
+                .await
+                .is_err()
         );
     }
 

@@ -76,7 +76,6 @@ impl DirectPort {
             token: token.into(),
         }
     }
-
 }
 
 /// 平台 `ApiError` → admin 错误（保留 HTTP 状态与语义文案）。
@@ -182,9 +181,21 @@ impl PlatformPort for DirectPort {
         let target = crate::target::check_target(target)?;
         let _ = actor;
         let body = match object_kind {
-            "user" => self.platform.admin_user_view_direct(&self.token, &target).await,
-            "device" => self.platform.admin_device_view_direct(&self.token, &target).await,
-            "group" => self.platform.admin_group_view_direct(&self.token, &target).await,
+            "user" => {
+                self.platform
+                    .admin_user_view_direct(&self.token, &target)
+                    .await
+            }
+            "device" => {
+                self.platform
+                    .admin_device_view_direct(&self.token, &target)
+                    .await
+            }
+            "group" => {
+                self.platform
+                    .admin_group_view_direct(&self.token, &target)
+                    .await
+            }
             other => Err(wxlike_platform::ApiError::unprocessable(format!(
                 "未知的危险操作对象类型 {other}"
             ))),

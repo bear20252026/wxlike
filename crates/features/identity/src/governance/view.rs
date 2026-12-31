@@ -110,7 +110,9 @@ pub async fn device_view_with<E: SqlExec + ?Sized>(
 ) -> Result<AdminDeviceView> {
     super::authenticate_operator_with(exec, operator_token, now).await?;
     let target = check_target(device_id)?;
-    let row = crate::device::get_with(exec, &target).await?.ok_or(crate::IdError::NotFound("device"))?;
+    let row = crate::device::get_with(exec, &target)
+        .await?
+        .ok_or(crate::IdError::NotFound("device"))?;
     Ok(AdminDeviceView {
         device_id: row.device_id,
         user_id: row.user_id,
@@ -126,11 +128,13 @@ pub async fn device_view_with<E: SqlExec + ?Sized>(
 }
 
 async fn read_until<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        "SELECT suspended_until_ms FROM identity_user_governance WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::OptInt],
-    ).await?
+    let Some(row) = exec
+        .query(
+            "SELECT suspended_until_ms FROM identity_user_governance WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::OptInt],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -142,11 +146,13 @@ async fn read_until<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Opti
 }
 
 async fn last_seen_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
-    let Some(row) = exec.query(
-        "SELECT COALESCE(MAX(last_seen), 0) FROM sessions WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            "SELECT COALESCE(MAX(last_seen), 0) FROM sessions WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int],
+        )
+        .await?
     else {
         return Ok(0);
     };
@@ -161,11 +167,13 @@ async fn profile_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result
     if !exec.table_exists("users").await? {
         return Ok((String::new(), 0));
     }
-    let Some(row) = exec.query(
-        "SELECT name, created_at FROM users WHERE id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Text, ColKind::Int],
-    ).await?
+    let Some(row) = exec
+        .query(
+            "SELECT name, created_at FROM users WHERE id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Text, ColKind::Int],
+        )
+        .await?
     else {
         return Ok((String::new(), 0));
     };
@@ -205,7 +213,7 @@ mod tests {
 
     struct FixedCounts;
     #[async_trait]
-impl UserMetadataPort for FixedCounts {
+    impl UserMetadataPort for FixedCounts {
         async fn group_count(&self, _user_id: &str) -> Result<i64> {
             Ok(3)
         }
@@ -225,10 +233,12 @@ impl UserMetadataPort for FixedCounts {
             "dev-ops00001",
             &reg,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
-            .await.unwrap()
+            .await
+            .unwrap()
             .access_token
     }
 
@@ -242,7 +252,8 @@ impl UserMetadataPort for FixedCounts {
             "u1",
             &FixedCounts,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let value = serde_json::to_value(&view).unwrap();
         let obj = value.as_object().unwrap();
@@ -266,7 +277,8 @@ impl UserMetadataPort for FixedCounts {
             "u1",
             &NoCounts,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let text = serde_json::to_string(&view).unwrap();
         for field in ["message", "ciphertext", "session_key", "content", "body"] {
@@ -281,7 +293,9 @@ impl UserMetadataPort for FixedCounts {
     async fn device_view_never_carries_the_identity_key() {
         let conn = db();
         let token = admin_token(&conn).await;
-        let view = device_view_with(&SqliteExec(&conn), &token, "dev-ops00001", 1_000).await.unwrap();
+        let view = device_view_with(&SqliteExec(&conn), &token, "dev-ops00001", 1_000)
+            .await
+            .unwrap();
         assert_eq!(view.user_id, "ops");
         let text = serde_json::to_string(&view).unwrap();
         assert!(
@@ -303,18 +317,21 @@ impl UserMetadataPort for FixedCounts {
             "dev-aaaa1111",
             &reg,
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
-                .await.unwrap();
+                .await
+                .unwrap();
         let err = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
             &user.access_token,
             "u1",
             &NoCounts,
             1_100,
-        ).await
+        )
+        .await
         .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
     }

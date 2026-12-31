@@ -245,4 +245,3 @@ pub fn assemble(platform: &PlatformState) -> (Router, Arc<RelationsService>) {
     let router = wxlike_platform::Platform::apply_request_layers(router, platform.clone());
     (router, service)
 }
-

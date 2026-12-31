@@ -277,7 +277,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     );
     let err = st
         .cancel_account_job(&uid2, &djob)
-        .await.expect_err("注销作业不可取消：凭证撤销没有回滚路径");
+        .await
+        .expect_err("注销作业不可取消：凭证撤销没有回滚路径");
     assert!(
         err.to_string().contains("deletion cannot be cancelled"),
         "要给出可执行的理由: {err}"
@@ -561,7 +562,7 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
 
     // 重复注销申请会打一条 warn（本卡唯一"看得见"的取消/拒绝日志路径）
     st.schedule_deletion(&uid).await.unwrap();
-    let _ = st.schedule_deletion(&uid);
+    let _ = st.schedule_deletion(&uid).await;
 
     let lines = capture.0.lock().unwrap().join("\n");
     for banned in [PREF_VALUE, PASSWORD, SIGNATURE, &token] {

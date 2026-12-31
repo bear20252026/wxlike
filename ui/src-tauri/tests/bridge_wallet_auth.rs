@@ -315,7 +315,7 @@ async fn revoked_session_surfaces_as_error_not_empty_payload() {
         .state::<AppState>()
         .auth_token()
         .expect("登录后要有凭据");
-    platform.revoke_session(&token).unwrap();
+    platform.revoke_session(&token).await.unwrap();
 
     let reply = call(&handle, "commerce.balance.get", json!({"currency": "CNY"}));
     error(&reply, "撤销凭据后的余额", "UNAUTHENTICATED");

@@ -89,7 +89,8 @@ impl Platform {
         captcha: Option<(&str, &str)>,
     ) -> Result<()> {
         let worst = self.worst_verdict(checks)?;
-        self.verdict_result(worst.unwrap_or(wxlike_risk::Verdict::Allow), captcha).await
+        self.verdict_result(worst.unwrap_or(wxlike_risk::Verdict::Allow), captcha)
+            .await
     }
 
     /// 逐个键取裁决，保留排名最高的那个。
@@ -143,7 +144,11 @@ impl Platform {
     /// 中间件预占闸门（#654 HIGH 9）：原子「裁决 + 落账」，在 handler **之前**
     /// 完成，消除旧实现 check→handler→record 之间的并发突发绕过（突发请求可在
     /// 落账前全部通过只读 check）。裁决非 Allow 时直接返回错误，不进入 handler。
-    pub(crate) async fn risk_gate_reserve(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+    pub(crate) async fn risk_gate_reserve(
+        &self,
+        action: wxlike_risk::Action,
+        key: &str,
+    ) -> Result<()> {
         let now = wxlike_core::types::now_ms();
         let verdict = self.risk().check_and_record(action, key, now)?;
         self.verdict_result(verdict, None).await
@@ -173,7 +178,8 @@ impl Platform {
             &sha256_hex(&(a + b).to_string()),
             now as i64,
             now.saturating_add(CAPTCHA_TTL_MS) as i64,
-        ).await?;
+        )
+        .await?;
         Ok((id, question))
     }
 
@@ -219,7 +225,8 @@ impl Platform {
         let c = self.db().acquire();
         upsert_recovery_code(&c, &user_id, &hash, wxlike_core::types::now_ms() as i64).await?;
         drop(c);
-        self.audit(&user_id, "account.recovery.issue", &user_id, "").await;
+        self.audit(&user_id, "account.recovery.issue", &user_id, "")
+            .await;
         Ok(code)
     }
 
@@ -260,23 +267,27 @@ impl Platform {
             || now.saturating_sub(row.created_at) > RECOVERY_TTL_MS as i64
             || !code_valid
         {
-            self.audit(&user_id, "account.recovery.reset", &user_id, "bad code").await;
+            self.audit(&user_id, "account.recovery.reset", &user_id, "bad code")
+                .await;
             return Err(PlatformError::Forbidden);
         }
 
         let phc = crate::domain::security::hash_argon2id(new_password)?;
         let tx_user = user_id.clone();
-        self.db().with_tx(move |conn| async move {
-            update_password(&conn, &tx_user, &phc).await?;
-            delete_sessions(&conn, &tx_user).await?;
-            // 原子占用恢复码（仅 used_at IS NULL）：并发重置只有一个 affected=1；
-            // 另一个得到 false → 回滚整个事务，密码/会话不被二次改写（TOCTOU）。
-            if !mark_recovery_used(&conn, &tx_user, now).await? {
-                return Err(PlatformError::Forbidden);
-            }
-            Ok(())
-         } ).await?;
-        self.audit(&user_id, "account.recovery.reset", &user_id, "ok").await;
+        self.db()
+            .with_tx(move |conn| async move {
+                update_password(&conn, &tx_user, &phc).await?;
+                delete_sessions(&conn, &tx_user).await?;
+                // 原子占用恢复码（仅 used_at IS NULL）：并发重置只有一个 affected=1；
+                // 另一个得到 false → 回滚整个事务，密码/会话不被二次改写（TOCTOU）。
+                if !mark_recovery_used(&conn, &tx_user, now).await? {
+                    return Err(PlatformError::Forbidden);
+                }
+                Ok(())
+            })
+            .await?;
+        self.audit(&user_id, "account.recovery.reset", &user_id, "ok")
+            .await;
         Ok(user_id)
     }
 
@@ -320,16 +331,23 @@ mod tests {
     async fn unknown_user_and_wrong_recovery_code_return_identical_forbidden() {
         let p = Platform::in_memory().expect("in-memory platform");
         let uid = p.register("alice", "pw").await.expect("register");
-        let code = p.issue_recovery_code(&uid).await.expect("issue recovery code");
+        let code = p
+            .issue_recovery_code(&uid)
+            .await
+            .expect("issue recovery code");
 
-        let unknown = p.reset_password_with_code("nobody", "0000-0000-0000-0000", "newpw").await;
+        let unknown = p
+            .reset_password_with_code("nobody", "0000-0000-0000-0000", "newpw")
+            .await;
         assert!(
             matches!(unknown, Err(PlatformError::Forbidden)),
             "未知用户必须统一 Forbidden，实际 {unknown:?}"
         );
 
         // 存在用户、恢复码行存在但码错误：同样 Forbidden，不泄露"码错/已用/过期"细分。
-        let wrong = p.reset_password_with_code("alice", "0000-0000-0000-0000", "newpw").await;
+        let wrong = p
+            .reset_password_with_code("alice", "0000-0000-0000-0000", "newpw")
+            .await;
         assert!(
             matches!(wrong, Err(PlatformError::Forbidden)),
             "错误恢复码必须统一 Forbidden，实际 {wrong:?}"
@@ -357,7 +375,9 @@ mod tests {
             assert!((10..=99).contains(&a), "操作数必须加宽到两位: {question}");
             assert!((10..=99).contains(&b), "操作数必须加宽到两位: {question}");
             let answer = (a + b).to_string();
-            p.solve_captcha(&id, &answer).await.expect("正确答案必须通过");
+            p.solve_captcha(&id, &answer)
+                .await
+                .expect("正确答案必须通过");
         }
     }
 
@@ -369,7 +389,10 @@ mod tests {
         let mut allowed = 0usize;
         let mut blocked = false;
         for _ in 0..200 {
-            match p.risk_gate_reserve(wxlike_risk::Action::Send, "burst-key").await {
+            match p
+                .risk_gate_reserve(wxlike_risk::Action::Send, "burst-key")
+                .await
+            {
                 Ok(()) => allowed += 1,
                 Err(PlatformError::RateLimited { .. }) => {
                     blocked = true;

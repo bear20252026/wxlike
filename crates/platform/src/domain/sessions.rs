@@ -77,7 +77,8 @@ impl Platform {
     /// Issues a session token valid for `ttl_ms` (0 = already expired, used by
     /// tests to cover the expiry path without sleeping).
     pub(crate) async fn create_session(&self, user_id: &str, ttl_ms: u64) -> Result<String> {
-        self.create_session_for_device(user_id, ttl_ms, "", "", "").await
+        self.create_session_for_device(user_id, ttl_ms, "", "", "")
+            .await
     }
 
     /// 带设备信息的会话（P4 设备管理页：按设备下线、看最近活跃）。
@@ -153,7 +154,9 @@ impl Platform {
         let digest = crate::auth::token_digest(current_token);
         let records = {
             let c = self.db().acquire();
-            BackendSessionsRepo::new(&c).list_for_user(user_id, now).await?
+            BackendSessionsRepo::new(&c)
+                .list_for_user(user_id, now)
+                .await?
         };
         Ok(records
             .into_iter()
@@ -177,16 +180,24 @@ impl Platform {
             return Err(PlatformError::BadInput("sid malformed"));
         }
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c).revoke_by_sid(user_id, sid).await?;
+        let n = BackendSessionsRepo::new(&c)
+            .revoke_by_sid(user_id, sid)
+            .await?;
         Ok(n > 0)
     }
 
     /// 下线除当前设备外的全部会话（"一键退出其他设备"）。
-    pub(crate) async fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize> {
+    pub(crate) async fn revoke_other_sessions(
+        &self,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize> {
         // keep 参数同样要以摘要比对，否则会把当前会话一并删掉（AR-3/H-2）
         let keep = crate::auth::token_digest(keep_token);
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c).revoke_others(user_id, &keep).await?;
+        let n = BackendSessionsRepo::new(&c)
+            .revoke_others(user_id, &keep)
+            .await?;
         Ok(n)
     }
 
@@ -241,11 +252,20 @@ impl Platform {
         let c = self.db().acquire();
         // 闭包内先借 audience 取 &str 写会话，借用结束后再按值移动给 refresh 签发。
         let audience_str = audience.as_str();
-        let access =
-            insert_session_on(&c, user_id, ttl_ms, device_id, device_name, ip, audience_str).await?;
+        let access = insert_session_on(
+            &c,
+            user_id,
+            ttl_ms,
+            device_id,
+            device_name,
+            ip,
+            audience_str,
+        )
+        .await?;
         let digest = crate::auth::token_digest(&access);
         let sid = BackendSessionsRepo::new(&c)
-            .sid_by_token(&digest).await?
+            .sid_by_token(&digest)
+            .await?
             .ok_or_else(|| PlatformError::Internal("issued session missing sid".into()))?;
         let refresh = crate::domain::repo::sessions::issue_refresh_audience(
             &c, user_id, &sid, device_id, audience, now,
@@ -266,9 +286,7 @@ impl Platform {
         // 复用同一条借出连接；不在闭包内再开第二条连接（SQLite 同线程重入 Mutex 会死锁）。
         let outcome = refresh::rotate_outcome_with(&StorageSqlExec(&c), raw, now).await?;
         // P1-1：用户面重放同样在本事务删除平台 access（与 admin 面共用 helper）。
-        if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) =
-            &outcome
-        {
+        if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) = &outcome {
             revoke_access_on_replay(&c, raw, sid).await?;
         }
         let token = match &outcome {
@@ -325,9 +343,7 @@ impl Platform {
         // P2-5：与用户面同一连接——轮换 + 重放吊销 + 新 access + sid 挂接 +
         // 旧 access 清理落在同一批语句上，失败整体回滚，不留半截新会话。
         let outcome = refresh::rotate_outcome_with(&StorageSqlExec(&c), raw, now).await?;
-        if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) =
-            &outcome
-        {
+        if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) = &outcome {
             // identity 已在本事务 revoke_sid_with（revoked_at）；平台 access
             // 按 user_id+sid 同事务删除（P1-1，与用户面共用 helper）。
             revoke_access_on_replay(&c, raw, sid).await?;
@@ -414,9 +430,10 @@ impl Platform {
         }
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let n = BackendSessionsRepo::new(&c).delete_by_device(user_id, device_id).await?;
-        crate::domain::repo::sessions::revoke_device_refresh(&c, user_id, device_id, now)
+        let n = BackendSessionsRepo::new(&c)
+            .delete_by_device(user_id, device_id)
             .await?;
+        crate::domain::repo::sessions::revoke_device_refresh(&c, user_id, device_id, now).await?;
         Ok(n)
     }
 
@@ -470,15 +487,20 @@ mod tests {
                 "UPDATE users SET phone = ?1 WHERE id = ?2",
                 crate::storage::params!["+8613800138000", &uid],
             )
-            .await.unwrap();
+            .await
+            .unwrap();
         }
         assert_eq!(
-            platform.find_user_id_by_phone("+8613800138000").await.unwrap(),
+            platform
+                .find_user_id_by_phone("+8613800138000")
+                .await
+                .unwrap(),
             Some(uid)
         );
         assert!(platform
             .find_user_id_by_phone("+8613800138999")
-            .await.unwrap()
+            .await
+            .unwrap()
             .is_none());
     }
 }

@@ -35,7 +35,8 @@ async fn livekit_room_issues_scoped_token_and_respects_mute() {
     let (dave, td) = signup(&app, "lk-dave").await;
     let conv = state
         .create_group(&alice, "LiveKit 群", std::slice::from_ref(&bob))
-        .await.expect("create group");
+        .await
+        .expect("create group");
 
     let (status, body) = call(
         &app,
@@ -144,7 +145,8 @@ async fn default_str0m_profile_rejects_livekit_token_without_mixing_engines() {
     let (bob, tb) = signup(&app, "str0m-bob").await;
     let conv = state
         .create_group(&alice, "str0m 群", &[bob])
-        .await.expect("create group");
+        .await
+        .expect("create group");
     let (status, body) = call(
         &app,
         req("POST", &format!("/api/call/{conv}/start"), None, Some(&ta)),

@@ -51,9 +51,10 @@ async fn invite(
     let callee = body.callee_id;
     let conv_id = body.conv_id;
     let kind = body.kind.unwrap_or_else(|| "audio".to_string());
-    let view = async { let p = &platform; 
+    let view = async {
+        let p = &platform;
         p.call_invite(&me, &callee, conv_id.as_deref(), &kind).await
-     }
+    }
     .await?;
     emit_call_signal(&platform, &authed.user_id, &view).await;
     Ok(Json(view))
@@ -65,7 +66,11 @@ async fn get_session(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
-    let session = async { let p = &platform; p.call_session_get(&me, &id).await }.await?;
+    let session = async {
+        let p = &platform;
+        p.call_session_get(&me, &id).await
+    }
+    .await?;
     Ok(Json(json!({
         "id": session.id,
         "conv_id": session.conv_id,

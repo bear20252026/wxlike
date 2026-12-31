@@ -40,7 +40,8 @@ async fn empty_device_name_is_persisted_verbatim_as_empty_text() {
 
     let token = p
         .create_session_for_device(&uid, 60_000, "dev-1", "", "127.0.0.1")
-        .await.expect("create session with empty device_name");
+        .await
+        .expect("create session with empty device_name");
 
     // 先释放 `db()` 守卫，再走门面（同一 std Mutex 不可重入）。
     let (device_name, name_is_null, device_id) = {
@@ -81,7 +82,8 @@ async fn empty_device_id_is_persisted_verbatim_and_not_null() {
     let uid = p.register("bob", "pw123456").await.expect("register");
 
     p.create_session_for_device(&uid, 60_000, "", "phone", "127.0.0.1")
-        .await.expect("create session with empty device_id");
+        .await
+        .expect("create session with empty device_id");
 
     let (device_id, is_null) = {
         let conn = p.db().lock().expect("db lock");
@@ -153,7 +155,8 @@ async fn existing_session_with_empty_device_id_is_accepted_as_empty_device() {
     // 门面签发一条 device_id 为空串的会话（repo insert 原样落 ''）。
     let token = state
         .create_session_for_device(&uid, 60_000, "", "phone", "127.0.0.1")
-        .await.expect("session with empty device_id");
+        .await
+        .expect("session with empty device_id");
 
     let (status, body) = common::call(
         &app,
@@ -194,7 +197,8 @@ async fn list_for_user_purges_expired_sessions_at_inclusive_boundary() {
 
     let token = p
         .create_session_for_device(&uid, 0, "dev-1", "phone", "127.0.0.1")
-        .await.expect("create already-expired session");
+        .await
+        .expect("create already-expired session");
 
     let rows = p.sessions_of(&uid, &token).await.expect("sessions_of");
     assert!(

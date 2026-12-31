@@ -67,11 +67,11 @@ impl<'a> BackendSessionsRepo<'a> {
              FROM {} WHERE token = ?1",
             self.table()
         );
-        Ok(self
+        self
             .conn
-            .query_row(&sql, params![token], row_record).await
-            
-            .optional()?)
+            .query_row(&sql, params![token], row_record)
+            .await
+            .optional()
     }
 
     pub(in crate::domain) async fn sid_by_token(&self, token: &str) -> Result<Option<String>> {

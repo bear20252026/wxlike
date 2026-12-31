@@ -160,7 +160,10 @@ impl crate::relations_mount::RelationsService {
     /// 收集群信箱成员快照任务（同步 DB 读，调用方位于阻塞池）；没有信箱
     /// 端口或读取成员失败时返回 `None`，与 [`Self::sync_mailbox_members`] 的
     /// 静默跳过一致。HTTP async 路径拿到任务后直接 `.await` 端口执行。
-    pub(crate) async fn mailbox_snapshot_job(&self, group_id: &str) -> Option<PendingMemberSnapshot> {
+    pub(crate) async fn mailbox_snapshot_job(
+        &self,
+        group_id: &str,
+    ) -> Option<PendingMemberSnapshot> {
         let store = self.message_port().cloned()?;
         let ids = self.group_member_ids(group_id).await.ok()?;
         Some(PendingMemberSnapshot::new(
@@ -178,7 +181,10 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// Header row of a group: `(id, name, owner_uid, created_at)`.
-    pub async fn group_header(&self, group_id: &str) -> Result<Option<(String, String, String, i64)>> {
+    pub async fn group_header(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<(String, String, String, i64)>> {
         let c = self.db().acquire();
         repo_group_header(&c, group_id).await
     }
@@ -198,7 +204,8 @@ impl crate::relations_mount::RelationsService {
     }
 
     pub async fn role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
-        self.role_of_row(group_id, user_id).await?
+        self.role_of_row(group_id, user_id)
+            .await?
             .ok_or(PlatformError::Forbidden)
     }
 
@@ -215,7 +222,8 @@ impl crate::relations_mount::RelationsService {
     /// 非成员走 `Platform::role_of` 的 403；群不存在走 404。
     pub async fn group_info_view(&self, actor: &str, group_id: &str) -> Result<GroupInfo> {
         let (id, name, owner_uid, created_at) = self
-            .group_header(group_id).await?
+            .group_header(group_id)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let my_role = self.role_of(group_id, actor).await?;
         let (visibility, dissolved) = self.group_meta_of(group_id).await?;
@@ -240,11 +248,13 @@ impl crate::relations_mount::RelationsService {
     pub async fn rename_group(&self, actor: &str, group_id: &str, name: &str) -> Result<GroupInfo> {
         let group_id = validate::id(group_id)?.to_string();
         let header = self
-            .group_header(&group_id).await?
+            .group_header(&group_id)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         // 非成员（含已被移除者）一律 404，避免存在性侧信道。
         let actor_role = self
-            .role_of_row(&group_id, actor).await?
+            .role_of_row(&group_id, actor)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         if actor_role != ROLE_OWNER && actor_role != ROLE_ADMIN {
             return Err(PlatformError::Forbidden);
@@ -286,16 +296,21 @@ impl crate::relations_mount::RelationsService {
         if !self.group_exists(&group_id).await? {
             return Err(PlatformError::NotFound);
         }
-        self.role_of_row(&group_id, actor).await?
+        self.role_of_row(&group_id, actor)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.role_of_row(&group_id, &target).await?
+        self.role_of_row(&group_id, &target)
+            .await?
             .ok_or(PlatformError::NotFound)?;
 
         let gid_tx = group_id.clone();
         let target_tx = target.clone();
         let new_role = self
             .db()
-            .with_tx(move |c| async move { Self::set_group_admin_in_tx(&c, &gid_tx, actor, &target_tx, grant).await }).await?;
+            .with_tx(move |c| async move {
+                Self::set_group_admin_in_tx(&c, &gid_tx, actor, &target_tx, grant).await
+            })
+            .await?;
         self.invalidate_group(&group_id).await;
         self.audit(
             actor,
@@ -306,7 +321,8 @@ impl crate::relations_mount::RelationsService {
             },
             &target,
             &group_id,
-        ).await;
+        )
+        .await;
         Ok(new_role)
     }
 
@@ -322,11 +338,15 @@ impl crate::relations_mount::RelationsService {
         grant: bool,
     ) -> Result<String> {
         lock_group_row(c, group_id).await?;
-        let actor_role = repo_role_of(c, group_id, actor).await?.ok_or(PlatformError::NotFound)?;
+        let actor_role = repo_role_of(c, group_id, actor)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         if actor_role != ROLE_OWNER {
             return Err(PlatformError::Forbidden);
         }
-        let target_role = repo_role_of(c, group_id, target).await?.ok_or(PlatformError::NotFound)?;
+        let target_role = repo_role_of(c, group_id, target)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         if target_role == ROLE_OWNER {
             return Err(PlatformError::BadInput("cannot change the owner role"));
         }
@@ -383,8 +403,15 @@ impl crate::relations_mount::RelationsService {
     }
 
     /// Returns how many members were actually added (duplicates are idempotent).
-    pub async fn add_members(&self, group_id: &str, actor: &str, user_ids: &[String]) -> Result<usize> {
-        let (added, group_id) = self.add_members_without_snapshot(group_id, actor, user_ids).await?;
+    pub async fn add_members(
+        &self,
+        group_id: &str,
+        actor: &str,
+        user_ids: &[String],
+    ) -> Result<usize> {
+        let (added, group_id) = self
+            .add_members_without_snapshot(group_id, actor, user_ids)
+            .await?;
         if added > 0 {
             self.sync_mailbox_members(&group_id).await;
         }
@@ -417,34 +444,37 @@ impl crate::relations_mount::RelationsService {
         // 避免"先查后插"之间的并发窗口与半批成员落库；提交后再做缓存失效与
         // 信箱同步等事务外副作用。
         let gid_tx = group_id.clone();
-        let added = self.db().with_tx( move |c| async move {
-            // 先锁群行（PG FOR UPDATE；SQLite 写事务序列化）：计数与插入在同一把
-            // 锁内完成，并发 add_members/邀请直入不会在 READ COMMITTED 下突破上限
-            // （#652 HIGH 6）。锁 helper 同时确认群存在。
-            lock_group_row(&c, &gid_tx).await?;
-            // 锁内重读 actor 角色：事务外 assert_manager 与本事务之间 actor 可能被
-            // 降权/移除，必须在群行锁保护下复查，非 owner/admin 一律 Forbidden（#652
-            // 评审 should-fix）；合法 owner/admin 的返回类型与行为不变。
-            Self::assert_manager_in_tx(&c, &gid_tx, actor).await?;
-            let current = member_count(&c, &gid_tx).await? as usize;
-            let mut new_count = current;
-            for u in &cleaned {
-                if !has_member(&c, &gid_tx, u).await? {
-                    new_count += 1;
+        let added = self
+            .db()
+            .with_tx(move |c| async move {
+                // 先锁群行（PG FOR UPDATE；SQLite 写事务序列化）：计数与插入在同一把
+                // 锁内完成，并发 add_members/邀请直入不会在 READ COMMITTED 下突破上限
+                // （#652 HIGH 6）。锁 helper 同时确认群存在。
+                lock_group_row(&c, &gid_tx).await?;
+                // 锁内重读 actor 角色：事务外 assert_manager 与本事务之间 actor 可能被
+                // 降权/移除，必须在群行锁保护下复查，非 owner/admin 一律 Forbidden（#652
+                // 评审 should-fix）；合法 owner/admin 的返回类型与行为不变。
+                Self::assert_manager_in_tx(&c, &gid_tx, actor).await?;
+                let current = member_count(&c, &gid_tx).await? as usize;
+                let mut new_count = current;
+                for u in &cleaned {
+                    if !has_member(&c, &gid_tx, u).await? {
+                        new_count += 1;
+                    }
                 }
-            }
-            if new_count > MAX_GROUP_MEMBERS {
-                return Err(PlatformError::BadInput("group member limit exceeded"));
-            }
-            let mut added = 0usize;
-            for u in &cleaned {
-                if !user_exists(&c, u).await? {
-                    return Err(PlatformError::NotFound);
+                if new_count > MAX_GROUP_MEMBERS {
+                    return Err(PlatformError::BadInput("group member limit exceeded"));
                 }
-                added += insert_member(&c, &gid_tx, u, ROLE_MEMBER, now).await?;
-            }
-            Ok(added)
-        }).await?;
+                let mut added = 0usize;
+                for u in &cleaned {
+                    if !user_exists(&c, u).await? {
+                        return Err(PlatformError::NotFound);
+                    }
+                    added += insert_member(&c, &gid_tx, u, ROLE_MEMBER, now).await?;
+                }
+                Ok(added)
+            })
+            .await?;
         self.invalidate_group(&group_id).await;
         Ok((added, group_id))
     }
@@ -462,7 +492,9 @@ impl crate::relations_mount::RelationsService {
     /// 被移除者的登录会话不做全局吊销：群成员身份不是会话凭据，踢人只影响
     /// 群投递（成员缓存失效 + 信箱快照重置，见下）；重新加入后恢复投递。
     pub async fn remove_member(&self, group_id: &str, actor: &str, target: &str) -> Result<()> {
-        let group_id = self.remove_member_without_snapshot(group_id, actor, target).await?;
+        let group_id = self
+            .remove_member_without_snapshot(group_id, actor, target)
+            .await?;
         self.sync_mailbox_members(&group_id).await;
         Ok(())
     }
@@ -481,9 +513,11 @@ impl crate::relations_mount::RelationsService {
         if !self.group_exists(&group_id).await? {
             return Err(PlatformError::NotFound);
         }
-        self.role_of_row(&group_id, actor).await?
+        self.role_of_row(&group_id, actor)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.role_of_row(&group_id, &target).await?
+        self.role_of_row(&group_id, &target)
+            .await?
             .ok_or(PlatformError::NotFound)?;
 
         // 移除自己 = 退群：必须在打开本方法写事务**之前**先走 leave_group（独立
@@ -494,9 +528,13 @@ impl crate::relations_mount::RelationsService {
         let gid_tx = group_id.clone();
         let target_tx = target.clone();
         self.db()
-            .with_tx(move |c| async move { Self::remove_member_in_tx(&c, &gid_tx, actor, &target_tx).await }).await?;
+            .with_tx(move |c| async move {
+                Self::remove_member_in_tx(&c, &gid_tx, actor, &target_tx).await
+            })
+            .await?;
         self.invalidate_group(&group_id).await;
-        self.audit(actor, "group.remove_member", &target, &group_id).await;
+        self.audit(actor, "group.remove_member", &target, &group_id)
+            .await;
         Ok(group_id)
     }
 
@@ -520,25 +558,29 @@ impl crate::relations_mount::RelationsService {
     ) -> Result<String> {
         let group_id = validate::id(group_id)?.to_string();
         let gid_tx = group_id.clone();
-        self.db().with_tx( move |c| async move {
-            // 旧 role_of 对“群不存在/非成员”均返 Forbidden；群行锁的 NotFound 显式
-            // 映射为 Forbidden，保持既有 HTTP 403 语义（其它错误原样传播）。
-            lock_group_row(&c, &gid_tx).await.map_err(|e| match e {
-                PlatformError::NotFound => PlatformError::Forbidden,
-                other => other,
-            })?;
-            let role = repo_role_of(&c, &gid_tx, actor).await?.ok_or(PlatformError::Forbidden)?;
-            if role == ROLE_OWNER {
-                return Err(PlatformError::BadInput(
-                    "owner must transfer the group before leaving",
-                ));
-            }
-            let deleted = delete_member(&c, &gid_tx, actor).await?;
-            if deleted == 0 {
-                return Err(PlatformError::NotFound);
-            }
-            Ok(())
-        }).await?;
+        self.db()
+            .with_tx(move |c| async move {
+                // 旧 role_of 对“群不存在/非成员”均返 Forbidden；群行锁的 NotFound 显式
+                // 映射为 Forbidden，保持既有 HTTP 403 语义（其它错误原样传播）。
+                lock_group_row(&c, &gid_tx).await.map_err(|e| match e {
+                    PlatformError::NotFound => PlatformError::Forbidden,
+                    other => other,
+                })?;
+                let role = repo_role_of(&c, &gid_tx, actor)
+                    .await?
+                    .ok_or(PlatformError::Forbidden)?;
+                if role == ROLE_OWNER {
+                    return Err(PlatformError::BadInput(
+                        "owner must transfer the group before leaving",
+                    ));
+                }
+                let deleted = delete_member(&c, &gid_tx, actor).await?;
+                if deleted == 0 {
+                    return Err(PlatformError::NotFound);
+                }
+                Ok(())
+            })
+            .await?;
         self.invalidate_group(&group_id).await;
         self.audit(actor, "group.leave", &group_id, "").await;
         Ok(group_id)
@@ -557,7 +599,9 @@ impl crate::relations_mount::RelationsService {
         group_id: &str,
         actor: &str,
     ) -> Result<String> {
-        let role = repo_role_of(c, group_id, actor).await?.ok_or(PlatformError::Forbidden)?;
+        let role = repo_role_of(c, group_id, actor)
+            .await?
+            .ok_or(PlatformError::Forbidden)?;
         if role == ROLE_OWNER || role == ROLE_ADMIN {
             Ok(role)
         } else {
@@ -575,8 +619,12 @@ impl crate::relations_mount::RelationsService {
         target: &str,
     ) -> Result<()> {
         lock_group_row(c, group_id).await?;
-        let actor_role = repo_role_of(c, group_id, actor).await?.ok_or(PlatformError::NotFound)?;
-        let target_role = repo_role_of(c, group_id, target).await?.ok_or(PlatformError::NotFound)?;
+        let actor_role = repo_role_of(c, group_id, actor)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
+        let target_role = repo_role_of(c, group_id, target)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         // 普通成员无权移除任何人（含 owner）：先判权限，再判目标特殊角色。
         if actor_role != ROLE_OWNER && actor_role != ROLE_ADMIN {
             return Err(PlatformError::Forbidden);
@@ -645,7 +693,8 @@ impl crate::relations_mount::RelationsService {
             }
         }
         let members: Vec<String> = self
-            .group_members(group_id).await?
+            .group_members(group_id)
+            .await?
             .into_iter()
             .map(|m| m.user_id)
             .collect();
@@ -822,7 +871,11 @@ pub struct GroupQrJoinability {
 #[cfg(test)]
 mod tests {
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt")
+            .block_on(f)
     }
     use super::*;
     use crate::relations_mount::RelationsService;
@@ -847,7 +900,10 @@ mod tests {
         let owner = p.register("owner", "pw").await.expect("register owner");
         let admin = p.register("admin", "pw").await.expect("register admin");
         let member = p.register("member", "pw").await.expect("register member");
-        let gid = p.create_group(&owner, "g", &[]).await.expect("create group");
+        let gid = p
+            .create_group(&owner, "g", &[])
+            .await
+            .expect("create group");
         {
             let c = p.db().acquire();
             c.execute(
@@ -855,36 +911,47 @@ mod tests {
                  VALUES(?1, ?2, 'admin', '', 1)",
                 params![gid, admin],
             )
-            .await.expect("seed admin");
+            .await
+            .expect("seed admin");
             c.execute(
                 "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at) \
                  VALUES(?1, ?2, 'member', '', 1)",
                 params![gid, member],
             )
-            .await.expect("seed member");
+            .await
+            .expect("seed member");
         }
         p.db()
-            .with_tx( move |c| async move {
+            .with_tx(move |c| async move {
                 assert_eq!(
-                    RelationsService::assert_manager_in_tx(&c, &gid, &owner).await?.as_str(),
+                    RelationsService::assert_manager_in_tx(&c, &gid, &owner)
+                        .await?
+                        .as_str(),
                     ROLE_OWNER
                 );
                 assert_eq!(
-                    RelationsService::assert_manager_in_tx(&c, &gid, &admin).await?.as_str(),
+                    RelationsService::assert_manager_in_tx(&c, &gid, &admin)
+                        .await?
+                        .as_str(),
                     ROLE_ADMIN
                 );
-                let err = RelationsService::assert_manager_in_tx(&c, &gid, &member).await.unwrap_err();
+                let err = RelationsService::assert_manager_in_tx(&c, &gid, &member)
+                    .await
+                    .unwrap_err();
                 assert!(
                     format!("{err:?}").contains("Forbidden"),
                     "plain member must be Forbidden: {err:?}"
                 );
-                let err = RelationsService::assert_manager_in_tx(&c, &gid, "outsider").await.unwrap_err();
+                let err = RelationsService::assert_manager_in_tx(&c, &gid, "outsider")
+                    .await
+                    .unwrap_err();
                 assert!(
                     format!("{err:?}").contains("Forbidden"),
                     "non-member must be Forbidden: {err:?}"
                 );
                 Ok(())
-            }).await
+            })
+            .await
             .expect("tx");
     }
 
@@ -896,21 +963,32 @@ mod tests {
         let owner = p.register("owner", "pw").await.expect("register owner");
         let admin = p.register("admin", "pw").await.expect("register admin");
         let other = p.register("other", "pw").await.expect("register other");
-        let gid = p.create_group(&owner, "g", &[]).await.expect("create group");
+        let gid = p
+            .create_group(&owner, "g", &[])
+            .await
+            .expect("create group");
         p.add_members(&gid, &owner, &[admin.clone(), other.clone()])
-            .await.expect("add members");
+            .await
+            .expect("add members");
 
         assert_eq!(
             p.set_group_admin(&owner, &gid, &admin, true)
-                .await.expect("grant"),
+                .await
+                .expect("grant"),
             ROLE_ADMIN
         );
         // 非 owner（admin 自己）不能任免管理员。
-        let err = p.set_group_admin(&admin, &gid, &other, true).await.unwrap_err();
+        let err = p
+            .set_group_admin(&admin, &gid, &other, true)
+            .await
+            .unwrap_err();
         assert!(format!("{err:?}").contains("Forbidden"), "got {err:?}");
 
         // 撤销唯一 admin：对称末位保护拒绝，角色保持 admin。
-        let err = p.set_group_admin(&owner, &gid, &admin, false).await.unwrap_err();
+        let err = p
+            .set_group_admin(&owner, &gid, &admin, false)
+            .await
+            .unwrap_err();
         assert!(
             format!("{err:?}").contains("last admin"),
             "revoking the last admin must be rejected: {err:?}"
@@ -919,10 +997,12 @@ mod tests {
 
         // 第二名 admin 在位时，撤销其中一名成功。
         p.set_group_admin(&owner, &gid, &other, true)
-            .await.expect("grant other");
+            .await
+            .expect("grant other");
         assert_eq!(
             p.set_group_admin(&owner, &gid, &admin, false)
-                .await.expect("revoke"),
+                .await
+                .expect("revoke"),
             ROLE_MEMBER
         );
         assert_eq!(p.role_of(&gid, &admin).await.expect("role"), ROLE_MEMBER);
@@ -931,11 +1011,15 @@ mod tests {
         // 幂等：目标已是 member 时重复撤销不报错、不写库。
         assert_eq!(
             p.set_group_admin(&owner, &gid, &admin, false)
-                .await.expect("idempotent revoke"),
+                .await
+                .expect("idempotent revoke"),
             ROLE_MEMBER
         );
         // owner 行不可被任免。
-        let err = p.set_group_admin(&owner, &gid, &owner, false).await.unwrap_err();
+        let err = p
+            .set_group_admin(&owner, &gid, &owner, false)
+            .await
+            .unwrap_err();
         assert!(format!("{err:?}").contains("owner role"), "got {err:?}");
     }
 
@@ -952,11 +1036,14 @@ mod tests {
         let a2 = p.register("a2", "pw").await.expect("a2");
         let gid = p.create_group(&owner, "g", &[]).await.expect("group");
         p.add_members(&gid, &owner, &[a1.clone(), a2.clone()])
-            .await.expect("add members");
+            .await
+            .expect("add members");
         p.set_group_admin(&owner, &gid, &a1, true)
-            .await.expect("grant a1");
+            .await
+            .expect("grant a1");
         p.set_group_admin(&owner, &gid, &a2, true)
-            .await.expect("grant a2");
+            .await
+            .expect("grant a2");
 
         let barrier = Arc::new(Barrier::new(2));
         let mut handles = Vec::new();
@@ -969,7 +1056,10 @@ mod tests {
                 barrier.wait();
                 block_on(async move {
                     match op {
-                        "revoke" => p.set_group_admin(&owner, &gid, &target, false).await.map(|_| ()),
+                        "revoke" => p
+                            .set_group_admin(&owner, &gid, &target, false)
+                            .await
+                            .map(|_| ()),
                         "remove" => p.remove_member(&gid, &owner, &target).await,
                         _ => unreachable!(),
                     }
@@ -1001,14 +1091,16 @@ mod tests {
                 params![gid],
                 |r| r.get(0),
             )
-            .await.expect("count admins");
+            .await
+            .expect("count admins");
         let members: i64 = c
             .query_row(
                 "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
                 params![gid],
                 |r| r.get(0),
             )
-            .await.expect("count members");
+            .await
+            .expect("count members");
         assert_eq!(admins, 1, "不得产生零管理员");
         // 调度不同：revoke 先赢 → a1 降为 member、a2 留任 admin（3 人）；
         // remove 先赢 → a2 被删、a1 留任 admin（2 人）。两种结局都不得零管理员。
@@ -1022,7 +1114,11 @@ mod tests {
 #[cfg(test)]
 mod pg_concurrency_tests {
     fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("rt")
+            .block_on(f)
     }
     use std::sync::{Arc, Barrier, Mutex};
     use wxlike_platform::storage::params;
@@ -1085,7 +1181,8 @@ mod pg_concurrency_tests {
              VALUES(?1, ?2, ?3, '', 1)",
             params![gid, uid, role],
         )
-        .await.expect("seed member");
+        .await
+        .expect("seed member");
     }
 
     async fn member_count(c: &StorageConnection, gid: &str) -> i64 {
@@ -1094,7 +1191,8 @@ mod pg_concurrency_tests {
             params![gid],
             |r| r.get(0),
         )
-        .await.expect("count")
+        .await
+        .expect("count")
     }
 
     async fn admin_count(c: &StorageConnection, gid: &str) -> i64 {
@@ -1103,7 +1201,8 @@ mod pg_concurrency_tests {
             params![gid],
             |r| r.get(0),
         )
-        .await.expect("admin count")
+        .await
+        .expect("admin count")
     }
 
     /// #652 任务 3：真实 PG 行锁下并发 add_members 最多到 MAX_GROUP_MEMBERS。
@@ -1116,7 +1215,8 @@ mod pg_concurrency_tests {
         seed_user(&p.db().acquire(), &owner).await;
         let gid = p
             .create_group(&owner, "pg652-cap", &[])
-            .await.expect("create group");
+            .await
+            .expect("create group");
 
         // owner 已占 1 席；再塞 997 → 998，距上限 2。
         {
@@ -1179,14 +1279,17 @@ mod pg_concurrency_tests {
             "DELETE FROM group_members WHERE group_id = ?1",
             params![gid],
         )
-        .await.expect("cleanup members");
+        .await
+        .expect("cleanup members");
         c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
-            .await.expect("cleanup group");
+            .await
+            .expect("cleanup group");
         c.execute(
             "DELETE FROM users WHERE id LIKE ?1",
             params![format!("%{suffix}%")],
         )
-        .await.expect("cleanup users");
+        .await
+        .expect("cleanup users");
     }
 
     /// #652 任务 4：真实 PG 行锁下并发移除最后两名 admin 只能成功一个。
@@ -1203,7 +1306,8 @@ mod pg_concurrency_tests {
         seed_user(&p.db().acquire(), &a2).await;
         let gid = p
             .create_group(&owner, "pg652-adm", &[])
-            .await.expect("create group");
+            .await
+            .expect("create group");
         {
             let c = p.db().acquire();
             seed_member(&c, &gid, &a1, "admin").await;
@@ -1250,14 +1354,17 @@ mod pg_concurrency_tests {
             "DELETE FROM group_members WHERE group_id = ?1",
             params![gid],
         )
-        .await.expect("cleanup members");
+        .await
+        .expect("cleanup members");
         c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
-            .await.expect("cleanup group");
+            .await
+            .expect("cleanup group");
         c.execute(
             "DELETE FROM users WHERE id LIKE ?1",
             params![format!("%{suffix}%")],
         )
-        .await.expect("cleanup users");
+        .await
+        .expect("cleanup users");
     }
 
     /// #669 MEDIUM #10：真实 PG 行锁下并发 revoke 一名 admin 与 remove 另一名 admin，
@@ -1274,7 +1381,8 @@ mod pg_concurrency_tests {
         seed_user(&p.db().acquire(), &a2).await;
         let gid = p
             .create_group(&owner, "pg669-adm", &[])
-            .await.expect("create group");
+            .await
+            .expect("create group");
         {
             let c = p.db().acquire();
             seed_member(&c, &gid, &a1, "admin").await;
@@ -1299,7 +1407,8 @@ mod pg_concurrency_tests {
                     match op {
                         "revoke" => worker
                             .set_group_admin(&owner, &gid, &target, false)
-                            .await.map(|_| ()),
+                            .await
+                            .map(|_| ()),
                         "remove" => worker.remove_member(&gid, &owner, &target).await,
                         _ => unreachable!(),
                     }
@@ -1322,7 +1431,11 @@ mod pg_concurrency_tests {
         }
         assert_eq!(ok, 1, "恰好一个并发操作成功");
         assert_eq!(last_admin_err, 1, "另一个被末位管理员保护拒绝");
-        assert_eq!(admin_count(&p.db().acquire(), &gid).await, 1, "不得零管理员");
+        assert_eq!(
+            admin_count(&p.db().acquire(), &gid).await,
+            1,
+            "不得零管理员"
+        );
         let members = member_count(&p.db().acquire(), &gid).await;
         assert!(
             (2..=3).contains(&members),
@@ -1334,13 +1447,16 @@ mod pg_concurrency_tests {
             "DELETE FROM group_members WHERE group_id = ?1",
             params![gid],
         )
-        .await.expect("cleanup members");
+        .await
+        .expect("cleanup members");
         c.execute("DELETE FROM groups WHERE id = ?1", params![gid])
-            .await.expect("cleanup group");
+            .await
+            .expect("cleanup group");
         c.execute(
             "DELETE FROM users WHERE id LIKE ?1",
             params![format!("%{suffix}%")],
         )
-        .await.expect("cleanup users");
+        .await
+        .expect("cleanup users");
     }
 }

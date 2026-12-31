@@ -161,7 +161,8 @@ pub async fn insert_group_member_via<E: RelExec + ?Sized>(
             RelParam::Text(role.to_string()),
             RelParam::Int(now),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 群成员删除的唯一 SQL：按群 + 用户方向删除，返回受影响行数（非成员为 0）。
@@ -181,7 +182,8 @@ pub async fn delete_group_member_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -210,7 +212,8 @@ pub async fn set_group_member_role_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 成员个人群备注 UPDATE（平台 `set_my_remark`；`?1` 为备注，`?2/?3` 为群 + 用户）。
@@ -231,7 +234,8 @@ pub async fn set_group_member_remark_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
             RelParam::Text(user_id.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 解散软删标记（平台 `mark_dissolved`）。
@@ -260,7 +264,8 @@ pub async fn mark_group_dissolved_via<E: RelExec + ?Sized>(
             RelParam::Int(now),
             RelParam::Text(actor.to_string()),
         ],
-    ).await
+    )
+    .await
 }
 
 /// 解散（owner）。返回需要通知的成员 id（含 owner）。

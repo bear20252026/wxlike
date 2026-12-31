@@ -27,7 +27,11 @@ pub(in crate::domain) async fn upsert_bundle(
     Ok(())
 }
 
-pub(in crate::domain) async fn shares_group(c: &StorageConnection, a: &str, b: &str) -> Result<bool> {
+pub(in crate::domain) async fn shares_group(
+    c: &StorageConnection,
+    a: &str,
+    b: &str,
+) -> Result<bool> {
     // 群关系语义统一到 relations 规范层
     // [`wxlike_relations::group::shares_active_group_via`]（经 `RelExec` 端口，
     // SQLite/PG 同一份）：两边都必须是成员、排除已解散群（issue #634 P1-6，
@@ -49,7 +53,8 @@ pub(in crate::domain) async fn identity_for(
         "SELECT identity FROM prekey_bundles WHERE user_id = ?1",
         params![user],
         |r| r.get(0),
-    ).await
+    )
+    .await
     .optional()
 }
 
@@ -75,7 +80,8 @@ pub(in crate::domain) async fn bundle_row(
                 otks: r.get(3)?,
             })
         },
-    ).await
+    )
+    .await
     .optional()
 }
 
@@ -105,7 +111,8 @@ pub(in crate::domain) async fn claim_bundle_row(
             signature: r.get(2)?,
             otks: r.get(3)?,
         })
-    }).await
+    })
+    .await
     .optional()
 }
 
@@ -118,7 +125,8 @@ pub(in crate::domain) async fn update_otks(
     c.execute(
         "UPDATE prekey_bundles SET otks = ?1, updated_at = ?2 WHERE user_id = ?3",
         params![otks, now, user],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -140,7 +148,8 @@ mod pg_tests {
             "DELETE FROM prekey_bundles WHERE user_id LIKE ?1",
             params![format!("{PREFIX}%")],
         )
-        .await.expect("cleanup prekey_bundles");
+        .await
+        .expect("cleanup prekey_bundles");
     }
 
     /// 原生 PG 读写：prekey_bundles UPSERT 覆盖、事务内 `FOR UPDATE` 认领、
@@ -152,7 +161,9 @@ mod pg_tests {
         cleanup(&conn).await;
 
         let user = format!("{PREFIX}u1");
-        upsert_bundle(&conn, &user, "id-1", "sign-1", "sig-1", "otks-1", 100).await.expect("upsert");
+        upsert_bundle(&conn, &user, "id-1", "sign-1", "sig-1", "otks-1", 100)
+            .await
+            .expect("upsert");
         assert_eq!(
             identity_for(&conn, &user).await.expect("id"),
             Some("id-1".to_string())
@@ -162,7 +173,9 @@ mod pg_tests {
         assert_eq!(row.otks, "otks-1");
 
         // 重签：ON CONFLICT(user_id) DO UPDATE 覆盖全部字段。
-        upsert_bundle(&conn, &user, "id-2", "sign-2", "sig-2", "otks-2", 200).await.expect("upsert2");
+        upsert_bundle(&conn, &user, "id-2", "sign-2", "sig-2", "otks-2", 200)
+            .await
+            .expect("upsert2");
         assert_eq!(
             identity_for(&conn, &user).await.expect("id2"),
             Some("id-2".to_string())
@@ -172,17 +185,21 @@ mod pg_tests {
         let user_for_claim = user.clone();
         let claimed = db
             .with_tx(|c| async move { claim_bundle_row(&c, &user_for_claim).await })
-            .await.expect("claim tx")
+            .await
+            .expect("claim tx")
             .expect("claimed row");
         assert_eq!(claimed.identity, "id-2");
 
-        update_otks(&conn, &user, "otks-3", 300).await.expect("update otks");
+        update_otks(&conn, &user, "otks-3", 300)
+            .await
+            .expect("update otks");
         let row2 = bundle_row(&conn, &user).await.expect("row2").expect("some");
         assert_eq!(row2.otks, "otks-3");
 
         let missing = db
             .with_tx(|c| async move { claim_bundle_row(&c, "pgtest-key-missing").await })
-            .await.expect("claim missing");
+            .await
+            .expect("claim missing");
         assert!(missing.is_none());
 
         cleanup(&conn).await;

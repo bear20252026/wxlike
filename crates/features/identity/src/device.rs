@@ -179,8 +179,11 @@ async fn refresh_existing_with<E: SqlExec + ?Sized>(
             SqlParam::Text(key),
             SqlParam::Int(now),
         ],
-    ).await?;
-    get_with(exec, &existing.device_id).await?.ok_or(IdError::NotFound("device"))
+    )
+    .await?;
+    get_with(exec, &existing.device_id)
+        .await?
+        .ok_or(IdError::NotFound("device"))
 }
 
 /// 新设备入册；先回收历史撤销行，仍超限则拒绝。
@@ -202,7 +205,8 @@ async fn admit_with<E: SqlExec + ?Sized>(
                  WHERE user_id = ?1 AND revoked_at IS NOT NULL
                  ORDER BY revoked_at ASC LIMIT 1)",
             &[SqlParam::Text(user_id.to_string())],
-        ).await?;
+        )
+        .await?;
     }
     let still = active_count_with(exec, user_id).await?;
     if still >= MAX_DEVICES_PER_USER {
@@ -222,18 +226,23 @@ async fn admit_with<E: SqlExec + ?Sized>(
             SqlParam::Text(reg.identity_key.clone()),
             SqlParam::Int(now),
         ],
-    ).await?;
-    get_with(exec, device_id).await?.ok_or(IdError::NotFound("device"))
+    )
+    .await?;
+    get_with(exec, device_id)
+        .await?
+        .ok_or(IdError::NotFound("device"))
 }
 
 /// 端口版：读一台设备（不存在返回 None）。
 pub async fn get_with<E: SqlExec + ?Sized>(exec: &E, device_id: &str) -> Result<Option<DeviceRow>> {
     let sql = format!("{SELECT_ROW} WHERE device_id = ?1");
-    let Some(row) = exec.query(
-        &sql,
-        &[SqlParam::Text(device_id.to_string())],
-        &device_kinds(),
-    ).await?
+    let Some(row) = exec
+        .query(
+            &sql,
+            &[SqlParam::Text(device_id.to_string())],
+            &device_kinds(),
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -317,7 +326,8 @@ pub async fn list_with<E: SqlExec + ?Sized>(
         &sql,
         &[SqlParam::Text(user_id.to_string())],
         &device_kinds(),
-    ).await?
+    )
+    .await?
     .into_iter()
     .map(device_from_row)
     .collect()
@@ -330,15 +340,17 @@ pub async fn touch_with<E: SqlExec + ?Sized>(
     device_id: &str,
     now: i64,
 ) -> Result<()> {
-    let n = exec.exec(
-        "UPDATE identity_device SET last_seen = ?3 \
+    let n = exec
+        .exec(
+            "UPDATE identity_device SET last_seen = ?3 \
          WHERE device_id = ?1 AND user_id = ?2 AND revoked_at IS NULL",
-        &[
-            SqlParam::Text(device_id.to_string()),
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Int(now),
-        ],
-    ).await?;
+            &[
+                SqlParam::Text(device_id.to_string()),
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Int(now),
+            ],
+        )
+        .await?;
     if n == 0 {
         return Err(IdError::Unauthorized("device not active"));
     }
@@ -355,15 +367,17 @@ pub async fn set_trust_with<E: SqlExec + ?Sized>(
     if trust == Trust::Revoked {
         return Err(IdError::BadInput("use revoke()"));
     }
-    let n = exec.exec(
-        "UPDATE identity_device SET trust = ?3 \
+    let n = exec
+        .exec(
+            "UPDATE identity_device SET trust = ?3 \
          WHERE device_id = ?1 AND user_id = ?2 AND revoked_at IS NULL",
-        &[
-            SqlParam::Text(device_id.to_string()),
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Text(trust.as_str().to_string()),
-        ],
-    ).await?;
+            &[
+                SqlParam::Text(device_id.to_string()),
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Text(trust.as_str().to_string()),
+            ],
+        )
+        .await?;
     if n == 0 {
         return Err(IdError::NotFound("device"));
     }
@@ -395,14 +409,16 @@ pub async fn revoke_with<E: SqlExec + ?Sized>(
     device_id: &str,
     now: i64,
 ) -> Result<RevokeOutcome> {
-    let found = exec.query(
-        "SELECT revoked_at FROM identity_device WHERE device_id = ?1 AND user_id = ?2",
-        &[
-            SqlParam::Text(device_id.to_string()),
-            SqlParam::Text(user_id.to_string()),
-        ],
-        &[ColKind::OptInt],
-    ).await?;
+    let found = exec
+        .query(
+            "SELECT revoked_at FROM identity_device WHERE device_id = ?1 AND user_id = ?2",
+            &[
+                SqlParam::Text(device_id.to_string()),
+                SqlParam::Text(user_id.to_string()),
+            ],
+            &[ColKind::OptInt],
+        )
+        .await?;
     let Some(mut row) = found else {
         return Err(IdError::NotFound("device"));
     };
@@ -427,7 +443,8 @@ pub async fn revoke_with<E: SqlExec + ?Sized>(
             SqlParam::Text(user_id.to_string()),
             SqlParam::Int(now),
         ],
-    ).await?;
+    )
+    .await?;
     let sessions = revoke_credentials_with(exec, user_id, device_id).await?;
     Ok(RevokeOutcome {
         device_id: device_id.to_string(),
@@ -451,24 +468,29 @@ async fn revoke_credentials_with<E: SqlExec + ?Sized>(
             SqlParam::Text(user_id.to_string()),
             SqlParam::Text(device_id.to_string()),
         ],
-    ).await?;
-    let sessions = exec.exec(
-        "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2",
-        &[
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Text(device_id.to_string()),
-        ],
-    ).await?;
+    )
+    .await?;
+    let sessions = exec
+        .exec(
+            "DELETE FROM sessions WHERE user_id = ?1 AND device_id = ?2",
+            &[
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Text(device_id.to_string()),
+            ],
+        )
+        .await?;
     Ok(sessions)
 }
 
 /// 端口版：活跃设备数。
 pub async fn active_count_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
-    let row = exec.query(
-        "SELECT COUNT(*) FROM identity_device WHERE user_id = ?1 AND revoked_at IS NULL",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int],
-    ).await?;
+    let row = exec
+        .query(
+            "SELECT COUNT(*) FROM identity_device WHERE user_id = ?1 AND revoked_at IS NULL",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int],
+        )
+        .await?;
     match row.and_then(|mut row| row.pop()) {
         Some(crate::sqlport::SqlValue::Int(v)) => Ok(v),
         _ => Err(IdError::Corrupt("device count column")),
@@ -476,7 +498,11 @@ pub async fn active_count_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> 
 }
 
 /// 端口版 `touch_now`。
-pub async fn touch_now_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str, device_id: &str) -> Result<()> {
+pub async fn touch_now_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    user_id: &str,
+    device_id: &str,
+) -> Result<()> {
     touch_with(exec, user_id, device_id, now_ms()).await
 }
 
@@ -507,7 +533,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", ""),
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         let err = register_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -515,13 +542,15 @@ mod tests {
             "dev-aaaa1111",
             &reg("web", ""),
             2_000,
-        ).await
+        )
+        .await
         .expect_err("别人的设备必须拒绝");
         assert!(
             matches!(err, IdError::Conflict("device already claimed")),
             "{err:?}"
         );
-        let row = get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111").await
+        let row = get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111")
+            .await
             .unwrap()
             .unwrap();
         assert_eq!(row.user_id, "alice", "归属不得被改写");
@@ -533,7 +562,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", ""),
             3_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(again.last_seen, 3_000);
     }
@@ -547,7 +577,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", "keyA"),
             1_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(a.trust, Trust::Unverified);
         set_trust_with(
@@ -555,7 +586,8 @@ mod tests {
             "u1",
             "dev-aaaa1111",
             Trust::Trusted,
-        ).await
+        )
+        .await
         .unwrap();
         let b = register_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -563,13 +595,15 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", "keyA"),
             2_000,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(b.created_at, 1_000);
         assert_eq!(b.last_seen, 2_000);
         assert_eq!(b.trust, Trust::Trusted, "重复注册不得重置信任状态");
         assert_eq!(
-            list_with(&crate::sqlport::SqliteExec(&conn), "u1", false).await
+            list_with(&crate::sqlport::SqliteExec(&conn), "u1", false)
+                .await
                 .unwrap()
                 .len(),
             1
@@ -586,7 +620,8 @@ mod tests {
                 "short",
                 &reg("android", ""),
                 1
-            ).await,
+            )
+            .await,
             Err(IdError::BadInput("device_id"))
         ));
         assert!(matches!(
@@ -596,7 +631,8 @@ mod tests {
                 "dev-aaaa1111",
                 &reg("symbian", ""),
                 1
-            ).await,
+            )
+            .await,
             Err(IdError::BadInput("platform"))
         ));
         let long = Registration {
@@ -611,7 +647,8 @@ mod tests {
                 "dev-aaaa1111",
                 &long,
                 1
-            ).await,
+            )
+            .await,
             Err(IdError::BadInput("label"))
         ));
     }
@@ -625,7 +662,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("ios", "keyA"),
             1,
-        ).await
+        )
+        .await
         .unwrap();
         let err = register_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -633,7 +671,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("ios", "keyB"),
             2,
-        ).await
+        )
+        .await
         .unwrap_err();
         assert!(
             matches!(err, IdError::Conflict(_)),
@@ -650,7 +689,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", "keyA"),
             1,
-        ).await
+        )
+        .await
         .unwrap();
         let out = revoke(&conn, "u1", "dev-aaaa1111", 5).await.unwrap();
         assert_eq!(out.device_id, "dev-aaaa1111");
@@ -661,7 +701,8 @@ mod tests {
                 "dev-aaaa1111",
                 &reg("android", "keyA"),
                 6
-            ).await,
+            )
+            .await,
             Err(IdError::Forbidden(_))
         ));
         assert!(matches!(
@@ -682,7 +723,8 @@ mod tests {
             "dev-aaaa1111",
             &reg("android", ""),
             1,
-        ).await
+        )
+        .await
         .unwrap();
         assert!(matches!(
             revoke(&conn, "u2", "dev-aaaa1111", 2).await,
@@ -694,7 +736,8 @@ mod tests {
     async fn empty_list_and_limit() {
         let conn = db();
         assert!(
-            list_with(&crate::sqlport::SqliteExec(&conn), "nobody", false).await
+            list_with(&crate::sqlport::SqliteExec(&conn), "nobody", false)
+                .await
                 .unwrap()
                 .is_empty()
         );
@@ -706,7 +749,8 @@ mod tests {
                 &id,
                 &reg("web", ""),
                 i,
-            ).await
+            )
+            .await
             .unwrap();
         }
         assert!(matches!(
@@ -716,7 +760,8 @@ mod tests {
                 "dev-overflow",
                 &reg("web", ""),
                 99
-            ).await,
+            )
+            .await,
             Err(IdError::Conflict(_))
         ));
         // 回收一台后又能进一台。
@@ -727,10 +772,13 @@ mod tests {
             "dev-overflow",
             &reg("web", ""),
             101,
-        ).await
+        )
+        .await
         .unwrap();
         assert_eq!(
-            active_count_with(&crate::sqlport::SqliteExec(&conn), "u1").await.unwrap(),
+            active_count_with(&crate::sqlport::SqliteExec(&conn), "u1")
+                .await
+                .unwrap(),
             MAX_DEVICES_PER_USER
         );
     }

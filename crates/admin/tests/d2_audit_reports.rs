@@ -401,7 +401,8 @@ async fn report_queue_defaults_to_unfinished_and_carries_the_state_machine() {
             wxlike_report::Reason::Abuse,
             "骂人",
         )
-        .await.unwrap();
+        .await
+        .unwrap();
     p.triage_report(&closed.id, "ops", "看过了").await.unwrap();
     p.close_report(&closed.id, "ops", "已处理").await.unwrap();
 

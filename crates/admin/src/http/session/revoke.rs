@@ -90,7 +90,11 @@ async fn revoke_current_session(
 }
 
 /// 显式 sid：幂等台账优先（重复吊销回 200，而不是 404），再做权限与本地/平台吊销。
-async fn revoke_explicit_session(app: &Shared, caller: &Session, sid: &str) -> Result<serde_json::Value> {
+async fn revoke_explicit_session(
+    app: &Shared,
+    caller: &Session,
+    sid: &str,
+) -> Result<serde_json::Value> {
     if app.accounts.was_revoked_sid(sid)? {
         return Ok(serde_json::json!({"revoked": true, "idempotent": true, "sid": sid}));
     }

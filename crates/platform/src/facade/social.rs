@@ -34,7 +34,8 @@ pub trait CommunityOps {
         type_id: &str,
         text: &str,
     ) -> Result<(u64, String)>;
-    async fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<crate::ChannelRoleRow>>;
+    async fn channel_roles(&self, channel: &str, actor: &str)
+        -> Result<Vec<crate::ChannelRoleRow>>;
     async fn set_channel_role(
         &self,
         channel: &str,
@@ -94,7 +95,11 @@ impl CommunityOps for Platform {
         Platform::send_channel_message(self, channel, actor, type_id, text).await
     }
 
-    async fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<crate::ChannelRoleRow>> {
+    async fn channel_roles(
+        &self,
+        channel: &str,
+        actor: &str,
+    ) -> Result<Vec<crate::ChannelRoleRow>> {
         Platform::channel_roles(self, channel, actor).await
     }
 

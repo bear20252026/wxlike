@@ -89,46 +89,55 @@ impl Platform {
         let now = wxlike_core::types::now_ms() as i64;
         let expires_at = now + STATUS_TTL_MS;
         let id = crate::auth::random_hex(8);
-        self.db().with_tx( move |conn| async move { 
-            clear_owner(&conn, &owner, now).await?;
-            if !background.is_empty() {
-                // 背景草稿被用掉了；清掉引用，不留下一个“未使用”的草稿。
-                delete_background_draft(&conn, &owner, &background).await?;
-            }
-            insert_status_indexed(
-                &conn,
-                StatusInsert {
-                    id: &id,
-                    owner: &owner,
-                    kind,
-                    text: &body.text,
-                    media_id: &media_id,
-                    background: &background,
-                    audience: &audience,
-                    now,
-                    expires_at,
-                },
-            ).await?;
-            status_row(&conn, &owner, &id).await?.ok_or(PlatformError::NotFound)
-         } ).await
+        self.db()
+            .with_tx(move |conn| async move {
+                clear_owner(&conn, &owner, now).await?;
+                if !background.is_empty() {
+                    // 背景草稿被用掉了；清掉引用，不留下一个“未使用”的草稿。
+                    delete_background_draft(&conn, &owner, &background).await?;
+                }
+                insert_status_indexed(
+                    &conn,
+                    StatusInsert {
+                        id: &id,
+                        owner: &owner,
+                        kind,
+                        text: &body.text,
+                        media_id: &media_id,
+                        background: &background,
+                        audience: &audience,
+                        now,
+                        expires_at,
+                    },
+                )
+                .await?;
+                status_row(&conn, &owner, &id)
+                    .await?
+                    .ok_or(PlatformError::NotFound)
+            })
+            .await
     }
 
     pub(crate) async fn clear_status(&self, owner: &str, id: &str) -> Result<()> {
         let id = validate::id(id)?;
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx( move |conn| async move { 
-            let changed = mark_cleared(&conn, id, owner, now).await?;
-            crate::db::ensure_updated(changed)?;
-            // #682 PR2.4：旧 content_index/favorites 仓储已随 7 个旧域删除；
-            // 旧 platform `/api/statuses` 清除只更新 statuses 行。状态收藏撤权与
-            // 检索索引由新 wxlike_content status 动作/PG 仓储负责（见 parity-matrix §9）。
-            Ok(())
-         } ).await
+        self.db()
+            .with_tx(move |conn| async move {
+                let changed = mark_cleared(&conn, id, owner, now).await?;
+                crate::db::ensure_updated(changed)?;
+                // #682 PR2.4：旧 content_index/favorites 仓储已随 7 个旧域删除；
+                // 旧 platform `/api/statuses` 清除只更新 statuses 行。状态收藏撤权与
+                // 检索索引由新 wxlike_content status 动作/PG 仓储负责（见 parity-matrix §9）。
+                Ok(())
+            })
+            .await
     }
 
     pub(crate) async fn clear_all_statuses(&self, owner: &str) -> Result<usize> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(move |conn| async move { clear_owner(&conn, owner, now).await }).await
+        self.db()
+            .with_tx(move |conn| async move { clear_owner(&conn, owner, now).await })
+            .await
     }
 
     /// 好友 + 自己的可见状态（每人只返回最新一条活跃状态）。
@@ -160,7 +169,9 @@ impl Platform {
             return Ok(true);
         }
         // #684 3B-2f：拉黑/好友事实经关系事实端口（server RelationsService 注入）。
-        if self.rel_is_blocked(viewer, &meta.owner).await? || self.rel_is_blocked(&meta.owner, viewer).await? {
+        if self.rel_is_blocked(viewer, &meta.owner).await?
+            || self.rel_is_blocked(&meta.owner, viewer).await?
+        {
             return Ok(false);
         }
         match meta.audience.as_str() {
@@ -185,28 +196,31 @@ impl Platform {
             return Err(PlatformError::NotFound);
         }
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx( move |conn| async move { 
-            let active = toggle_reaction(&conn, id, user, now).await?;
-            if active {
-                if let Some(owner) = status_owner(&conn, id).await? {
-                    crate::domain::repo::inbox::notify(
-                        &conn,
-                        &crate::domain::repo::inbox::NotificationInput {
-                            user_id: &owner,
-                            kind: "status_reaction",
-                            actor: user,
-                            target_kind: "status",
-                            target_id: id,
-                            text: "回应了你的状态",
-                            dedupe: &format!("heart:status:{id}:{user}"),
-                            now,
-                        },
-                    ).await?;
+        self.db()
+            .with_tx(move |conn| async move {
+                let active = toggle_reaction(&conn, id, user, now).await?;
+                if active {
+                    if let Some(owner) = status_owner(&conn, id).await? {
+                        crate::domain::repo::inbox::notify(
+                            &conn,
+                            &crate::domain::repo::inbox::NotificationInput {
+                                user_id: &owner,
+                                kind: "status_reaction",
+                                actor: user,
+                                target_kind: "status",
+                                target_id: id,
+                                text: "回应了你的状态",
+                                dedupe: &format!("heart:status:{id}:{user}"),
+                                now,
+                            },
+                        )
+                        .await?;
+                    }
                 }
-            }
-            let count = reaction_count(&conn, id).await?;
-            Ok((active, count))
-         } ).await
+                let count = reaction_count(&conn, id).await?;
+                Ok((active, count))
+            })
+            .await
     }
 
     /// 背景草稿：先校验再落行；校验失败不会覆盖已存在的草稿。
@@ -245,15 +259,19 @@ impl Platform {
     /// `wxlike_content` 层（SQLite `Content::status_sweep_expired` / PG 仓储）实现。
     pub(crate) async fn sweep_expired_statuses(&self) -> Result<usize> {
         let now = wxlike_core::types::now_ms() as i64;
-        let expired = self.db().with_tx( move |conn| async move { 
-            let rows = expired_statuses(&conn, now).await?;
-            for (id, _) in &rows {
-                mark_expired(&conn, id, now).await?;
-            }
-            Ok(rows)
-         } ).await?;
+        let expired = self
+            .db()
+            .with_tx(move |conn| async move {
+                let rows = expired_statuses(&conn, now).await?;
+                for (id, _) in &rows {
+                    mark_expired(&conn, id, now).await?;
+                }
+                Ok(rows)
+            })
+            .await?;
         for (id, owner) in &expired {
-            self.audit(owner, "status_expire", id, "expires_at reached").await;
+            self.audit(owner, "status_expire", id, "expires_at reached")
+                .await;
         }
         Ok(expired.len())
     }

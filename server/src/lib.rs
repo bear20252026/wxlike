@@ -39,6 +39,8 @@ pub mod media_mount;
 pub mod message_backend;
 
 pub use stack::PgDeliveryOutbox;
+/// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
+mod legacy_sync;
 /// G08/D6：小程序域的组合根装配（目录/授权/安装落盘，install 与包体下载诚实阻塞）。
 pub mod mini_mount;
 /// #684 3B-3d：小程序控制面（apps/grants/installs）原生 PostgreSQL 仓储（M035）。
@@ -46,8 +48,6 @@ pub mod mini_pg;
 /// G08：小程序真实域面（目录搜索/包检视/验签/容器沙箱启动），dispatch 进
 /// wxlike-miniapps / wxlike-container / wxlike-dpage，收口「测而未接」。
 pub mod mini_runtime;
-/// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
-mod legacy_sync;
 mod mount_common;
 mod platform_sessions;
 /// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。

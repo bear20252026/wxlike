@@ -23,7 +23,8 @@ impl Platform {
                 platform,
                 &reg.device_token,
                 wxlike_core::types::now_ms() as i64,
-            ).await?
+            )
+            .await?
         };
         Ok(replaced.is_some())
     }

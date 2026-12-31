@@ -136,7 +136,8 @@ async fn load_bind_row<E: QrExec + ?Sized>(
         &format!("SELECT {BIND_COLS} FROM identity_qr WHERE id = ?1"),
         &[QrParam::Text(id.to_string())],
         &BIND_KINDS,
-    ).await
+    )
+    .await
     .map_err(QrBindError::from)?
     .map(|values| {
         let mut it = values.into_iter();

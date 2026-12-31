@@ -47,11 +47,19 @@ pub trait RealtimeCalls {
         actor: &str,
         signal: wxlike_rtc::signal::Signal,
     ) -> Result<usize>;
-    async fn take_call_signals(&self, conv: &str, user: &str) -> Result<Vec<wxlike_rtc::signal::Signal>>;
+    async fn take_call_signals(
+        &self,
+        conv: &str,
+        user: &str,
+    ) -> Result<Vec<wxlike_rtc::signal::Signal>>;
     async fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String;
     async fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()>;
-    async fn start_live(&self, channel: &str, actor: &str, recording: bool)
-        -> Result<crate::LiveSession>;
+    async fn start_live(
+        &self,
+        channel: &str,
+        actor: &str,
+        recording: bool,
+    ) -> Result<crate::LiveSession>;
     async fn stop_live(&self, channel: &str, actor: &str) -> Result<()>;
     async fn live_state(&self, channel: &str, user: &str) -> Result<crate::LiveState>;
     async fn join_live(&self, channel: &str, user: &str) -> Result<i64>;
@@ -139,7 +147,11 @@ impl RealtimeCalls for Platform {
         Platform::post_call_signal(self, conv, actor, signal)
     }
 
-    async fn take_call_signals(&self, conv: &str, user: &str) -> Result<Vec<wxlike_rtc::signal::Signal>> {
+    async fn take_call_signals(
+        &self,
+        conv: &str,
+        user: &str,
+    ) -> Result<Vec<wxlike_rtc::signal::Signal>> {
         Platform::take_call_signals(self, conv, user)
     }
 

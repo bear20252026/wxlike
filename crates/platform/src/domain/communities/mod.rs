@@ -316,7 +316,8 @@ mod tests {
         p.join_community(&community, &bob).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
-            .await.unwrap();
+            .await
+            .unwrap();
         let roster = || async {
             p.message_port()
                 .unwrap()
@@ -341,7 +342,8 @@ mod tests {
         // 频道不存在时报错，不静默过去（静默降级是本项目明令禁止的）
         let other = p
             .create_channel(&community, &owner, "招聘", "text")
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(p.sync_channel_members("deadbeef").await.is_err());
         assert_eq!(roster().await.len(), 3, "另一个频道不受影响");
         assert_eq!(

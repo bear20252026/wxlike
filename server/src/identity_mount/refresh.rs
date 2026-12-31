@@ -24,8 +24,7 @@ pub(super) async fn auth_refresh(State(s): State<IdentityState>, body: Bytes) ->
         return err_response(StatusCode::UNAUTHORIZED, "REFRESH_INVALID");
     };
     let refresh_token = refresh_token.to_string();
-    let pair = match s.platform.rotate_session_refresh(&refresh_token).await
-    {
+    let pair = match s.platform.rotate_session_refresh(&refresh_token).await {
         Ok(pair) => pair,
         Err(wxlike_platform::PlatformError::Unauthorized) => {
             return err_response(StatusCode::UNAUTHORIZED, "REFRESH_INVALID");

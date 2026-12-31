@@ -72,19 +72,17 @@ impl SqlValue {
 /// 平台 SQLite 适配器把 rusqlite 调用收进 `spawn_blocking`。域内测试的
 /// [`SqliteExec`] 在方法调用当下同步完成查询，再返回不捕获连接的 ready
 /// future，因此既不要求 `Connection: Sync`，也不阻塞生产执行器线程。
+pub type SqlFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
 pub trait SqlExec {
-    fn exec<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [SqlParam],
-    ) -> Pin<Box<dyn Future<Output = Result<usize>> + Send + 'a>>;
+    fn exec<'a>(&'a self, sql: &'a str, params: &'a [SqlParam]) -> SqlFuture<'a, usize>;
 
     fn query<'a>(
         &'a self,
         sql: &'a str,
         params: &'a [SqlParam],
         kinds: &'a [ColKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<SqlValue>>>> + Send + 'a>>;
+    ) -> SqlFuture<'a, Option<Vec<SqlValue>>>;
 
     /// 多行查询：用于列表类 repo（作业列表、会话列表）。
     fn query_many<'a>(
@@ -92,7 +90,7 @@ pub trait SqlExec {
         sql: &'a str,
         params: &'a [SqlParam],
         kinds: &'a [ColKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<SqlValue>>>> + Send + 'a>>;
+    ) -> SqlFuture<'a, Vec<Vec<SqlValue>>>;
 
     /// 插入一行并返回自增主键。SQLite 走 `last_insert_rowid()`；PG 适配器
     /// 负责把 `RETURNING <returning_col>` 补到同一条 INSERT 上——调用方的 SQL
@@ -103,14 +101,11 @@ pub trait SqlExec {
         sql: &'a str,
         params: &'a [SqlParam],
         returning_col: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
+    ) -> SqlFuture<'a, i64>;
 
     /// 表/视图是否存在。治理域要判断平台 `users` 表是否已建（identity 独立
     /// 测试库没有它），这个探测不能写死 `sqlite_master`。
-    fn table_exists<'a>(
-        &'a self,
-        name: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<bool>> + Send + 'a>>;
+    fn table_exists<'a>(&'a self, name: &'a str) -> SqlFuture<'a, bool>;
 }
 
 /// identity 自带的后端：直接走 `rusqlite`。
@@ -209,7 +204,8 @@ impl SqlExec for SqliteExec<'_> {
     ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
         let res = (|| {
             let values: Vec<_> = params.iter().map(sqlite_param).collect();
-            self.0.execute(sql, rusqlite::params_from_iter(values.iter()))?;
+            self.0
+                .execute(sql, rusqlite::params_from_iter(values.iter()))?;
             Ok(self.0.last_insert_rowid())
         })();
         Box::pin(std::future::ready(res))

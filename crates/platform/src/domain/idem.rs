@@ -203,7 +203,8 @@ mod idem_core_tests {
         platform
             .db()
             .with_tx(|port| async move { idem_claim(&port, table, user, key, hash, now).await })
-            .await.expect("claim tx")
+            .await
+            .expect("claim tx")
     }
 
     /// 通用表与钱包表共用状态机：Fresh → InFlight → Conflict → 租约接管
@@ -214,7 +215,10 @@ mod idem_core_tests {
         let now = 1_000_000i64;
         let t = IDEM_TABLE_GENERIC;
 
-        assert!(matches!(claim(&p, t, "u", "k", "h", now).await, Claim::Fresh));
+        assert!(matches!(
+            claim(&p, t, "u", "k", "h", now).await,
+            Claim::Fresh
+        ));
         assert!(matches!(
             claim(&p, t, "u", "k", "h", now + 1_000).await,
             Claim::InFlight { .. }
@@ -229,13 +233,17 @@ mod idem_core_tests {
         ));
         p.db()
             .with_tx(|port| async move { idem_complete(&port, t, "u", "k", "{\"ok\":true}").await })
-            .await.unwrap();
+            .await
+            .unwrap();
         assert!(matches!(
             claim(&p, t, "u", "k", "h", now + IDEM_LEASE_MS + 2).await,
             Claim::Replay(_)
         ));
         // 不同 user 维度的同 key 互不影响（S-04 跨用户碰撞回归的状态机层）。
-        assert!(matches!(claim(&p, t, "u2", "k", "h", now).await, Claim::Fresh));
+        assert!(matches!(
+            claim(&p, t, "u2", "k", "h", now).await,
+            Claim::Fresh
+        ));
     }
 
     /// TTL GC：过期 done 行被删，未过期 done 行与 in_progress 行保留。
@@ -249,20 +257,28 @@ mod idem_core_tests {
         p.db()
             .with_tx(|port| async move {
                 // 一条过期 done（created_at 早于 cutoff）。
-                claim_insert(&port, t, "u", "old", "h", expired, expired + 1).await.unwrap();
+                claim_insert(&port, t, "u", "old", "h", expired, expired + 1)
+                    .await
+                    .unwrap();
                 idem_complete(&port, t, "u", "old", "{}").await.unwrap();
                 // 一条新鲜 done。
-                claim_insert(&port, t, "u", "new", "h", now, now + 1).await.unwrap();
+                claim_insert(&port, t, "u", "new", "h", now, now + 1)
+                    .await
+                    .unwrap();
                 idem_complete(&port, t, "u", "new", "{}").await.unwrap();
                 // 一条 in_progress（租约未过），GC 不得删。
-                claim_insert(&port, t, "u", "busy", "h", now, now + 60_000).await.unwrap();
+                claim_insert(&port, t, "u", "busy", "h", now, now + 60_000)
+                    .await
+                    .unwrap();
                 Ok(())
             })
-            .await.unwrap();
+            .await
+            .unwrap();
 
         p.db()
             .with_tx(|port| async move { idem_gc(&port, t, now - IDEMPOTENCY_TTL_MS).await })
-            .await.unwrap();
+            .await
+            .unwrap();
 
         let conn = p.db().lock().unwrap();
         let count = |key: &str| -> i64 {

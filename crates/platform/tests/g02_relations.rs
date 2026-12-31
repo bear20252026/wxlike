@@ -278,5 +278,9 @@ async fn shared_groups_exclude_outsiders() {
     let shared = state.shared_group_ids(&alice, &bob).await.unwrap();
     assert_eq!(shared, vec![gid.clone()]);
     // 非成员与谁都没有共同群
-    assert!(state.shared_group_ids(&alice, &carol).await.unwrap().is_empty());
+    assert!(state
+        .shared_group_ids(&alice, &carol)
+        .await
+        .unwrap()
+        .is_empty());
 }

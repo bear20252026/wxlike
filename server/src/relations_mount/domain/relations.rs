@@ -121,7 +121,8 @@ impl crate::relations_mount::RelationsService {
             to,
             text,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         Ok(StrangerState::Queued)
     }
 
@@ -165,7 +166,10 @@ impl crate::relations_mount::RelationsService {
 
     pub(crate) async fn allow_strangers(&self, user: &str) -> Result<bool> {
         let c = self.db().acquire();
-        Ok(allow_strangers(&c, user).await?.map(|v| v != 0).unwrap_or(true))
+        Ok(allow_strangers(&c, user)
+            .await?
+            .map(|v| v != 0)
+            .unwrap_or(true))
     }
 
     pub(crate) async fn set_allow_strangers(&self, user: &str, allow: bool) -> Result<()> {
@@ -199,7 +203,8 @@ impl crate::relations_mount::RelationsService {
             starred.map(|s| s as i64),
             tags_json,
             group,
-        ).await?;
+        )
+        .await?;
         wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }

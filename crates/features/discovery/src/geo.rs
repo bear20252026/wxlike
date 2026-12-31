@@ -434,7 +434,8 @@ impl<C: Clock> GeoService<C> {
                     if rel.blocked_either(actor, &user_id).await {
                         continue;
                     }
-                    if presence.visibility == Visibility::Friends && !rel.is_friend(actor, &user_id).await
+                    if presence.visibility == Visibility::Friends
+                        && !rel.is_friend(actor, &user_id).await
                     {
                         continue;
                     }

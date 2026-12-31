@@ -30,7 +30,8 @@ async fn fixture() -> Fixture {
     let dave = p.register("dave", "pw").await.unwrap();
     let conv = p
         .create_group(&alice, "通话群", &[bob.clone(), carol.clone()])
-        .await.unwrap();
+        .await
+        .unwrap();
     Fixture {
         p,
         alice,
@@ -90,13 +91,16 @@ async fn member_cannot_mute_others_but_host_can() {
     assert!(f
         .p
         .mute_in_call(&f.conv, &f.bob, &f.carol, Track::Audio, true)
-        .await.is_err());
+        .await
+        .is_err());
     // 自己静自己可以
     f.p.mute_in_call(&f.conv, &f.bob, &f.bob, Track::Audio, true)
-        .await.unwrap();
+        .await
+        .unwrap();
     // 主持人可以静别人
     f.p.mute_in_call(&f.conv, &f.alice, &f.carol, Track::Video, true)
-        .await.unwrap();
+        .await
+        .unwrap();
 
     let st = f.p.call_state(&f.conv, &f.bob).await.unwrap().unwrap();
     let bob = st.participants.iter().find(|p| p.user == f.bob).unwrap();
@@ -116,18 +120,21 @@ async fn mute_all_requires_moderator_and_affects_everyone() {
     assert!(f
         .p
         .mute_all_in_call(&f.conv, &f.bob, Track::Audio, true)
-        .await.is_err());
+        .await
+        .is_err());
 
     let affected =
         f.p.mute_all_in_call(&f.conv, &f.alice, Track::Audio, true)
-            .await.unwrap();
+            .await
+            .unwrap();
     assert_eq!(affected, 3);
     let st = f.p.call_state(&f.conv, &f.bob).await.unwrap().unwrap();
     assert!(st.participants.iter().all(|p| p.audio_muted));
 
     // 解除也只由主持人做
     f.p.mute_all_in_call(&f.conv, &f.alice, Track::Audio, false)
-        .await.unwrap();
+        .await
+        .unwrap();
     let st = f.p.call_state(&f.conv, &f.bob).await.unwrap().unwrap();
     assert!(st.participants.iter().all(|p| !p.audio_muted));
 }
@@ -141,7 +148,11 @@ async fn kick_removes_and_blocks_rejoin() {
     // 成员不能踢人
     assert!(f.p.kick_from_call(&f.conv, &f.bob, &f.alice).await.is_err());
     // 主持人可以，且不能踢自己
-    assert!(f.p.kick_from_call(&f.conv, &f.alice, &f.alice).await.is_err());
+    assert!(f
+        .p
+        .kick_from_call(&f.conv, &f.alice, &f.alice)
+        .await
+        .is_err());
     f.p.kick_from_call(&f.conv, &f.alice, &f.bob).await.unwrap();
 
     let st = f.p.call_state(&f.conv, &f.carol).await.unwrap().unwrap();
@@ -270,7 +281,8 @@ async fn signals_relay_between_participants() {
     // alice 发 offer 给 bob
     let dropped =
         f.p.post_call_signal(&f.conv, &f.alice, invite("c1", &f.alice, &f.bob))
-            .await.unwrap();
+            .await
+            .unwrap();
     assert_eq!(dropped, 0);
 
     let got = f.p.take_call_signals(&f.conv, &f.bob).await.unwrap();
@@ -279,9 +291,19 @@ async fn signals_relay_between_participants() {
     assert_eq!(got[0].from, f.alice);
 
     // 读即清：再取一次为空
-    assert!(f.p.take_call_signals(&f.conv, &f.bob).await.unwrap().is_empty());
+    assert!(f
+        .p
+        .take_call_signals(&f.conv, &f.bob)
+        .await
+        .unwrap()
+        .is_empty());
     // alice 自己队列里没有东西
-    assert!(f.p.take_call_signals(&f.conv, &f.alice).await.unwrap().is_empty());
+    assert!(f
+        .p
+        .take_call_signals(&f.conv, &f.alice)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -308,12 +330,14 @@ async fn signals_rejected_for_outsiders_and_absent_recipients() {
     assert!(f
         .p
         .post_call_signal(&f.conv, &f.alice, invite("c1", &f.alice, &f.carol))
-        .await.is_err());
+        .await
+        .is_err());
     // 群外用户发不了
     assert!(f
         .p
         .post_call_signal(&f.conv, &f.dave, invite("c1", &f.dave, &f.alice))
-        .await.is_err());
+        .await
+        .is_err());
     // 非成员取不到（会先被成员判定挡住）
     assert!(f.p.take_call_signals(&f.conv, &f.dave).await.is_err());
 }
@@ -350,12 +374,16 @@ async fn leaving_clears_pending_signals() {
     f.p.start_call(&f.conv, &f.alice, 8).await.unwrap();
     f.p.join_call(&f.conv, &f.bob).await.unwrap();
     f.p.post_call_signal(&f.conv, &f.alice, invite("c1", &f.alice, &f.bob))
-        .await.unwrap();
+        .await
+        .unwrap();
 
     f.p.leave_call(&f.conv, &f.bob).await.unwrap();
     f.p.join_call(&f.conv, &f.bob).await.unwrap();
     assert!(
-        f.p.take_call_signals(&f.conv, &f.bob).await.unwrap().is_empty(),
+        f.p.take_call_signals(&f.conv, &f.bob)
+            .await
+            .unwrap()
+            .is_empty(),
         "离房即丢弃积压，避免重连时读到陈旧 offer"
     );
 }

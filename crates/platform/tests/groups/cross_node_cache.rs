@@ -14,9 +14,12 @@ use crate::common::PlatformRelExt;
 use wxlike_platform::{Platform, PlatformOptions, PlatformState};
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(f)
 }
-
 
 fn temp_db_path(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -55,7 +58,8 @@ async fn cross_node_membership_change_is_detected_via_db_version() {
 
     let gid = node_a
         .create_group(&alice, "g", std::slice::from_ref(&bob))
-        .await.unwrap();
+        .await
+        .unwrap();
 
     // B 节点首次读：回填本地缓存（建群时 owner+成员插入触发版本自增）。
     let b_first = node_b.cached_members(&gid).await.unwrap().unwrap();
@@ -65,7 +69,8 @@ async fn cross_node_membership_change_is_detected_via_db_version() {
     // A 节点加人（触发器自增版本 + A 本地失效）；B 没有任何本地失效调用。
     let added = node_a
         .add_members(&gid, &alice, std::slice::from_ref(&carol))
-        .await.unwrap();
+        .await
+        .unwrap();
     assert_eq!(added, 1);
 
     // B 下一次读必须凭 DB 版本发现陈旧并回库，名单变为 3 人。
@@ -101,7 +106,8 @@ async fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates()
     let carol = node_a.register("carol", "pw").await.unwrap();
     let gid = node_a
         .create_group(&alice, "g", std::slice::from_ref(&bob))
-        .await.unwrap();
+        .await
+        .unwrap();
     // 预热 B 缓存。
     assert!(node_b.cached_members(&gid).await.unwrap().is_some());
 
@@ -126,13 +132,17 @@ async fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates()
         let gid = gid.clone();
         let alice = alice.clone();
         s.spawn(move || {
-            for i in 0..30 {
-                if i % 2 == 0 {
-                    let _ = a.add_members(&gid, &alice, std::slice::from_ref(&carol));
-                } else {
-                    let _ = a.remove_member(&gid, &alice, &carol);
+            block_on(async move {
+                for i in 0..30 {
+                    if i % 2 == 0 {
+                        a.add_members(&gid, &alice, std::slice::from_ref(&carol))
+                            .await
+                            .unwrap();
+                    } else {
+                        a.remove_member(&gid, &alice, &carol).await.unwrap();
+                    }
                 }
-            }
+            });
         });
     });
 

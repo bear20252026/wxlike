@@ -219,7 +219,9 @@ impl PlatformRelExt for PlatformState {
         to: &str,
         message: &str,
     ) -> wxlike_platform::Result<(String, String)> {
-        self.rel_service().send_friend_request(from, to, message).await
+        self.rel_service()
+            .send_friend_request(from, to, message)
+            .await
     }
 
     async fn shared_group_ids(&self, a: &str, b: &str) -> wxlike_platform::Result<Vec<String>> {
@@ -252,7 +254,9 @@ impl PlatformRelExt for PlatformState {
         name: &str,
         member_ids: &[String],
     ) -> wxlike_platform::Result<String> {
-        self.rel_service().create_group(owner, name, member_ids).await
+        self.rel_service()
+            .create_group(owner, name, member_ids)
+            .await
     }
 
     fn fault_inject_group_create(&self, on: bool) {
@@ -316,7 +320,9 @@ impl PlatformRelExt for PlatformState {
         actor: &str,
         user_ids: &[String],
     ) -> wxlike_platform::Result<usize> {
-        self.rel_service().add_members(group_id, actor, user_ids).await
+        self.rel_service()
+            .add_members(group_id, actor, user_ids)
+            .await
     }
 
     async fn remove_member(
@@ -325,7 +331,9 @@ impl PlatformRelExt for PlatformState {
         actor: &str,
         target: &str,
     ) -> wxlike_platform::Result<()> {
-        self.rel_service().remove_member(group_id, actor, target).await
+        self.rel_service()
+            .remove_member(group_id, actor, target)
+            .await
     }
 
     async fn leave_group(&self, group_id: &str, actor: &str) -> wxlike_platform::Result<()> {

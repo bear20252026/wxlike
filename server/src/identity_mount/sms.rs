@@ -22,8 +22,8 @@ use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::qr::json_ok;
 use super::support::{
-    db_value, id_error_response, identity_pepper, now_ms, require_str,
-    sms_resend_allowed, valid_default_cc, IdentityState,
+    db_value, id_error_response, identity_pepper, now_ms, require_str, sms_resend_allowed,
+    valid_default_cc, IdentityState,
 };
 
 // ---------------------------------------------------------------------------
@@ -145,27 +145,30 @@ pub(super) async fn login_challenge(
     // 命中受信 CIDR 时取 XFF 最右段。请求体 ip 字段已在解析层丢弃。
     let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     let pepper = identity_pepper(&s.pepper);
-    let result = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); {
-        let issued = sms_channel::issue_and_deliver_with(
-            &exec,
-            &UnconfiguredSmsSender,
-            &sms_channel::IssueAndDeliverInput {
-                phone_raw: &params.phone,
-                default_cc: &params.default_cc,
-                purpose: params.purpose,
-                device_id: &params.device_id,
-                ip: &ip,
-                pepper: &pepper,
-                limits: DEFAULT_LIMITS,
-                now: now_ms(),
-            },
-        )
-        .await;
-        match issued {
-            Ok(issued) => Ok(challenge_issue_response(&issued, &params.default_cc)),
-            Err(e) => Err(map_challenge_issue_error(e)),
+    let result = db_value(&s.platform, move |conn| async move {
+        let exec = StorageSqlExec(&conn);
+        {
+            let issued = sms_channel::issue_and_deliver_with(
+                &exec,
+                &UnconfiguredSmsSender,
+                &sms_channel::IssueAndDeliverInput {
+                    phone_raw: &params.phone,
+                    default_cc: &params.default_cc,
+                    purpose: params.purpose,
+                    device_id: &params.device_id,
+                    ip: &ip,
+                    pepper: &pepper,
+                    limits: DEFAULT_LIMITS,
+                    now: now_ms(),
+                },
+            )
+            .await;
+            match issued {
+                Ok(issued) => Ok(challenge_issue_response(&issued, &params.default_cc)),
+                Err(e) => Err(map_challenge_issue_error(e)),
+            }
         }
-    } })
+    })
     .await;
     json_ok(result)
 }
@@ -179,17 +182,13 @@ async fn verify_login_phone(
     code: String,
 ) -> Result<String, Response> {
     let pepper = identity_pepper(&s.pepper);
-    let verified = db_value(&s.platform, move |conn| async move { let exec = StorageSqlExec(&conn); match login_challenge::verify_with(
-        &exec,
-        &challenge_id,
-        &code,
-        &pepper,
-        now_ms(),
-    )
-    .await {
-        Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
-        Err(e) => Err(id_error_response(&e)),
-    } })
+    let verified = db_value(&s.platform, move |conn| async move {
+        let exec = StorageSqlExec(&conn);
+        match login_challenge::verify_with(&exec, &challenge_id, &code, &pepper, now_ms()).await {
+            Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
+            Err(e) => Err(id_error_response(&e)),
+        }
+    })
     .await?;
     let phone = verified["phone_e164"]
         .as_str()
@@ -247,7 +246,9 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
             .find_user_id_by_phone(&phone)
             .await?
             .ok_or(PlatformError::Unauthorized)?;
-        s.platform.issue_session_pair(&user_id, "user", ttl_ms).await
+        s.platform
+            .issue_session_pair(&user_id, "user", ttl_ms)
+            .await
     }
     .await
     {
@@ -296,16 +297,19 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
     // 不写任何冷却行。
     let challenge_phone = match db_value(&s.platform, {
         let cid = challenge_id.clone();
-        move |conn| async move { let exec = StorageSqlExec(&conn); {
-            login_challenge::challenge_phone_with(&exec, &cid)
-                .await
-                .map_err(|e| id_error_response(&e))
-                .and_then(|opt| match opt {
-                    Some(phone) => Ok(json!(phone)),
-                    None => Err(err_response(StatusCode::NOT_FOUND, "CHALLENGE_NOT_FOUND")),
-                })
+        move |conn| async move {
+            let exec = StorageSqlExec(&conn);
+            {
+                login_challenge::challenge_phone_with(&exec, &cid)
+                    .await
+                    .map_err(|e| id_error_response(&e))
+                    .and_then(|opt| match opt {
+                        Some(phone) => Ok(json!(phone)),
+                        None => Err(err_response(StatusCode::NOT_FOUND, "CHALLENGE_NOT_FOUND")),
+                    })
+            }
         }
-    } })
+    })
     .await
     {
         Ok(v) => v.as_str().unwrap_or_default().to_string(),

@@ -181,10 +181,14 @@ async fn all_mute_hides_managers_from_muting() {
     .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    assert!(p.is_muted(&group, &member).await.unwrap(), "普通成员被全员禁言");
+    assert!(
+        p.is_muted(&group, &member).await.unwrap(),
+        "普通成员被全员禁言"
+    );
     assert!(
         !p.is_muted(&group, &owner_id_of(&app, &group, &owner_tok).await)
-            .await.unwrap(),
+            .await
+            .unwrap(),
         "owner 不受全员禁言"
     );
 
@@ -362,7 +366,10 @@ async fn approval_flow_pends_then_approves() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(body["state"], "pending");
-    assert!(!p.is_member(&group, &candidate).await.unwrap(), "未批准不进群");
+    assert!(
+        !p.is_member(&group, &candidate).await.unwrap(),
+        "未批准不进群"
+    );
 
     // owner 审批 → 入群
     let (st, body) = call(

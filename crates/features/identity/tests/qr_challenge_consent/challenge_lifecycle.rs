@@ -15,7 +15,8 @@ async fn qr_authorization_boundaries() {
             &id,
             "phone-2",
             1_300
-        ).await,
+        )
+        .await,
         Err(IdError::Conflict(_)) | Err(IdError::Forbidden(_))
     ));
     // 拿不到 verifier 的人：拍二维码的人只有 secret。
@@ -27,7 +28,8 @@ async fn qr_authorization_boundaries() {
         "ip",
         1_300,
     )
-    .await.expect_err("verifier 不对就不能兑换");
+    .await
+    .expect_err("verifier 不对就不能兑换");
     assert!(
         matches!(err, IdError::Unauthorized(_) | IdError::BadInput(_)),
         "实际: {err}"
@@ -38,7 +40,8 @@ async fn qr_authorization_boundaries() {
         "short",
         1_300,
     )
-    .await.expect_err("过短的 verifier 要拒");
+    .await
+    .expect_err("过短的 verifier 要拒");
     assert!(matches!(err, IdError::BadInput(_)), "实际: {err}");
 
     // 兑换成功之前，会话一条也没有；批准者之外的人拿不到任何 sid。
@@ -52,7 +55,9 @@ async fn qr_authorization_boundaries() {
 #[tokio::test]
 async fn qr_expiry_and_refresh_rotate_the_challenge() {
     let conn = db();
-    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000).await.unwrap();
+    let t = qr_login::create_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_000)
+        .await
+        .unwrap();
     device::register_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         "u",
@@ -63,7 +68,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
         },
         1_000,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     qr_login::bind_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &qr_login::QrBindInput {
@@ -77,7 +83,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
             now: 1_000,
         },
     )
-    .await.unwrap();
+    .await
+    .unwrap();
 
     // 到期之前的正常换码：旧码立刻作废，新码继承同一份设备与 PKCE 绑定。
     let nt = qr_login::refresh_with(
@@ -86,7 +93,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
         VERIFIER,
         1_500,
     )
-    .await.expect("refresh");
+    .await
+    .expect("refresh");
     assert_ne!(nt.id, t.id);
     let e = qr_login::scan_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -94,7 +102,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
         "phone-1",
         1_600,
     )
-    .await.err()
+    .await
+    .err()
     .unwrap_or_else(|| panic!("旧 secret 不能还能扫"));
     assert!(
         matches!(e, IdError::Expired | IdError::Conflict(_)),
@@ -106,7 +115,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
         "phone-1",
         1_600,
     )
-    .await.expect("新码可扫");
+    .await
+    .expect("新码可扫");
     // verifier 不对的人换不了码。
     assert!(matches!(
         qr_login::refresh_with(
@@ -114,7 +124,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
             &nt.id,
             "nope-nope-nope-nope-nope-nope-nope-nope-nope-x",
             1_700
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_)) | Err(IdError::BadInput(_))
     ));
 
@@ -128,7 +139,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
             VERIFIER,
             late
         )
-        .await.unwrap(),
+        .await
+        .unwrap(),
         qr_login::PollState::Expired,
         "过期轮询返回 Expired 而不是报错"
     );
@@ -138,7 +150,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
             &nt.secret,
             "phone-2",
             late
-        ).await,
+        )
+        .await,
         Err(IdError::Expired)
     ));
     assert!(matches!(
@@ -147,7 +160,8 @@ async fn qr_expiry_and_refresh_rotate_the_challenge() {
             &nt.id,
             VERIFIER,
             late
-        ).await,
+        )
+        .await,
         Err(IdError::Conflict(_)) | Err(IdError::Expired)
     ));
 }
@@ -168,7 +182,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
             now: 1_000,
         },
     )
-    .await.expect("issue");
+    .await
+    .expect("issue");
     assert_eq!(issued.code.len(), lc::CODE_DIGITS as usize);
 
     // 错码：达到上限后一律拒绝，而且不给"差一位"这类线索。
@@ -185,7 +200,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
             PEPPER,
             1_100 + i * 10,
         )
-        .await.expect_err("错码必须失败");
+        .await
+        .expect_err("错码必须失败");
         assert!(
             matches!(e, IdError::Unauthorized(_) | IdError::RateLimited { .. }),
             "错码的答复不该更详细: {e}"
@@ -200,7 +216,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
         PEPPER,
         1_200,
     )
-    .await.expect_err("尝试用满后正确码也必须被挡");
+    .await
+    .expect_err("尝试用满后正确码也必须被挡");
     assert!(
         matches!(e, IdError::Unauthorized(_) | IdError::RateLimited { .. }),
         "实际: {e}"
@@ -220,7 +237,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
             now: 1_300,
         },
     )
-    .await.expect("issue 2");
+    .await
+    .expect("issue 2");
     let v = lc::verify_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
         &other.id,
@@ -228,7 +246,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
         PEPPER,
         1_400,
     )
-    .await.expect("verify 2");
+    .await
+    .expect("verify 2");
     assert!(!v.phone_e164.is_empty());
     // 单次使用：同一码再验一次就没了。
     assert!(matches!(
@@ -238,7 +257,8 @@ async fn challenge_code_is_single_use_and_attempt_limited() {
             &other.code,
             PEPPER,
             1_500
-        ).await,
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
 }
@@ -281,7 +301,8 @@ async fn challenge_phone_normalization_and_resend_window() {
             now: 2_000,
         },
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     // 重发窗口内：RateLimited，并且告诉客户端什么时候能再发。
     let e = lc::resend(
         &conn,
@@ -290,7 +311,8 @@ async fn challenge_phone_normalization_and_resend_window() {
         lc::DEFAULT_LIMITS,
         issued.resend_after - 1,
     )
-    .await.expect_err("窗口内不许连发");
+    .await
+    .expect_err("窗口内不许连发");
     assert!(matches!(e, IdError::RateLimited { .. }), "实际: {e}");
     let after = lc::resend(
         &conn,
@@ -299,7 +321,8 @@ async fn challenge_phone_normalization_and_resend_window() {
         lc::DEFAULT_LIMITS,
         issued.resend_after + 1,
     )
-    .await.expect("窗口后可以重发");
+    .await
+    .expect("窗口后可以重发");
     assert_ne!(after.code, issued.code, "重发要换新码，旧码就此作废");
     let e = lc::verify_with(
         &wxlike_identity::sqlport::SqliteExec(&conn),
@@ -308,7 +331,8 @@ async fn challenge_phone_normalization_and_resend_window() {
         PEPPER,
         issued.resend_after + 2,
     )
-    .await.expect_err("旧码在新码发出后不能继续可用");
+    .await
+    .expect_err("旧码在新码发出后不能继续可用");
     assert!(matches!(e, IdError::Unauthorized(_)), "实际: {e}");
     assert!(matches!(
         lc::resend(&conn, "ghost-id", PEPPER, lc::DEFAULT_LIMITS, 3_000).await,
@@ -319,35 +343,46 @@ async fn challenge_phone_normalization_and_resend_window() {
 /// #684 3B-2b：二维码挑战刷新轮换与单次消费在真实 PostgreSQL 上的 parity。
 #[tokio::test]
 async fn postgres_qr_challenge_refresh_rotates_and_single_use() {
-    let Some(()) = pg::with_pg(|exec| Box::pin(async move {
-        let user = pg::unique_tag("pg-qrlife");
-        let dev = format!("{user}-dev");
-        pg::seed_user(exec, &user, 1_000).await;
-        let ticket = wxlike_identity::qr_login::create_with(exec, 1_000).await.expect("create on pg");
-        wxlike_identity::qr_login::bind_with(
-            exec,
-            &wxlike_identity::qr_login::QrBindInput {
-                id: &ticket.id,
-                secret: "",
-                verifier: VERIFIER,
-                device_id: &dev,
-                platform: "desktop",
-                label: "pg",
-                ip_hint: "127.0.0.1",
-                now: 1_000,
-            },
-        )
-        .await.expect("bind on pg");
-        let rotated = wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_100)
-            .await.expect("refresh on pg");
-        assert_ne!(rotated.id, ticket.id, "刷新必须签发新挑战 id");
-        assert!(rotated.expires_at >= 1_100);
-        // 旧挑战已消费，再次刷新必须失败（单次使用）。
-        assert!(
-            wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_200).await.is_err()
-        );
-        pg::cleanup_user(exec, &user).await;
-    })).await else {
+    let Some(()) = pg::with_pg(|exec| {
+        Box::pin(async move {
+            let user = pg::unique_tag("pg-qrlife");
+            let dev = format!("{user}-dev");
+            pg::seed_user(exec, &user, 1_000).await;
+            let ticket = wxlike_identity::qr_login::create_with(exec, 1_000)
+                .await
+                .expect("create on pg");
+            wxlike_identity::qr_login::bind_with(
+                exec,
+                &wxlike_identity::qr_login::QrBindInput {
+                    id: &ticket.id,
+                    secret: "",
+                    verifier: VERIFIER,
+                    device_id: &dev,
+                    platform: "desktop",
+                    label: "pg",
+                    ip_hint: "127.0.0.1",
+                    now: 1_000,
+                },
+            )
+            .await
+            .expect("bind on pg");
+            let rotated =
+                wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_100)
+                    .await
+                    .expect("refresh on pg");
+            assert_ne!(rotated.id, ticket.id, "刷新必须签发新挑战 id");
+            assert!(rotated.expires_at >= 1_100);
+            // 旧挑战已消费，再次刷新必须失败（单次使用）。
+            assert!(
+                wxlike_identity::qr_login::refresh_with(exec, &ticket.id, VERIFIER, 1_200)
+                    .await
+                    .is_err()
+            );
+            pg::cleanup_user(exec, &user).await;
+        })
+    })
+    .await
+    else {
         return;
     };
 }

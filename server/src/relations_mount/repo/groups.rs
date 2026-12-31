@@ -56,7 +56,8 @@ pub(crate) async fn remember_idempotent(
 
 pub(crate) async fn member_ids(conn: &StorageConnection, group_id: &str) -> Result<Vec<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_member_ids_via(&exec, group_id).await
+    wxlike_relations::group::group_member_ids_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -73,7 +74,8 @@ pub(crate) async fn insert_group(
     now: i64,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::insert_group_row_via(&exec, id, name, owner, now).await
+    wxlike_relations::group::insert_group_row_via(&exec, id, name, owner, now)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -91,7 +93,8 @@ pub(crate) async fn insert_member(
     now: i64,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::insert_group_member_via(&exec, group_id, user_id, role, now).await
+    wxlike_relations::group::insert_group_member_via(&exec, group_id, user_id, role, now)
+        .await
         .map_err(Into::into)
 }
 
@@ -100,14 +103,16 @@ pub(crate) async fn group_header(
     group_id: &str,
 ) -> Result<Option<(String, String, String, i64)>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    let row = wxlike_relations::group::group_header_via(&exec, group_id).await
+    let row = wxlike_relations::group::group_header_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(|r| (r.id, r.name, r.owner_uid, r.created_at)))
 }
 
 pub(crate) async fn group_exists(conn: &StorageConnection, group_id: &str) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_exists_via(&exec, group_id).await
+    wxlike_relations::group::group_exists_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -123,7 +128,8 @@ pub(crate) async fn lock_group_row(conn: &StorageConnection, group_id: &str) -> 
         StorageDialect::Postgres => "SELECT id FROM groups WHERE id = ?1 FOR UPDATE",
         StorageDialect::Sqlite => "SELECT id FROM groups WHERE id = ?1",
     };
-    conn.query_row(sql, params![group_id], |r| r.get::<_, String>(0)).await?;
+    conn.query_row(sql, params![group_id], |r| r.get::<_, String>(0))
+        .await?;
     Ok(())
 }
 
@@ -138,7 +144,8 @@ pub(crate) async fn group_members_version(
     group_id: &str,
 ) -> Result<Option<i64>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_members_version_via(&exec, group_id).await
+    wxlike_relations::group::group_members_version_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -148,13 +155,15 @@ pub(crate) async fn role_of(
     user_id: &str,
 ) -> Result<Option<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_member_role_via(&exec, group_id, user_id).await
+    wxlike_relations::group::group_member_role_via(&exec, group_id, user_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 pub(crate) async fn members(conn: &StorageConnection, group_id: &str) -> Result<Vec<MemberRow>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    let rows = wxlike_relations::group::group_members_via(&exec, group_id).await
+    let rows = wxlike_relations::group::group_members_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -177,7 +186,8 @@ pub(crate) async fn members_page(
     // `wxlike_relations::group::group_members_page_via` 内逐字保留；这里只做
     // 端口适配与行映射。
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    let rows = wxlike_relations::group::group_members_page_via(&exec, group_id, after_user, limit).await
+    let rows = wxlike_relations::group::group_members_page_via(&exec, group_id, after_user, limit)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -192,7 +202,8 @@ pub(crate) async fn members_page(
 
 pub(crate) async fn summary(conn: &StorageConnection, me: &str) -> Result<Vec<GroupSummary>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    let rows = wxlike_relations::group::group_summary_via(&exec, me).await
+    let rows = wxlike_relations::group::group_summary_via(&exec, me)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows
         .into_iter()
@@ -208,7 +219,8 @@ pub(crate) async fn summary(conn: &StorageConnection, me: &str) -> Result<Vec<Gr
 
 pub(crate) async fn member_count(conn: &StorageConnection, group_id: &str) -> Result<i64> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_member_count_via(&exec, group_id).await
+    wxlike_relations::group::group_member_count_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -218,7 +230,8 @@ pub(crate) async fn has_member(
     user_id: &str,
 ) -> Result<bool> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_has_member_via(&exec, group_id, user_id).await
+    wxlike_relations::group::group_has_member_via(&exec, group_id, user_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -234,7 +247,9 @@ pub(crate) async fn delete_member(
     user_id: &str,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::delete_group_member_via(&exec, group_id, user_id).await.map_err(Into::into)
+    wxlike_relations::group::delete_group_member_via(&exec, group_id, user_id)
+        .await
+        .map_err(Into::into)
 }
 
 /// 成员个人群备注 UPDATE，返回受影响行数（调用方 `ensure_updated`）。
@@ -246,19 +261,22 @@ pub(crate) async fn set_my_remark(
     remark: &str,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::set_group_member_remark_via(&exec, remark, group_id, user_id).await
+    wxlike_relations::group::set_group_member_remark_via(&exec, remark, group_id, user_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 pub(crate) async fn groups_of_user(conn: &StorageConnection, user_id: &str) -> Result<Vec<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_ids_of_user_via(&exec, user_id).await
+    wxlike_relations::group::group_ids_of_user_via(&exec, user_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 pub(crate) async fn owner_of(conn: &StorageConnection, group_id: &str) -> Result<Option<String>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_owner_via(&exec, group_id).await
+    wxlike_relations::group::group_owner_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -270,7 +288,8 @@ pub(crate) async fn rename_group(
     name: &str,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::rename_group_via(&exec, name, group_id).await
+    wxlike_relations::group::rename_group_via(&exec, name, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -283,14 +302,16 @@ pub(crate) async fn set_member_role(
     role: &str,
 ) -> Result<usize> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::set_group_member_role_via(&exec, role, group_id, user_id).await
+    wxlike_relations::group::set_group_member_role_via(&exec, role, group_id, user_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
 /// 群内管理员数量（不含 owner——owner 是独立角色，不占 admin 名额）。
 pub(crate) async fn count_admins(conn: &StorageConnection, group_id: &str) -> Result<i64> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::group_admin_count_via(&exec, group_id).await
+    wxlike_relations::group::group_admin_count_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
 }
 
@@ -302,7 +323,8 @@ pub(crate) async fn set_visibility(
     visibility: &str,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::set_group_visibility_via(&exec, group_id, visibility).await
+    wxlike_relations::group::set_group_visibility_via(&exec, group_id, visibility)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -317,7 +339,8 @@ pub(crate) async fn mark_dissolved(
     actor: &str,
 ) -> Result<()> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    wxlike_relations::group::mark_group_dissolved_via(&exec, group_id, now, actor).await
+    wxlike_relations::group::mark_group_dissolved_via(&exec, group_id, now, actor)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
 }
@@ -327,7 +350,8 @@ pub(crate) async fn meta_of(
     group_id: &str,
 ) -> Result<Option<(String, Option<i64>)>> {
     let exec = wxlike_platform::storage::sql_port::RelExecAdapter(conn);
-    let row = wxlike_relations::group::group_meta_via(&exec, group_id).await
+    let row = wxlike_relations::group::group_meta_via(&exec, group_id)
+        .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(|r| (r.visibility, r.dissolved_at)))
 }
@@ -377,7 +401,8 @@ mod pg_tests {
             "DELETE FROM groups WHERE id LIKE ?1",
         ] {
             conn.execute(sql, params![format!("{PREFIX}%")])
-                .await.expect("cleanup groups");
+                .await
+                .expect("cleanup groups");
         }
     }
 
@@ -395,29 +420,42 @@ mod pg_tests {
 
         // 幂等：同 (user_id,key) 重复写入 DO NOTHING，首条回执保留。
         remember_idempotent(&conn, &owner, "key1", "hash1", r#"{"ok":true}"#, 100)
-            .await.expect("remember");
+            .await
+            .expect("remember");
         let resp = idempotent_response(&conn, &owner, "key1")
-            .await.expect("read")
+            .await
+            .expect("read")
             .expect("some");
         assert_eq!(resp.0, r#"{"ok":true}"#);
         assert_eq!(resp.1, "hash1");
         remember_idempotent(&conn, &owner, "key1", "hash2", r#"{"ok":false}"#, 200)
-            .await.expect("remember dup");
+            .await
+            .expect("remember dup");
         let resp2 = idempotent_response(&conn, &owner, "key1")
-            .await.expect("read2")
+            .await
+            .expect("read2")
             .expect("some");
         assert_eq!(resp2.0, r#"{"ok":true}"#);
         assert_eq!(resp2.1, "hash1");
 
         // 建群 + 两名成员。
-        insert_group(&conn, &g, "PG 群", &owner, 100).await.expect("create group");
+        insert_group(&conn, &g, "PG 群", &owner, 100)
+            .await
+            .expect("create group");
         assert!(group_exists(&conn, &g).await.expect("exists"));
-        let header = group_header(&conn, &g).await.expect("header").expect("some");
+        let header = group_header(&conn, &g)
+            .await
+            .expect("header")
+            .expect("some");
         assert_eq!(header.0, g);
         assert_eq!(header.1, "PG 群");
         assert_eq!(header.2, owner);
-        insert_member(&conn, &g, &owner, "owner", 100).await.expect("member owner");
-        insert_member(&conn, &g, &u2, "member", 200).await.expect("member u2");
+        insert_member(&conn, &g, &owner, "owner", 100)
+            .await
+            .expect("member owner");
+        insert_member(&conn, &g, &u2, "member", 200)
+            .await
+            .expect("member u2");
         assert_eq!(member_count(&conn, &g).await.expect("count"), 2);
         assert!(has_member(&conn, &g, &u2).await.expect("has u2"));
         assert_eq!(
@@ -425,7 +463,10 @@ mod pg_tests {
             Some("owner")
         );
         assert_eq!(members(&conn, &g).await.expect("members").len(), 2);
-        assert!(groups_of_user(&conn, &owner).await.expect("groups").contains(&g));
+        assert!(groups_of_user(&conn, &owner)
+            .await
+            .expect("groups")
+            .contains(&g));
 
         let sum = summary(&conn, &owner).await.expect("summary");
         assert_eq!(sum.len(), 1);
@@ -438,34 +479,51 @@ mod pg_tests {
         assert_eq!(page1.len(), 1);
         assert_eq!(page1[0].user_id, owner);
         let after = page1[0].user_id.clone();
-        let page2 = members_page(&conn, &g, Some(after.as_str()), 10).await.expect("page2");
+        let page2 = members_page(&conn, &g, Some(after.as_str()), 10)
+            .await
+            .expect("page2");
         assert_eq!(page2.len(), 1);
         assert_eq!(page2[0].user_id, u2);
 
         // 事务内锁群行（PG FOR UPDATE 分支）。
         let g_tx = g.clone();
-        db.with_tx(move |c| async move { lock_group_row(&c, &g_tx).await }).await.expect("lock tx");
+        db.with_tx(move |c| async move { lock_group_row(&c, &g_tx).await })
+            .await
+            .expect("lock tx");
 
         // 角色任免、改名、可见性 UPSERT、解散软删、踢人。
-        set_member_role(&conn, &g, &u2, "admin").await.expect("set role");
+        set_member_role(&conn, &g, &u2, "admin")
+            .await
+            .expect("set role");
         assert_eq!(
             role_of(&conn, &g, &u2).await.expect("role u2").as_deref(),
             Some("admin")
         );
         rename_group(&conn, &g, "PG 群改名").await.expect("rename");
         assert_eq!(
-            group_header(&conn, &g).await.expect("header2").expect("some").1,
+            group_header(&conn, &g)
+                .await
+                .expect("header2")
+                .expect("some")
+                .1,
             "PG 群改名"
         );
-        set_visibility(&conn, &g, "private").await.expect("visibility");
+        set_visibility(&conn, &g, "private")
+            .await
+            .expect("visibility");
         let meta = meta_of(&conn, &g).await.expect("meta").expect("some");
         assert_eq!(meta.0, "private");
         assert_eq!(meta.1, None);
-        mark_dissolved(&conn, &g, 300, &owner).await.expect("dissolve");
+        mark_dissolved(&conn, &g, 300, &owner)
+            .await
+            .expect("dissolve");
         let meta2 = meta_of(&conn, &g).await.expect("meta2").expect("some");
         assert_eq!(meta2.0, "private");
         assert_eq!(meta2.1, Some(300));
-        assert_eq!(delete_member(&conn, &g, &u2).await.expect("delete member"), 1);
+        assert_eq!(
+            delete_member(&conn, &g, &u2).await.expect("delete member"),
+            1
+        );
         assert_eq!(member_count(&conn, &g).await.expect("count after"), 1);
 
         cleanup(&conn).await;

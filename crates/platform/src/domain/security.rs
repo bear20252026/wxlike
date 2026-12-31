@@ -139,10 +139,16 @@ const TOTP_SECRET_MAX: usize = 128;
 
 impl Platform {
     /// 登录成功的透明升级：PBKDF2 → argon2id。
-    pub(crate) async fn upgrade_password_to_argon2id(&self, user_id: &str, password: &str) -> Result<()> {
+    pub(crate) async fn upgrade_password_to_argon2id(
+        &self,
+        user_id: &str,
+        password: &str,
+    ) -> Result<()> {
         let phc = hash_argon2id(password)?;
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c).update_password_hash(user_id, &phc).await?;
+        BackendUsersRepo::new(&c)
+            .update_password_hash(user_id, &phc)
+            .await?;
         Ok(())
     }
 
@@ -164,7 +170,9 @@ impl Platform {
             return Err(PlatformError::BadInput("secret too long"));
         }
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c).set_totp_secret(user_id, &secret).await?;
+        BackendUsersRepo::new(&c)
+            .set_totp_secret(user_id, &secret)
+            .await?;
         Ok(secret)
     }
 
@@ -172,12 +180,15 @@ impl Platform {
     /// 条件 UPDATE 内完成（#669 #11），同一步码不能重复确认。
     pub(crate) async fn totp_confirm(&self, user_id: &str, code: &str) -> Result<()> {
         let secret = self
-            .totp_secret_of(user_id).await?
+            .totp_secret_of(user_id)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let c = self.db().acquire();
         match verify_and_consume_totp_step(&secret, code, |step| {
             confirm_totp_step(&c, user_id, step)
-        }).await {
+        })
+        .await
+        {
             Ok(_) => Ok(()),
             Err(TotpConsumeError::InvalidCode) => Err(PlatformError::BadInput("invalid code")),
             Err(TotpConsumeError::Replayed) => {
@@ -191,12 +202,15 @@ impl Platform {
     /// 完成（#669 #11）；同一步码重放被拒。
     pub(crate) async fn totp_disable(&self, user_id: &str, code: &str) -> Result<()> {
         let secret = self
-            .totp_secret_of(user_id).await?
+            .totp_secret_of(user_id)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let c = self.db().acquire();
         match verify_and_consume_totp_step(&secret, code, |step| {
             disable_totp_step(&c, user_id, step)
-        }).await {
+        })
+        .await
+        {
             Ok(_) => Ok(()),
             Err(TotpConsumeError::InvalidCode) => Err(PlatformError::Forbidden),
             Err(TotpConsumeError::Replayed) => {
@@ -228,7 +242,8 @@ impl Platform {
                 let c = self.db().acquire();
                 if verify_and_consume_totp_step(&secret, code, |step| {
                     consume_totp_step(&c, user_id, step)
-                }).await
+                })
+                .await
                 .is_ok()
                 {
                     return Ok(true);
@@ -255,20 +270,24 @@ impl Platform {
             return Err(PlatformError::BadInput("totp code required"));
         };
         let secret = self
-            .totp_secret_of(user_id).await?
+            .totp_secret_of(user_id)
+            .await?
             .ok_or(PlatformError::NotFound)?;
         let outcome = {
             let c = self.db().acquire();
-            verify_and_consume_totp_step(&secret, code, |step| consume_totp_step(&c, user_id, step)).await
+            verify_and_consume_totp_step(&secret, code, |step| consume_totp_step(&c, user_id, step))
+                .await
         };
         match outcome {
             Ok(_) => Ok(()),
             Err(TotpConsumeError::InvalidCode) => {
-                self.audit(user_id, "user.login", user_id, "2fa failed").await;
+                self.audit(user_id, "user.login", user_id, "2fa failed")
+                    .await;
                 Err(PlatformError::BadInput("invalid totp code"))
             }
             Err(TotpConsumeError::Replayed) => {
-                self.audit(user_id, "user.login", user_id, "2fa replay rejected").await;
+                self.audit(user_id, "user.login", user_id, "2fa replay rejected")
+                    .await;
                 Err(PlatformError::BadInput("totp code already used"))
             }
             Err(TotpConsumeError::Consume(e)) => Err(e),
@@ -315,12 +334,18 @@ mod tests {
             .unwrap();
         assert_eq!(algo("bob"), "pbkdf2", "人造遗留行");
         assert_eq!(
-            p.verify_credentials("bob", "legacy-pw").await.unwrap().unwrap(),
+            p.verify_credentials("bob", "legacy-pw")
+                .await
+                .unwrap()
+                .unwrap(),
             "legacy01"
         );
         assert_eq!(algo("bob"), "argon2id", "首次登录成功即透明升级");
         assert_eq!(
-            p.verify_credentials("bob", "legacy-pw").await.unwrap().unwrap(),
+            p.verify_credentials("bob", "legacy-pw")
+                .await
+                .unwrap()
+                .unwrap(),
             "legacy01",
             "升级后旧密码仍可登录"
         );
@@ -424,7 +449,10 @@ mod tests {
         // 第一次登录消费 0 步成功，第二次同码重放被拒。
         let (login_step, code_login) = code_at_offset(0);
         p.totp_check_login(&uid, Some(&code_login)).await.unwrap();
-        let err = p.totp_check_login(&uid, Some(&code_login)).await.unwrap_err();
+        let err = p
+            .totp_check_login(&uid, Some(&code_login))
+            .await
+            .unwrap_err();
         assert!(matches!(err, PlatformError::BadInput(_)), "{err:?}");
 
         // 仓储层条件写：已消费步第二次影响 0 行（SQLite 顺序证明；PG 由

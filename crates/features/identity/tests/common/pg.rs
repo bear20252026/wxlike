@@ -40,9 +40,7 @@ pub fn open_db() -> Db {
 /// 闭包内全部走 `&dyn SqlExec`，与 SQLite 测试里的 `SqliteExec(&conn)` 同一端口。
 /// 闭包返回值 `T` 会被原样带回（测试通常返回 `()`）。
 pub async fn with_pg<T: 'static>(
-    f: impl for<'a> FnOnce(
-        &'a StorageSqlExec<'a>,
-    ) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
+    f: impl for<'a> FnOnce(&'a StorageSqlExec<'a>) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
 ) -> Option<T> {
     // 必须先确认 env 存在再连库：缺 `WXLIKE_TEST_PG_URL` 时在此静默返回 `None`，
     // 由调用方 early-return 跳过；绝不能走到 `open_db()` 内的 expect 而在无 PG 的

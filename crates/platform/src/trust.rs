@@ -29,6 +29,10 @@ async fn check(
     ApiJson(body): ApiJson<CheckBody>,
 ) -> std::result::Result<Json<Decision>, ApiError> {
     let text = body.text;
-    let decision = async { let p = &platform; p.moderate(&text) }.await;
+    let decision = async {
+        let p = &platform;
+        p.moderate(&text)
+    }
+    .await;
     Ok(Json(decision))
 }

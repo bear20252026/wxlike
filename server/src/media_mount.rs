@@ -618,10 +618,14 @@ mod tests {
         // 查无此 token → Ok(None)（匿名），不是 Err。
         assert_eq!(resolver.resolve("not-a-token").await.unwrap(), None);
 
-        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
         let info = resolver
             .resolve(&token)
-            .await.unwrap()
+            .await
+            .unwrap()
             .expect("有效会话应解析出主体");
         assert_eq!(info.user_id, user_id);
         assert_eq!(info.audience, wxlike_api::Audience::User);
@@ -764,7 +768,10 @@ mod tests {
         let platform = platform();
         let (app, _service) = assemble(&platform, None).unwrap();
         let user_id = platform.register("mounted", "pw").await.unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
 
         let anonymous = app
             .clone()
@@ -821,7 +828,10 @@ mod tests {
         let platform = platform();
         let (app, _service) = assemble(&platform, None).unwrap();
         let user_id = platform.register("parts", "pw").await.unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).await.unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
 
         for uri in [
             "/api/v1/uploads/up-missing/parts?part_no=1&total=1",

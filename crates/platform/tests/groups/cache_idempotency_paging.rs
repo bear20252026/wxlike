@@ -11,7 +11,8 @@ async fn membership_cache_invalidates_on_change() {
     let carol = state.register("carol", "pw").await.unwrap();
     let id = state
         .create_group(&alice, "g", std::slice::from_ref(&bob))
-        .await.unwrap();
+        .await
+        .unwrap();
 
     let first = state.cached_members(&id).await.unwrap().unwrap();
     assert_eq!(first.len(), 2);
@@ -19,7 +20,8 @@ async fn membership_cache_invalidates_on_change() {
 
     state
         .add_members(&id, &alice, std::slice::from_ref(&carol))
-        .await.unwrap();
+        .await
+        .unwrap();
     let after = state.cached_members(&id).await.unwrap().unwrap();
     assert_eq!(after.len(), 3, "cache dropped, not served stale");
     assert!(after.contains(&carol));

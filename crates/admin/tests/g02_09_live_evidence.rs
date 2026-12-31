@@ -168,7 +168,8 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
     let receipt = env
         .platform
         .admin_suspend_direct(&admin_token, &victim, "spam", None, "ops", "live-1")
-        .await.expect("Admin 会话令牌应打通进程内治理域");
+        .await
+        .expect("Admin 会话令牌应打通进程内治理域");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
     let revoked = receipt["sessions_revoked"].as_u64().unwrap();
     assert!(revoked >= 1, "封禁应撤销至少一个会话: {receipt}");
@@ -201,7 +202,8 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
             "ops",
             "live-1",
         )
-        .await.unwrap_err();
+        .await
+        .unwrap_err();
     assert_eq!(err.status.as_u16(), 401, "静态令牌不该打通治理面: {err}");
 }
 
@@ -211,7 +213,11 @@ async fn admin_session_token_authorizes_live_platform_suspend() {
 async fn adminx_platform_token_drives_suspend_in_process() {
     let env = live("g02-09-adminx").await;
     let victim = env.platform.register("live-victim-2", "pw").await.unwrap();
-    let operator = env.platform.register("live-operator-2", "pw").await.unwrap();
+    let operator = env
+        .platform
+        .register("live-operator-2", "pw")
+        .await
+        .unwrap();
     login(&env.base, "live-victim-2").await;
 
     let admin_token = admin_session_token(&env.db, &operator);
@@ -236,7 +242,8 @@ async fn adminx_platform_token_drives_suspend_in_process() {
     let receipt = env
         .platform
         .admin_suspend_direct(&admin_token, &victim, "spam", None, "ops", "live-2")
-        .await.expect("Admin 会话令牌应打通治理域");
+        .await
+        .expect("Admin 会话令牌应打通治理域");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
     let revoked = receipt["sessions_revoked"].as_u64().unwrap();
     assert!(revoked >= 1, "adminx 直调应撤掉会话: {receipt}");
@@ -252,7 +259,8 @@ async fn adminx_platform_token_drives_suspend_in_process() {
             "ops",
             "live-2",
         )
-        .await.unwrap_err();
+        .await
+        .unwrap_err();
     assert_eq!(err.status.as_u16(), 401, "{err}");
 
     // (c) 完整 adminx HTTP 面：G14 两阶段处置（preview → confirm）也走同一个

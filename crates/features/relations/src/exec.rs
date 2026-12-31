@@ -92,26 +92,24 @@ impl RelValue {
 /// （PG 原生 `sqlx` `.await`、SQLite `spawn_blocking`）；域内测试的
 /// [`Connection`] 适配器在方法调用当下同步完成查询，再返回不捕获连接的
 /// ready future，不给生产执行器引入阻塞路径。
+pub type RelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
 pub trait RelExec {
-    fn exec<'a>(
-        &'a self,
-        sql: &'a str,
-        params: &'a [RelParam],
-    ) -> Pin<Box<dyn Future<Output = Result<usize>> + Send + 'a>>;
+    fn exec<'a>(&'a self, sql: &'a str, params: &'a [RelParam]) -> RelFuture<'a, usize>;
 
     fn query<'a>(
         &'a self,
         sql: &'a str,
         params: &'a [RelParam],
         kinds: &'a [RelKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<RelValue>>>> + Send + 'a>>;
+    ) -> RelFuture<'a, Option<Vec<RelValue>>>;
 
     fn query_many<'a>(
         &'a self,
         sql: &'a str,
         params: &'a [RelParam],
         kinds: &'a [RelKind],
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<RelValue>>>> + Send + 'a>>;
+    ) -> RelFuture<'a, Vec<Vec<RelValue>>>;
 
     /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
     /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
@@ -120,7 +118,7 @@ pub trait RelExec {
         sql: &'a str,
         params: &'a [RelParam],
         returning_col: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
+    ) -> RelFuture<'a, i64>;
 }
 
 impl RelExec for Connection {

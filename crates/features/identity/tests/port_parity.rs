@@ -14,9 +14,9 @@
 mod common;
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::collections::VecDeque;
 
 use wxlike_identity::sqlport::{ColKind, SqlExec, SqlParam, SqlValue, SqliteExec};
 use wxlike_identity::{governance, preferences, qr_login, refresh, session, Audience, IdError};
@@ -75,7 +75,8 @@ impl SqlExec for ScriptedExec {
         _sql: &'a str,
         _params: &'a [SqlParam],
         _kinds: &'a [ColKind],
-    ) -> Pin<Box<dyn Future<Output = wxlike_identity::Result<Option<Vec<SqlValue>>>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = wxlike_identity::Result<Option<Vec<SqlValue>>>> + Send + 'a>>
+    {
         let res = match self.pop("query") {
             Reply::Query(v) => Ok(v),
             Reply::Err(e) => Err(e),
@@ -89,7 +90,8 @@ impl SqlExec for ScriptedExec {
         _sql: &'a str,
         _params: &'a [SqlParam],
         _kinds: &'a [ColKind],
-    ) -> Pin<Box<dyn Future<Output = wxlike_identity::Result<Vec<Vec<SqlValue>>>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = wxlike_identity::Result<Vec<Vec<SqlValue>>>> + Send + 'a>>
+    {
         let res = match self.pop("query_many") {
             Reply::QueryMany(v) => Ok(v),
             Reply::Err(e) => Err(e),
@@ -157,15 +159,21 @@ async fn preferences_claim_cancel_list_parity() {
     // claim 成功：空队列 -> Ok(None)。
     let conn = common::db();
     assert!(preferences::claim_with(&SqliteExec(&conn), 1000)
-        .await.unwrap()
+        .await
+        .unwrap()
         .is_none());
     let fake = ScriptedExec::new(vec![Reply::QueryMany(vec![])]);
-    assert!(preferences::claim_with(&fake, 1000).await.unwrap().is_none());
+    assert!(preferences::claim_with(&fake, 1000)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(fake.remaining(), 0);
 
     // claim 错误：存储层 Db（缺表），两边同 tag。
     let raw = rusqlite::Connection::open_in_memory().expect("open raw db");
-    let e_sql = preferences::claim_with(&SqliteExec(&raw), 1000).await.unwrap_err();
+    let e_sql = preferences::claim_with(&SqliteExec(&raw), 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "Db");
     let fake = ScriptedExec::new(vec![Reply::Err(db_error())]);
     let e_fake = preferences::claim_with(&fake, 1000).await.unwrap_err();
@@ -174,8 +182,12 @@ async fn preferences_claim_cancel_list_parity() {
 
     // cancel 成功：queued export 作业 -> cancelled。
     let conn = common::db();
-    let job = preferences::request_export_with(&SqliteExec(&conn), "u1", 1000).await.unwrap();
-    let cancelled = preferences::cancel_with(&SqliteExec(&conn), &job.id, "u1", 1100).await.unwrap();
+    let job = preferences::request_export_with(&SqliteExec(&conn), "u1", 1000)
+        .await
+        .unwrap();
+    let cancelled = preferences::cancel_with(&SqliteExec(&conn), &job.id, "u1", 1100)
+        .await
+        .unwrap();
     assert_eq!(format!("{:?}", cancelled.status), "Cancelled");
     assert_eq!(cancelled.user_id, "u1");
 
@@ -204,17 +216,23 @@ async fn preferences_claim_cancel_list_parity() {
         Reply::Exec(1),
         Reply::Query(Some(cancelled_row)),
     ]);
-    let fc = preferences::cancel_with(&fake, "j1", "u1", 1100).await.unwrap();
+    let fc = preferences::cancel_with(&fake, "j1", "u1", 1100)
+        .await
+        .unwrap();
     assert_eq!(format!("{:?}", fc.status), "Cancelled");
     assert_eq!(fc.user_id, "u1");
     assert_eq!(fake.remaining(), 0);
 
     // cancel 错误：作业不存在 -> NotFound。
     let conn = common::db();
-    let e_sql = preferences::cancel_with(&SqliteExec(&conn), "nope", "u1", 1000).await.unwrap_err();
+    let e_sql = preferences::cancel_with(&SqliteExec(&conn), "nope", "u1", 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "NotFound");
     let fake = ScriptedExec::new(vec![Reply::Query(None)]);
-    let e_fake = preferences::cancel_with(&fake, "nope", "u1", 1000).await.unwrap_err();
+    let e_fake = preferences::cancel_with(&fake, "nope", "u1", 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_fake), "NotFound");
     assert_eq!(fake.remaining(), 0);
 
@@ -234,7 +252,8 @@ async fn preferences_claim_cancel_list_parity() {
     .unwrap();
     assert_eq!(
         preferences::list_with(&SqliteExec(&conn), "u1")
-            .await.unwrap()
+            .await
+            .unwrap()
             .len(),
         2
     );
@@ -272,7 +291,9 @@ async fn preferences_claim_cancel_list_parity() {
         [],
     )
     .unwrap();
-    let e_sql = preferences::list_with(&SqliteExec(&conn), "u1").await.unwrap_err();
+    let e_sql = preferences::list_with(&SqliteExec(&conn), "u1")
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "Corrupt");
     let bad_row = vec![
         text("jbad"),
@@ -303,7 +324,8 @@ async fn refresh_rotate_parity() {
         Audience::User,
         1000,
     )
-    .await.unwrap();
+    .await
+    .unwrap();
     conn.execute(
         "INSERT INTO sessions(token,user_id,created_at,expires_at,sid,device_id,device_name,ip,\
          last_seen,audience) VALUES('t','u1',1,99999,'sid1','dev1','','127.0.0.1',1,'user')",
@@ -317,7 +339,9 @@ async fn refresh_rotate_parity() {
     )
     .unwrap();
     let tx = conn.unchecked_transaction().unwrap();
-    let out = refresh::rotate_outcome_with(&SqliteExec(&tx), &raw, 2000).await.unwrap();
+    let out = refresh::rotate_outcome_with(&SqliteExec(&tx), &raw, 2000)
+        .await
+        .unwrap();
     tx.commit().unwrap();
     let rotated = match out {
         refresh::RotateOutcome::Rotated(r) => r,
@@ -366,7 +390,9 @@ async fn refresh_rotate_parity() {
         Reply::Query(Some(vec![int(1)])),
         Reply::Exec(1),
     ]);
-    let out = refresh::rotate_outcome_with(&fake, "raw", 2000).await.unwrap();
+    let out = refresh::rotate_outcome_with(&fake, "raw", 2000)
+        .await
+        .unwrap();
     let fr = match out {
         refresh::RotateOutcome::Rotated(r) => r,
         other => panic!("expected Rotated, got {other:?}"),
@@ -394,13 +420,17 @@ async fn refresh_rotate_parity() {
 
     // 错误路径：未知 token -> Rejected(Unknown)（域内拒绝，非存储错误）。
     let conn = common::db();
-    let out = refresh::rotate_outcome_with(&SqliteExec(&conn), "unknown", 1000).await.unwrap();
+    let out = refresh::rotate_outcome_with(&SqliteExec(&conn), "unknown", 1000)
+        .await
+        .unwrap();
     assert!(matches!(
         out,
         refresh::RotateOutcome::Rejected(refresh::RotateReject::Unknown)
     ));
     let fake = ScriptedExec::new(vec![Reply::Query(None)]);
-    let out = refresh::rotate_outcome_with(&fake, "unknown", 1000).await.unwrap();
+    let out = refresh::rotate_outcome_with(&fake, "unknown", 1000)
+        .await
+        .unwrap();
     assert!(matches!(
         out,
         refresh::RotateOutcome::Rejected(refresh::RotateReject::Unknown)
@@ -413,9 +443,13 @@ async fn refresh_rotate_parity() {
 async fn ensure_user_active_parity() {
     // 成功：无治理行 = active -> Ok(())。
     let conn = common::db();
-    governance::ensure_user_active_with(&SqliteExec(&conn), "u1", 1000).await.unwrap();
+    governance::ensure_user_active_with(&SqliteExec(&conn), "u1", 1000)
+        .await
+        .unwrap();
     let fake = ScriptedExec::new(vec![Reply::Query(None)]);
-    governance::ensure_user_active_with(&fake, "u1", 1000).await.unwrap();
+    governance::ensure_user_active_with(&fake, "u1", 1000)
+        .await
+        .unwrap();
     assert_eq!(fake.remaining(), 0);
 
     // 错误：未到期封禁 -> Forbidden。
@@ -426,10 +460,14 @@ async fn ensure_user_active_parity() {
         [],
     )
     .unwrap();
-    let e_sql = governance::ensure_user_active_with(&SqliteExec(&conn), "u1", 1000).await.unwrap_err();
+    let e_sql = governance::ensure_user_active_with(&SqliteExec(&conn), "u1", 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "Forbidden");
     let fake = ScriptedExec::new(vec![Reply::Query(Some(vec![int(1), int(0), int(99999)]))]);
-    let e_fake = governance::ensure_user_active_with(&fake, "u1", 1000).await.unwrap_err();
+    let e_fake = governance::ensure_user_active_with(&fake, "u1", 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_fake), "Forbidden");
     assert_eq!(fake.remaining(), 0);
 }
@@ -439,7 +477,9 @@ async fn ensure_user_active_parity() {
 async fn qr_login_refresh_parity() {
     // 成功：pending + 正确 verifier -> 新 Ticket；稳定字段（过期时间/轮询间隔）一致。
     let conn = common::db();
-    let ticket = qr_login::create_with(&SqliteExec(&conn), 1000).await.unwrap();
+    let ticket = qr_login::create_with(&SqliteExec(&conn), 1000)
+        .await
+        .unwrap();
     qr_login::bind_with(
         &SqliteExec(&conn),
         &qr_login::QrBindInput {
@@ -453,8 +493,11 @@ async fn qr_login_refresh_parity() {
             now: 1000,
         },
     )
-    .await.unwrap();
-    let refreshed = qr_login::refresh_with(&SqliteExec(&conn), &ticket.id, VERIFIER, 2000).await.unwrap();
+    .await
+    .unwrap();
+    let refreshed = qr_login::refresh_with(&SqliteExec(&conn), &ticket.id, VERIFIER, 2000)
+        .await
+        .unwrap();
     assert_eq!(refreshed.poll_interval_ms, qr_login::POLL_INTERVAL_MS);
     assert_eq!(refreshed.expires_at, 2000 + qr_login::QR_TTL_MS);
 
@@ -475,7 +518,9 @@ async fn qr_login_refresh_parity() {
         Reply::Exec(1), // 旧 challenge 置 expired
         Reply::Exec(1), // 插入新 challenge
     ]);
-    let fr = qr_login::refresh_with(&fake, "q1", VERIFIER, 2000).await.unwrap();
+    let fr = qr_login::refresh_with(&fake, "q1", VERIFIER, 2000)
+        .await
+        .unwrap();
     assert_eq!(fr.poll_interval_ms, qr_login::POLL_INTERVAL_MS);
     assert_eq!(fr.expires_at, 2000 + qr_login::QR_TTL_MS);
     assert!(!fr.id.is_empty() && !fr.secret.is_empty());
@@ -483,10 +528,14 @@ async fn qr_login_refresh_parity() {
 
     // 错误：未知 challenge -> NotFound。
     let conn = common::db();
-    let e_sql = qr_login::refresh_with(&SqliteExec(&conn), "missing", VERIFIER, 1000).await.unwrap_err();
+    let e_sql = qr_login::refresh_with(&SqliteExec(&conn), "missing", VERIFIER, 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "NotFound");
     let fake = ScriptedExec::new(vec![Reply::Query(None)]);
-    let e_fake = qr_login::refresh_with(&fake, "missing", VERIFIER, 1000).await.unwrap_err();
+    let e_fake = qr_login::refresh_with(&fake, "missing", VERIFIER, 1000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_fake), "NotFound");
     assert_eq!(fake.remaining(), 0);
 }
@@ -502,7 +551,9 @@ async fn session_rotate_serial_parity() {
     )
     .unwrap();
     assert_eq!(
-        session::rotate_serial_with(&SqliteExec(&conn), 2000).await.unwrap(),
+        session::rotate_serial_with(&SqliteExec(&conn), 2000)
+            .await
+            .unwrap(),
         6
     );
     let fake = ScriptedExec::new(vec![Reply::Query(Some(vec![int(6)]))]);
@@ -511,7 +562,9 @@ async fn session_rotate_serial_parity() {
 
     // 错误：缺表 -> Db，两边同 tag。
     let raw = rusqlite::Connection::open_in_memory().expect("open raw db");
-    let e_sql = session::rotate_serial_with(&SqliteExec(&raw), 2000).await.unwrap_err();
+    let e_sql = session::rotate_serial_with(&SqliteExec(&raw), 2000)
+        .await
+        .unwrap_err();
     assert_eq!(err_tag(&e_sql), "Db");
     let fake = ScriptedExec::new(vec![Reply::Err(db_error())]);
     let e_fake = session::rotate_serial_with(&fake, 2000).await.unwrap_err();

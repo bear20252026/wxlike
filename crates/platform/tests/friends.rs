@@ -19,7 +19,11 @@ async fn scene() -> (PlatformState, Recorder) {
 }
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("rt").block_on(f)
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(f)
 }
 
 #[tokio::test]
@@ -242,7 +246,8 @@ async fn concurrent_declines_write_one_log_pair() {
         for user in [&alice, &bob] {
             let declined = state
                 .changes(user, 0, 100)
-                .await.unwrap()
+                .await
+                .unwrap()
                 .iter()
                 .filter(|c| c.kind == "declined")
                 .count();
@@ -778,12 +783,23 @@ async fn domain_api_directly_persists_without_a_sink() {
         vec!["request", "accepted"]
     );
     assert_eq!(state.changes_head(&alice).await.unwrap(), entries[1].seq);
-    assert_eq!(state.changes(&alice, entries[0].seq, 10).await.unwrap().len(), 1);
+    assert_eq!(
+        state
+            .changes(&alice, entries[0].seq, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     // self, unknown target and malformed ids are refused at the domain layer too
     assert!(state.send_friend_request(&alice, &alice, "").await.is_err());
     assert!(state.send_friend_request(&alice, "zz!", "").await.is_err());
     assert!(state
         .send_friend_request(&alice, "ffffffffffffffff", "")
-        .await.is_err());
-    assert!(state.accept_request(&alice, "0000000000000000").await.is_err());
+        .await
+        .is_err());
+    assert!(state
+        .accept_request(&alice, "0000000000000000")
+        .await
+        .is_err());
 }

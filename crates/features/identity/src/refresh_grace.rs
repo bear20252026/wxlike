@@ -49,7 +49,8 @@ pub(crate) async fn insert_successor<E: SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Int(expires_at),
         ],
-    ).await?;
+    )
+    .await?;
     Ok(Rotated {
         sid: row.sid.clone(),
         user_id: row.user_id.clone(),
@@ -65,12 +66,18 @@ pub(crate) async fn insert_successor<E: SqlExec + ?Sized>(
 ///
 /// 不能简单用 `row.generation + 1`：宽限补发时被重试的旧行不是链头，
 /// 直接 +1 会和已经发出的后继撞号，让"代数递增"这个不变量失真。
-async fn next_generation_with<E: SqlExec + ?Sized>(exec: &E, sid: &str, fallback: i64) -> Result<i64> {
-    let rows = exec.query(
-        "SELECT MAX(generation) FROM identity_refresh WHERE sid = ?1",
-        &[SqlParam::Text(sid.to_string())],
-        &[ColKind::OptInt],
-    ).await?;
+async fn next_generation_with<E: SqlExec + ?Sized>(
+    exec: &E,
+    sid: &str,
+    fallback: i64,
+) -> Result<i64> {
+    let rows = exec
+        .query(
+            "SELECT MAX(generation) FROM identity_refresh WHERE sid = ?1",
+            &[SqlParam::Text(sid.to_string())],
+            &[ColKind::OptInt],
+        )
+        .await?;
     let max = rows
         .map(|values| {
             values
@@ -90,10 +97,12 @@ pub(crate) async fn mint_successor_with<E: SqlExec + ?Sized>(
     row: &ChainRow,
     now: i64,
 ) -> Result<Option<Rotated>> {
-    let n = exec.exec(
-        "UPDATE identity_refresh SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL",
-        &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
-    ).await?;
+    let n = exec
+        .exec(
+            "UPDATE identity_refresh SET used_at = ?2 WHERE token_hash = ?1 AND used_at IS NULL",
+            &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
+        )
+        .await?;
     if n != 1 {
         return Ok(None);
     }
@@ -109,10 +118,12 @@ pub(crate) async fn mint_grace_successor_with<E: SqlExec + ?Sized>(
     row: &ChainRow,
     now: i64,
 ) -> Result<Option<Rotated>> {
-    let n = exec.exec(
-        "UPDATE identity_refresh SET grace_at = ?2 WHERE token_hash = ?1 AND grace_at IS NULL",
-        &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
-    ).await?;
+    let n = exec
+        .exec(
+            "UPDATE identity_refresh SET grace_at = ?2 WHERE token_hash = ?1 AND grace_at IS NULL",
+            &[SqlParam::Text(row.token_hash.clone()), SqlParam::Int(now)],
+        )
+        .await?;
     if n != 1 {
         return Ok(None);
     }

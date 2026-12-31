@@ -101,7 +101,8 @@ impl Platform {
             &bundle.signature,
             &otks,
             wxlike_core::types::now_ms() as i64,
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -118,7 +119,8 @@ impl Platform {
             return Ok(true);
         }
         // #684 3B-2f：好友/拉黑事实经关系事实端口（server RelationsService 注入）。
-        if self.rel_is_blocked(caller, target).await? || self.rel_is_blocked(target, caller).await? {
+        if self.rel_is_blocked(caller, target).await? || self.rel_is_blocked(target, caller).await?
+        {
             return Ok(false);
         }
         if self.rel_are_friends(caller, target).await? {
@@ -172,30 +174,32 @@ impl Platform {
         // 前者提交后的最新数组；SQLite 由 `Db::with_tx` 持有的互斥锁串行化。
         // 旧实现用池句柄 `acquire()` 无事务无行锁，PG 并发会把同一把 OTK
         // 发给多个调用方（issue #634 P0-3）。
-        self.db().with_tx( move |c| async move { 
-            let Some(row) = claim_bundle_row(&c, user_id).await? else {
-                return Ok(None);
-            };
-            let mut pairs = parse_otk_pairs(&row.otks)?;
-            let claimed = pairs.pop().unwrap_or_default();
-            update_otks(&c, user_id, &serde_json::to_string(&pairs)?, now).await?;
-            Ok(Some(PreKeyBundle {
-                user_id: user_id.to_string(),
-                identity: row.identity,
-                identity_signing: row.identity_signing,
-                signature: row.signature,
-                one_time_keys: if claimed.0.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![claimed.0]
-                },
-                one_time_key_signatures: if claimed.1.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![claimed.1]
-                },
-            }))
-         } ).await
+        self.db()
+            .with_tx(move |c| async move {
+                let Some(row) = claim_bundle_row(&c, user_id).await? else {
+                    return Ok(None);
+                };
+                let mut pairs = parse_otk_pairs(&row.otks)?;
+                let claimed = pairs.pop().unwrap_or_default();
+                update_otks(&c, user_id, &serde_json::to_string(&pairs)?, now).await?;
+                Ok(Some(PreKeyBundle {
+                    user_id: user_id.to_string(),
+                    identity: row.identity,
+                    identity_signing: row.identity_signing,
+                    signature: row.signature,
+                    one_time_keys: if claimed.0.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![claimed.0]
+                    },
+                    one_time_key_signatures: if claimed.1.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![claimed.1]
+                    },
+                }))
+            })
+            .await
     }
 }
 
@@ -233,7 +237,8 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 crate::test_block_on(async move {
                     p.claim_key(&uid)
-                        .await.expect("claim must not error")
+                        .await
+                        .expect("claim must not error")
                         .and_then(|b| b.one_time_keys.into_iter().next())
                 })
             }));
@@ -255,7 +260,8 @@ mod tests {
 
         let drained = platform
             .claim_key(&alice)
-            .await.unwrap()
+            .await
+            .unwrap()
             .expect("bundle row remains");
         assert!(
             drained.one_time_keys.is_empty(),

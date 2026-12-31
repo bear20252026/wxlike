@@ -50,11 +50,7 @@ async fn issue_recovery(
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
-    if s.platform
-        .totp_enabled(&me)
-        .await
-        .map_err(ApiError::from)?
-    {
+    if s.platform.totp_enabled(&me).await.map_err(ApiError::from)? {
         return Err(ApiError::new(
             StatusCode::PRECONDITION_REQUIRED,
             "totp code required to issue a recovery code",

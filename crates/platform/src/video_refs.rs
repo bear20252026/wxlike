@@ -22,9 +22,10 @@ async fn callback(
     headers: HeaderMap,
     ApiJson(body): ApiJson<CallbackBody>,
 ) -> std::result::Result<Json<VideoRefView>, ApiError> {
-    let view = async { let p = &platform; 
+    let view = async {
+        let p = &platform;
         store_callback(p, &headers, body).await.map_err(explain)
-     }
+    }
     .await?;
     Ok(Json(view))
 }
@@ -33,7 +34,11 @@ async fn get_ref(
     State(platform): State<PlatformState>,
     Path(video_id): Path<String>,
 ) -> std::result::Result<Json<VideoRefView>, ApiError> {
-    let view = async { let p = &platform; p.video_ref(&video_id) }.await.await?;
+    let view = async {
+        let p = &platform;
+        p.video_ref(&video_id).await
+    }
+    .await?;
     view.map(Json)
         .ok_or_else(|| ApiError::from(PlatformError::NotFound))
 }

@@ -34,10 +34,12 @@ async fn fx() -> Fx {
     p.join_community(&community, &admin).await.unwrap();
     p.join_community(&community, &member).await.unwrap();
     p.set_member_role(&community, &owner, &admin, "admin")
-        .await.unwrap();
+        .await
+        .unwrap();
     let channel = p
         .create_channel(&community, &owner, "综合", "text")
-        .await.unwrap();
+        .await
+        .unwrap();
     Fx {
         p: p.shared(),
         community,
@@ -61,7 +63,8 @@ async fn member_only_gets_post_message() {
             &f.member,
             wxlike_platform::perms::Perm::ManageChannel
         )
-        .await.unwrap());
+        .await
+        .unwrap());
     assert!(f
         .p
         .can(
@@ -69,7 +72,8 @@ async fn member_only_gets_post_message() {
             &f.member,
             wxlike_platform::perms::Perm::PostMessage
         )
-        .await.unwrap());
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
@@ -78,7 +82,8 @@ async fn outsider_has_no_perms_but_no_error() {
     assert!(f
         .p
         .effective_perms(&f.community, &f.outsider)
-        .await.unwrap()
+        .await
+        .unwrap()
         .is_empty());
     assert!(!f
         .p
@@ -87,7 +92,8 @@ async fn outsider_has_no_perms_but_no_error() {
             &f.outsider,
             wxlike_platform::perms::Perm::PostMessage
         )
-        .await.unwrap());
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
@@ -97,10 +103,12 @@ async fn admin_cannot_grant_admin_owner_can() {
     assert!(f
         .p
         .set_member_role(&f.community, &f.admin, &f.member, "admin")
-        .await.is_err());
+        .await
+        .is_err());
     // 群主可以
     f.p.set_member_role(&f.community, &f.owner, &f.member, "admin")
-        .await.unwrap();
+        .await
+        .unwrap();
     let perms = f.p.effective_perms(&f.community, &f.member).await.unwrap();
     assert!(perms.contains(&"manage-channel"));
     assert!(!perms.contains(&"manage-roles"), "管理员也没有提权权限");
@@ -112,19 +120,23 @@ async fn admin_can_demote_member_but_not_peer_admin() {
     let carol = f.p.register("carol", "pw").await.unwrap();
     f.p.join_community(&f.community, &carol).await.unwrap();
     f.p.set_member_role(&f.community, &f.owner, &carol, "admin")
-        .await.unwrap();
+        .await
+        .unwrap();
 
     // admin 降级普通成员：可以
     f.p.set_member_role(&f.community, &f.admin, &f.member, "member")
-        .await.unwrap();
+        .await
+        .unwrap();
     // admin 降级另一个 admin：不行（内斗防护）
     assert!(f
         .p
         .set_member_role(&f.community, &f.admin, &carol, "member")
-        .await.is_err());
+        .await
+        .is_err());
     // 群主可以
     f.p.set_member_role(&f.community, &f.owner, &carol, "member")
-        .await.unwrap();
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -133,20 +145,28 @@ async fn cannot_demote_owner() {
     assert!(f
         .p
         .set_member_role(&f.community, &f.owner, &f.owner, "member")
-        .await.is_err());
+        .await
+        .is_err());
 }
 
 #[tokio::test]
 async fn kick_rules() {
     let f = fx().await;
     // 普通成员踢不动人
-    assert!(f.p.kick_member(&f.community, &f.member, &f.admin).await.is_err());
+    assert!(f
+        .p
+        .kick_member(&f.community, &f.member, &f.admin)
+        .await
+        .is_err());
     // 管理员能踢普通成员
-    f.p.kick_member(&f.community, &f.admin, &f.member).await.unwrap();
+    f.p.kick_member(&f.community, &f.admin, &f.member)
+        .await
+        .unwrap();
     assert!(f
         .p
         .effective_perms(&f.community, &f.member)
-        .await.unwrap()
+        .await
+        .unwrap()
         .is_empty());
     // 踢完就不在社区里了
     assert!(!f
@@ -156,17 +176,29 @@ async fn kick_rules() {
             &f.member,
             wxlike_platform::perms::Perm::PostMessage
         )
-        .await.unwrap());
+        .await
+        .unwrap());
 
     // 管理员之间不能互踢，群主可以
     let carol = f.p.register("carol", "pw").await.unwrap();
     f.p.join_community(&f.community, &carol).await.unwrap();
     f.p.set_member_role(&f.community, &f.owner, &carol, "admin")
-        .await.unwrap();
-    assert!(f.p.kick_member(&f.community, &f.admin, &carol).await.is_err());
-    f.p.kick_member(&f.community, &f.owner, &carol).await.unwrap();
+        .await
+        .unwrap();
+    assert!(f
+        .p
+        .kick_member(&f.community, &f.admin, &carol)
+        .await
+        .is_err());
+    f.p.kick_member(&f.community, &f.owner, &carol)
+        .await
+        .unwrap();
     // 群主永远踢不掉
-    assert!(f.p.kick_member(&f.community, &f.owner, &f.owner).await.is_err());
+    assert!(f
+        .p
+        .kick_member(&f.community, &f.owner, &f.owner)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -175,18 +207,22 @@ async fn channel_rename_requires_manage_channel() {
     assert!(f
         .p
         .update_channel(&f.channel, &f.member, Some("改名"), None)
-        .await.is_err());
+        .await
+        .is_err());
     assert!(f
         .p
         .update_channel(&f.channel, &f.outsider, Some("改名"), None)
-        .await.is_err());
+        .await
+        .is_err());
     f.p.update_channel(&f.channel, &f.admin, Some("公告板"), Some("announce"))
-        .await.unwrap();
+        .await
+        .unwrap();
     // 非法类型被拒
     assert!(f
         .p
         .update_channel(&f.channel, &f.admin, None, Some("hologram"))
-        .await.is_err());
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -194,7 +230,8 @@ async fn announce_channel_blocks_member_posts() {
     let f = fx().await;
     let ann =
         f.p.create_channel(&f.community, &f.owner, "公告", "announce")
-            .await.unwrap();
+            .await
+            .unwrap();
     assert!(
         !f.p.channel_send_allowed(&ann, &f.member).await.unwrap(),
         "成员不能发公告频道"
@@ -204,7 +241,11 @@ async fn announce_channel_blocks_member_posts() {
         "管理员可以"
     );
     // 普通频道成员可以
-    assert!(f.p.channel_send_allowed(&f.channel, &f.member).await.unwrap());
+    assert!(f
+        .p
+        .channel_send_allowed(&f.channel, &f.member)
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
@@ -223,11 +264,15 @@ async fn http_surface() {
     let state = platform();
     let (owner, to) = signup(&app(state.clone()), "o").await;
     let (member, tm) = signup(&app(state.clone()), "m").await;
-    let community = state.create_community(&owner, "HTTP 社区", 10).await.unwrap();
+    let community = state
+        .create_community(&owner, "HTTP 社区", 10)
+        .await
+        .unwrap();
     state.join_community(&community, &member).await.unwrap();
     let channel = state
         .create_channel(&community, &owner, "c", "text")
-        .await.unwrap();
+        .await
+        .unwrap();
     let app: Router = app(state);
 
     // 我的权限：owner 全量、member 只有 post-message

@@ -114,7 +114,11 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// 提取器共享核心：取 resolver → 解析令牌 → 判定受众，失败统一映射为 [`ApiError`]。
-async fn resolve_session<S>(parts: &Parts, state: &S, required: Audience) -> Result<SessionInfo, ApiError>
+async fn resolve_session<S>(
+    parts: &Parts,
+    state: &S,
+    required: Audience,
+) -> Result<SessionInfo, ApiError>
 where
     S: Send + Sync,
     Arc<dyn SessionResolver>: FromRef<S>,

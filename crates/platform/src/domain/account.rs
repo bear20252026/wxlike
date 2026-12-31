@@ -223,7 +223,9 @@ impl Platform {
     /// `(user_id, sid, purpose)`，空 sid 的授权一旦签发，任何"同样取不到 sid"的
     /// 请求都能消费它——通行证就此与设备脱钩。本卡不复用那个兜底。
     pub(crate) async fn account_sid(&self, token: &str) -> Result<String> {
-        self.session_sid(token).await?.ok_or(PlatformError::Unauthorized)
+        self.session_sid(token)
+            .await?
+            .ok_or(PlatformError::Unauthorized)
     }
 
     /// step-up 的口令闸门（固定窗口 + 封禁，规则本体在 `identity::throttle`）。
@@ -324,7 +326,9 @@ impl Platform {
     pub async fn account_job(&self, user_id: &str, job_id: &str) -> Result<Job> {
         validate_id(job_id)?;
         let c = self.db().acquire();
-        let job = account_jobs::job(&c, job_id).await?.ok_or(PlatformError::NotFound)?;
+        let job = account_jobs::job(&c, job_id)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         if job.user_id != user_id {
             return Err(PlatformError::NotFound);
         }
@@ -337,14 +341,12 @@ impl Platform {
     }
 
     /// 为已完成的导出签一个短时单次下载令牌。未完成 → 403（`export not ready`）。
-    pub async fn create_export_link(
-        &self,
-        user_id: &str,
-        job_id: &str,
-    ) -> Result<(String, i64)> {
+    pub async fn create_export_link(&self, user_id: &str, job_id: &str) -> Result<(String, i64)> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let job = account_jobs::job(&c, job_id).await?.ok_or(PlatformError::NotFound)?;
+        let job = account_jobs::job(&c, job_id)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         if job.user_id != user_id {
             return Err(PlatformError::NotFound);
         }

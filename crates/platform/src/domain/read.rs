@@ -70,7 +70,6 @@ impl PendingMemberSnapshot {
                 .await,
         )
     }
-
 }
 
 /// 直聊 id 的两半；不是恰好 `d-a~b` 形状就返回 `None`。
@@ -119,7 +118,11 @@ impl Platform {
 
     /// 登记会话属主（建群 / 建频道时调用）。幂等。
     /// #684 3B-2f：关系域建群路径迁入 server 后仍需登记属主，提升为 `pub`。
-    pub(crate) async fn set_owner_kind(&self, conv: &str, kind: wxlike_message::OwnerType) -> Result<()> {
+    pub(crate) async fn set_owner_kind(
+        &self,
+        conv: &str,
+        kind: wxlike_message::OwnerType,
+    ) -> Result<()> {
         let name = match kind {
             wxlike_message::OwnerType::Direct => "direct",
             wxlike_message::OwnerType::Group => "group",
@@ -145,7 +148,9 @@ impl Platform {
             return a == user_id || b == user_id;
         }
         // #684 3B-2f：群成员判定经关系事实端口（server RelationsService 注入）。
-        self.rel_is_group_member(conv_id, user_id).await.unwrap_or(false)
+        self.rel_is_group_member(conv_id, user_id)
+            .await
+            .unwrap_or(false)
     }
 
     /// 调用者是不是这个会话的参与者（AUTHZ-012 / #230）。
@@ -312,9 +317,14 @@ async fn channel_participant_on_port(
             return Ok(true);
         }
     }
-    let Some(community) = crate::domain::repo::communities::channel_community(port, channel).await?
+    let Some(community) =
+        crate::domain::repo::communities::channel_community(port, channel).await?
     else {
         return Ok(false);
     };
-    Ok(crate::domain::repo::communities::community_role(port, &community, user_id).await?.is_some())
+    Ok(
+        crate::domain::repo::communities::community_role(port, &community, user_id)
+            .await?
+            .is_some(),
+    )
 }

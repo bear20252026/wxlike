@@ -199,7 +199,10 @@ async fn stranger_message_lands_in_inbox_and_accept_grants_direct_send() {
 
     // 接受→正常会话：accepted 许可成立（hub 发送端据此放行直发）
     assert!(p.stranger_accepted(&mallory, &alice).await.unwrap());
-    assert!(!p.stranger_accepted(&alice, &mallory).await.unwrap(), "单向许可");
+    assert!(
+        !p.stranger_accepted(&alice, &mallory).await.unwrap(),
+        "单向许可"
+    );
 
     // outbox shows the accepted state
     let (st, body) = call(
