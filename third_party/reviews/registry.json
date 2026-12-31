@@ -368,9 +368,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "c61f3624a891f53a5f00997491464a5b64a9525fd94a45cb302d7e3cca25adec",
+      "local_sha256": "23bdb988be1bfd0bb1352e18399910a704809f4b7464acc5a20a5d5c132dac31",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-acs.md",
-      "used_by": "权限位模型 Acs 与全部预设/推导；friend.rs、group.rs、platform 侧的可见性判定都走它"
+      "used_by": "权限位模型 Acs 与全部预设/推导；friend.rs、group.rs、platform 侧的可见性判定都走它",
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/relations/src/friend.rs",
@@ -379,9 +381,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "ef305f8517138d35009f13aa645be21d9de8da152ab24d5d99012aea78c4f4a6",
+      "local_sha256": "d1513cbbc75c7750d1efcb5963604da6e61f5779ee3f5e0388c621312cc02c2b",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-friend-acs.md",
-      "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧"
+      "used_by": "好友方向的 given/want 推导、隐私规则（谁能加谁）、自禁与解除、P2P 夹紧",
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/relations/src/group/mod.rs",
@@ -390,9 +394,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "9de92a58915b54a288aefd97d3a7948d60fc3316c83d881eb57fc425c4beccae",
+      "local_sha256": "1d02131b7d7c4e1b8e8297d29fe0523717a059ab7312ef221aa04f690e7552a3",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-group-acs.md",
-      "used_by": "群成员的位判定：邀人/审批/转让/踢人/可见性，与 role 列的双向同步"
+      "used_by": "群成员的位判定：邀人/审批/转让/踢人/可见性，与 role 列的双向同步",
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/relations/src/lib.rs",
@@ -401,9 +407,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "cac441c487085bf83f733a3f318d05a0da298a1de0e75e61ef9a4f0a81500fc1",
+      "local_sha256": "c0efbbaff6da9128332ce8f147e284ec23b0652d1a32eee87e7734d7131a6e0d",
       "patchlog": "third_party/reviews/patches/UP-TINODE-relations-schema.md",
-      "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）"
+      "used_by": "friend_acs / friend_policy / group_member_acs 三张表的列形状（两列 mode + 两档默认位）",
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/identity/src/session/mod.rs",
@@ -412,10 +420,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "744c270a418de0872e636c296ed65e60757ed475820e05528263a3ede36e7a5b",
+      "local_sha256": "431d9cb2bb42c91879c319c9b3204a3f81bad27d18aca91520b559db6e191162",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-auth-level.md",
       "used_by": "AuthLevel / Features / 令牌序列号 / 签发侧车表与鉴权时的作废与级别判定",
-      "updated_at": "2026-12-01"
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/identity/src/refresh/mod.rs",
@@ -424,10 +433,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "f5729587c6b8688e354bb54502e8c4d508c7df3dad078d714f1c93d32c53f6c0",
+      "local_sha256": "e56b52ca73d538367e2e4ecd7e72112669d3475a991f91b484474805330e782c",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-signed-ticket.md",
       "used_by": "HMAC 自包含签名票据（TicketSigner）的签发与五步校验；刷新链的 lifetime 三态与临时认证闸门",
-      "updated_at": "2026-11-30"
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/identity/src/throttle.rs",
@@ -436,9 +446,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "8448571c95afbdee6b34720255e12f3b31c1806c603c5c785d156917f0eef32a",
+      "local_sha256": "53d9b3f7b89047620555d654eebfabd2861002614bf0628c7138ba264b83c56a",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-retry-budget.md",
-      "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）"
+      "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）",
+      "updated_at": "2026-12-31",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/identity/src/login_challenge/mod.rs",
@@ -447,11 +459,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "ba46ef7a1572a05cf20e8cd9af6dabba205256dfa7939be8efd85d887998a394",
+      "local_sha256": "11aa58459ed94c86b06c8fc33a2e098651737873d04ea4af487f04bb563f8861",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-credential-retry.md",
       "used_by": "验证码校验顺序与重试语义、成功连坐同凭据其它挑战、过期行清扫",
-      "updated_at": "2026-12-15",
-      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/validate/email/validate.go 的校验顺序与失败计数语义；本文件是本项目自有 Rust 验证码挑战实现（HMAC-SHA256 摘要、条件 UPDATE 消费、两级重试预算），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 f79cbe55（2026-12-09，origin/main）：仅把 rustdoc 链接 [consume_challenge_with] 改为 `consume_challenge_with`（注释文本），未改任何校验/计数逻辑；按当前文件字节同步 local_sha256。"
+      "updated_at": "2026-12-31",
+      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/validate/email/validate.go 的校验顺序与失败计数语义；本文件是本项目自有 Rust 验证码挑战实现（HMAC-SHA256 摘要、条件 UPDATE 消费、两级重试预算），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 f79cbe55（2026-12-09，origin/main）：仅把 rustdoc 链接 [consume_challenge_with] 改为 `consume_challenge_with`（注释文本），未改任何校验/计数逻辑；按当前文件字节同步 local_sha256。 2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     },
     {
       "path": "crates/features/identity/src/lib.rs",
@@ -460,11 +472,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "32bbfc414b7d146bf485cdbd83f43eab446149bbb4b65973053b0ef7927150bf",
+      "local_sha256": "1565473eacecc93942eda501bef87dcbbc44da857a222c9ed080743963d466dc",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-schema.md",
       "used_by": "identity_session_token / identity_token_serial / identity_retry 三张表的列形状",
-      "updated_at": "2026-12-24",
-      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/store/types/types.go 的凭据/会话/令牌列语义；本文件是本项目自有 identity 域模块（SCHEMA 常量与 migrate 幂等建表），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 59babb44（2026-12-07，origin/main）：新增 pub mod sms_channel、pub mod qr_rate 声明并在 migrate 中接线 qr_rate::migrate(conn)（+3 行），属本项目自有功能演进；按当前文件字节同步 local_sha256 与 updated_at。2026-12-20 #671：ct_eq 改为委托 wxlike_core::secure::constant_time_eq（消除长度短路），仅本地常量时间比较实现收口，未改 adapted 的令牌表列语义；按当前文件字节再次同步 local_sha256 与 updated_at。2026-12-24 #684 3B-2：新增 `extern crate self as wxlike_identity;`（+3 行）以让 src 内联单测按包名引用自身 crate；不改 adapted 的令牌表列语义，按当前文件字节同步 local_sha256 与 updated_at。"
+      "updated_at": "2026-12-31",
+      "notes": "adapted 自 UP-TINODE（tinode/chat @ eb90ef83）server/store/types/types.go 的凭据/会话/令牌列语义；本文件是本项目自有 identity 域模块（SCHEMA 常量与 migrate 幂等建表），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自 59babb44（2026-12-07，origin/main）：新增 pub mod sms_channel、pub mod qr_rate 声明并在 migrate 中接线 qr_rate::migrate(conn)（+3 行），属本项目自有功能演进；按当前文件字节同步 local_sha256 与 updated_at。2026-12-20 #671：ct_eq 改为委托 wxlike_core::secure::constant_time_eq（消除长度短路），仅本地常量时间比较实现收口，未改 adapted 的令牌表列语义；按当前文件字节再次同步 local_sha256 与 updated_at。2026-12-24 #684 3B-2：新增 `extern crate self as wxlike_identity;`（+3 行）以让 src 内联单测按包名引用自身 crate；不改 adapted 的令牌表列语义，按当前文件字节同步 local_sha256 与 updated_at。 2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
     }
   ]
 }
