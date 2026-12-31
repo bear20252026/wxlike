@@ -117,19 +117,17 @@ fn unread(base: &str, conv: &str, token: &str) -> Value {
 }
 
 /// Seed the mailbox first, leaving archive timing under the test's control.
-fn mailbox_only(stack: &wxlike_server::Stack, env: &Envelope) {
+async fn mailbox_only(stack: &wxlike_server::Stack, env: &Envelope) {
     let port = stack.platform.message_port().expect("mailbox");
-    let future = port.append(
+    port.append(
         (wxlike_message::OwnerType::Direct, &env.conv_id),
         &env.sender,
         "text",
         &hex::encode(env.msg_id),
         "{}",
-    );
-    tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(future)
-        .unwrap();
+    )
+    .await
+    .unwrap();
 }
 
 fn history_response(base: &str, conv: &str, token: &str) -> axum::http::Response<ureq::Body> {
@@ -152,7 +150,7 @@ async fn history_waits_for_a_delayed_archive_body() {
     let (bob, _) = register(&base, "bob");
     let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     let env = Envelope::direct(&conv, alice, vec![bob], 0, "delayed");
-    mailbox_only(&stack, &env);
+    mailbox_only(&stack, &env).await;
     let store = stack.store.clone();
     let writer = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -175,8 +173,8 @@ async fn missing_archive_returns_retryable_error_without_advancing_history() {
     let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     let first = Envelope::direct(&conv, &alice, vec![bob.clone()], 0, "first");
     let second = Envelope::direct(&conv, &alice, vec![bob], 0, "second");
-    mailbox_only(&stack, &first);
-    mailbox_only(&stack, &second);
+    mailbox_only(&stack, &first).await;
+    mailbox_only(&stack, &second).await;
     stack.store.append(&first, false).unwrap();
     let mut response = history_response(&base, &conv, &ta);
     assert_eq!(response.status().as_u16(), 503);
@@ -200,7 +198,7 @@ async fn history_rejects_a_body_from_another_conversation() {
     let (bob, _) = register(&base, "bob");
     let conv = wxlike_platform::direct_conv_id(&alice, &bob);
     let mut env = Envelope::direct(&conv, alice, vec![bob], 0, "private body");
-    mailbox_only(&stack, &env);
+    mailbox_only(&stack, &env).await;
     env.conv_id = "another-conversation".into();
     stack.store.append(&env, false).unwrap();
     let mut response = history_response(&base, &conv, &ta);
