@@ -15,7 +15,8 @@
 形态钉成回归断言：
 
 1. 四个 HTTP 入口（动作分发 / 回调台账 / 供应商回调 / 旧 webhook）与后台 sweep
-   的同步 rusqlite 段必须整段经 ``tokio::task::spawn_blocking`` 进阻塞池；
+   已随 commerce 域原生 async 化：入口内必须直接 ``.await`` 异步域调用，
+   不得再包 ``tokio::task::spawn_blocking`` / ``block_on`` 阻塞桥；
 2. 后台 worker 固定数量、由 ``spawn_commerce_workers`` 返回
    ``Vec<JoinHandle<()>>`` 交给 Stack 托管生命周期，**不允许按请求
    ``tokio::spawn``  detached 任务**（文件内 ``tokio::spawn`` 只允许出现在 worker
@@ -54,16 +55,15 @@ SOURCE_FORBIDDEN: dict[str, tuple[str, ...]] = {
 
 COMMERCE_MOUNT_REL = pathlib.Path("server/src/commerce_mount.rs")
 
-# 四个 HTTP 入口 + 一个后台 sweep，共 5 处同步域调用必须 offload 到阻塞池。
+# 四个 HTTP 入口 + 一个后台 sweep：已原生 async，入口体内必须直接 await 域调用。
 OFFLOAD_HANDLERS: tuple[str, ...] = (
     "run_action",
     "callback_lookup",
     "provider_callback",
     "payment_webhook",
 )
-# run_sweep 是后台 sweep 入口，同样必须逐函数体校验 spawn_blocking（#656 补登记）。
+# run_sweep 是后台 sweep 入口，同样逐函数体校验直接 await（#656 补登记）。
 OFFLOAD_FNS: tuple[str, ...] = OFFLOAD_HANDLERS + ("run_sweep",)
-MIN_OFFLOAD_CALLS = 5  # 4 个 HTTP 入口 + run_sweep
 
 # 后台 worker 工厂的稳定签名：返回句柄 Vec，生命周期由组合根/Stack 托管。
 WORKER_FACTORY_SIGNATURE = (
@@ -73,6 +73,7 @@ WORKER_FACTORY_SIGNATURE = (
 
 # 匹配真正的 Rust 路径/use 引用（词边界），避免误报注释里的架构讨论。
 _SPAWN_BLOCKING_RE = re.compile(r"tokio::task::spawn_blocking\s*\(")
+_BLOCK_ON_RE = re.compile(r"\.block_on\s*\(")
 _TOKIO_SPAWN_RE = re.compile(r"\btokio::spawn\s*\(")
 _TOP_FN_RE = re.compile(
     r"^(?:pub\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\b", re.MULTILINE
@@ -441,12 +442,17 @@ def scan_commerce_mount(root: pathlib.Path) -> list[str]:
     # 先遮蔽注释/字符串/测试项，只对真实生产代码做调用形态计数与函数体切片。
     text = mask_rust_source(mount.read_text(encoding="utf-8", errors="replace"))
 
-    offload_calls = len(_SPAWN_BLOCKING_RE.findall(text))
-    if offload_calls < MIN_OFFLOAD_CALLS:
+    blocking_calls = len(_SPAWN_BLOCKING_RE.findall(text))
+    if blocking_calls:
         violations.append(
-            f"{COMMERCE_MOUNT_REL}: 同步域调用 offload 不足："
-            f"spawn_blocking 调用 {offload_calls} 处，至少 {MIN_OFFLOAD_CALLS} 处"
-            f"（4 个 HTTP 入口 + 后台 sweep）"
+            f"{COMMERCE_MOUNT_REL}: commerce 域已原生 async，"
+            f"不允许 spawn_blocking 阻塞桥（发现 {blocking_calls} 处）"
+        )
+    block_on_calls = len(_BLOCK_ON_RE.findall(text))
+    if block_on_calls:
+        violations.append(
+            f"{COMMERCE_MOUNT_REL}: commerce 域已原生 async，"
+            f"不允许 block_on 阻塞桥（发现 {block_on_calls} 处）"
         )
 
     if WORKER_FACTORY_SIGNATURE not in text:
@@ -466,10 +472,10 @@ def scan_commerce_mount(root: pathlib.Path) -> list[str]:
         body = top_level_fn_span(text, fn_name)
         if body is None:
             violations.append(f"{COMMERCE_MOUNT_REL}: 缺少入口函数 `{fn_name}`")
-        elif "spawn_blocking" not in body:
+        elif ".await" not in body:
             violations.append(
-                f"{COMMERCE_MOUNT_REL}: `{fn_name}` 的同步域调用必须经 "
-                f"spawn_blocking 进阻塞池（ADR-28）"
+                f"{COMMERCE_MOUNT_REL}: `{fn_name}` 必须直接 await 原生 async "
+                f"commerce 域调用（不得回退同步阻塞桥）"
             )
 
     return violations

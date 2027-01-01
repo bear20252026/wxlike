@@ -83,7 +83,9 @@ const CONV_UNREAD: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "会话 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "会话 id"),
+    ],
 });
 
 /// 翻历史消息，按会话内序列号倒序分页
@@ -180,16 +182,8 @@ const GROUP_MEMBERS: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("conv", ParamType::Str, "群 id"),
-        Param::opt(
-            "after_user",
-            ParamType::Str,
-            "游标：上一页最后一个 user_id，从它之后继续；它已不在名单里就给空页",
-        ),
-        Param::opt(
-            "limit",
-            ParamType::NonNegativeInt,
-            "这一页最多几条（缺省=剩下的全给）",
-        ),
+        Param::opt("after_user", ParamType::Str, "游标：上一页最后一个 user_id，从它之后继续；它已不在名单里就给空页"),
+        Param::opt("limit", ParamType::NonNegativeInt, "这一页最多几条（缺省=剩下的全给）"),
     ],
 });
 
@@ -203,7 +197,9 @@ const GROUP_INFO: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "群 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "群 id"),
+    ],
 });
 
 /// 查看群公告（仅群成员，无公告时报错）
@@ -216,7 +212,9 @@ const GROUP_ANNOUNCEMENT_GET: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "群 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "群 id"),
+    ],
 });
 
 /// 查看全员禁言状态（仅群成员）
@@ -229,7 +227,9 @@ const GROUP_MUTE_ALL_GET: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "群 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "群 id"),
+    ],
 });
 
 /// 社区里正在讨论的话题（跨频道汇总，带回复数与我的订阅状态）
@@ -258,7 +258,9 @@ const CHANNEL_ROLES: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "频道 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "频道 id"),
+    ],
 });
 
 /// 我是谁：user_id、昵称、在线设备
@@ -428,16 +430,8 @@ const GROUP_ANNOUNCEMENT_SET: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("conv", ParamType::Str, "群 id"),
-        Param::req(
-            "text",
-            ParamType::Str,
-            "公告全文（上限 2000 字，服务端校验）",
-        ),
-        Param::opt(
-            "media_id",
-            ParamType::Str,
-            "附带媒体 id（可选，服务端默认空）",
-        ),
+        Param::req("text", ParamType::Str, "公告全文（上限 2000 字，服务端校验）"),
+        Param::opt("media_id", ParamType::Str, "附带媒体 id（可选，服务端默认空）"),
     ],
 });
 
@@ -469,21 +463,9 @@ const FRIEND_REQUEST_CREATE: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::opt("to_user_id", ParamType::Str, "要添加的那个人 user_id"),
-        Param::opt(
-            "to_handle",
-            ParamType::Str,
-            "目标用户 handle（与 to_user_id/to_phone 三选一）",
-        ),
-        Param::opt(
-            "to_phone",
-            ParamType::Str,
-            "目标用户手机号（与 to_user_id/to_handle 三选一）",
-        ),
-        Param::opt(
-            "message",
-            ParamType::Str,
-            "申请附言；不给=只发空附言，服务端限长",
-        ),
+        Param::opt("to_handle", ParamType::Str, "目标用户 handle（与 to_user_id/to_phone 三选一）"),
+        Param::opt("to_phone", ParamType::Str, "目标用户手机号（与 to_user_id/to_handle 三选一）"),
+        Param::opt("message", ParamType::Str, "申请附言；不给=只发空附言，服务端限长"),
     ],
 });
 
@@ -497,11 +479,9 @@ const FRIEND_REQUEST_ACCEPT: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Account,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "req_id",
-        ParamType::Str,
-        "申请 id（incoming 列表里的 id 字段）",
-    )],
+    args: &[
+        Param::req("req_id", ParamType::Str, "申请 id（incoming 列表里的 id 字段）"),
+    ],
 });
 
 /// 拒绝一条好友申请（只有 pending 能被改，重复拒绝回 409）
@@ -514,11 +494,9 @@ const FRIEND_REQUEST_DECLINE: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Account,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "req_id",
-        ParamType::Str,
-        "申请 id（incoming 列表里的 id 字段）",
-    )],
+    args: &[
+        Param::req("req_id", ParamType::Str, "申请 id（incoming 列表里的 id 字段）"),
+    ],
 });
 
 /// 给好友设置/修改备注（只有自己可见，随时可改）
@@ -549,11 +527,7 @@ const FRIEND_REMOVE: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("user_id", ParamType::Str, "要删除的好友 user_id"),
-        Param::opt(
-            "confirmation_token",
-            ParamType::Str,
-            "确认令牌：先 prepare，再把令牌带回来",
-        ),
+        Param::opt("confirmation_token", ParamType::Str, "确认令牌：先 prepare，再把令牌带回来"),
     ],
 });
 
@@ -582,11 +556,7 @@ const FRIEND_BLOCK_ADD: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("user_id", ParamType::Str, "要拉黑的 user_id"),
-        Param::opt(
-            "confirmation_token",
-            ParamType::Str,
-            "确认令牌：先 prepare，再把令牌带回来",
-        ),
+        Param::opt("confirmation_token", ParamType::Str, "确认令牌：先 prepare，再把令牌带回来"),
     ],
 });
 
@@ -600,11 +570,9 @@ const FRIEND_BLOCK_REMOVE: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Account,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "user_id",
-        ParamType::Str,
-        "要解除拉黑的 user_id",
-    )],
+    args: &[
+        Param::req("user_id", ParamType::Str, "要解除拉黑的 user_id"),
+    ],
 });
 
 /// 查看我的隐私规则（当前：是否允许陌生人发消息请求）
@@ -630,11 +598,9 @@ const FRIEND_PRIVACY_SET: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Account,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "allow",
-        ParamType::Bool,
-        "true = 允许陌生人发消息请求（默认）；false = 直接拒绝",
-    )],
+    args: &[
+        Param::req("allow", ParamType::Bool, "true = 允许陌生人发消息请求（默认）；false = 直接拒绝"),
+    ],
 });
 
 /// 按实测带宽选一档码率（服务端留余量，三端选到同一档）
@@ -649,11 +615,7 @@ const VIDEO_SELECT: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("video_id", ParamType::Str, "视频 id"),
-        Param::req(
-            "kbps",
-            ParamType::NonNegativeInt,
-            "实测可用带宽（千比特/秒）",
-        ),
+        Param::req("kbps", ParamType::NonNegativeInt, "实测可用带宽（千比特/秒）"),
     ],
 });
 
@@ -667,7 +629,9 @@ const VIDEO_STATS: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("video_id", ParamType::Str, "视频 id")],
+    args: &[
+        Param::req("video_id", ParamType::Str, "视频 id"),
+    ],
 });
 
 /// 查一个转码作业的状态与失败原因
@@ -680,7 +644,9 @@ const VIDEO_JOB_GET: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("job_id", ParamType::Str, "作业 id")],
+    args: &[
+        Param::req("job_id", ParamType::Str, "作业 id"),
+    ],
 });
 
 /// 文件中心：按分类/文件夹翻页列出我能看到的文件与附件
@@ -694,19 +660,11 @@ const MEDIA_FILES_LIST: CommandSpec = spec(&SpecInput {
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
     args: &[
-        Param::opt(
-            "category",
-            ParamType::Str,
-            "分类（如 file/image/video/voice，服务端定义）",
-        ),
+        Param::opt("category", ParamType::Str, "分类（如 file/image/video/voice，服务端定义）"),
         Param::opt("folder", ParamType::Str, "文件夹（服务端定义）"),
         Param::opt("sort", ParamType::Str, "排序：recent（默认）/ name / size"),
         Param::opt("cursor", ParamType::Str, "上一页给的续页游标"),
-        Param::opt(
-            "limit",
-            ParamType::NonNegativeInt,
-            "本页条数（服务端有上限）",
-        ),
+        Param::opt("limit", ParamType::NonNegativeInt, "本页条数（服务端有上限）"),
     ],
 });
 
@@ -720,31 +678,26 @@ const MEDIA_UPLOAD_GET: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "upload_id",
-        ParamType::Str,
-        "上传会话 id（up_ 前缀）",
-    )],
+    args: &[
+        Param::req("upload_id", ParamType::Str, "上传会话 id（up_ 前缀）"),
+    ],
 });
 
 /// 提交一个本地视频文件转码（读本地路径，上传后入队）
-const VIDEO_JOB_CREATE: CommandSpec = with_host(
-    spec(&SpecInput {
-        id: "video.job.create",
-        summary: "提交一个本地视频文件转码（读本地路径，上传后入队）",
-        params: "{path: string, callback_url?: string}",
-        capability: Capability::Write,
-        needs_conv: false,
-        scope: ScopeClass::Media,
-        confirmation: Confirmation::None,
-        idempotency: Idempotency::None,
-        args: &[
-            Param::req("path", ParamType::Str, "本地文件路径"),
-            Param::opt("callback_url", ParamType::Str, "完成后回调地址"),
-        ],
-    }),
-    HostCapability::FilePicker,
-);
+const VIDEO_JOB_CREATE: CommandSpec = with_host(spec(&SpecInput {
+    id: "video.job.create",
+    summary: "提交一个本地视频文件转码（读本地路径，上传后入队）",
+    params: "{path: string, callback_url?: string}",
+    capability: Capability::Write,
+    needs_conv: false,
+    scope: ScopeClass::Media,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
+        Param::req("path", ParamType::Str, "本地文件路径"),
+        Param::opt("callback_url", ParamType::Str, "完成后回调地址"),
+    ],
+}), HostCapability::FilePicker);
 
 /// 重试一个失败的转码作业（同一条作业，不新建）
 const VIDEO_JOB_RETRY: CommandSpec = spec(&SpecInput {
@@ -756,7 +709,9 @@ const VIDEO_JOB_RETRY: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("job_id", ParamType::Str, "作业 id")],
+    args: &[
+        Param::req("job_id", ParamType::Str, "作业 id"),
+    ],
 });
 
 /// 上报一次观看心跳（本次新增时长必须为正）
@@ -831,21 +786,9 @@ const MEDIA_UPLOAD_COMPLETE: CommandSpec = spec(&SpecInput {
     idempotency: Idempotency::None,
     args: &[
         Param::req("upload_id", ParamType::Str, "上传会话 id（up_ 前缀）"),
-        Param::opt(
-            "digest",
-            ParamType::Str,
-            "期望的内容 SHA-256（hex，可选，服务端核对）",
-        ),
-        Param::opt(
-            "duration_ms",
-            ParamType::NonNegativeInt,
-            "语音/视频时长（毫秒，可选）：与 start 一致时随完成请求复核",
-        ),
-        Param::opt(
-            "waveform",
-            ParamType::Str,
-            "语音波形采样（可选）：与 start 一致时随完成请求复核",
-        ),
+        Param::opt("digest", ParamType::Str, "期望的内容 SHA-256（hex，可选，服务端核对）"),
+        Param::opt("duration_ms", ParamType::NonNegativeInt, "语音/视频时长（毫秒，可选）：与 start 一致时随完成请求复核"),
+        Param::opt("waveform", ParamType::Str, "语音波形采样（可选）：与 start 一致时随完成请求复核"),
     ],
 });
 
@@ -859,11 +802,9 @@ const MEDIA_UPLOAD_CANCEL: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "upload_id",
-        ParamType::Str,
-        "上传会话 id（up_ 前缀）",
-    )],
+    args: &[
+        Param::req("upload_id", ParamType::Str, "上传会话 id（up_ 前缀）"),
+    ],
 });
 
 /// 为有权读的对象签发短期下载授权（带过期时间）
@@ -876,11 +817,9 @@ const MEDIA_OBJECT_ACCESS: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "object_id",
-        ParamType::Str,
-        "对象 id（内容 digest）",
-    )],
+    args: &[
+        Param::req("object_id", ParamType::Str, "对象 id（内容 digest）"),
+    ],
 });
 
 /// 撤销一个对象已签发的全部下载授权（旧链接立即失效）
@@ -893,11 +832,9 @@ const MEDIA_OBJECT_REVOKE: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Media,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req(
-        "object_id",
-        ParamType::Str,
-        "对象 id（内容 digest）",
-    )],
+    args: &[
+        Param::req("object_id", ParamType::Str, "对象 id（内容 digest）"),
+    ],
 });
 
 /// 把成员移出群（不可撤销）
@@ -913,11 +850,7 @@ const GROUP_KICK: CommandSpec = spec(&SpecInput {
     args: &[
         Param::req("conv", ParamType::Str, "群 id"),
         Param::req("user_id", ParamType::Str, "被移出的 user_id"),
-        Param::opt(
-            "confirmation_token",
-            ParamType::Str,
-            "确认令牌：先 prepare，再把令牌带回来",
-        ),
+        Param::opt("confirmation_token", ParamType::Str, "确认令牌：先 prepare，再把令牌带回来"),
     ],
 });
 
@@ -934,11 +867,7 @@ const MSG_RECALL: CommandSpec = spec(&SpecInput {
     args: &[
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("msg_id", ParamType::Str, "消息 id"),
-        Param::opt(
-            "confirmation_token",
-            ParamType::Str,
-            "确认令牌：先 prepare，再把令牌带回来",
-        ),
+        Param::opt("confirmation_token", ParamType::Str, "确认令牌：先 prepare，再把令牌带回来"),
     ],
 });
 
@@ -972,7 +901,9 @@ const MSG_TYPING: CommandSpec = spec(&SpecInput {
     scope: ScopeClass::Conversation,
     confirmation: Confirmation::None,
     idempotency: Idempotency::None,
-    args: &[Param::req("conv", ParamType::Str, "会话 id")],
+    args: &[
+        Param::req("conv", ParamType::Str, "会话 id"),
+    ],
 });
 
 /// 发送已读回执到指定消息
@@ -1007,3 +938,4 @@ const MSG_FORWARD_MERGE: CommandSpec = spec(&SpecInput {
         Param::req("idempotency_key", ParamType::Str, "幂等键"),
     ],
 });
+

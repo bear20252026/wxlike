@@ -3315,7 +3315,7 @@ actions:
   contract_ref: null
   unavailable_reason: null
   cmd:
-    order: 52
+    order: 51
     summary: 发送秘密聊天 E2EE 密文（服务端不接触明文）
     params_human: '{conv: string, peer: string, sender_device: string, pre_key: boolean, body: string, idempotency_key: string}'
     capability: write
@@ -3361,7 +3361,7 @@ actions:
   contract_ref: null
   unavailable_reason: null
   cmd:
-    order: 53
+    order: 52
     summary: 发送在线瞬态 typing 信号（不落库）
     params_human: '{conv: string}'
     capability: write
@@ -3387,7 +3387,7 @@ actions:
   contract_ref: null
   unavailable_reason: null
   cmd:
-    order: 54
+    order: 53
     summary: 发送已读回执到指定消息
     params_human: '{conv: string, msg_id: string}'
     capability: write
@@ -3417,7 +3417,7 @@ actions:
   contract_ref: null
   unavailable_reason: null
   cmd:
-    order: 55
+    order: 54
     summary: 合并转发多条消息到另一个会话
     params_human: '{to_conv: string, msg_ids: string[], idempotency_key: string}'
     capability: write

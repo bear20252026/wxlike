@@ -534,13 +534,26 @@ def evaluate_monolith_caps(
     不再因正常演进（如 PG 双后端、安全加固）导致的单文件 +50 行增长卡死发版。
     """
     failures: list[str] = []
-    for path in sorted(current.get("files_over_1200", [])):
+
+    def _paths(items: object) -> list[tuple[str, int | None]]:
+        # 探针输出为 [[path, lines], ...]；单测夹具允许直接给 path 字符串列表。
+        out: list[tuple[str, int | None]] = []
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, str):
+                out.append((item, None))
+            elif isinstance(item, (list, tuple)) and item:
+                path = str(item[0])
+                lines = int(item[1]) if len(item) > 1 and item[1] is not None else None
+                out.append((path, lines))
+        return sorted(out, key=lambda pair: pair[0])
+
+    for path, reported in _paths(current.get("files_over_1200", [])):
         if path not in allowed_prod:
-            lines = current.get("file_lines", {}).get(path, ">1200")
+            lines = current.get("file_lines", {}).get(path, reported or ">1200")
             failures.append(f"生产文件超过 {FILE_HUGE_THRESHOLD} 行巨石红线：{path}（{lines} 行）")
-    for path in sorted(current.get("test_files_over_1200", [])):
+    for path, reported in _paths(current.get("test_files_over_1200", [])):
         if path not in allowed_test:
-            lines = current.get("test_file_lines", {}).get(path, ">1200")
+            lines = current.get("test_file_lines", {}).get(path, reported or ">1200")
             failures.append(f"测试文件超过 {FILE_HUGE_THRESHOLD} 行巨石红线：{path}（{lines} 行）")
     return failures
 

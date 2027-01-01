@@ -47,19 +47,19 @@ def write_file(root: Path, rel: str, content: str) -> Path:
 # 满足全部 commerce_mount 结构不变量的最小合法夹具。
 VALID_MOUNT = """
 async fn run_action() {
-    let _ = tokio::task::spawn_blocking(|| {});
+    let _ = dispatch().await;
 }
 async fn callback_lookup() {
-    let _ = tokio::task::spawn_blocking(|| {});
+    let _ = lookup().await;
 }
 async fn provider_callback() {
-    let _ = tokio::task::spawn_blocking(|| {});
+    let _ = callback().await;
 }
 async fn payment_webhook() {
-    let _ = tokio::task::spawn_blocking(|| {});
+    let _ = webhook().await;
 }
 async fn run_sweep() {
-    let _ = tokio::task::spawn_blocking(|| {});
+    let _ = sweep().await;
 }
 pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinHandle<()>> {
     tokio::spawn(commerce_sweep_loop());
@@ -72,12 +72,13 @@ class RealRepoTests(unittest.TestCase):
         violations = guard.scan(ROOT)
         self.assertEqual(violations, [], "\n".join(violations))
 
-    def test_real_mount_handlers_are_offloaded(self):
+    def test_real_mount_handlers_are_native_async(self):
         text = (ROOT / guard.COMMERCE_MOUNT_REL).read_text(encoding="utf-8")
         for handler in guard.OFFLOAD_HANDLERS:
             body = guard.top_level_fn_span(text, handler)
             self.assertIsNotNone(body, f"缺少 handler {handler}")
-            self.assertIn("spawn_blocking", body, f"{handler} 必须 offload 同步域调用")
+            self.assertIn(".await", body, f"{handler} 必须直接 await 异步域调用")
+            self.assertNotIn("spawn_blocking", body, f"{handler} 不得回退阻塞桥")
 
     def test_top_level_fn_span_missing_returns_none(self):
         self.assertIsNone(guard.top_level_fn_span("fn other() {}", "does_not_exist"))
@@ -169,23 +170,32 @@ class CommerceMountTests(unittest.TestCase):
 
             shutil.rmtree(empty, ignore_errors=True)
 
-    def test_insufficient_offload_is_violation(self):
+    def test_missing_await_is_violation(self):
         text = VALID_MOUNT.replace(
-            "async fn run_sweep() {\n    let _ = tokio::task::spawn_blocking(|| {});\n}\n",
+            "async fn run_sweep() {\n    let _ = sweep().await;\n}\n",
             "async fn run_sweep() {}\n",
         )
         write_file(self.root, str(guard.COMMERCE_MOUNT_REL), text)
         violations = guard.scan_commerce_mount(self.root)
-        self.assertTrue(any("offload 不足" in v for v in violations), violations)
+        self.assertTrue(any("run_sweep" in v and "await" in v for v in violations), violations)
 
-    def test_handler_without_offload_is_violation(self):
+    def test_handler_without_await_is_violation(self):
         text = VALID_MOUNT.replace(
-            "async fn run_action() {\n    let _ = tokio::task::spawn_blocking(|| {});\n}\n",
+            "async fn run_action() {\n    let _ = dispatch().await;\n}\n",
             "async fn run_action() { wxlike_commerce::http::dispatch(); }\n",
         )
         write_file(self.root, str(guard.COMMERCE_MOUNT_REL), text)
         violations = guard.scan_commerce_mount(self.root)
-        self.assertTrue(any("run_action" in v and "spawn_blocking" in v for v in violations), violations)
+        self.assertTrue(any("run_action" in v and "await" in v for v in violations), violations)
+
+    def test_spawn_blocking_bridge_is_violation(self):
+        text = VALID_MOUNT.replace(
+            "    let _ = sweep().await;",
+            "    let _ = tokio::task::spawn_blocking(|| {}).await;",
+        )
+        write_file(self.root, str(guard.COMMERCE_MOUNT_REL), text)
+        violations = guard.scan_commerce_mount(self.root)
+        self.assertTrue(any("spawn_blocking" in v for v in violations), violations)
 
     def test_worker_signature_regression_is_violation(self):
         text = VALID_MOUNT.replace(
@@ -453,11 +463,11 @@ class SpawnAliasTests(unittest.TestCase):
     def _mount(self, factory_body: str, extra: str = "") -> str:
         return (
             "use tokio::spawn;\n"
-            "async fn run_action() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
-            "async fn callback_lookup() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
-            "async fn provider_callback() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
-            "async fn payment_webhook() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
-            "async fn run_sweep() { let _ = tokio::task::spawn_blocking(|| {}); }\n"
+            "async fn run_action() { let _ = dispatch().await; }\n"
+            "async fn callback_lookup() { let _ = lookup().await; }\n"
+            "async fn provider_callback() { let _ = callback().await; }\n"
+            "async fn payment_webhook() { let _ = webhook().await; }\n"
+            "async fn run_sweep() { let _ = sweep().await; }\n"
             "pub fn spawn_commerce_workers(commerce: Arc<Commerce>) "
             "-> Vec<tokio::task::JoinHandle<()>> {\n"
             f"{factory_body}\n"
@@ -501,11 +511,11 @@ class RunSweepRegistrationTests(unittest.TestCase):
     def tearDown(self):
         self._td.cleanup()
 
-    def test_run_sweep_body_without_offload_is_violation_even_if_total_count_holds(self):
-        # 删掉 run_sweep 自己的 spawn_blocking，却在工厂里补一处，使全文件总数仍 >=5；
-        # 逐函数体检查仍必须抓到 run_sweep 未 offload。
+    def test_run_sweep_body_without_await_is_violation_even_with_bridge_elsewhere(self):
+        # 删掉 run_sweep 的直接 await，却在工厂里补一处 spawn_blocking；
+        # 全文件阻塞桥检查与逐函数体检查都必须抓到。
         text = VALID_MOUNT.replace(
-            "async fn run_sweep() {\n    let _ = tokio::task::spawn_blocking(|| {});\n}\n",
+            "async fn run_sweep() {\n    let _ = sweep().await;\n}\n",
             "async fn run_sweep() {}\n",
         ).replace(
             "pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinHandle<()>> {\n"
@@ -516,8 +526,9 @@ class RunSweepRegistrationTests(unittest.TestCase):
         )
         write_file(self.root, str(guard.COMMERCE_MOUNT_REL), text)
         violations = guard.scan_commerce_mount(self.root)
+        self.assertTrue(any("spawn_blocking" in v for v in violations), violations)
         self.assertTrue(
-            any("run_sweep" in v and "spawn_blocking" in v for v in violations),
+            any("run_sweep" in v and "await" in v for v in violations),
             violations,
         )
 

@@ -6,13 +6,13 @@
     python3 scripts/tests/test_registry_unification.py
 
 覆盖：
-- registry.yaml 是唯一权威源：484 条、无重复 id；
-- 分面计数冻结：cmd=51（原 wxlike_cmd::CATALOG）、bridge=437（原桌面 bridge）、
-  重叠 4 条（media.upload.part/complete/cancel、video.stats），51 ∪ 437 = 484；
-- cmd 面 51 条与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 顺序一致，
-  且每条都有 cmd: 元数据块、order 为 0..50 连续；
+- registry.yaml 是唯一权威源：494 条、无重复 id；
+- 分面计数冻结：cmd=55（原 wxlike_cmd::CATALOG）、bridge=443（原桌面 bridge）、
+  重叠 4 条（media.upload.part/complete/cancel、video.stats），55 ∪ 443 - 4 = 494；
+- cmd 面 55 条与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 顺序一致，
+  且每条都有 cmd: 元数据块、order 为 0..54 连续；
 - gen-contract.bridge_entries() 只产出 bridge 面（437），cmd-only 不进桌面 dispatch；
-- 两个生成器 `--check` 零 diff，且 generated.rs 覆盖全部 51 个 cmd id。
+- 两个生成器 `--check` 零 diff，且 generated.rs 覆盖全部 55 个 cmd id。
 """
 
 from __future__ import annotations
@@ -32,8 +32,8 @@ GENERATED_RS = ROOT / "crates" / "cmd" / "src" / "catalog" / "generated.rs"
 BASELINE_RS = ROOT / "crates" / "cmd" / "tests" / "contract_v1_baseline.rs"
 
 # 合并前两套源的冻结规模（issue #685 验收：51 ∪ 437，交集 4）。
-EXPECTED_TOTAL = 490
-EXPECTED_CMD = 51
+EXPECTED_TOTAL = 494
+EXPECTED_CMD = 55
 EXPECTED_BRIDGE = 443
 EXPECTED_OVERLAP = {
     "media.upload.part",
@@ -179,7 +179,7 @@ class RegistryUnificationTest(unittest.TestCase):
             self.assertIn("cmd", entry.get("surfaces", []))
 
     def test_cmd_ids_match_rust_baseline_order(self):
-        """原 wxlike_cmd::CATALOG 的 51 条 id 与顺序必须原样保留。"""
+        """原 wxlike_cmd::CATALOG 的 55 条 id 与顺序必须原样保留。"""
         text = BASELINE_RS.read_text(encoding="utf-8")
         block = re.search(
             r"const BASELINE_IDS:\s*\[&str;\s*BASELINE_COMMANDS\]\s*=\s*\[(.*?)\];",

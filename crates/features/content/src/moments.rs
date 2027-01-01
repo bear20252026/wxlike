@@ -270,6 +270,11 @@ impl Content {
     /// 点赞（幂等）：唯一主键 + 事务内重算计数。
     pub async fn moment_like(&self, viewer: &str, moment_id: &str) -> Result<Value> {
         self.assert_moment_visible(viewer, moment_id).await?;
+        self.moment_like_tx(viewer, moment_id)
+    }
+
+    /// 点赞的 SQLite 事务段（同步短临界区，不跨 await 持锁）。
+    fn moment_like_tx(&self, viewer: &str, moment_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
@@ -283,6 +288,10 @@ impl Content {
 
     pub async fn moment_unlike(&self, viewer: &str, moment_id: &str) -> Result<Value> {
         self.assert_moment_visible(viewer, moment_id).await?;
+        self.moment_unlike_tx(viewer, moment_id)
+    }
+
+    fn moment_unlike_tx(&self, viewer: &str, moment_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
@@ -305,6 +314,16 @@ impl Content {
         let text = text.trim();
         validate_moment_comment_text(text)?;
         self.assert_moment_visible(viewer, moment_id).await?;
+        self.moment_comment_tx(viewer, moment_id, text, reply_to)
+    }
+
+    fn moment_comment_tx(
+        &self,
+        viewer: &str,
+        moment_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let (parent_id, depth) = resolve_comment_parent(&tx, moment_id, reply_to)?;

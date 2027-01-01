@@ -200,6 +200,10 @@ impl Content {
 
     pub async fn video_like(&self, viewer: &str, video_id: &str) -> Result<Value> {
         self.assert_video_visible(viewer, video_id).await?;
+        self.video_like_tx(viewer, video_id)
+    }
+
+    fn video_like_tx(&self, viewer: &str, video_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
@@ -213,6 +217,10 @@ impl Content {
 
     pub async fn video_unlike(&self, viewer: &str, video_id: &str) -> Result<Value> {
         self.assert_video_visible(viewer, video_id).await?;
+        self.video_unlike_tx(viewer, video_id)
+    }
+
+    fn video_unlike_tx(&self, viewer: &str, video_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
@@ -236,6 +244,16 @@ impl Content {
             return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
         }
         self.assert_video_visible(viewer, video_id).await?;
+        self.video_comment_tx(viewer, video_id, text, reply_to)
+    }
+
+    fn video_comment_tx(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let (parent_id, depth) = match reply_to {

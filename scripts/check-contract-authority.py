@@ -61,7 +61,7 @@ VALID_SURFACES = {"bridge", "cmd"}
 # cmd 面冻结基线：与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_COMMANDS
 # （51 条）一致。本切片只把既有 51 条 CLI/MCP 命令迁入 registry 的 cmd 面，
 # 不把 440 条桌面 bridge 动作塞进 wxlike_cmd::CATALOG。
-FROZEN_CMD_ACTION_COUNT = 51
+FROZEN_CMD_ACTION_COUNT = 55
 
 # 桌面壳内置元动作：不经 registry.yaml 的 bridge dispatch 分发（无 action 处理器），
 # 但锁策略需要显式允许。保留在此处显式登记，禁止在 lock-policy.json 里静默引用未登记动作。

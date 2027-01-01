@@ -239,11 +239,11 @@
       "commit": "9502a1a15fe63f6342fb1e2d8068346a82f278d8",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "aa25a6a2c911831371f2eea8ad8ea3591e73ef0fa1a95506acac067814ff7a85",
+      "local_sha256": "2d1eeaaff778bea2da70b64c23d97c64a5d308c2286a4b4fad9023937b1dfae2",
       "patchlog": "third_party/reviews/patches/UP-OPENIM-unified.md",
       "used_by": "SearchService::search_in / Provider::candidates（G02 消息 provider 与 G05 内容 provider 的统一编排入口）",
-      "updated_at": "2026-12-15",
-      "notes": "adapted 自 UP-OPENIM（openimsdk/open-im-server @ 9502a1a1）pkg/common/storage/database/mgo/msg.go 的时间窗双道过滤与候选/投影分段行为；本文件是本项目自有 Rust 编排实现（SearchService/Provider），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自仓内演进：f79cbe55（2026-12-09，已在 origin/main）仅把 rustdoc intra-doc 链接 [Self::select] 改为 `Self::select` 并对 self.providers.push 做 rustfmt 折行，未改检索语义；按当前文件字节同步 local_sha256。"
+      "updated_at": "2027-01-01",
+      "notes": "adapted 自 UP-OPENIM（openimsdk/open-im-server @ 9502a1a1）pkg/common/storage/database/mgo/msg.go 的时间窗双道过滤与候选/投影分段行为；本文件是本项目自有 Rust 编排实现（SearchService/Provider），upstream 引用与 patchlog 仍有效，无需补登记。sha 漂移来自仓内演进：f79cbe55（2026-12-09，已在 origin/main）仅把 rustdoc intra-doc 链接 [Self::select] 改为 `Self::select` 并对 self.providers.push 做 rustfmt 折行，未改检索语义；按当前文件字节同步 local_sha256。 2027-01-01 A2 async 收口：Provider::authorize/search 改 async 与 rustfmt 后按当前文件字节同步 local_sha256。"
     },
     {
       "path": "crates/search/src/trends.rs",
@@ -446,11 +446,11 @@
       "commit": "eb90ef83acae6542f52719377ee5a76d267a5618",
       "decision": "adapted",
       "license_spdx": "GPL-3.0-only",
-      "local_sha256": "53d9b3f7b89047620555d654eebfabd2861002614bf0628c7138ba264b83c56a",
+      "local_sha256": "35bf3528769644bdb11cc2361ae7580f663c5031682e496bde984c543f861f90",
       "patchlog": "third_party/reviews/patches/UP-TINODE-identity-retry-budget.md",
       "used_by": "凭据级重试预算（先判上限、失配才计数、成功即删、下发时 GC）",
-      "updated_at": "2026-12-31",
-      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。"
+      "updated_at": "2027-01-01",
+      "notes": "2026-12-31 A2 async 存储端口迁移：仅本项目自有适配层签名/调用改为原生 async（不改 adapted 的上游语义）；按当前文件字节同步 local_sha256 与 updated_at。 2027-01-01 rustfmt 后按当前文件字节同步 local_sha256。"
     },
     {
       "path": "crates/features/identity/src/login_challenge/mod.rs",
