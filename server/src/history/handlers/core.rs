@@ -6,14 +6,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use wxlike_core::{Envelope, MsgId};
+use wxlike_core::{custom_kind, Envelope, MsgBody, MsgId, MsgKind, Receipt};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
 use super::super::model::{
     allowed_convs, authorize_conv_async, hex, idempotent_msg_id, message_json,
     message_json_with_seq, one_message_visibility, parse_msg_id_hex, recall_target_authorize,
-    secret_ttl_expired, ForwardBody, HistoryQuery, RecallBody, SearchQuery,
+    secret_ttl_expired, ForwardBody, HistoryQuery, MergeForwardBody, ReadReceiptBody, RecallBody,
+    SearchQuery, SecretSendBody,
 };
 use super::super::{secret_ttl_or_fail_closed, HistoryArchivePort, HistoryAuth, HistoryDeps};
 use crate::history_archive;
@@ -382,6 +383,279 @@ pub(crate) async fn forward_message(
         .await
         .map_err(send_error)?;
     Ok(forward_ok(&to_conv, env.msg_id))
+}
+
+/// 直聊收件人（与 `handlers.rs` 的 send 入口同一规则）。
+fn recipients_for(conv_id: &str, user_id: &str) -> Vec<String> {
+    match conv_id.strip_prefix("d-") {
+        Some(pair) => pair
+            .split('~')
+            .filter(|u| *u != user_id)
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// 合并转发条目里的源会话字段（快照可能来自不同版本的转发体）。
+fn source_conv(item: &serde_json::Value) -> Option<&str> {
+    item.get("conv_id")
+        .or_else(|| item.get("from_conv"))
+        .or_else(|| item.get("origin_conv"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn clean_idempotency_key(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|key| !key.is_empty())
+}
+
+/// `POST /api/conv/{conv}/secret/send`：发送 1:1 秘密聊天的 E2EE 密文。
+///
+/// 服务端只做形状校验与投递，不接触明文，也不允许退化成普通文本消息：
+/// payload 必须是带 `peer/sender_device/pre_key/body` 的密封信封。
+pub(crate) async fn send_secret_message(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+    ApiJson(body): ApiJson<SecretSendBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let peer = body.peer.trim();
+    let sender_device = body.sender_device.trim();
+    if peer.is_empty() || body.body.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "secret payload requires peer and body".to_string(),
+        )
+            .into());
+    }
+    if body.body.len() > 64 * 1024 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "secret payload too large".to_string(),
+        )
+            .into());
+    }
+    if wxlike_core::e2ee::validate_device_id(sender_device).is_err() {
+        return Err((StatusCode::BAD_REQUEST, "invalid sender_device".to_string()).into());
+    }
+    let to = recipients_for(&conv_id, &authed.user_id);
+    if to.is_empty() || !to.iter().any(|u| u == peer) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "secret recipient must be the direct conversation peer".to_string(),
+        )
+            .into());
+    }
+    let payload = serde_json::json!({
+        "peer": peer,
+        "sender_device": sender_device,
+        "pre_key": body.pre_key,
+        "body": body.body,
+    });
+    let mut env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        vec![peer.to_string()],
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::E2EE_DM.to_string(),
+            payload,
+        },
+    );
+    if let Some(key) = clean_idempotency_key(body.idempotency_key.as_deref()) {
+        env.msg_id = idempotent_msg_id(key, &authed.user_id, &conv_id);
+        if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+            return Ok(send_ok(&conv_id, msg_id));
+        }
+    }
+    if let Err(error) = deps.hub.submit(&authed.user_id, &env).await {
+        if clean_idempotency_key(body.idempotency_key.as_deref()).is_some()
+            && error.is::<wxlike_net::mq_hub::QuoteReplayConflict>()
+        {
+            if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+                return Ok(send_ok(&conv_id, msg_id));
+            }
+        }
+        return Err(send_error(error));
+    }
+    Ok(send_ok(&conv_id, env.msg_id))
+}
+
+/// `POST /api/conv/{conv}/typing`：在线瞬态 typing 信号（不落库）。
+pub(crate) async fn send_typing(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        recipients_for(&conv_id, &authed.user_id),
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::TYPING.to_string(),
+            payload: serde_json::json!({ "conv_id": conv_id }),
+        },
+    );
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "accepted": true,
+        "conv_id": conv_id,
+        "transient": true,
+    })))
+}
+
+/// `POST /api/conv/{conv}/receipt/read`：发送已读回执（up_to_msg_id）。
+pub(crate) async fn send_read_receipt(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+    ApiJson(body): ApiJson<ReadReceiptBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let target = parse_msg_id_hex("msg_id", body.msg_id.trim())?;
+    let key = target.to_vec();
+    let mut found = deps
+        .archive
+        .bodies_by_msg_ids(std::slice::from_ref(&key))
+        .await
+        .map_err(internal)?;
+    let Some(row) = found.remove(&key) else {
+        return Err((StatusCode::NOT_FOUND, "no such message".into()).into());
+    };
+    if row.envelope.conv_id != conv_id {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no such message in this conversation".into(),
+        )
+            .into());
+    }
+    if row.withdrawn {
+        return Err((StatusCode::CONFLICT, "message is withdrawn".into()).into());
+    }
+    let mut env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        Vec::new(),
+        0,
+        MsgBody::Notice(String::new()),
+    );
+    env.kind = MsgKind::System;
+    env.quote_of = Some(target);
+    env.receipt = Some(Receipt::Read {
+        up_to_msg_id: target,
+    });
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "acknowledged": true,
+        "conv_id": conv_id,
+        "up_to_msg_id": hex(target),
+    })))
+}
+
+/// `POST /api/conv/{conv}/forward/merge`：多条消息合并转发成一张卡片。
+pub(crate) async fn forward_merge(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(to_conv): Path<String>,
+    ApiJson(body): ApiJson<MergeForwardBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if body.items.is_empty() && body.msg_ids.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "没有选中要合并转发的消息".to_string(),
+        )
+            .into());
+    }
+    if body.items.len() + body.msg_ids.len() > 100 {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "合并转发最多 100 条消息".to_string(),
+        )
+            .into());
+    }
+    let mut items = body.items;
+    for raw_id in &body.msg_ids {
+        let target = parse_msg_id_hex("msg_id", raw_id.trim())?;
+        let Some(row) = deps
+            .archive
+            .message_by_id(&target)
+            .await
+            .map_err(internal)?
+        else {
+            return Err((StatusCode::NOT_FOUND, "no such message".into()).into());
+        };
+        if row.withdrawn {
+            return Err((StatusCode::CONFLICT, "源消息已撤回".into()).into());
+        }
+        let from_conv = row.envelope.conv_id.clone();
+        if matches!(&row.envelope.body, MsgBody::Custom { kind, .. } if kind == custom_kind::E2EE_DM)
+        {
+            return Err((StatusCode::FORBIDDEN, "秘密聊天的消息不能转发".to_string()).into());
+        }
+        check_forward_access(&deps, &authed.user_id, &from_conv, &to_conv).await?;
+        items.push(message_json(&row));
+    }
+    let item_count = items.len();
+    for item in &items {
+        let Some(from_conv) = source_conv(item) else {
+            return Err((StatusCode::BAD_REQUEST, "转发条目缺少源会话".to_string()).into());
+        };
+        if item.get("kind").and_then(|v| v.as_str()) == Some(custom_kind::E2EE_DM) {
+            return Err((StatusCode::FORBIDDEN, "秘密聊天的消息不能转发".to_string()).into());
+        }
+        check_forward_access(&deps, &authed.user_id, from_conv, &to_conv).await?;
+    }
+    let mut env = Envelope::with_body(
+        &to_conv,
+        authed.user_id.clone(),
+        recipients_for(&to_conv, &authed.user_id),
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::MERGE_FORWARD.to_string(),
+            payload: serde_json::json!({
+                "title": format!("{item_count} 条聊天记录"),
+                "items": items,
+            }),
+        },
+    );
+    if let Some(key) = clean_idempotency_key(body.idempotency_key.as_deref()) {
+        env.msg_id = idempotent_msg_id(key, &authed.user_id, &to_conv);
+        if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+            return Ok(Json(serde_json::json!({
+                "forwarded": true,
+                "merged": item_count,
+                "conv_id": to_conv,
+                "msg_id": hex(msg_id),
+            })));
+        }
+    }
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "forwarded": true,
+        "merged": item_count,
+        "conv_id": to_conv,
+        "msg_id": hex(env.msg_id),
+    })))
 }
 
 /// 两边都要鉴权，且两边都不能是秘密会话（issue #15：服务端自己守，不靠客户端）。

@@ -241,9 +241,11 @@ async fn secret_state_storage_failure_is_fail_closed_500() {
     stack
         .platform
         .db()
-        .lock()
-        .expect("lock platform db")
-        .execute_batch("DROP TABLE secret_settings")
+        .blocking(|conn| {
+            conn.execute_batch("DROP TABLE secret_settings")?;
+            Ok(())
+        })
+        .await
         .expect("drop secret_settings to simulate storage failure");
 
     let response = ureq::get(&format!("{http}/api/conv/{conv_id}/search?q=anything"))

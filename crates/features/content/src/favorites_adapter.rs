@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use crate::error::ContentError;
 use crate::favorites::{MediaAuthority, ObjectAuthority};
+use async_trait::async_trait;
 
 use crate::Content;
 
@@ -44,15 +45,21 @@ impl ContentObjectAuthority {
     }
 }
 
+#[async_trait]
 impl ObjectAuthority for ContentObjectAuthority {
-    fn visible(&self, viewer: &str, kind: &str, source_id: &str) -> Result<bool, ContentError> {
+    async fn visible(
+        &self,
+        viewer: &str,
+        kind: &str,
+        source_id: &str,
+    ) -> Result<bool, ContentError> {
         // 直接传播内容域裁决结果：`Ok(false)` 明确不可见（收藏域转 404 防探测）；
         // `Err(ContentError::Storage)` 等权威故障原样上抛（收藏域转 500），
         // 绝不在此 `.unwrap_or(false)` 把 DB 故障静默成"不可见"。
-        self.content.object_visible(viewer, kind, source_id)
+        self.content.object_visible(viewer, kind, source_id).await
     }
 
-    fn snapshot_label(&self, kind: &str, source_id: &str) -> Result<String, ContentError> {
+    async fn snapshot_label(&self, kind: &str, source_id: &str) -> Result<String, ContentError> {
         // 快照标签查询故障同样上抛，不静默吞成空串。
         self.content.object_snapshot_label(kind, source_id)
     }
@@ -104,8 +111,8 @@ mod tests {
 
     /// 适配器必须把内容域存储故障原样上抛（`ContentError::Storage`），
     /// 而不是 `.unwrap_or(false)` / `.unwrap_or_default()` 静默吞成"不可见/空标签"。
-    #[test]
-    fn adapter_propagates_storage_error_instead_of_swallowing() {
+    #[tokio::test]
+    async fn adapter_propagates_storage_error_instead_of_swallowing() {
         let c = content();
         // 确定性存储故障：删掉 moments 表，后续可见性/标签查询必报 rusqlite 错误。
         c.conn
@@ -115,12 +122,12 @@ mod tests {
             .expect("drop moments to inject fault");
         let auth = ContentObjectAuthority::new(Arc::clone(&c));
 
-        let vis = auth.visible("bob", "moment", "m1");
+        let vis = auth.visible("bob", "moment", "m1").await;
         assert!(
             matches!(vis, Err(ContentError::Storage(_))),
             "可见性存储故障必须上抛 ContentError::Storage，不得静默 Ok(false): {vis:?}"
         );
-        let label = auth.snapshot_label("moment", "m1");
+        let label = auth.snapshot_label("moment", "m1").await;
         assert!(
             matches!(label, Err(ContentError::Storage(_))),
             "快照标签存储故障必须上抛，不得静默 Ok(空串): {label:?}"
@@ -128,8 +135,8 @@ mod tests {
     }
 
     /// 健康库上的 happy path：公开可见、缺失对象明确 false、标签取正文。
-    #[test]
-    fn adapter_visible_false_and_label_happy_path() {
+    #[tokio::test]
+    async fn adapter_visible_false_and_label_happy_path() {
         let c = content();
         let id = c
             .moment_publish(
@@ -141,8 +148,11 @@ mod tests {
             .unwrap()
             .to_string();
         let auth = ContentObjectAuthority::new(Arc::clone(&c));
-        assert!(auth.visible("bob", "moment", &id).unwrap());
-        assert!(!auth.visible("bob", "moment", "missing").unwrap());
-        assert_eq!(auth.snapshot_label("moment", &id).unwrap(), "adapter-label");
+        assert!(auth.visible("bob", "moment", &id).await.unwrap());
+        assert!(!auth.visible("bob", "moment", "missing").await.unwrap());
+        assert_eq!(
+            auth.snapshot_label("moment", &id).await.unwrap(),
+            "adapter-label"
+        );
     }
 }

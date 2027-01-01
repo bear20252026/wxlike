@@ -47,7 +47,7 @@ use super::*;
 
 impl PgBackend {
     /// 创建支付意图并返回二维码票据（对应 SQLite `Commerce::create_payment_intent`）。
-    pub(crate) fn pay_create_intent(
+    pub(crate) async fn pay_create_intent(
         &self,
         commerce: &Commerce,
         direction: IntentDirection,
@@ -57,43 +57,40 @@ impl PgBackend {
         business_key: &str,
         now: i64,
     ) -> Result<(PaymentIntent, PaymentTicket)> {
-        let row = self.block_on(async {
-            self.pg_prepare_intent(commerce, direction, actor, payee, amount, business_key, now)
-                .await
-        })?;
+        let row = self
+            .pg_prepare_intent(commerce, direction, actor, payee, amount, business_key, now)
+            .await?;
         let ticket = pg_ticket(commerce, &row)?;
-        let intent = self.pay_advance_provider(commerce, &row)?;
+        let intent = self.pay_advance_provider(commerce, &row).await?;
         Ok((intent, ticket))
     }
 
     /// 读取支付意图（下单方或收款方可见）。
-    pub(crate) fn pay_intent(
+    pub(crate) async fn pay_intent(
         &self,
         _commerce: &Commerce,
         viewer: &str,
         intent_id: &str,
     ) -> Result<PaymentIntent> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let row = pg_load_intent(&mut conn, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
-                return Err(CommerceError::Forbidden);
-            }
-            Ok(row.intent)
-        })
+        let mut conn = self.pool.acquire().await?;
+        let row = pg_load_intent(&mut conn, intent_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
+            return Err(CommerceError::Forbidden);
+        }
+        Ok(row.intent)
     }
 
     /// 付款（沙箱按钮或钱包确认）。
-    pub(crate) fn pay_pay_intent(
+    pub(crate) async fn pay_pay_intent(
         &self,
         commerce: &Commerce,
         payer: &str,
         intent_id: &str,
     ) -> Result<PaymentIntent> {
         let now = commerce.now();
-        let row = self.pay_load_intent_pg(intent_id)?;
+        let row = self.pay_load_intent_pg(intent_id).await?;
         // 只有意图创建方（Order 的买家 / Topup 的本人）能发起付款；收款方与
         // 陌生人都不得代付。与 SQLite 路径同一道鉴权。
         if row.intent.payee_id == payer && row.intent.direction == IntentDirection::Order {
@@ -106,10 +103,10 @@ impl PgBackend {
             return Ok(settled);
         }
         if now >= row.intent.expires_at {
-            self.pay_expire_intent(commerce, intent_id)?;
+            self.pay_expire_intent(commerce, intent_id).await?;
             return Err(CommerceError::Expired);
         }
-        let provider_ref = self.pay_ensure_provider_ref(commerce, &row)?;
+        let provider_ref = self.pay_ensure_provider_ref(commerce, &row).await?;
         let payment = commerce
             .ports
             .provider
@@ -121,69 +118,74 @@ impl PgBackend {
             ));
         }
         self.pay_settle_status(commerce, intent_id, &provider_ref, payment.status)
+            .await
     }
 
-    fn pay_load_intent_pg(&self, intent_id: &str) -> Result<PgIntentRow> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_load_intent(&mut conn, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)
-        })
+    async fn pay_load_intent_pg(&self, intent_id: &str) -> Result<PgIntentRow> {
+        let mut conn = self.pool.acquire().await?;
+        pg_load_intent(&mut conn, intent_id)
+            .await?
+            .ok_or(CommerceError::NotFound)
     }
 
-    fn pay_ensure_provider_ref(&self, commerce: &Commerce, row: &PgIntentRow) -> Result<String> {
+    async fn pay_ensure_provider_ref(
+        &self,
+        commerce: &Commerce,
+        row: &PgIntentRow,
+    ) -> Result<String> {
         if let Some(reference) = row.intent.provider_ref.clone() {
             return Ok(reference);
         }
-        let updated = self.pay_advance_provider(commerce, row)?;
+        let updated = self.pay_advance_provider(commerce, row).await?;
         updated
             .provider_ref
             .clone()
             .ok_or(CommerceError::ProviderUnavailable)
     }
 
-    fn pay_settle_status(
+    async fn pay_settle_status(
         &self,
         commerce: &Commerce,
         intent_id: &str,
         provider_ref: &str,
         status: ProviderPaymentStatus,
     ) -> Result<PaymentIntent> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            match status {
-                ProviderPaymentStatus::Succeeded => {
-                    let now = commerce.now();
-                    pg_apply_success(&mut tx, commerce, intent_id, provider_ref, now).await?;
-                }
-                ProviderPaymentStatus::Failed => {
-                    let now = commerce.now();
-                    pg_mark_intent_failed_conn(&mut tx, intent_id, now).await?;
-                }
-                ProviderPaymentStatus::Pending => {}
+        let mut tx = self.pool.begin().await?;
+        match status {
+            ProviderPaymentStatus::Succeeded => {
+                let now = commerce.now();
+                pg_apply_success(&mut tx, commerce, intent_id, provider_ref, now).await?;
             }
-            let row = pg_load_intent(&mut tx, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            tx.commit().await?;
-            Ok(row.intent)
-        })
+            ProviderPaymentStatus::Failed => {
+                let now = commerce.now();
+                pg_mark_intent_failed_conn(&mut tx, intent_id, now).await?;
+            }
+            ProviderPaymentStatus::Pending => {}
+        }
+        let row = pg_load_intent(&mut tx, intent_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        tx.commit().await?;
+        Ok(row.intent)
     }
 
     /// 扫码付款：票据绑定意图 ID、金额、币种、收款方与过期时间。
-    pub(crate) fn pay_with_ticket(
+    pub(crate) async fn pay_with_ticket(
         &self,
         commerce: &Commerce,
         payer: &str,
         ticket: &str,
     ) -> Result<PaymentIntent> {
-        let intent_id = self.pay_verify_ticket(commerce, ticket)?;
-        self.pay_pay_intent(commerce, payer, &intent_id)
+        let intent_id = self.pay_verify_ticket(commerce, ticket).await?;
+        self.pay_pay_intent(commerce, payer, &intent_id).await
     }
 
     /// 校验票据并返回意图 ID。
-    pub(crate) fn pay_verify_ticket(&self, commerce: &Commerce, ticket: &str) -> Result<String> {
+    pub(crate) async fn pay_verify_ticket(
+        &self,
+        commerce: &Commerce,
+        ticket: &str,
+    ) -> Result<String> {
         let parts: Vec<&str> = ticket.split('.').collect();
         if parts.len() != 7 || parts[0] != "v1" {
             return Err(CommerceError::InvalidSignature);
@@ -198,12 +200,10 @@ impl PgBackend {
             .parse()
             .map_err(|_| CommerceError::InvalidSignature)?;
         let signature = parts[6];
-        let row = self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_load_intent(&mut conn, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)
-        })?;
+        let mut conn = self.pool.acquire().await?;
+        let row = pg_load_intent(&mut conn, intent_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
         let now = commerce.now();
         if expires != row.intent.expires_at
             || amount != row.intent.amount.minor()
@@ -223,48 +223,43 @@ impl PgBackend {
     }
 
     /// 过期未支付的意图标记为过期（不发供应商请求）。
-    pub(crate) fn pay_expire_intents(&self, now: i64) -> Result<usize> {
-        self.block_on(async {
-            let result = sqlx::query(
-                "UPDATE commerce_payment_intents
-                 SET status = 'expired', updated_at = $1, version = version + 1
-                 WHERE status IN ('created', 'pending') AND expires_at <= $1",
-            )
-            .bind(now)
-            .execute(&self.pool)
-            .await?;
-            Ok(result.rows_affected() as usize)
-        })
+    pub(crate) async fn pay_expire_intents(&self, now: i64) -> Result<usize> {
+        let result = sqlx::query(
+            "UPDATE commerce_payment_intents
+             SET status = 'expired', updated_at = $1, version = version + 1
+             WHERE status IN ('created', 'pending') AND expires_at <= $1",
+        )
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() as usize)
     }
 
     /// 用供应商查询解决"未知状态"。
-    pub(crate) fn pay_refresh_intent(
+    pub(crate) async fn pay_refresh_intent(
         &self,
         commerce: &Commerce,
         viewer: &str,
         intent_id: &str,
     ) -> Result<PaymentIntent> {
-        let row = self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_load_intent(&mut conn, intent_id)
-                .await?
-                .ok_or(CommerceError::NotFound)
-        })?;
+        let mut conn = self.pool.acquire().await?;
+        let row = pg_load_intent(&mut conn, intent_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
         if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
             return Err(CommerceError::Forbidden);
         }
+        drop(conn);
         if pg_is_terminal_status(row.intent.status) {
             return Ok(row.intent);
         }
         let Some(provider_ref) = row.intent.provider_ref.clone() else {
             // 创建时就超时的单：先幂等补建，再按本地状态回读（鉴权已在上一步做过）。
-            self.pay_advance_provider(commerce, &row)?;
-            let updated = self.block_on(async {
-                let mut conn = self.pool.acquire().await?;
-                pg_load_intent(&mut conn, intent_id)
-                    .await?
-                    .ok_or(CommerceError::NotFound)
-            })?;
+            self.pay_advance_provider(commerce, &row).await?;
+            let mut conn = self.pool.acquire().await?;
+            let updated = pg_load_intent(&mut conn, intent_id)
+                .await?
+                .ok_or(CommerceError::NotFound)?;
             return Ok(updated.intent);
         };
         let payment = commerce
@@ -281,47 +276,42 @@ impl PgBackend {
             ProviderPaymentStatus::Pending => Ok(row.intent),
             ProviderPaymentStatus::Succeeded => {
                 let now = commerce.now();
-                let updated = self.block_on(async {
-                    let mut tx = self.pool.begin().await?;
-                    pg_apply_success(&mut tx, commerce, intent_id, &provider_ref, now).await?;
-                    let updated = pg_load_intent(&mut tx, intent_id)
-                        .await?
-                        .ok_or(CommerceError::NotFound)?;
-                    tx.commit().await?;
-                    Ok(updated.intent)
-                })?;
-                Ok(updated)
+                let mut tx = self.pool.begin().await?;
+                pg_apply_success(&mut tx, commerce, intent_id, &provider_ref, now).await?;
+                let updated = pg_load_intent(&mut tx, intent_id)
+                    .await?
+                    .ok_or(CommerceError::NotFound)?;
+                tx.commit().await?;
+                Ok(updated.intent)
             }
             ProviderPaymentStatus::Failed => {
-                self.pay_mark_intent_failed(commerce, intent_id)?;
-                self.pay_intent(commerce, viewer, intent_id)
+                self.pay_mark_intent_failed(commerce, intent_id).await?;
+                self.pay_intent(commerce, viewer, intent_id).await
             }
         }
     }
 
     /// 处理供应商回调（旧入口：只按 `event_id` 去重）。
-    pub(crate) fn pay_handle_webhook(
+    pub(crate) async fn pay_handle_webhook(
         &self,
         commerce: &Commerce,
         payload: &WebhookPayload,
         digest: &str,
         now: i64,
     ) -> Result<WebhookOutcome> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let (applied, _reason, status) =
-                pg_apply_webhook_effect(&mut tx, commerce, payload, digest, now).await?;
-            tx.commit().await?;
-            Ok(WebhookOutcome {
-                event_id: payload.event_id.clone(),
-                applied,
-                status,
-            })
+        let mut tx = self.pool.begin().await?;
+        let (applied, _reason, status) =
+            pg_apply_webhook_effect(&mut tx, commerce, payload, digest, now).await?;
+        tx.commit().await?;
+        Ok(WebhookOutcome {
+            event_id: payload.event_id.clone(),
+            applied,
+            status,
         })
     }
 
     /// 处理带 `operation_id` 的供应商回调端点入口。
-    pub(crate) fn pay_handle_provider_callback(
+    pub(crate) async fn pay_handle_provider_callback(
         &self,
         commerce: &Commerce,
         envelope: &CallbackEnvelope,
@@ -330,68 +320,63 @@ impl PgBackend {
         event_digest: &str,
         now: i64,
     ) -> Result<CallbackOutcome> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let scoped_key = envelope.business_key();
-            let stored_callback = pg_load_callback(&mut tx, &scoped_key).await?;
-            let stored_event = pg_stored_event_digest(&mut tx, &payload.event_id).await?;
-            let replayed = store::replay_legs(&[
-                store::Leg {
-                    name: "provider callback",
-                    stored: stored_callback.as_ref().map(|(d, _)| d.as_str()),
-                    digest,
-                },
-                store::Leg {
-                    name: "provider event",
-                    stored: stored_event.as_deref(),
-                    digest: event_digest,
-                },
-            ])?;
-            if replayed {
-                let previous = store::replay(stored_callback, digest)?.ok_or_else(|| {
-                    CommerceError::BadInput("callback ledger row vanished".into())
-                })?;
-                tx.commit().await?;
-                let mut previous = previous;
-                previous.replayed = true;
-                return Ok(previous);
-            }
-            // 时间窗只约束"新效果"那一次：重试可能发生在很久以后，此时命中重放
-            // 应当原样返回首次结果，而不是把合法重试误判成伪造。
-            if pg_skew_abs_ms(now, envelope.timestamp_ms)? > commerce.config.callback_skew_ms {
-                return Err(CommerceError::InvalidSignature);
-            }
-            let (applied, reason, status) =
-                pg_apply_webhook_effect(&mut tx, commerce, payload, event_digest, now).await?;
-            let outcome = CallbackOutcome {
-                operation_id: envelope.operation_id.clone(),
-                event_id: envelope.event_id.clone(),
-                intent_id: envelope.intent_id.clone(),
-                kind: envelope.kind.clone(),
-                applied,
-                replayed: false,
-                status: status.as_str().to_string(),
-                reason,
-            };
-            pg_insert_callback(&mut tx, commerce, envelope, digest, &outcome, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let scoped_key = envelope.business_key();
+        let stored_callback = pg_load_callback(&mut tx, &scoped_key).await?;
+        let stored_event = pg_stored_event_digest(&mut tx, &payload.event_id).await?;
+        let replayed = store::replay_legs(&[
+            store::Leg {
+                name: "provider callback",
+                stored: stored_callback.as_ref().map(|(d, _)| d.as_str()),
+                digest,
+            },
+            store::Leg {
+                name: "provider event",
+                stored: stored_event.as_deref(),
+                digest: event_digest,
+            },
+        ])?;
+        if replayed {
+            let previous = store::replay(stored_callback, digest)?
+                .ok_or_else(|| CommerceError::BadInput("callback ledger row vanished".into()))?;
             tx.commit().await?;
-            Ok(outcome)
-        })
+            let mut previous = previous;
+            previous.replayed = true;
+            return Ok(previous);
+        }
+        // 时间窗只约束"新效果"那一次：重试可能发生在很久以后，此时命中重放
+        // 应当原样返回首次结果，而不是把合法重试误判成伪造。
+        if pg_skew_abs_ms(now, envelope.timestamp_ms)? > commerce.config.callback_skew_ms {
+            return Err(CommerceError::InvalidSignature);
+        }
+        let (applied, reason, status) =
+            pg_apply_webhook_effect(&mut tx, commerce, payload, event_digest, now).await?;
+        let outcome = CallbackOutcome {
+            operation_id: envelope.operation_id.clone(),
+            event_id: envelope.event_id.clone(),
+            intent_id: envelope.intent_id.clone(),
+            kind: envelope.kind.clone(),
+            applied,
+            replayed: false,
+            status: status.as_str().to_string(),
+            reason,
+        };
+        pg_insert_callback(&mut tx, commerce, envelope, digest, &outcome, now).await?;
+        tx.commit().await?;
+        Ok(outcome)
     }
 
     /// 按 `operation_id` 读回回调台账。
-    pub(crate) fn pay_provider_callback(
+    pub(crate) async fn pay_provider_callback(
         &self,
         operation_id: &str,
     ) -> Result<Option<CallbackRecord>> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_load_callback_by_operation(&mut conn, operation_id).await
-        })
+        let mut conn = self.pool.acquire().await?;
+        pg_load_callback_by_operation(&mut conn, operation_id).await
     }
 
     /// 推进供应商侧状态（网络调用在事务外），对应 SQLite `advance_provider`。
-    fn pay_advance_provider(
+    async fn pay_advance_provider(
         &self,
         commerce: &Commerce,
         row: &PgIntentRow,
@@ -409,55 +394,47 @@ impl PgBackend {
             Ok(created) => {
                 if created.status == ProviderPaymentStatus::Succeeded {
                     let now = commerce.now();
-                    self.block_on(async {
-                        let mut tx = self.pool.begin().await?;
-                        pg_apply_success(
-                            &mut tx,
-                            commerce,
-                            &row.intent.id,
-                            &created.provider_ref,
-                            now,
-                        )
-                        .await?;
-                        tx.commit().await?;
-                        Ok::<_, CommerceError>(())
-                    })?;
+                    let mut tx = self.pool.begin().await?;
+                    pg_apply_success(
+                        &mut tx,
+                        commerce,
+                        &row.intent.id,
+                        &created.provider_ref,
+                        now,
+                    )
+                    .await?;
+                    tx.commit().await?;
                 } else {
                     let now = commerce.now();
-                    self.block_on(async {
-                        let mut tx = self.pool.begin().await?;
-                        sqlx::query(
-                            "UPDATE commerce_payment_intents
-                             SET status = 'pending', provider_ref = $1, updated_at = $2,
-                                 version = version + 1
-                             WHERE id = $3 AND status = 'created'",
-                        )
-                        .bind(&created.provider_ref)
-                        .bind(now)
-                        .bind(&row.intent.id)
-                        .execute(&mut *tx)
-                        .await?;
-                        tx.commit().await?;
-                        Ok::<_, CommerceError>(())
-                    })?;
+                    let mut tx = self.pool.begin().await?;
+                    sqlx::query(
+                        "UPDATE commerce_payment_intents
+                         SET status = 'pending', provider_ref = $1, updated_at = $2,
+                             version = version + 1
+                         WHERE id = $3 AND status = 'created'",
+                    )
+                    .bind(&created.provider_ref)
+                    .bind(now)
+                    .bind(&row.intent.id)
+                    .execute(&mut *tx)
+                    .await?;
+                    tx.commit().await?;
                 }
                 self.pay_intent(commerce, &row.intent.actor_id, &row.intent.id)
+                    .await
             }
             Err(error) => {
                 if error == crate::ProviderError::Rejected {
                     let now = commerce.now();
-                    self.block_on(async {
-                        sqlx::query(
-                            "UPDATE commerce_payment_intents
-                             SET status = 'failed', updated_at = $1, version = version + 1
-                             WHERE id = $2 AND status = 'created'",
-                        )
-                        .bind(now)
-                        .bind(&row.intent.id)
-                        .execute(&self.pool)
-                        .await?;
-                        Ok::<_, CommerceError>(())
-                    })?;
+                    sqlx::query(
+                        "UPDATE commerce_payment_intents
+                         SET status = 'failed', updated_at = $1, version = version + 1
+                         WHERE id = $2 AND status = 'created'",
+                    )
+                    .bind(now)
+                    .bind(&row.intent.id)
+                    .execute(&self.pool)
+                    .await?;
                 }
                 Err(map_provider(error))
             }
@@ -465,29 +442,25 @@ impl PgBackend {
     }
 
     /// 过期单个意图（连接级自动提交，对应 SQLite `expire_intent`）。
-    fn pay_expire_intent(&self, commerce: &Commerce, intent_id: &str) -> Result<()> {
+    async fn pay_expire_intent(&self, commerce: &Commerce, intent_id: &str) -> Result<()> {
         let now = commerce.now();
-        self.block_on(async {
-            sqlx::query(
-                "UPDATE commerce_payment_intents
-                 SET status = 'expired', updated_at = $1, version = version + 1
-                 WHERE id = $2 AND status IN ('created', 'pending')",
-            )
-            .bind(now)
-            .bind(intent_id)
-            .execute(&self.pool)
-            .await?;
-            Ok(())
-        })
+        sqlx::query(
+            "UPDATE commerce_payment_intents
+             SET status = 'expired', updated_at = $1, version = version + 1
+             WHERE id = $2 AND status IN ('created', 'pending')",
+        )
+        .bind(now)
+        .bind(intent_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// 供应商证据确认失败时前进为失败态（对应 SQLite `mark_intent_failed`）。
-    fn pay_mark_intent_failed(&self, commerce: &Commerce, intent_id: &str) -> Result<()> {
+    async fn pay_mark_intent_failed(&self, commerce: &Commerce, intent_id: &str) -> Result<()> {
         let now = commerce.now();
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            pg_mark_intent_failed_conn(&mut conn, intent_id, now).await
-        })
+        let mut conn = self.pool.acquire().await?;
+        pg_mark_intent_failed_conn(&mut conn, intent_id, now).await
     }
 
     /// 创建意图的事务体：幂等命中直接回读，否则建钱包、插意图并回读。

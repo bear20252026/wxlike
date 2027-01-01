@@ -90,7 +90,9 @@ async fn require_visible_moment(
         &m.visibility,
         &m.audience_group,
         &*d.relations,
-    ) {
+    )
+    .await
+    {
         return Err(ContentError::NotFound(format!("moment {moment_id}")));
     }
     Ok(m)
@@ -227,20 +229,21 @@ async fn feed(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
         .list_active_moments(limit, offset)
         .await
         .map_err(map_pg_err)?;
-    let items: Vec<Value> = rows
-        .iter()
-        .filter(|m| {
-            moment_visible(
-                viewer,
-                &m.author_id,
-                &m.visibility,
-                &m.audience_group,
-                &*d.relations,
-            )
-        })
-        .map(moment_json)
-        .collect();
-    Ok(json!({ "items": items, "limit": limit, "offset": offset }))
+    let mut kept: Vec<Value> = Vec::new();
+    for m in &rows {
+        if moment_visible(
+            viewer,
+            &m.author_id,
+            &m.visibility,
+            &m.audience_group,
+            &*d.relations,
+        )
+        .await
+        {
+            kept.push(moment_json(m));
+        }
+    }
+    Ok(json!({ "items": kept, "limit": limit, "offset": offset }))
 }
 
 async fn detail(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
@@ -331,20 +334,21 @@ async fn album(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value
         .list_author_moments(&owner_id, limit, offset)
         .await
         .map_err(map_pg_err)?;
-    let items: Vec<Value> = rows
-        .iter()
-        .filter(|m| {
-            moment_visible(
-                viewer,
-                &m.author_id,
-                &m.visibility,
-                &m.audience_group,
-                &*d.relations,
-            )
-        })
-        .map(moment_json)
-        .collect();
-    Ok(json!({ "owner_id": owner_id, "items": items, "limit": limit, "offset": offset }))
+    let mut kept: Vec<Value> = Vec::new();
+    for m in &rows {
+        if moment_visible(
+            viewer,
+            &m.author_id,
+            &m.visibility,
+            &m.audience_group,
+            &*d.relations,
+        )
+        .await
+        {
+            kept.push(moment_json(m));
+        }
+    }
+    Ok(json!({ "owner_id": owner_id, "items": kept, "limit": limit, "offset": offset }))
 }
 
 async fn report(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
@@ -356,6 +360,7 @@ async fn report(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
     let ticket = d
         .reports
         .create_report(viewer, "moment", &moment_id, &reason, &detail)
+        .await
         .map_err(|e| ContentError::Internal(format!("举报工单失败: {e}")))?;
     Ok(ticket)
 }

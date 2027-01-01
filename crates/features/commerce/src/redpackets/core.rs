@@ -128,7 +128,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、非群成员、余额不足、幂等键冲突或存储失败。
-    pub fn create_red_packet(
+    pub async fn create_red_packet(
         &self,
         sender: &str,
         conversation: &str,
@@ -146,25 +146,28 @@ impl Commerce {
             count,
             memo,
             cover_id,
-        )?;
+        )
+        .await?;
         let digest = red_packet_digest(sender, conversation, total, count, memo, cover_id);
         let scoped_key = format!("redpacket:{business_key}");
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redpacket_create(
-                self,
-                crate::pg::RedPacketCreate {
-                    sender,
-                    conversation,
-                    total,
-                    count,
-                    memo,
-                    cover_id,
-                    business_key,
-                    digest: &digest,
-                },
-                now,
-            );
+            return pg
+                .redpacket_create(
+                    self,
+                    crate::pg::RedPacketCreate {
+                        sender,
+                        conversation,
+                        total,
+                        count,
+                        memo,
+                        cover_id,
+                        business_key,
+                        digest: &digest,
+                    },
+                    now,
+                )
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -191,7 +194,7 @@ impl Commerce {
 
     /// 发红包前的全部入参/权限校验：id、幂等键、备注、金额上限、份数、
     /// 封面白名单与群成员身份。任一不通过即返回对应 [`CommerceError`]。
-    fn validate_create_inputs(
+    async fn validate_create_inputs(
         &self,
         sender: &str,
         conversation: &str,
@@ -227,7 +230,7 @@ impl Commerce {
         {
             return Err(CommerceError::BadInput("unknown red packet cover".into()));
         }
-        if !self.is_conversation_member(conversation, sender)? {
+        if !self.is_conversation_member(conversation, sender).await? {
             return Err(CommerceError::Forbidden);
         }
         Ok(())
@@ -297,11 +300,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权操作、尚未到期或状态不允许。
-    pub fn expire_red_packet(&self, actor: &str, packet_id: &str) -> Result<RedPacket> {
+    pub async fn expire_red_packet(&self, actor: &str, packet_id: &str) -> Result<RedPacket> {
         store::validate_id("actor", actor)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redpacket_expire(actor, packet_id, now);
+            return pg.redpacket_expire(actor, packet_id, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -331,10 +334,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn red_packet(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
+    pub async fn red_packet(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.redpacket_get(viewer, packet_id);
+            return pg.redpacket_get(viewer, packet_id).await;
         }
         let conn = self.lock();
         let packet = load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?;
@@ -373,10 +376,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 选取到期清单时存储失败。
-    pub fn expire_due_red_packets(&self) -> Result<usize> {
+    pub async fn expire_due_red_packets(&self) -> Result<usize> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.expire_due_red_packets(now);
+            return pg.expire_due_red_packets(now).await;
         }
         let due = crate::sweep::due_ids(&self.lock(), "commerce_redpackets", "active", now)?;
         let mut guard = self.lock();
@@ -390,10 +393,11 @@ impl Commerce {
         ))
     }
 
-    fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    async fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
         self.ports
             .membership
             .is_member(conversation, user)
+            .await
             .map_err(|_| CommerceError::MembershipUnavailable)
     }
 
@@ -402,11 +406,15 @@ impl Commerce {
     ///
     /// 直聊形态但 user 不是双方之一时直接返回 `false`（不回退群端口），避免
     /// 把 `d-` 前缀的会话 id 误当群 id 去查群表而给出错误的"成员"结论。
-    pub(crate) fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    pub(crate) async fn is_conversation_member(
+        &self,
+        conversation: &str,
+        user: &str,
+    ) -> Result<bool> {
         if let Some(direct) = direct_participant(conversation, user) {
             return Ok(direct);
         }
-        self.is_member(conversation, user)
+        self.is_member(conversation, user).await
     }
 
     /// `claim_red_packet` 的事务体：幂等命中直接返回；否则在同一 `IMMEDIATE`

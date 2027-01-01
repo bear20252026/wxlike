@@ -2,13 +2,13 @@
 
 use super::*;
 
-#[test]
-fn file_center_projects_lists_and_pages() {
+#[tokio::test]
+async fn file_center_projects_lists_and_pages() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
-    upload(&service, "u1", "b.txt", "text/plain", Purpose::File, b"b");
-    upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"a");
-    upload(&service, "u1", "c.txt", "text/plain", Purpose::File, b"c");
+    upload(&service, "u1", "b.txt", "text/plain", Purpose::File, b"b").await;
+    upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"a").await;
+    upload(&service, "u1", "c.txt", "text/plain", Purpose::File, b"c").await;
     let first = service
         .list_files(
             "u1",
@@ -18,6 +18,7 @@ fn file_center_projects_lists_and_pages() {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
     assert_eq!(first.items.len(), 2);
     assert_eq!(first.items[0].name, "a.txt");
@@ -33,6 +34,7 @@ fn file_center_projects_lists_and_pages() {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
     assert_eq!(second.items.len(), 1);
     assert_eq!(second.items[0].name, "c.txt");
@@ -44,12 +46,13 @@ fn file_center_projects_lists_and_pages() {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
     assert!(images.items.is_empty());
 }
 
-#[test]
-fn file_center_does_not_leak_other_users_names() {
+#[tokio::test]
+async fn file_center_does_not_leak_other_users_names() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     upload(
@@ -59,13 +62,17 @@ fn file_center_does_not_leak_other_users_names() {
         "text/plain",
         Purpose::File,
         b"x",
-    );
-    let page = service.list_files("u2", FileListQuery::default()).unwrap();
+    )
+    .await;
+    let page = service
+        .list_files("u2", FileListQuery::default())
+        .await
+        .unwrap();
     assert!(page.items.iter().all(|item| item.name != "private-doc.txt"));
 }
 
-#[test]
-fn trash_keeps_history_refs_and_purge_collects() {
+#[tokio::test]
+async fn trash_keeps_history_refs_and_purge_collects() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let done = upload(
@@ -75,7 +82,8 @@ fn trash_keeps_history_refs_and_purge_collects() {
         "text/plain",
         Purpose::File,
         b"note",
-    );
+    )
+    .await;
     service
         .add_reference(
             "u1",
@@ -85,29 +93,33 @@ fn trash_keeps_history_refs_and_purge_collects() {
             Audience::Conversation { id: "c1".into() },
             Purpose::Attachment,
         )
+        .await
         .unwrap();
     service
         .rename_file("u1", &done.file_id, "renamed.txt")
         .unwrap();
     service.move_file("u1", &done.file_id, "2026/docs").unwrap();
     service.trash_file("u1", &done.file_id).unwrap();
-    service.authorize_read("u2", &done.object_id).unwrap();
+    service.authorize_read("u2", &done.object_id).await.unwrap();
     assert!(service.open_object(&done.object_id).unwrap().is_some());
     service.restore_file("u1", &done.file_id).unwrap();
-    let page = service.list_files("u1", FileListQuery::default()).unwrap();
+    let page = service
+        .list_files("u1", FileListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 1);
     service.trash_file("u1", &done.file_id).unwrap();
     service.purge_file("u1", &done.file_id).unwrap();
-    service.authorize_read("u2", &done.object_id).unwrap();
+    service.authorize_read("u2", &done.object_id).await.unwrap();
     service
         .remove_reference(&done.object_id, RefType::Message, "m-9")
         .unwrap();
-    assert!(service.authorize_read("u2", &done.object_id).is_err());
+    assert!(service.authorize_read("u2", &done.object_id).await.is_err());
     assert!(service.open_object(&done.object_id).unwrap().is_none());
 }
 
-#[test]
-fn reupload_revives_a_gc_deleted_object() {
+#[tokio::test]
+async fn reupload_revives_a_gc_deleted_object() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let first = upload(
@@ -117,7 +129,8 @@ fn reupload_revives_a_gc_deleted_object() {
         "text/plain",
         Purpose::File,
         b"revive",
-    );
+    )
+    .await;
     service.trash_file("u1", &first.file_id).unwrap();
     service.purge_file("u1", &first.file_id).unwrap();
     let deleted = service.object(&first.object_id).unwrap();
@@ -131,7 +144,8 @@ fn reupload_revives_a_gc_deleted_object() {
         "text/plain",
         Purpose::File,
         b"revive",
-    );
+    )
+    .await;
     assert_eq!(second.object_id, first.object_id);
     assert!(
         second.newly_stored,
@@ -139,11 +153,14 @@ fn reupload_revives_a_gc_deleted_object() {
     );
     assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
     assert!(service.open_object(&first.object_id).unwrap().is_some());
-    service.authorize_read("u1", &first.object_id).unwrap();
+    service
+        .authorize_read("u1", &first.object_id)
+        .await
+        .unwrap();
 }
 
-#[test]
-fn restore_refuses_an_object_marked_deleted() {
+#[tokio::test]
+async fn restore_refuses_an_object_marked_deleted() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("media.sqlite");
     let service = MediaService::open(
@@ -159,7 +176,8 @@ fn restore_refuses_an_object_marked_deleted() {
         "text/plain",
         Purpose::File,
         b"gone",
-    );
+    )
+    .await;
     service.trash_file("u1", &done.file_id).unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -196,8 +214,8 @@ fn restore_refuses_an_object_marked_deleted() {
     );
 }
 
-#[test]
-fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
+#[tokio::test]
+async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
     let dir = tempfile::tempdir().unwrap();
     let objects = dir.path().join("objects");
     let db = dir.path().join("media.db");
@@ -233,6 +251,7 @@ fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     assert_eq!(second.status, UploadStatus::Open);
     service
@@ -245,7 +264,8 @@ fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
         "text/plain",
         Purpose::File,
         b"race",
-    );
+    )
+    .await;
     service.trash_file("u1", &first.file_id).unwrap();
     let purge = {
         let service = Arc::clone(&service);
@@ -279,8 +299,14 @@ fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
     assert_eq!(completed.object_id, first.object_id);
     assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
     assert!(service.open_object(&first.object_id).unwrap().is_some());
-    service.authorize_read("u1", &first.object_id).unwrap();
-    let page = service.list_files("u1", FileListQuery::default()).unwrap();
+    service
+        .authorize_read("u1", &first.object_id)
+        .await
+        .unwrap();
+    let page = service
+        .list_files("u1", FileListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(
         page.items.len(),
         1,

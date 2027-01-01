@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{FromRef, Path, State};
 use axum::http::StatusCode;
@@ -102,8 +103,9 @@ struct FavoritesMessageAuthority {
     store: Arc<Store>,
 }
 
+#[async_trait]
 impl MessageAuthority for FavoritesMessageAuthority {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,
@@ -111,7 +113,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
     ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
         // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员是业务不可见
         //    （Ok(None) → 404 防探测），不是基础设施故障。
-        if !crate::legacy_sync::block_on_platform(self.platform.may_read_conv(viewer, conv)) {
+        if !self.platform.may_read_conv(viewer, conv).await {
             return Ok(None);
         }
         // 2. 解析 16 字节 hex msg_id（与 history 同一形状；非法即查不到，不确认存在性）。
@@ -138,7 +140,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
             return Ok(None);
         }
         // 6. 阅后即焚过期消息不可收藏；secret_state 仓储故障 → Err（500），不伪装成过期。
-        let ttl_ms = match crate::legacy_sync::block_on_platform(self.platform.secret_state(conv)) {
+        let ttl_ms = match self.platform.secret_state(conv).await {
             Ok(state) => state.ttl_ms,
             Err(err) => {
                 return Err(MessageAuthorityError::Storage(format!(
@@ -263,18 +265,15 @@ async fn favorites_action(
     }
 
     let favorites = Arc::clone(&state.favorites);
-    let action = action.clone();
-    let ran =
-        tokio::task::spawn_blocking(move || dispatch(&favorites, &action, &payload, &actor)).await;
+    let value = dispatch(&favorites, &action, &payload, &actor).await;
 
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match value {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(err) => {
             let status =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
         }
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 
@@ -332,6 +331,7 @@ mod tests {
         let auth = authority(&platform, store);
         let got = auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .expect("成员应看到权威快照");
         // 快照字段全部来自服务端 StoredMessage，端口根本不接收客户端字段。
@@ -369,6 +369,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&carol, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
@@ -402,6 +403,7 @@ mod tests {
         // alice 是 conv_ac 成员，但消息属于 conv_ab：跨会话必须拒绝。
         assert!(auth
             .authoritative_message(&alice, &conv_ac, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
@@ -432,6 +434,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
@@ -466,12 +469,14 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(
             auth.authoritative_message(&alice, &conv, &hex::encode(old_id))
+                .await
                 .expect("权威端口不应故障")
                 .is_none(),
             "过期阅后即焚消息必须 None"
         );
         let fresh = auth
             .authoritative_message(&alice, &conv, &hex::encode(fresh_id))
+            .await
             .expect("权威端口不应故障")
             .expect("未过期消息仍可见");
         assert_eq!(fresh.text, "fresh");
@@ -490,6 +495,7 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode([99u8; 16]))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }

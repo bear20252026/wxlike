@@ -47,14 +47,21 @@ fn open_step_up(store: &Store, actor: &str) {
         .unwrap();
 }
 
-fn seed(
+async fn seed(
     svc: &CommerceService,
     domain: &wxlike_commerce::Commerce,
     merchant: &str,
     amount: i64,
 ) -> String {
-    if svc.merchants().unwrap().iter().all(|m| m.id != merchant) {
+    if svc
+        .merchants()
+        .await
+        .unwrap()
+        .iter()
+        .all(|m| m.id != merchant)
+    {
         svc.open_merchant(merchant, "测试商户", "6222 0000 1234 5678")
+            .await
             .unwrap();
     }
     let key = format!("seed-{}", wxlike_platform::random_hex(8));
@@ -66,9 +73,11 @@ fn seed(
             Money::from_minor(amount, Currency::CNY),
             &key,
         )
+        .await
         .unwrap();
     domain
         .pay_order("buyer", &order.id, &format!("pay-{}", order.id))
+        .await
         .unwrap();
     order.id
 }
@@ -78,7 +87,10 @@ async fn payout_details_are_masked() {
     assert_eq!(mask_payout("6222 0000 1234 5678"), "****5678");
     assert_eq!(mask_payout("123"), "***");
     let (svc, _d, _s, _h) = service();
-    let m = svc.open_merchant("m1", "店铺", "6222000012345678").unwrap();
+    let m = svc
+        .open_merchant("m1", "店铺", "6222000012345678")
+        .await
+        .unwrap();
     assert_eq!(m.payout_masked, "****5678");
     assert!(!serde_json::to_string(&m)
         .unwrap()
@@ -88,14 +100,16 @@ async fn payout_details_are_masked() {
 #[tokio::test]
 async fn merchant_scope_hides_other_peoples_orders() {
     let (svc, domain, _s, _h) = service();
-    let o1 = seed(&svc, &domain, "m1", 1_000);
-    let _o2 = seed(&svc, &domain, "m2", 2_000);
+    let o1 = seed(&svc, &domain, "m1", 1_000).await;
+    let _o2 = seed(&svc, &domain, "m2", 2_000).await;
     let all = svc
         .orders(&MerchantScope::All, &OrderFilter::default())
+        .await
         .unwrap();
     assert_eq!(all.total, 2);
     let only = svc
         .orders(&MerchantScope::Only("m1".into()), &OrderFilter::default())
+        .await
         .unwrap();
     assert_eq!(only.total, 1);
     assert_eq!(only.rows[0].id, o1);
@@ -104,6 +118,7 @@ async fn merchant_scope_hides_other_peoples_orders() {
             &MerchantScope::Only("m1".into()),
             &all.rows.iter().find(|o| o.id != o1).unwrap().id
         )
+        .await
         .unwrap()
         .is_none());
     let filtered = svc
@@ -114,14 +129,15 @@ async fn merchant_scope_hides_other_peoples_orders() {
                 ..Default::default()
             },
         )
+        .await
         .unwrap();
     assert_eq!(filtered.total, 0);
 }
 
-#[test]
-fn refund_dual_approval_uses_real_commerce_and_idempotent() {
+#[tokio::test]
+async fn refund_dual_approval_uses_real_commerce_and_idempotent() {
     let (svc, domain, store, _h) = service();
-    let order = seed(&svc, &domain, "m1", 900_000);
+    let order = seed(&svc, &domain, "m1", 900_000).await;
     open_step_up(&store, "fin");
     open_step_up(&store, "root");
     let req = svc
@@ -135,41 +151,60 @@ fn refund_dual_approval_uses_real_commerce_and_idempotent() {
             reason: "重复扣款",
             idem: "r-1",
         })
+        .await
         .unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    let a = rt
-        .block_on(svc.approve_refund("fin", Role::Finance, "t", &req.id, "同意"))
+    let a = svc
+        .approve_refund("fin", Role::Finance, "t", &req.id, "同意")
+        .await
         .unwrap();
     assert_eq!(a.state, "partially_approved");
     assert_eq!(
-        domain.merchant_refund(&req.id).unwrap().unwrap().apply_ref,
+        domain
+            .merchant_refund(&req.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .apply_ref,
         ""
     );
-    let err = rt
-        .block_on(svc.approve_refund("fin", Role::Finance, "t", &req.id, "再同意"))
+    let err = svc
+        .approve_refund("fin", Role::Finance, "t", &req.id, "再同意")
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("两个不同的人"), "{err}");
-    let b = rt
-        .block_on(svc.approve_refund("root", Role::Superadmin, "t", &req.id, "复核"))
+    let b = svc
+        .approve_refund("root", Role::Superadmin, "t", &req.id, "复核")
+        .await
         .unwrap();
     assert_eq!(b.state, "approved");
-    let first = domain.merchant_refund(&req.id).unwrap().unwrap().apply_ref;
+    let first = domain
+        .merchant_refund(&req.id)
+        .await
+        .unwrap()
+        .unwrap()
+        .apply_ref;
     assert!(!first.is_empty());
-    let again = rt
-        .block_on(svc.approve_refund("root", Role::Superadmin, "t", &req.id, "复核"))
+    let again = svc
+        .approve_refund("root", Role::Superadmin, "t", &req.id, "复核")
+        .await
         .unwrap();
     assert_eq!(again.state, "approved");
     assert_eq!(
-        domain.merchant_refund(&req.id).unwrap().unwrap().apply_ref,
+        domain
+            .merchant_refund(&req.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .apply_ref,
         first
     );
-    domain.verify_books().unwrap();
+    domain.verify_books().await.unwrap();
 }
 
 #[tokio::test]
 async fn cumulative_refunds_cannot_exceed_the_order() {
     let (svc, domain, _s, _h) = service();
-    let order = seed(&svc, &domain, "m1", 10_000);
+    let order = seed(&svc, &domain, "m1", 10_000).await;
     svc.request_refund(&RequestRefundInput {
         actor: "fin",
         role: Role::Finance,
@@ -180,6 +215,7 @@ async fn cumulative_refunds_cannot_exceed_the_order() {
         reason: "第一笔",
         idem: "cum-1",
     })
+    .await
     .unwrap();
     let err = svc
         .request_refund(&RequestRefundInput {
@@ -192,6 +228,7 @@ async fn cumulative_refunds_cannot_exceed_the_order() {
             reason: "第二笔",
             idem: "cum-2",
         })
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("累计退款"), "{err}");
 }
@@ -199,7 +236,7 @@ async fn cumulative_refunds_cannot_exceed_the_order() {
 #[tokio::test]
 async fn refund_request_is_idempotent() {
     let (svc, domain, _s, _h) = service();
-    let order = seed(&svc, &domain, "m1", 5_000);
+    let order = seed(&svc, &domain, "m1", 5_000).await;
     let a = svc
         .request_refund(&RequestRefundInput {
             actor: "fin",
@@ -211,6 +248,7 @@ async fn refund_request_is_idempotent() {
             reason: "少发",
             idem: "k",
         })
+        .await
         .unwrap();
     let b = svc
         .request_refund(&RequestRefundInput {
@@ -223,16 +261,17 @@ async fn refund_request_is_idempotent() {
             reason: "少发",
             idem: "k",
         })
+        .await
         .unwrap();
     assert_eq!(a.id, b.id);
-    assert_eq!(svc.refunds().unwrap().len(), 1);
+    assert_eq!(svc.refunds().await.unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn csv_export_blocks_formula_injection() {
     let (svc, domain, store, _h) = service();
     open_step_up(&store, "ops");
-    let order = seed(&svc, &domain, "m1", 1_000);
+    let order = seed(&svc, &domain, "m1", 1_000).await;
     // 真实订单断言导出含表头与真实行；公式转义在 csv_cell 单测里覆盖。
     let csv = svc
         .export_orders(
@@ -242,6 +281,7 @@ async fn csv_export_blocks_formula_injection() {
             &MerchantScope::All,
             &OrderFilter::default(),
         )
+        .await
         .unwrap();
     assert!(csv.starts_with("order_id,"), "{csv}");
     assert!(csv.contains(&order), "{csv}");
@@ -255,7 +295,7 @@ async fn csv_export_blocks_formula_injection() {
 #[tokio::test]
 async fn export_without_step_up_is_refused() {
     let (svc, domain, _s, _h) = service();
-    let _ = seed(&svc, &domain, "m1", 1_000);
+    let _ = seed(&svc, &domain, "m1", 1_000).await;
     let err = svc
         .export_orders(
             "ops",
@@ -264,6 +304,7 @@ async fn export_without_step_up_is_refused() {
             &MerchantScope::All,
             &OrderFilter::default(),
         )
+        .await
         .unwrap_err();
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
 }
@@ -277,38 +318,44 @@ async fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
         kind: wxlike_commerce::StatementKind::Payment,
         amount: Money::from_minor(100, Currency::CNY),
     }]);
-    let run = domain.run_reconciliation().unwrap();
+    let run = domain.run_reconciliation().await.unwrap();
     let diff = run.exceptions[0].id.clone();
     let resolved = svc
         .resolve_diff("ops", Role::Finance, "t", &diff, "adjusted", "已补 1 元")
+        .await
         .unwrap();
     assert_eq!(resolved.state, "adjusted");
     let err = svc
         .resolve_diff("ops", Role::Finance, "t2", &diff, "adjusted", "重复")
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("不能重复处理"), "{err}");
-    domain.verify_books().unwrap();
+    domain.verify_books().await.unwrap();
 }
 
 #[tokio::test]
 async fn card_redeem_cannot_cross_merchants() {
     let (svc, domain, _s, _h) = service();
-    let o1 = seed(&svc, &domain, "m1", 1_000);
-    let o2 = seed(&svc, &domain, "m2", 1_000);
+    let o1 = seed(&svc, &domain, "m1", 1_000).await;
+    let o2 = seed(&svc, &domain, "m2", 1_000).await;
     let card = svc
         .issue_card("ops", Role::Finance, "t1", "m1", "满100减10", 1_000)
+        .await
         .unwrap();
     let err = svc
         .redeem_card("ops", Role::Finance, "t2", &card.id, &o2)
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("跨商户"), "{err}");
     assert_eq!(
         svc.redeem_card("ops", Role::Finance, "t3", &card.id, &o1)
+            .await
             .unwrap(),
         1_000
     );
     assert!(svc
         .redeem_card("ops", Role::Finance, "t4", &card.id, &o1)
+        .await
         .is_err());
 }
 

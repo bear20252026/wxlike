@@ -40,7 +40,7 @@ struct RedPacketDraft<'a> {
 
 impl PgBackend {
     /// 准备转账（纯计算，不触库；PG 下与 SQLite 同口径）。
-    pub(crate) fn prepare_transfer(
+    pub(crate) async fn prepare_transfer(
         &self,
         commerce: &Commerce,
         sender: &str,
@@ -52,7 +52,7 @@ impl PgBackend {
     }
 
     /// 用确认令牌创建转账并冻结资金（幂等落单 → nonce 防重 → 冻结 → 插单 → 事件）。
-    pub(crate) fn transfer_create(
+    pub(crate) async fn transfer_create(
         &self,
         commerce: &Commerce,
         draft: &TransferDraft,
@@ -62,7 +62,7 @@ impl PgBackend {
         digest: &str,
         scoped_key: &str,
     ) -> Result<Transfer> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let confirmation_hash = store::digest_hex(&["confirmation", confirmation_token]);
             let id = insert_transfer_pg(
@@ -81,18 +81,18 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(transfer)
-        })
+        }
     }
 
     /// 收款人确认收款：捕获冻结、状态 pending→accepted、发事件。
-    pub(crate) fn transfer_accept(
+    pub(crate) async fn transfer_accept(
         &self,
         commerce: &Commerce,
         payee: &str,
         transfer_id: &str,
         now: i64,
     ) -> Result<Transfer> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let transfer = load_transfer_pg(&mut tx, transfer_id)
                 .await?
@@ -167,17 +167,17 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     /// 收款人拒收：解冻退回，状态 pending→rejected。
-    pub(crate) fn transfer_reject(
+    pub(crate) async fn transfer_reject(
         &self,
         payee: &str,
         transfer_id: &str,
         now: i64,
     ) -> Result<Transfer> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let transfer = load_transfer_pg(&mut tx, transfer_id)
                 .await?
@@ -213,17 +213,17 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     /// 过期转账由任一方触发退回。
-    pub(crate) fn transfer_expire(
+    pub(crate) async fn transfer_expire(
         &self,
         actor: &str,
         transfer_id: &str,
         now: i64,
     ) -> Result<Transfer> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let transfer = load_transfer_pg(&mut tx, transfer_id)
                 .await?
@@ -249,12 +249,12 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     /// 查询转账（收付双方可见）。
-    pub(crate) fn transfer_get(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
-        self.block_on(async {
+    pub(crate) async fn transfer_get(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
+        {
             let mut conn = self.pool.acquire().await?;
             let transfer = load_transfer_pg(&mut conn, transfer_id)
                 .await?
@@ -263,15 +263,15 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             Ok(transfer)
-        })
+        }
     }
 
     /// 到期未确认转账批量退回（后台作业 `commerce.transfer.expire`）。
     ///
     /// 每笔独立事务：选取清单不持事务，事务内复核状态与到期时间，单笔失败
     /// 只跳过该笔（事务随 drop 回滚），不影响其它笔。
-    pub(crate) fn expire_due_transfers(&self, now: i64) -> Result<usize> {
-        self.block_on(async {
+    pub(crate) async fn expire_due_transfers(&self, now: i64) -> Result<usize> {
+        {
             let due = due_transfer_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
@@ -281,7 +281,7 @@ impl PgBackend {
                 }
             }
             Ok(expired)
-        })
+        }
     }
 
     async fn expire_transfer_in_tx(&self, id: &str, now: i64) -> Result<bool> {
@@ -298,13 +298,13 @@ impl PgBackend {
     }
 
     /// 发红包：先扣款进托管账户，再预分配份额（幂等重放直接回既有红包）。
-    pub(crate) fn redpacket_create(
+    pub(crate) async fn redpacket_create(
         &self,
         commerce: &Commerce,
         create: RedPacketCreate<'_>,
         now: i64,
     ) -> Result<RedPacket> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let scoped_key = format!("redpacket:{}", create.business_key);
             let id = match store::replay(
@@ -331,18 +331,18 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(packet)
-        })
+        }
     }
 
     /// 领取红包：事务外首次读做发送方权威拦截与成员校验，事务内幂等/状态/
     /// 过期/抢空/CAS 份额/入账。
-    pub(crate) fn redpacket_claim(
+    pub(crate) async fn redpacket_claim(
         &self,
         commerce: &Commerce,
         user: &str,
         packet_id: &str,
     ) -> Result<RedPacketClaim> {
-        self.block_on(async {
+        {
             // 事务外首次读：sender_id 不可变，发送方拦截权威落点。
             let packet = {
                 let mut conn = self.pool.acquire().await?;
@@ -354,13 +354,16 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             // 成员校验是网络端口调用，留在事务外（与 SQLite 一致）。
-            if !commerce.is_conversation_member(&packet.conversation_id, user)? {
+            if !commerce
+                .is_conversation_member(&packet.conversation_id, user)
+                .await?
+            {
                 return Err(CommerceError::Forbidden);
             }
             let now = commerce.now();
             self.redpacket_claim_in_tx(commerce, user, packet_id, now)
                 .await
-        })
+        }
     }
 
     async fn redpacket_claim_in_tx(
@@ -429,13 +432,13 @@ impl PgBackend {
     }
 
     /// 过期红包由发送者触发退回未领份额。
-    pub(crate) fn redpacket_expire(
+    pub(crate) async fn redpacket_expire(
         &self,
         actor: &str,
         packet_id: &str,
         now: i64,
     ) -> Result<RedPacket> {
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let packet = load_redpacket_pg(&mut tx, packet_id)
                 .await?
@@ -461,12 +464,16 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     /// 查看红包：发送者或已领取者可见。
-    pub(crate) fn redpacket_get(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
-        self.block_on(async {
+    pub(crate) async fn redpacket_get(
+        &self,
+        viewer: &str,
+        packet_id: &str,
+    ) -> Result<RedPacketView> {
+        {
             let mut conn = self.pool.acquire().await?;
             let packet = load_redpacket_pg(&mut conn, packet_id)
                 .await?
@@ -491,12 +498,12 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             Ok(RedPacketView { packet, claims })
-        })
+        }
     }
 
     /// 到期红包批量退回未领份额（后台作业 `commerce.redpacket.expire`）。
-    pub(crate) fn expire_due_red_packets(&self, now: i64) -> Result<usize> {
-        self.block_on(async {
+    pub(crate) async fn expire_due_red_packets(&self, now: i64) -> Result<usize> {
+        {
             let due = due_redpacket_ids_pg(&self.pool, now).await?;
             let mut expired = 0usize;
             for id in due {
@@ -506,7 +513,7 @@ impl PgBackend {
                 }
             }
             Ok(expired)
-        })
+        }
     }
 
     async fn expire_redpacket_in_tx(&self, id: &str, now: i64) -> Result<bool> {

@@ -513,13 +513,16 @@ mod tests {
                 .await
                 .unwrap();
             // 用平台自己的连接改坏（adminx 只读，改坏它也没用——这正是设计）
+            let report_id = t.id.clone();
             p.db()
-                .lock()
-                .expect("db lock")
-                .execute(
-                    "UPDATE reports SET state = 'under_review' WHERE id = ?1",
-                    rusqlite::params![t.id],
-                )
+                .blocking(move |conn| {
+                    conn.execute(
+                        "UPDATE reports SET state = 'under_review' WHERE id = ?1",
+                        rusqlite::params![report_id],
+                    )?;
+                    Ok(())
+                })
+                .await
                 .unwrap();
         }
         let read = PlatformRead::open(&path).unwrap();

@@ -7,16 +7,15 @@
 use std::collections::BTreeMap;
 
 use crate::error::Result;
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use wxlike_identity::preferences::{self, PrefRow, ServerPrefs};
 
 pub(in crate::domain) async fn get(conn: &StorageConnection, user_id: &str) -> Result<ServerPrefs> {
-    Ok(preferences::get_with(&StorageSqlExec(conn), user_id).await?)
+    Ok(preferences::get_with(conn, user_id).await?)
 }
 
 pub(in crate::domain) async fn head_seq(conn: &StorageConnection, user_id: &str) -> Result<i64> {
-    Ok(preferences::head_seq_with(&StorageSqlExec(conn), user_id).await?)
+    Ok(preferences::head_seq_with(conn, user_id).await?)
 }
 
 pub(in crate::domain) async fn patch(
@@ -26,7 +25,7 @@ pub(in crate::domain) async fn patch(
     device_id: &str,
     now: i64,
 ) -> Result<ServerPrefs> {
-    Ok(preferences::patch_with(&StorageSqlExec(conn), user_id, patch, device_id, now).await?)
+    Ok(preferences::patch_with(conn, user_id, patch, device_id, now).await?)
 }
 
 pub(in crate::domain) async fn since(
@@ -35,7 +34,7 @@ pub(in crate::domain) async fn since(
     since_seq: i64,
     limit: i64,
 ) -> Result<Vec<PrefRow>> {
-    Ok(preferences::since_with(&StorageSqlExec(conn), user_id, since_seq, limit).await?)
+    Ok(preferences::since_with(conn, user_id, since_seq, limit).await?)
 }
 
 #[cfg(test)]

@@ -137,7 +137,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、规则不是对象或存储失败。
-    pub fn publish_entitlement_rule(
+    pub async fn publish_entitlement_rule(
         &self,
         issuer: &str,
         kind: EntitlementKind,
@@ -155,7 +155,7 @@ impl Commerce {
         }
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_rule_publish(issuer, kind, rule, now);
+            return pg.entitlement_rule_publish(issuer, kind, rule, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -187,7 +187,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 没有已发布规则、参数非法、幂等键冲突或存储失败。
-    pub fn issue_entitlement(
+    pub async fn issue_entitlement(
         &self,
         issuer: &str,
         owner: Option<&str>,
@@ -212,16 +212,18 @@ impl Commerce {
         let digest = entitlement_issue_digest(issuer, owner, kind.as_str(), &payload_json);
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_issue(crate::pg::EntitlementIssueCtx {
-                issuer,
-                owner,
-                kind,
-                payload_json: &payload_json,
-                business_key,
-                now,
-                digest: &digest,
-                entropy: self.entropy(),
-            });
+            return pg
+                .entitlement_issue(crate::pg::EntitlementIssueCtx {
+                    issuer,
+                    owner,
+                    kind,
+                    payload_json: &payload_json,
+                    business_key,
+                    now,
+                    digest: &digest,
+                    entropy: self.entropy(),
+                })
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -255,11 +257,15 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、已被他人认领或过期。
-    pub fn claim_entitlement(&self, owner: &str, entitlement_id: &str) -> Result<Entitlement> {
+    pub async fn claim_entitlement(
+        &self,
+        owner: &str,
+        entitlement_id: &str,
+    ) -> Result<Entitlement> {
         store::validate_id("owner", owner)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_claim(owner, entitlement_id, now);
+            return pg.entitlement_claim(owner, entitlement_id, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -287,10 +293,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn entitlement(&self, viewer: &str, entitlement_id: &str) -> Result<Entitlement> {
+    pub async fn entitlement(&self, viewer: &str, entitlement_id: &str) -> Result<Entitlement> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.entitlement_get(viewer, entitlement_id);
+            return pg.entitlement_get(viewer, entitlement_id).await;
         }
         let conn = self.lock();
         let entitlement = load(&conn, entitlement_id)?.ok_or(CommerceError::NotFound)?;
@@ -305,7 +311,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权申请、权益已核销/过期或存储失败。
-    pub fn request_redemption_token(
+    pub async fn request_redemption_token(
         &self,
         owner: &str,
         entitlement_id: &str,
@@ -316,14 +322,16 @@ impl Commerce {
         let token_hash = store::digest_hex(&["redemption-token", &token]);
         let expires_at = now + self.config.redemption_token_ttl_ms;
         if let Some(pg) = &self.pg {
-            return pg.redemption_token_request(
-                owner,
-                entitlement_id,
-                &token,
-                &token_hash,
-                expires_at,
-                now,
-            );
+            return pg
+                .redemption_token_request(
+                    owner,
+                    entitlement_id,
+                    &token,
+                    &token_hash,
+                    expires_at,
+                    now,
+                )
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -354,7 +362,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 令牌无效/已用/过期、权益状态或所有权不符、幂等键冲突。
-    pub fn redeem_entitlement(
+    pub async fn redeem_entitlement(
         &self,
         actor: &str,
         token: &str,
@@ -368,7 +376,9 @@ impl Commerce {
         let token_hash = store::digest_hex(&["redemption-token", token]);
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redemption_redeem(actor, &token_hash, business_key, now, self.entropy());
+            return pg
+                .redemption_redeem(actor, &token_hash, business_key, now, self.entropy())
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -400,9 +410,9 @@ impl Commerce {
     ///
     /// # Errors
     /// 永远返回明确的"需要联网"错误，避免静默双花。
-    pub fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
+    pub async fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
         if let Some(pg) = &self.pg {
-            return pg.redeem_offline(_actor, _token);
+            return pg.redeem_offline(_actor, _token).await;
         }
         Err(CommerceError::BadInput(
             "offline redemption is not supported; connect to the server".into(),
@@ -413,15 +423,17 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权查看或权益不存在。
-    pub fn ticket_barcode(&self, viewer: &str, entitlement_id: &str) -> Result<Barcode> {
+    pub async fn ticket_barcode(&self, viewer: &str, entitlement_id: &str) -> Result<Barcode> {
         if let Some(pg) = &self.pg {
-            return pg.ticket_barcode(
-                viewer,
-                entitlement_id,
-                self.config.confirmation_secret.as_slice(),
-            );
+            return pg
+                .ticket_barcode(
+                    viewer,
+                    entitlement_id,
+                    self.config.confirmation_secret.as_slice(),
+                )
+                .await;
         }
-        let entitlement = self.entitlement(viewer, entitlement_id)?;
+        let entitlement = self.entitlement(viewer, entitlement_id).await?;
         if entitlement.kind != EntitlementKind::Ticket {
             return Err(CommerceError::BadInput(
                 "barcode is only available for tickets".into(),

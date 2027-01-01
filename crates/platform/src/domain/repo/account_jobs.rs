@@ -5,7 +5,6 @@
 //! （它要撤销会话/刷新链/step-up，属于后续批次）。
 
 use crate::error::Result;
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use wxlike_identity::preferences::{self, Job};
 
@@ -14,7 +13,7 @@ pub(in crate::domain) async fn request_export(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_export_with(&StorageSqlExec(conn), user_id, now).await?)
+    Ok(preferences::request_export_with(conn, user_id, now).await?)
 }
 
 pub(in crate::domain) async fn request_delete(
@@ -22,15 +21,15 @@ pub(in crate::domain) async fn request_delete(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_delete_with(&StorageSqlExec(conn), user_id, now).await?)
+    Ok(preferences::request_delete_with(conn, user_id, now).await?)
 }
 
 pub(in crate::domain) async fn job(conn: &StorageConnection, job_id: &str) -> Result<Option<Job>> {
-    Ok(preferences::job_with(&StorageSqlExec(conn), job_id).await?)
+    Ok(preferences::job_with(conn, job_id).await?)
 }
 
 pub(in crate::domain) async fn list(conn: &StorageConnection, user_id: &str) -> Result<Vec<Job>> {
-    Ok(preferences::list_with(&StorageSqlExec(conn), user_id).await?)
+    Ok(preferences::list_with(conn, user_id).await?)
 }
 
 pub(in crate::domain) async fn cancel(
@@ -39,11 +38,11 @@ pub(in crate::domain) async fn cancel(
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::cancel_with(&StorageSqlExec(conn), job_id, user_id, now).await?)
+    Ok(preferences::cancel_with(conn, job_id, user_id, now).await?)
 }
 
 pub(in crate::domain) async fn claim(conn: &StorageConnection, now: i64) -> Result<Option<Job>> {
-    Ok(preferences::claim_with(&StorageSqlExec(conn), now).await?)
+    Ok(preferences::claim_with(conn, now).await?)
 }
 
 pub(in crate::domain) async fn finish(
@@ -53,7 +52,7 @@ pub(in crate::domain) async fn finish(
     bytes: i64,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::finish_with(&StorageSqlExec(conn), job_id, artifact, bytes, now).await?)
+    Ok(preferences::finish_with(conn, job_id, artifact, bytes, now).await?)
 }
 
 pub(in crate::domain) async fn fail(
@@ -62,7 +61,7 @@ pub(in crate::domain) async fn fail(
     reason: &str,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::fail_with(&StorageSqlExec(conn), job_id, reason, now).await?)
+    Ok(preferences::fail_with(conn, job_id, reason, now).await?)
 }
 
 pub(in crate::domain) async fn redeem_link(
@@ -70,7 +69,7 @@ pub(in crate::domain) async fn redeem_link(
     raw: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::redeem_link_with(&StorageSqlExec(conn), raw, now).await?)
+    Ok(preferences::redeem_link_with(conn, raw, now).await?)
 }
 
 pub(in crate::domain) async fn export_link(
@@ -79,7 +78,7 @@ pub(in crate::domain) async fn export_link(
     user_id: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::export_link_with(&StorageSqlExec(conn), job_id, user_id, now).await?)
+    Ok(preferences::export_link_with(conn, job_id, user_id, now).await?)
 }
 
 #[cfg(test)]

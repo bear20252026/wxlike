@@ -26,6 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use wxlike_content::favorites::{
     dispatch as favorite_dispatch, AuthoritativeMessage, DenyMedia, DenyObject, Favorites,
@@ -78,16 +79,17 @@ impl MockRelations {
     }
 }
 
+#[async_trait]
 impl RelationGraph for MockRelations {
-    fn is_friend(&self, a: &str, b: &str) -> bool {
+    async fn is_friend(&self, a: &str, b: &str) -> bool {
         self.friends.contains(&(a.to_string(), b.to_string()))
     }
-    fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
+    async fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
         self.groups
             .get(&(owner.to_string(), friend.to_string()))
             .cloned()
     }
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         self.blocks.contains(&(a.to_string(), b.to_string()))
     }
 }
@@ -138,8 +140,8 @@ fn message_favorite_input(conv: &str, msg_id: &str) -> MessageFavoriteInput {
 // 1) 旧 platform/tests/favorites.rs
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_favorites_message_snapshot_paging_and_privacy() {
+#[tokio::test]
+async fn legacy_favorites_message_snapshot_paging_and_privacy() {
     let conv = "d-alice~bob";
     let mut auth = InMemoryMessage::default();
     auth.messages.insert(
@@ -159,6 +161,7 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
     // 收藏落库：快照文本以服务端权威回查为准，客户端同名字段不被采信。
     let rec = fav
         .add_message("alice", &message_favorite_input(conv, "m1"))
+        .await
         .expect("message favorite");
     assert!(rec.id.starts_with("fav"), "id 应为 fav 前缀: {}", rec.id);
     assert_eq!(rec.text, "登机口 B12 改了", "必须存权威快照文本");
@@ -167,6 +170,7 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
     // 幂等：同一 (user, conv, msg) 重复收藏返回同一行。
     let again = fav
         .add_message("alice", &message_favorite_input(conv, "m1"))
+        .await
         .expect("idempotent favorite");
     assert_eq!(again.id, rec.id);
 
@@ -192,7 +196,7 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
     let mut bad = message_favorite_input(conv, "m1");
     bad.source_conv = String::new();
     assert!(matches!(
-        fav.add_message("alice", &bad),
+        fav.add_message("alice", &bad).await,
         Err(wxlike_content::favorites::FavError::BadInput(_))
     ));
     let mut auth2 = InMemoryMessage::default();
@@ -210,6 +214,7 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
     let fav2 = favorites_with_messages(auth2);
     assert!(
         fav2.add_message("carol", &message_favorite_input(conv, "m2"))
+            .await
             .is_err(),
         "非成员必须 fail-closed"
     );
@@ -236,9 +241,11 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
         &json!({"source_conv": conv, "source_msg_id": "m3"}),
         "alice",
     )
+    .await
     .expect("dispatch add");
     assert!(out["id"].as_str().unwrap().starts_with("fav"));
     let listed = favorite_dispatch(&fav3, "favorite.list", &json!({"limit": 10}), "alice")
+        .await
         .expect("dispatch list");
     assert_eq!(listed["items"].as_array().map(|a| a.len()), Some(1));
 }
@@ -247,15 +254,15 @@ fn legacy_favorites_message_snapshot_paging_and_privacy() {
 // 2) 旧 moments/feed_auth.rs
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_moments_feed_order_paging_and_unknown_404() {
+#[tokio::test]
+async fn legacy_moments_feed_order_paging_and_unknown_404() {
     let c = content_default();
     let m1 = publish_moment(&c, "alice", "first", "public");
     let m2 = publish_moment(&c, "alice", "second", "public");
     let m3 = publish_moment(&c, "alice", "third", "public");
 
     // 最新在前（created_at DESC），limit 钳制。
-    let feed = c.moment_feed("alice", None, 2).expect("feed");
+    let feed = c.moment_feed("alice", None, 2).await.expect("feed");
     let items = feed["items"].as_array().expect("items");
     assert_eq!(items.len(), 2, "limit=2 应只回 2 条");
     assert_eq!(items[0]["moment_id"].as_str(), Some(m3.as_str()));
@@ -269,7 +276,10 @@ fn legacy_moments_feed_order_paging_and_unknown_404() {
         items[1]["seq"].as_i64(),
         "next_cursor 应等于末行 seq"
     );
-    let older = c.moment_feed("alice", Some(cursor), 10).expect("older");
+    let older = c
+        .moment_feed("alice", Some(cursor), 10)
+        .await
+        .expect("older");
     let older_ids: Vec<&str> = older["items"]
         .as_array()
         .unwrap()
@@ -280,18 +290,19 @@ fn legacy_moments_feed_order_paging_and_unknown_404() {
     assert!(!older_ids.contains(&m3.as_str()));
 
     // 作者本人能看到自己的全部朋友圈。
-    let own = c.moment_feed("alice", None, 50).expect("own feed");
+    let own = c.moment_feed("alice", None, 50).await.expect("own feed");
     assert_eq!(own["items"].as_array().unwrap().len(), 3);
 
     // 不存在的朋友圈详情统一 NotFound（防探测）。
     assert!(matches!(
-        c.moment_detail("alice", "mom_ghost00000000000000000000000000"),
+        c.moment_detail("alice", "mom_ghost00000000000000000000000000")
+            .await,
         Err(ContentError::NotFound(_))
     ));
     // 他人私密内容对陌生人同样 404（不确认存在性）。
     let priv_id = publish_moment(&c, "alice", "secret", "private");
     assert!(matches!(
-        c.moment_detail("carol", &priv_id),
+        c.moment_detail("carol", &priv_id).await,
         Err(ContentError::NotFound(_))
     ));
     let _ = (m1, m2, m3);
@@ -347,8 +358,8 @@ fn legacy_moments_publish_validation_and_media_gate() {
 // 4) 旧 moments/visibility_friends.rs
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_moments_friend_public_private_and_block() {
+#[tokio::test]
+async fn legacy_moments_friend_public_private_and_block() {
     let mut rel = MockRelations::default();
     rel.add_friend("alice", "bob");
     rel.set_group("alice", "bob", "close");
@@ -368,7 +379,7 @@ fn legacy_moments_friend_public_private_and_block() {
     let priv_m = publish_moment(&c, "alice", "private note", "private");
 
     // bob（好友、close 分组）：公开 + 好友 + 分组可见，私密不可见。
-    let bob_feed = c.moment_feed("bob", None, 50).expect("bob feed");
+    let bob_feed = c.moment_feed("bob", None, 50).await.expect("bob feed");
     let bob_ids: Vec<String> = bob_feed["items"]
         .as_array()
         .unwrap()
@@ -381,7 +392,7 @@ fn legacy_moments_friend_public_private_and_block() {
     assert!(!bob_ids.contains(&priv_m), "私密不对好友可见");
 
     // carol（陌生人）：仅公开。
-    let carol_feed = c.moment_feed("carol", None, 50).expect("carol feed");
+    let carol_feed = c.moment_feed("carol", None, 50).await.expect("carol feed");
     let carol_ids: Vec<String> = carol_feed["items"]
         .as_array()
         .unwrap()
@@ -391,7 +402,7 @@ fn legacy_moments_friend_public_private_and_block() {
     assert_eq!(carol_ids, vec![pub_m.clone()]);
 
     // 作者本人：全部可见。
-    let alice_feed = c.moment_feed("alice", None, 50).expect("alice feed");
+    let alice_feed = c.moment_feed("alice", None, 50).await.expect("alice feed");
     assert_eq!(alice_feed["items"].as_array().unwrap().len(), 4);
 
     // 拉黑后立即不可见（即使公开）；解除后恢复。
@@ -400,14 +411,14 @@ fn legacy_moments_friend_public_private_and_block() {
     rel2.block("bob", "alice");
     let c2 = content_with(Arc::new(rel2));
     let pub2 = publish_moment(&c2, "alice", "blocked public", "public");
-    let blocked = c2.moment_feed("bob", None, 50).expect("blocked feed");
+    let blocked = c2.moment_feed("bob", None, 50).await.expect("blocked feed");
     assert!(
         blocked["items"].as_array().unwrap().is_empty(),
         "拉黑后公开内容也必须过滤"
     );
     // 详情同样 404（防探测）。
     assert!(matches!(
-        c2.moment_detail("bob", &pub2),
+        c2.moment_detail("bob", &pub2).await,
         Err(ContentError::NotFound(_))
     ));
 
@@ -417,7 +428,7 @@ fn legacy_moments_friend_public_private_and_block() {
     let c3 = content_with(Arc::new(rel3));
     let pub3 = publish_moment(&c3, "alice", "restored", "public");
     assert_eq!(
-        c3.moment_feed("bob", None, 50).expect("restored")["items"]
+        c3.moment_feed("bob", None, 50).await.expect("restored")["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -430,22 +441,23 @@ fn legacy_moments_friend_public_private_and_block() {
 // 5) 旧 moments/likes_comments.rs
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_moments_like_idempotent_and_comment_delete() {
+#[tokio::test]
+async fn legacy_moments_like_idempotent_and_comment_delete() {
     let c = content_default();
     let mid = publish_moment(&c, "alice", "like me", "public");
 
     // 点赞幂等：重复点赞计数不重复；取消后归零。
-    let l1 = c.moment_like("bob", &mid).expect("like");
+    let l1 = c.moment_like("bob", &mid).await.expect("like");
     assert_eq!(l1["like_count"], 1);
-    let l2 = c.moment_like("bob", &mid).expect("like again");
+    let l2 = c.moment_like("bob", &mid).await.expect("like again");
     assert_eq!(l2["like_count"], 1, "幂等点赞不得重复计数");
-    let u = c.moment_unlike("bob", &mid).expect("unlike");
+    let u = c.moment_unlike("bob", &mid).await.expect("unlike");
     assert_eq!(u["like_count"], 0);
 
     // 评论：bob 评论，作者 alice 可软删；非作者/非评论者 carol 无权删。
     let cid = c
         .moment_comment("bob", &mid, "nice", None)
+        .await
         .expect("comment")["comment_id"]
         .as_str()
         .unwrap()
@@ -456,19 +468,20 @@ fn legacy_moments_like_idempotent_and_comment_delete() {
     ));
     c.moment_comment_delete("alice", &mid, &cid)
         .expect("moment author deletes comment");
-    let detail = c.moment_detail("alice", &mid).expect("detail");
+    let detail = c.moment_detail("alice", &mid).await.expect("detail");
     assert_eq!(detail["comments"].as_array().unwrap().len(), 0);
 
     // 评论作者本人可删自己的评论。
     let cid2 = c
         .moment_comment("bob", &mid, "second", None)
+        .await
         .expect("comment2")["comment_id"]
         .as_str()
         .unwrap()
         .to_string();
     c.moment_comment_delete("bob", &mid, &cid2)
         .expect("comment author deletes own");
-    let detail2 = c.moment_detail("alice", &mid).expect("detail2");
+    let detail2 = c.moment_detail("alice", &mid).await.expect("detail2");
     assert_eq!(detail2["comments"].as_array().unwrap().len(), 0);
 }
 
@@ -476,13 +489,13 @@ fn legacy_moments_like_idempotent_and_comment_delete() {
 // 6) 旧 g05_content/moments_articles.rs（文章部分；朋友圈部分见上）
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_g05_moments_and_article_lifecycle() {
+#[tokio::test]
+async fn legacy_g05_moments_and_article_lifecycle() {
     let c = content_default();
 
     // 朋友圈发布 + 详情可读。
     let mid = publish_moment(&c, "alice", "article companion", "public");
-    let detail = c.moment_detail("alice", &mid).expect("moment detail");
+    let detail = c.moment_detail("alice", &mid).await.expect("moment detail");
     assert_eq!(detail["text"], "article companion");
 
     // 文章：须先创建发布者；显式 publisher_id 与 None（解析本人发布者）均可发布。
@@ -521,8 +534,8 @@ fn legacy_g05_moments_and_article_lifecycle() {
 // 7) 旧 g05_content/notes_stickers.rs（笔记动作面；表情包由 favorites service/PG 测试覆盖）
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_g05_notes_actions_and_version_conflict() {
+#[tokio::test]
+async fn legacy_g05_notes_actions_and_version_conflict() {
     let fav = Favorites::in_memory(Arc::new(DenyMedia), Arc::new(DenyObject)).expect("favorites");
 
     // note.create → note.list → note.get。
@@ -532,14 +545,19 @@ fn legacy_g05_notes_actions_and_version_conflict() {
         &json!({"title": "笔记标题", "body": "笔记正文"}),
         "alice",
     )
+    .await
     .expect("note create");
     let nid = created["id"].as_str().unwrap().to_string();
     assert_eq!(created["title"], "笔记标题");
 
-    let listed = favorite_dispatch(&fav, "note.list", &json!({}), "alice").expect("list");
+    let listed = favorite_dispatch(&fav, "note.list", &json!({}), "alice")
+        .await
+        .expect("list");
     assert_eq!(listed["items"].as_array().map(|a| a.len()), Some(1));
 
-    let got = favorite_dispatch(&fav, "note.get", &json!({"id": nid}), "alice").expect("get");
+    let got = favorite_dispatch(&fav, "note.get", &json!({"id": nid}), "alice")
+        .await
+        .expect("get");
     assert_eq!(got["body"], "笔记正文");
 
     // 乐观锁：expected_version=1 更新成功到 v2；旧版本号冲突。
@@ -549,6 +567,7 @@ fn legacy_g05_notes_actions_and_version_conflict() {
         &json!({"id": nid, "title": "新标题", "body": "新正文", "expected_version": 1}),
         "alice",
     )
+    .await
     .expect("update v1");
     assert_eq!(updated["version"], 2);
     let conflict = favorite_dispatch(
@@ -556,15 +575,24 @@ fn legacy_g05_notes_actions_and_version_conflict() {
         "note.update",
         &json!({"id": nid, "title": "旧版本", "body": "x", "expected_version": 1}),
         "alice",
-    );
+    )
+    .await;
     assert!(conflict.is_err(), "过期 expected_version 必须冲突");
 
     // 他人不可读/改（按 user 隔离）。
-    assert!(favorite_dispatch(&fav, "note.get", &json!({"id": nid}), "bob").is_err());
+    assert!(
+        favorite_dispatch(&fav, "note.get", &json!({"id": nid}), "bob")
+            .await
+            .is_err()
+    );
 
     // 删除。
-    favorite_dispatch(&fav, "note.delete", &json!({"id": nid}), "alice").expect("delete");
-    let after = favorite_dispatch(&fav, "note.list", &json!({}), "alice").expect("list after");
+    favorite_dispatch(&fav, "note.delete", &json!({"id": nid}), "alice")
+        .await
+        .expect("delete");
+    let after = favorite_dispatch(&fav, "note.list", &json!({}), "alice")
+        .await
+        .expect("list after");
     assert_eq!(after["items"].as_array().map(|a| a.len()), Some(0));
 }
 
@@ -572,8 +600,8 @@ fn legacy_g05_notes_actions_and_version_conflict() {
 // 8) 旧 moments/main.rs：共享 HTTP/action 接线注册表
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_action_registry_wiring() {
+#[tokio::test]
+async fn legacy_action_registry_wiring() {
     // 收藏域动作注册表覆盖 favorite/note/sticker 三组（旧 /api/favorites、
     // /api/notes、/api/stickers 路由的新 action 面）。
     for action in [
@@ -597,5 +625,9 @@ fn legacy_action_registry_wiring() {
     assert!(!CONTENT_ACTIONS.is_empty());
     // 未注册动作必须诚实报错，不伪造成功。
     let c = content_default();
-    assert!(wxlike_content::dispatch(&c, "not.a.real.action", &json!({}), "alice").is_err());
+    assert!(
+        wxlike_content::dispatch(&c, "not.a.real.action", &json!({}), "alice")
+            .await
+            .is_err()
+    );
 }

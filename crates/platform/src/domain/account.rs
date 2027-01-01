@@ -533,11 +533,11 @@ impl Platform {
             ));
         };
         // 可用余额非零：静默销毁余额是不可接受的"清理成功"。
-        if funds_gate.available_minor(&job.user_id)? != 0 {
+        if funds_gate.available_minor(&job.user_id).await? != 0 {
             return Err(PlatformError::Blocked("wallet not empty"));
         }
         // 锁定/未结算托管非零（待结算转账、未领红包冻结）：先结清再重试注销。
-        if funds_gate.locked_minor(&job.user_id)? != 0 {
+        if funds_gate.locked_minor(&job.user_id).await? != 0 {
             return Err(PlatformError::Blocked("redpacket escrow not settled"));
         }
         let group_ids = group_ids_of_user(&conn, &job.user_id).await?;

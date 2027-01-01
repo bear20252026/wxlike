@@ -68,7 +68,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 卡号/CVV/有效期非法、已过期、幂等键冲突或存储失败。
-    pub fn bind_card(
+    pub async fn bind_card(
         &self,
         owner: &str,
         input: &CardInput<'_>,
@@ -86,20 +86,22 @@ impl Commerce {
         let token = format!("tok_{}", store::random_hex(self.entropy(), TOKEN_HEX_LEN));
         let last4 = input.pan[input.pan.len() - 4..].to_string();
         if let Some(pg) = &self.pg {
-            return pg.card_issue(
-                input,
-                crate::pg::CardIssueCtx {
-                    owner,
-                    now,
-                    digest: &digest,
-                    legacy_digest: &legacy_digest,
-                    scoped_key: &scoped_key,
-                    token: &token,
-                    last4: &last4,
-                    provider: self.provider_name(),
-                    entropy: self.entropy(),
-                },
-            );
+            return pg
+                .card_issue(
+                    input,
+                    crate::pg::CardIssueCtx {
+                        owner,
+                        now,
+                        digest: &digest,
+                        legacy_digest: &legacy_digest,
+                        scoped_key: &scoped_key,
+                        token: &token,
+                        last4: &last4,
+                        provider: self.provider_name(),
+                        entropy: self.entropy(),
+                    },
+                )
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -146,10 +148,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法或存储失败。
-    pub fn list_cards(&self, owner: &str) -> Result<Vec<BoundCard>> {
+    pub async fn list_cards(&self, owner: &str) -> Result<Vec<BoundCard>> {
         store::validate_id("owner", owner)?;
         if let Some(pg) = &self.pg {
-            return pg.card_list(owner);
+            return pg.card_list(owner).await;
         }
         let conn = self.lock();
         let mut stmt = conn.prepare(
@@ -190,11 +192,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 卡不存在或不属于调用方。
-    pub fn unbind_card(&self, owner: &str, card_id: &str) -> Result<()> {
+    pub async fn unbind_card(&self, owner: &str, card_id: &str) -> Result<()> {
         store::validate_id("owner", owner)?;
         store::validate_id("card", card_id)?;
         if let Some(pg) = &self.pg {
-            return pg.card_unbind(owner, card_id, self.now());
+            return pg.card_unbind(owner, card_id, self.now()).await;
         }
         let conn = self.lock();
         let owner_of: Option<String> = conn
@@ -410,8 +412,8 @@ mod tests {
         Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports).expect("commerce")
     }
 
-    #[test]
-    fn raw_row_never_contains_pan_or_cvv() {
+    #[tokio::test]
+    async fn raw_row_never_contains_pan_or_cvv() {
         let commerce = commerce();
         let pan = "4242424242424242";
         let cvv = "737";
@@ -427,6 +429,7 @@ mod tests {
                 },
                 "card-raw",
             )
+            .await
             .expect("bind");
 
         let conn = commerce.lock();
@@ -462,8 +465,8 @@ mod tests {
         assert_eq!(last4, "4242");
     }
 
-    #[test]
-    fn legacy_unsalted_digest_is_accepted_only_for_read_replay() {
+    #[tokio::test]
+    async fn legacy_unsalted_digest_is_accepted_only_for_read_replay() {
         let commerce = commerce();
         let pan = "4242424242424242";
         let input = super::CardInput {
@@ -475,6 +478,7 @@ mod tests {
         };
         let card = commerce
             .bind_card("alice", &input, "card-legacy")
+            .await
             .expect("bind");
 
         // 把新 HMAC 摘要改写成旧版无盐 SHA-256（含 CVV），模拟历史行。
@@ -491,6 +495,7 @@ mod tests {
         // 同参重放命中旧摘要：返回同一卡，不重写、不新建。
         let replayed = commerce
             .bind_card("alice", &input, "card-legacy")
+            .await
             .expect("legacy replay");
         assert_eq!(replayed.id, card.id);
         let count: i64 = {
@@ -508,7 +513,9 @@ mod tests {
         let mut different_cvv = input;
         different_cvv.cvv = "999";
         assert!(matches!(
-            commerce.bind_card("alice", &different_cvv, "card-legacy"),
+            commerce
+                .bind_card("alice", &different_cvv, "card-legacy")
+                .await,
             Err(CommerceError::IdempotencyConflict)
         ));
     }

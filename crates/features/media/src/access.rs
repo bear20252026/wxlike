@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use hmac::{Hmac, Mac as _};
 use sha2::Sha256;
 use wxlike_sqlstore::{params, Connection, OptionalExtension as _};
@@ -22,18 +23,19 @@ pub const SIGNED_URL_PREFIX: &str = "/api/v1/objects";
 /// Membership facts owned by G02/G03. A fixture is acceptable while those
 /// cards are in flight, but the production composition root must inject the
 /// real checks; this crate never infers membership from an id.
+#[async_trait]
 pub trait AudiencePort: Send + Sync {
-    fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool;
-    fn may_read_group(&self, user_id: &str, group_id: &str) -> bool;
+    async fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool;
+    async fn may_read_group(&self, user_id: &str, group_id: &str) -> bool;
 
     /// Conversations whose content the user may read. Used to project the file
     /// center without scanning names. The default returns nothing: an empty
     /// projection hides shared files rather than leaking them.
-    fn visible_conversations(&self, _user_id: &str) -> Vec<String> {
+    async fn visible_conversations(&self, _user_id: &str) -> Vec<String> {
         Vec::new()
     }
 
-    fn visible_groups(&self, _user_id: &str) -> Vec<String> {
+    async fn visible_groups(&self, _user_id: &str) -> Vec<String> {
         Vec::new()
     }
 }
@@ -126,18 +128,22 @@ pub fn remove_ref_conn(
     )?)
 }
 
-fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[String]) -> bool {
-    audiences.iter().any(|raw| {
+async fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[String]) -> bool {
+    for raw in audiences {
         let Ok(audience) = serde_json::from_str::<Audience>(raw) else {
-            return false;
+            continue;
         };
-        match audience {
+        let allowed = match audience {
             Audience::Public => true,
             Audience::User { id } => id == user_id,
-            Audience::Conversation { id } => port.may_read_conversation(user_id, &id),
-            Audience::Group { id } => port.may_read_group(user_id, &id),
+            Audience::Conversation { id } => port.may_read_conversation(user_id, &id).await,
+            Audience::Group { id } => port.may_read_group(user_id, &id).await,
+        };
+        if allowed {
+            return true;
         }
-    })
+    }
+    false
 }
 
 impl MediaService {
@@ -166,15 +172,27 @@ impl MediaService {
 
     /// Authorize one read. A missing object, a foreign object and a revoked
     /// reference all surface as `NotFound`/`Forbidden` without leaking which.
-    pub fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {
+    pub async fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {
         ids::validate_object_id(object_id)?;
-        let c = self.db.lock();
-        let Some(object) = object_by_id_conn(&c, object_id)? else {
-            return Err(MediaError::NotFound);
+        // Take the DB guard inside a block so the non-`Send` `MutexGuard` is
+        // dropped before we await the injected audience port.
+        let (object, audiences) = {
+            let c = self.db.lock();
+            let Some(object) = object_by_id_conn(&c, object_id)? else {
+                return Err(MediaError::NotFound);
+            };
+            if !object.ready() {
+                return Err(MediaError::NotFound);
+            }
+            let audiences: Vec<String> = {
+                let mut stmt = c.prepare(
+                    "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
+                )?;
+                let rows = stmt.query_map(params![object_id], |row| row.get(0))?;
+                rows.collect::<std::result::Result<_, _>>()?
+            };
+            (object, audiences)
         };
-        if !object.ready() {
-            return Err(MediaError::NotFound);
-        }
         if object.owner == user_id {
             return Ok(AccessGrant {
                 user_id: user_id.to_string(),
@@ -182,15 +200,7 @@ impl MediaService {
                 audience: None,
             });
         }
-        let audiences: Vec<String> = {
-            let mut stmt = c.prepare(
-                "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-            )?;
-            let rows = stmt.query_map(params![object_id], |row| row.get(0))?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
-        drop(c);
-        if audiences_allow(self.audience.as_ref(), user_id, &audiences) {
+        if audiences_allow(self.audience.as_ref(), user_id, &audiences).await {
             return Ok(AccessGrant {
                 user_id: user_id.to_string(),
                 object,
@@ -202,8 +212,8 @@ impl MediaService {
 
     /// Issue a short-lived signature. The epoch makes revocation immediate:
     /// bumping it invalidates every link minted before the change.
-    pub fn download_authorize(&self, user_id: &str, object_id: &str) -> Result<SignedAccess> {
-        let grant = self.authorize_read(user_id, object_id)?;
+    pub async fn download_authorize(&self, user_id: &str, object_id: &str) -> Result<SignedAccess> {
+        let grant = self.authorize_read(user_id, object_id).await?;
         let ttl = self.config.signed_url_ttl_ms.max(1);
         let exp = crate::db::now_ms() + ttl;
         let epoch = grant.object.access_epoch;

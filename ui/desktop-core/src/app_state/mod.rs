@@ -10,7 +10,10 @@ use super::*;
 pub(crate) use wxlike_client_native::SqliteStore;
 
 pub struct AppState {
-    pub(super) http: Mutex<Http>,
+    /// 共享 HTTP 传输：桌面读路径与 `client_core::Session` 的 `HttpTransport`
+    /// 共用同一个 `HttpTransport`（同一个 ureq agent / live token 槽），不再另建
+    /// 第二份 `wxlike_client::Http`。锁只保护切换服务器时的整只替换。
+    pub(super) http: Mutex<Arc<wxlike_client_native::HttpTransport>>,
     pub(super) seq: AtomicU64,
     /// P1 secret chat: the local Olm account, held for the app session
     /// (key persistence lands with P4's full secret chats). Shared with the
@@ -74,7 +77,7 @@ impl AppState {
 
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
-            http: Mutex::new(Http::new(base_url)),
+            http: Mutex::new(Arc::new(wxlike_client_native::HttpTransport::new(base_url))),
             seq: AtomicU64::new(1),
             secret: Arc::new(Mutex::new(None)),
             data_dir: Mutex::new(None),
@@ -106,8 +109,13 @@ impl AppState {
         (state, source)
     }
 
-    pub(crate) fn http(&self) -> MutexGuard<'_, Http> {
+    pub(crate) fn http(&self) -> MutexGuard<'_, Arc<wxlike_client_native::HttpTransport>> {
         self.http.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// 当前共享传输的 `Arc`（Session 端口与读路径共用同一实例）。
+    pub(crate) fn transport_arc(&self) -> Arc<wxlike_client_native::HttpTransport> {
+        self.http().clone()
     }
 
     /// `platform.file` 句柄表（open/read/close/grant 都经这把锁）。
@@ -151,7 +159,10 @@ impl AppState {
     }
 
     /// 就绪屏障：共享核心 Session 已打开完成。
-    pub(crate) fn mark_client_core_ready(&self, result: Result<Arc<wxlike_client_core::runtime::Session>, String>) {
+    pub(crate) fn mark_client_core_ready(
+        &self,
+        result: Result<Arc<wxlike_client_core::runtime::Session>, String>,
+    ) {
         *self
             .client_core_ready
             .lock()
@@ -165,7 +176,6 @@ impl AppState {
         self.client_core_session()
             .ok_or_else(|| "client-core session 尚未就绪，已拒绝操作（fail-closed）".to_string())
     }
-
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use async_trait::async_trait;
 use rusqlite::Connection;
 use serde_json::Value;
 use wxlike_media::db::SCHEMA_SQL;
@@ -155,8 +156,8 @@ fn registered_ddl_is_the_ddl_that_actually_runs() {
 }
 
 /// 全新盘上库开一次 = M009 落地；重开不报错（可重入）。
-#[test]
-fn a_fresh_database_gets_all_media_tables() {
+#[tokio::test]
+async fn a_fresh_database_gets_all_media_tables() {
     let dir = std::env::temp_dir().join(format!(
         "wxlike-media-m009-{}-{}",
         std::process::id(),
@@ -199,6 +200,7 @@ fn a_fresh_database_gets_all_media_tables() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     drop(session);
 
@@ -231,11 +233,12 @@ fn assert_tables(conn: &Connection) {
 /// 成员事实一律拒绝：本文件只关心建表，不关心归属判定。
 struct DenyAll;
 
+#[async_trait]
 impl wxlike_media::AudiencePort for DenyAll {
-    fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+    async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
         false
     }
-    fn may_read_group(&self, _: &str, _: &str) -> bool {
+    async fn may_read_group(&self, _: &str, _: &str) -> bool {
         false
     }
 }

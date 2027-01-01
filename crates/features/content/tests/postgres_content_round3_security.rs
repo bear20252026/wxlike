@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use wxlike_content::pg_dispatch::PgContentDispatcher;
 use wxlike_content::{ContentError, ContentReportPort, MediaGate, PgContentStore, RelationGraph};
@@ -59,27 +60,29 @@ async fn cleanup(content: &PgContentStore, tag: &str) {
 }
 
 struct AllowRelations;
+#[async_trait]
 impl RelationGraph for AllowRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         true
     }
-    fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
+    async fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, _a: &str, _b: &str) -> bool {
+    async fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
     }
 }
 
 struct DenyRelations;
+#[async_trait]
 impl RelationGraph for DenyRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         false
     }
-    fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
+    async fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, _a: &str, _b: &str) -> bool {
+    async fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
     }
 }
@@ -88,14 +91,15 @@ struct BlockRelations {
     blocked_viewer: String,
     blocked_author: String,
 }
+#[async_trait]
 impl RelationGraph for BlockRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         false
     }
-    fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
+    async fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         (a == self.blocked_viewer && b == self.blocked_author)
             || (a == self.blocked_author && b == self.blocked_viewer)
     }
@@ -115,8 +119,9 @@ impl MediaGate for AllowMedia {
 }
 
 struct NoopReports;
+#[async_trait]
 impl ContentReportPort for NoopReports {
-    fn create_report(
+    async fn create_report(
         &self,
         _reporter: &str,
         _target_kind: &str,

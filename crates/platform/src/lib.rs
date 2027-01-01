@@ -364,42 +364,11 @@ impl Platform {
     /// 检查点的页；下次启动要重放，慢且容易在异常掉电时留下半截状态。
     /// 这里在关闭路径上主动 checkpoint，失败只记日志——关闭不该因为磁盘问题卡住。
     pub fn checkpoint_wal(&self) {
-        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件，Db::lock 在
-        // PG 后端返回受控错误时直接跳过。这是停机维护路径，走同步守卫直接跑 PRAGMA。
-        let Ok(conn) = self.db().lock() else {
-            eprintln!("[wxlike] WAL checkpoint 跳过（非 SQLite 后端）");
-            return;
-        };
-        // #654 HIGH 9：停机时 worker 循环内可能仍有 detached `spawn_blocking` 短写段
-        // 在途。`wal_checkpoint(TRUNCATE)` 遇写者占用会返回 busy=1；这里有限重试
-        // 等待写者释放（等价于等在途写落盘后再截断），避免 checkpoint 与写事务抢锁/
-        // 写半截。超时仍忙则记录并继续关闭（WAL 下次启动重放，不阻塞停机）。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match conn.query_row(
-                "PRAGMA wal_checkpoint(TRUNCATE)",
-                rusqlite::params![],
-                |r| r.get::<_, i64>(0),
-            ) {
-                Ok(0) => return, // busy=0：checkpoint 成功
-                Ok(1) => {
-                    if std::time::Instant::now() >= deadline {
-                        eprintln!(
-                            "[wxlike] WAL checkpoint 等待写者超时（继续关闭，WAL 下次启动重放）"
-                        );
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Ok(other) => {
-                    eprintln!("[wxlike] WAL checkpoint 异常 busy={other}（继续关闭）");
-                    return;
-                }
-                Err(err) => {
-                    eprintln!("[wxlike] WAL checkpoint 失败（继续关闭）: {err}");
-                    return;
-                }
-            }
+        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件。守卫与有限重试
+        // 循环都在存储层内部完成，平台门面不持有跨调用的同步锁守卫；失败只记日志，
+        // 关闭路径不该因磁盘问题卡住。
+        if let Err(err) = self.db().checkpoint_wal() {
+            tracing::warn!(%err, "WAL checkpoint 失败（继续关闭）");
         }
     }
 

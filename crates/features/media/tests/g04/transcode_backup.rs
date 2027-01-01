@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[test]
-fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
+#[tokio::test]
+async fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path()).with_runner(Arc::new(FixtureRunner::new(fixture_probe())));
     let done = upload(
@@ -13,12 +13,15 @@ fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
         "image/png",
         Purpose::Video,
         &png_bytes(),
-    );
+    )
+    .await;
     let first = service
         .submit_job("u1", &done.object_id, Preset::Thumbnail)
+        .await
         .unwrap();
     let again = service
         .submit_job("u1", &done.object_id, Preset::Thumbnail)
+        .await
         .unwrap();
     assert_eq!(first.job_id, again.job_id);
     assert_eq!(service.run_due_jobs(10).unwrap(), 1);
@@ -28,13 +31,16 @@ fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
     assert_eq!(view.outputs.len(), 1);
     let artifact = &view.outputs[0];
     assert_eq!(artifact.kind, "thumbnail");
-    assert!(service.authorize_read("u1", &artifact.object_id).is_ok());
+    assert!(service
+        .authorize_read("u1", &artifact.object_id)
+        .await
+        .is_ok());
     assert_eq!(service.run_due_jobs(10).unwrap(), 0);
     assert!(service.job_status("u2", &first.job_id).is_err());
 }
 
-#[test]
-fn budget_failures_are_terminal_and_cancellation_sticks() {
+#[tokio::test]
+async fn budget_failures_are_terminal_and_cancellation_sticks() {
     let dir = tempfile::tempdir().unwrap();
     let mut probe = fixture_probe();
     probe.duration_ms = processing::MAX_DURATION_MS + 1;
@@ -46,9 +52,11 @@ fn budget_failures_are_terminal_and_cancellation_sticks() {
         "image/png",
         Purpose::Video,
         &png_bytes(),
-    );
+    )
+    .await;
     let job = service
         .submit_job("u1", &done.object_id, Preset::Thumbnail)
+        .await
         .unwrap();
     service.run_due_jobs(10).unwrap();
     let failed = service.job_status("u1", &job.job_id).unwrap();
@@ -58,14 +66,15 @@ fn budget_failures_are_terminal_and_cancellation_sticks() {
 
     let canceled = service
         .submit_job("u1", &done.object_id, Preset::Playback720)
+        .await
         .unwrap();
     let canceled = service.cancel_job("u1", &canceled.job_id).unwrap();
     assert_eq!(canceled.state, JobState::Canceled);
     assert_eq!(service.run_due_jobs(10).unwrap(), 0);
 }
 
-#[test]
-fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
+#[tokio::test]
+async fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let shared = b"same bytes for two owners";
@@ -77,7 +86,8 @@ fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
         "text/plain",
         Purpose::File,
         shared,
-    );
+    )
+    .await;
     // Bob 上传同样的字节：content-addressed object 已存在，owner 仍是 alice，
     // 但 bob 会拿到自己的 media_file。
     let bob = upload(
@@ -87,7 +97,8 @@ fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
         "text/plain",
         Purpose::File,
         shared,
-    );
+    )
+    .await;
     assert_eq!(alice.object_id, bob.object_id, "同一份内容同一个物理对象");
 
     let alice_plan = service
@@ -124,6 +135,7 @@ fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
     assert_eq!(
         target
             .authorize_read("bob", &bob.object_id)
+            .await
             .unwrap()
             .object
             .object_id,
@@ -131,8 +143,8 @@ fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
     );
 }
 
-#[test]
-fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
+#[tokio::test]
+async fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     upload(
@@ -142,7 +154,8 @@ fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
         "text/plain",
         Purpose::File,
         b"data",
-    );
+    )
+    .await;
     let err = service
         .plan_backup_export("u1", "device-a", EncryptionMeta::client_side("kms-1"))
         .unwrap_err();
@@ -153,8 +166,8 @@ fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
     assert!(matches!(err, MediaError::Unsupported(_)), "{err:?}");
 }
 
-#[test]
-fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
+#[tokio::test]
+async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
     let source_dir = tempfile::tempdir().unwrap();
     let chat = Arc::new(ChatFixture::new(
         chat_messages(),
@@ -177,7 +190,8 @@ fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
         "image/png",
         Purpose::File,
         &png_bytes(),
-    );
+    )
+    .await;
     upload(
         &source,
         "u1",
@@ -185,7 +199,8 @@ fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
         "text/plain",
         Purpose::File,
         b"backup me",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -209,9 +224,12 @@ fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
     let imported = chat.imported.lock().unwrap().clone();
     assert_eq!(imported[0].seq, 41);
     assert_eq!(imported[1].message_id, "m-2");
-    let restored = target.authorize_read("u1", &first.object_id).unwrap();
+    let restored = target.authorize_read("u1", &first.object_id).await.unwrap();
     assert_eq!(restored.object.object_id, first.object_id);
-    let page = target.list_files("u1", FileListQuery::default()).unwrap();
+    let page = target
+        .list_files("u1", FileListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 2);
     let rerun = target.import_backup("u1", "device-b", &package).unwrap();
     assert_eq!(rerun.skipped, 2);
@@ -241,8 +259,8 @@ fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
     }
 }
 
-#[test]
-fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
+#[tokio::test]
+async fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let done = upload(
@@ -252,7 +270,8 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
         "text/plain",
         Purpose::File,
         b"keep",
-    );
+    )
+    .await;
     // 缓存文件必须写在 (user_id, object_id, key) 作用域路径下。
     let cache_path = service
         .cache_entry_path("u1", &done.object_id, "download-1")
@@ -278,22 +297,23 @@ fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
                 },
             ],
         )
+        .await
         .unwrap();
     assert_eq!(plan.protected.len(), 1);
     assert_eq!(plan.protected[0].key, "unsent-unique");
     assert!(plan.entries.iter().any(|entry| entry.recoverable));
-    let freed = service.execute_cache_plan("u1", &plan).unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).await.unwrap();
     assert!(freed > 0);
     assert!(!cache_path.exists());
-    assert!(service.authorize_read("u1", &done.object_id).is_ok());
+    assert!(service.authorize_read("u1", &done.object_id).await.is_ok());
     assert!(service
         .verify_object_digest(&done.object_id)
         .unwrap()
         .unwrap());
 }
 
-#[test]
-fn cache_execute_rejects_foreign_and_unbacked_entries() {
+#[tokio::test]
+async fn cache_execute_rejects_foreign_and_unbacked_entries() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let done = upload(
@@ -303,7 +323,8 @@ fn cache_execute_rejects_foreign_and_unbacked_entries() {
         "text/plain",
         Purpose::File,
         b"secret-bytes",
-    );
+    )
+    .await;
     // 受害者缓存位于 u1 + 该对象的作用域路径下。
     let victim = service
         .cache_entry_path("u1", &done.object_id, "download-secret")
@@ -330,13 +351,13 @@ fn cache_execute_rejects_foreign_and_unbacked_entries() {
 
     // 1) 外人 u2 伪造 recoverable 计划、指向 u1 的对象：执行端必须拒绝删除。
     let foreign = forged_plan(vec![forged_entry(true, Some(done.object_id.clone()))]);
-    let freed = service.execute_cache_plan("u2", &foreign).unwrap();
+    let freed = service.execute_cache_plan("u2", &foreign).await.unwrap();
     assert_eq!(freed, 0, "外人不得删除他人对象背书的缓存");
     assert!(victim.exists(), "他人缓存文件必须保留");
 
     // 2) 无 object_id 背书的条目，即使 recoverable=true 也不得按客户端 key 删。
     let unbacked = forged_plan(vec![forged_entry(true, None)]);
-    let freed = service.execute_cache_plan("u1", &unbacked).unwrap();
+    let freed = service.execute_cache_plan("u1", &unbacked).await.unwrap();
     assert_eq!(freed, 0, "无服务端对象背书的缓存不得删除");
     assert!(victim.exists(), "无背书缓存文件必须保留");
 
@@ -352,18 +373,19 @@ fn cache_execute_rejects_foreign_and_unbacked_entries() {
                 kind: backup::CacheKind::Downloaded,
             }],
         )
+        .await
         .unwrap();
-    let freed = service.execute_cache_plan("u1", &ok_plan).unwrap();
+    let freed = service.execute_cache_plan("u1", &ok_plan).await.unwrap();
     assert!(freed > 0, "属主合法回收应成功");
     assert!(!victim.exists());
 }
 
-#[test]
-fn cache_scoped_paths_isolate_users_and_objects() {
+#[tokio::test]
+async fn cache_scoped_paths_isolate_users_and_objects() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
-    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
-    let o2 = upload(&service, "u2", "b.txt", "text/plain", Purpose::File, b"two");
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
+    let o2 = upload(&service, "u2", "b.txt", "text/plain", Purpose::File, b"two").await;
     // 同 key `download-1`，但分属不同 user+object 作用域。
     let p1 = service
         .cache_entry_path("u1", &o1.object_id, "download-1")
@@ -395,6 +417,7 @@ fn cache_scoped_paths_isolate_users_and_objects() {
     // u2 拿 u1 的对象背书执行：授权失败，u1 的缓存不得被删，u2 自己的也不动。
     let freed = service
         .execute_cache_plan("u2", &forged_plan(&o1.object_id))
+        .await
         .unwrap();
     assert_eq!(freed, 0);
     assert!(p1.exists(), "u1 缓存不得被 u2 同 key 误删");
@@ -403,6 +426,7 @@ fn cache_scoped_paths_isolate_users_and_objects() {
     // u1 拿 u2 的对象背书执行：同样不得删 u2 的缓存。
     let freed = service
         .execute_cache_plan("u1", &forged_plan(&o2.object_id))
+        .await
         .unwrap();
     assert_eq!(freed, 0);
     assert!(p2.exists(), "u2 缓存不得被 u1 同 key 误删");
@@ -420,31 +444,34 @@ fn cache_scoped_paths_isolate_users_and_objects() {
                 kind: backup::CacheKind::Downloaded,
             }],
         )
+        .await
         .unwrap();
-    let freed = service.execute_cache_plan("u1", &plan).unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).await.unwrap();
     assert!(freed > 0);
     assert!(!p1.exists());
     assert!(p2.exists(), "不同用户+对象作用域的缓存不得被连带删除");
 }
 
-#[test]
-fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
+#[tokio::test]
+async fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
-    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
     let cache_root = dir.path().join("cache");
 
     // plan 阶段统一拒绝 "." key（非法 key 不得进入计划/落到 cache/invalid）。
-    let plan_err = service.plan_cache(
-        "u1",
-        0,
-        vec![backup::CacheCandidate {
-            key: ".".into(),
-            object_id: Some(o1.object_id.clone()),
-            bytes: 1,
-            kind: backup::CacheKind::Downloaded,
-        }],
-    );
+    let plan_err = service
+        .plan_cache(
+            "u1",
+            0,
+            vec![backup::CacheCandidate {
+                key: ".".into(),
+                object_id: Some(o1.object_id.clone()),
+                bytes: 1,
+                kind: backup::CacheKind::Downloaded,
+            }],
+        )
+        .await;
     assert!(plan_err.is_err(), "`.` key 必须被 plan_cache 拒绝");
 
     // execute 阶段对伪造 plan 里的 "." key 同样整体拒绝。
@@ -463,7 +490,7 @@ fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
         }],
         protected: vec![],
     };
-    assert!(service.execute_cache_plan("u1", &forged).is_err());
+    assert!(service.execute_cache_plan("u1", &forged).await.is_err());
     assert!(
         !cache_root.join("invalid").exists(),
         "非法 key 绝不能回退到共享 cache/invalid 路径"
@@ -471,13 +498,13 @@ fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
 }
 
 #[cfg(unix)]
-#[test]
-fn cache_symlink_is_preserved_and_not_counted() {
+#[tokio::test]
+async fn cache_symlink_is_preserved_and_not_counted() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
-    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one");
+    let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
     let link = service
         .cache_entry_path("u1", &o1.object_id, "download-1")
         .unwrap();
@@ -497,8 +524,9 @@ fn cache_symlink_is_preserved_and_not_counted() {
                 kind: backup::CacheKind::Downloaded,
             }],
         )
+        .await
         .unwrap();
-    let freed = service.execute_cache_plan("u1", &plan).unwrap();
+    let freed = service.execute_cache_plan("u1", &plan).await.unwrap();
     assert_eq!(freed, 0, "符号链接不得被统计为释放字节");
     assert!(link.exists(), "符号链接本身必须保留");
     assert!(
@@ -515,8 +543,8 @@ fn cache_symlink_is_preserved_and_not_counted() {
     );
 }
 
-#[test]
-fn cache_plan_overflowing_bytes_are_rejected() {
+#[tokio::test]
+async fn cache_plan_overflowing_bytes_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     // 两个 u64::MAX 候选求和必然溢出：必须显式报错，不能 panic/wrap。
@@ -534,7 +562,7 @@ fn cache_plan_overflowing_bytes_are_rejected() {
             kind: backup::CacheKind::Unknown,
         },
     ];
-    assert!(service.plan_cache("u1", 0, candidates).is_err());
+    assert!(service.plan_cache("u1", 0, candidates).await.is_err());
 }
 
 #[test]
@@ -583,8 +611,8 @@ fn platform_fixture_is_shared_across_bridges() {
         .is_err());
 }
 
-#[test]
-fn session_ttl_expiry_closes_the_upload() {
+#[tokio::test]
+async fn session_ttl_expiry_closes_the_upload() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = MediaConfig::new(dir.path());
     config.session_ttl_ms = -1;
@@ -602,6 +630,7 @@ fn session_ttl_expiry_closes_the_upload() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     std::thread::sleep(Duration::from_millis(2));
     let status = service.upload_status("u1", &start.upload_id).unwrap();
@@ -628,9 +657,11 @@ async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
         "image/png",
         Purpose::Video,
         &png_bytes(),
-    );
+    )
+    .await;
     let job = service
         .submit_job("u1", &done.object_id, Preset::Thumbnail)
+        .await
         .unwrap();
     assert_eq!(
         service.job_status("u1", &job.job_id).unwrap().state,

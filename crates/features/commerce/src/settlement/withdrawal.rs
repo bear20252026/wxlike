@@ -16,7 +16,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 余额不足、参数非法、供应商超时/拒绝或存储失败。
-    pub fn request_withdrawal(
+    pub async fn request_withdrawal(
         &self,
         actor: &str,
         amount: Money,
@@ -28,7 +28,9 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_transfer_minor)?;
         if let Some(pg) = &self.pg {
-            return pg.withdrawal_request(self, actor, amount, account_ref, business_key);
+            return pg
+                .withdrawal_request(self, actor, amount, account_ref, business_key)
+                .await;
         }
         let digest = withdrawal_digest(
             actor,
@@ -150,10 +152,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
+    pub async fn withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
         store::validate_id("actor", actor)?;
         if let Some(pg) = &self.pg {
-            return pg.withdrawal_get(actor, withdrawal_id);
+            return pg.withdrawal_get(actor, withdrawal_id).await;
         }
         let conn = self.lock();
         let withdrawal = load_withdrawal(&conn, withdrawal_id)?.ok_or(CommerceError::NotFound)?;
@@ -170,11 +172,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 存储失败或历史行损坏。
-    pub fn list_withdrawals(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
+    pub async fn list_withdrawals(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
         store::validate_id("actor", actor)?;
         let limit = limit.clamp(1, 100);
         if let Some(pg) = &self.pg {
-            return pg.withdrawal_list(actor, limit);
+            return pg.withdrawal_list(actor, limit).await;
         }
         let conn = self.lock();
         let mut stmt = conn.prepare(
@@ -195,11 +197,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权查看、已终态或供应商失败。
-    pub fn refresh_withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
+    pub async fn refresh_withdrawal(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
         if let Some(pg) = &self.pg {
-            return pg.withdrawal_refresh(self, actor, withdrawal_id);
+            return pg.withdrawal_refresh(self, actor, withdrawal_id).await;
         }
-        let current = self.withdrawal(actor, withdrawal_id)?;
+        let current = self.withdrawal(actor, withdrawal_id).await?;
         if matches!(
             current.status,
             WithdrawalStatus::Paid | WithdrawalStatus::Failed
@@ -227,14 +229,14 @@ impl Commerce {
     ///
     /// # Errors
     /// 选取清单时存储失败。
-    pub fn refresh_processing_withdrawals(&self) -> Result<usize> {
+    pub async fn refresh_processing_withdrawals(&self) -> Result<usize> {
         if let Some(pg) = &self.pg {
-            return pg.withdrawal_refresh_processing(self);
+            return pg.withdrawal_refresh_processing(self).await;
         }
         let due = self.processing_withdrawals()?;
         let mut advanced = 0usize;
         for (id, actor) in due {
-            if self.refresh_advanced(&actor, &id) {
+            if self.refresh_advanced(&actor, &id).await {
                 advanced += 1;
             }
         }
@@ -258,8 +260,8 @@ impl Commerce {
     }
 
     /// 重试一笔；返回它是否推进到了终态（paid/failed）。
-    fn refresh_advanced(&self, actor: &str, id: &str) -> bool {
-        match self.refresh_withdrawal(actor, id) {
+    async fn refresh_advanced(&self, actor: &str, id: &str) -> bool {
+        match self.refresh_withdrawal(actor, id).await {
             Ok(withdrawal) => matches!(
                 withdrawal.status,
                 WithdrawalStatus::Paid | WithdrawalStatus::Failed
@@ -485,8 +487,8 @@ mod tests {
 
     /// #654 CRITICAL 3：供应商 Rejected 回调与并发到账竞争时，`payout_rejected`
     /// 必须在事务内识别已 Paid 的终态，绝不释放已捕获冻结或用 failed 覆盖 paid。
-    #[test]
-    fn rejected_payout_does_not_overwrite_concurrent_paid_withdrawal() {
+    #[tokio::test]
+    async fn rejected_payout_does_not_overwrite_concurrent_paid_withdrawal() {
         let commerce = commerce();
         commerce
             .sandbox_credit(
@@ -494,6 +496,7 @@ mod tests {
                 Money::from_minor(10_000, Currency::CNY),
                 "fund:alice:10000",
             )
+            .await
             .expect("fund");
         let withdrawal = commerce
             .request_withdrawal(
@@ -502,6 +505,7 @@ mod tests {
                 "acct-1",
                 "wd-race",
             )
+            .await
             .expect("withdrawal");
         assert_eq!(withdrawal.status, WithdrawalStatus::Paid);
 
@@ -512,12 +516,15 @@ mod tests {
             "拒绝错误仍应向上传播"
         );
 
-        let reloaded = commerce.withdrawal("alice", &withdrawal.id).expect("read");
+        let reloaded = commerce
+            .withdrawal("alice", &withdrawal.id)
+            .await
+            .expect("read");
         assert_eq!(
             reloaded.status,
             WithdrawalStatus::Paid,
             "已到账提现不得被迟到的拒绝回调覆盖"
         );
-        commerce.verify_books().expect("balanced");
+        commerce.verify_books().await.expect("balanced");
     }
 }

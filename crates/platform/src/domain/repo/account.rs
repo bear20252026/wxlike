@@ -21,7 +21,8 @@ pub(in crate::domain) async fn deleted_at(
             params![user_id],
             |r: &StorageRow| r.get::<_, Option<i64>>(0),
         )
-        .await.optional()?;
+        .await
+        .optional()?;
     Ok(row.flatten())
 }
 
@@ -53,7 +54,8 @@ pub(in crate::domain) async fn open_delete_job(
                 error: r.get(6)?,
             })
         },
-    ).await
+    )
+    .await
     .optional()
 }
 
@@ -65,13 +67,15 @@ async fn rows_json(
     cols: &[&str],
 ) -> Result<Vec<Value>> {
     let stmt = conn.prepare(sql)?;
-    let rows = stmt.query_map(params![user_id], |r: &StorageRow| {
-        let mut obj = serde_json::Map::new();
-        for (i, name) in cols.iter().enumerate() {
-            obj.insert((*name).to_string(), r.json_value(i)?);
-        }
-        Ok(Value::Object(obj))
-    }).await?;
+    let rows = stmt
+        .query_map(params![user_id], |r: &StorageRow| {
+            let mut obj = serde_json::Map::new();
+            for (i, name) in cols.iter().enumerate() {
+                obj.insert((*name).to_string(), r.json_value(i)?);
+            }
+            Ok(Value::Object(obj))
+        })
+        .await?;
     rows.collect::<Result<Vec<_>>>()
 }
 
@@ -80,8 +84,11 @@ pub(in crate::domain) async fn group_ids_of_user(
     conn: &StorageConnection,
     user_id: &str,
 ) -> Result<Vec<String>> {
-    let stmt = conn.prepare("SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id")?;
-    let rows = stmt.query_map(params![user_id], |r: &StorageRow| r.get::<_, String>(0)).await?;
+    let stmt =
+        conn.prepare("SELECT group_id FROM group_members WHERE user_id = ?1 ORDER BY group_id")?;
+    let rows = stmt
+        .query_map(params![user_id], |r: &StorageRow| r.get::<_, String>(0))
+        .await?;
     rows.collect::<Result<Vec<_>>>()
 }
 
@@ -90,9 +97,12 @@ pub(in crate::domain) async fn community_ids_of_user(
     conn: &StorageConnection,
     user_id: &str,
 ) -> Result<Vec<String>> {
-    let stmt =
-        conn.prepare("SELECT community_id FROM community_members WHERE user_id = ?1 ORDER BY community_id")?;
-    let rows = stmt.query_map(params![user_id], |r: &StorageRow| r.get::<_, String>(0)).await?;
+    let stmt = conn.prepare(
+        "SELECT community_id FROM community_members WHERE user_id = ?1 ORDER BY community_id",
+    )?;
+    let rows = stmt
+        .query_map(params![user_id], |r: &StorageRow| r.get::<_, String>(0))
+        .await?;
     rows.collect::<Result<Vec<_>>>()
 }
 
@@ -101,8 +111,11 @@ pub(in crate::domain) async fn group_member_ids(
     conn: &StorageConnection,
     group_id: &str,
 ) -> Result<Vec<String>> {
-    let stmt = conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY user_id")?;
-    let rows = stmt.query_map(params![group_id], |r: &StorageRow| r.get::<_, String>(0)).await?;
+    let stmt =
+        conn.prepare("SELECT user_id FROM group_members WHERE group_id = ?1 ORDER BY user_id")?;
+    let rows = stmt
+        .query_map(params![group_id], |r: &StorageRow| r.get::<_, String>(0))
+        .await?;
     rows.collect::<Result<Vec<_>>>()
 }
 
@@ -129,14 +142,14 @@ pub(in crate::domain) async fn purge_rows(
         let n = conn.execute(sql, params![user_id]).await?;
         *by_domain.entry(domain).or_insert(0) += n;
     }
-    let exec = crate::storage::sql_port::RelExecAdapter(conn);
-    let relations_n = wxlike_relations::account_purge::purge_account_relations_via(&exec, user_id)
+    let exec = conn;
+    let relations_n = wxlike_relations::account_purge::purge_account_relations_via(exec, user_id)
         .await
         .map_err(PlatformError::from)?;
     // 14 条 relations 标签表 DELETE 紧随规范 7 条、在其余 AFTER 域之前执行，
     // 执行顺序与重构前内联列表完全一致；两段合计并入 "relations" 域桶。
     let labels_n =
-        wxlike_relations::account_purge::purge_account_relations_labels_via(&exec, user_id)
+        wxlike_relations::account_purge::purge_account_relations_labels_via(exec, user_id)
             .await
             .map_err(PlatformError::from)?;
     *by_domain.entry("relations").or_insert(0) += relations_n + labels_n;
@@ -155,20 +168,24 @@ pub(in crate::domain) async fn purge_rows(
     Ok(by_domain.into_iter().collect())
 }
 
-
 /// 匿名化用户行本身：display name、头像、签名都不是"已注销账号"该留的东西，
 /// 口令材料全部清零（连摘要都不留，库副本泄露出去也换不回任何凭证）。
 ///
 /// 行留着而不是 DELETE：`groups.owner_uid` / `communities.owner_uid` /
 /// `threads.created_by` 三条外键没有 CASCADE，硬删会把无关的域顶坏。
-pub(in crate::domain) async fn anonymize_user(conn: &StorageConnection, user_id: &str) -> Result<()> {
+pub(in crate::domain) async fn anonymize_user(
+    conn: &StorageConnection,
+    user_id: &str,
+) -> Result<()> {
     let anon_name = format!("{DELETED_NAME_PREFIX}{user_id}");
-    let n = conn.execute(
-        "UPDATE users SET name = ?2, avatar = '', signature = '', pw_salt = '', \
+    let n = conn
+        .execute(
+            "UPDATE users SET name = ?2, avatar = '', signature = '', pw_salt = '', \
          pw_hash = '', pw_rounds = 0, pw_algo = 'deleted', totp_secret = NULL, \
          totp_enabled = 0 WHERE id = ?1",
-        params![user_id, anon_name],
-    ).await?;
+            params![user_id, anon_name],
+        )
+        .await?;
     if n != 1 {
         // 用户行都不在，这次"清理成功"就是假的。
         return Err(PlatformError::NotFound);
@@ -236,7 +253,6 @@ const MEDIA_COLS: &[&str] = &[
     "created_at",
 ];
 
-
 const SQL_USER_SETTINGS: &str = "SELECT allow_strangers FROM user_settings WHERE user_id = ?1";
 const USER_SETTINGS_COLS: &[&str] = &["allow_strangers"];
 
@@ -278,7 +294,8 @@ pub(in crate::domain) async fn export_media(
                 params![],
                 |_| Ok(true),
             )
-            .await.optional()?
+            .await
+            .optional()?
             .unwrap_or(false),
         StorageDialect::Postgres => conn
             .query_row(
@@ -286,7 +303,8 @@ pub(in crate::domain) async fn export_media(
                 params![],
                 |_| Ok(true),
             )
-            .await.optional()?
+            .await
+            .optional()?
             .unwrap_or(false),
     };
     if !media_table_exists {
@@ -294,7 +312,6 @@ pub(in crate::domain) async fn export_media(
     }
     rows_json(conn, SQL_MEDIA, user_id, MEDIA_COLS).await
 }
-
 
 pub(in crate::domain) async fn export_user_settings(
     conn: &StorageConnection,
@@ -393,7 +410,10 @@ const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
     // friend_policy 是本人的默认访问位（无 peer 列，只删本人行）。
     ("relations", "DELETE FROM friend_policy WHERE user_id = ?1"),
     // 群成员细粒度位：按成员归属删除（群本身保留，群成员行已在规范端口删除）。
-    ("relations", "DELETE FROM group_member_acs WHERE user_id = ?1"),
+    (
+        "relations",
+        "DELETE FROM group_member_acs WHERE user_id = ?1",
+    ),
     // 好友私有标签：本人打的标签（user_id）与他人打在本人身上的标签（friend_id）
     // 两个方向都清——好友关系已双向物理删除，标签是该关系的派生数据，无法定保留。
     ("relations", "DELETE FROM friend_tag WHERE user_id = ?1"),
@@ -401,9 +421,15 @@ const PURGE_DELETES_AFTER_RELATIONS: &[(&str, &str)] = &[
     // ── 身份域会话/扫码/幂等残余（#652 子域 C）────────────────────────────
     // 会话侧车（auth_level/features/serial）：访问会话已在 BEFORE 段删除，
     // 侧车按 user_id 显式清，避免 PG 上 identity_session_meta 残留。
-    ("sessions", "DELETE FROM identity_session_meta WHERE user_id = ?1"),
+    (
+        "sessions",
+        "DELETE FROM identity_session_meta WHERE user_id = ?1",
+    ),
     // 扫码登录票归属：哪张票是谁建的，属登录凭据派生数据，注销即清。
-    ("sessions", "DELETE FROM qr_ticket_creator WHERE creator = ?1"),
+    (
+        "sessions",
+        "DELETE FROM qr_ticket_creator WHERE creator = ?1",
+    ),
     // 通用幂等回执：按 (user_id, key) 归属，注销后重放历史不应保留。
     ("commerce", "DELETE FROM idempotency WHERE user_id = ?1"),
     // 余额非零在 `run_delete_job` 里就被拒绝了，走到这里必须是 0。
@@ -448,13 +474,7 @@ pub(in crate::domain) async fn throttle_check(
     limit: wxlike_identity::throttle::Limit,
     now: i64,
 ) -> Result<()> {
-    Ok(wxlike_identity::throttle::check_with(
-        &crate::storage::sql_port::StorageSqlExec(conn),
-        bucket,
-        limit,
-        now,
-    )
-    .await?)
+    Ok(wxlike_identity::throttle::check_with(conn, bucket, limit, now).await?)
 }
 
 /// 记一次限速失败（调用方用 `with_tx` 保证窗口读写原子）。
@@ -464,13 +484,7 @@ pub(in crate::domain) async fn throttle_record(
     limit: wxlike_identity::throttle::Limit,
     now: i64,
 ) -> Result<wxlike_identity::throttle::Status> {
-    Ok(wxlike_identity::throttle::record_failure_with(
-        &crate::storage::sql_port::StorageSqlExec(conn),
-        bucket,
-        limit,
-        now,
-    )
-    .await?)
+    Ok(wxlike_identity::throttle::record_failure_with(conn, bucket, limit, now).await?)
 }
 
 /// 成功一次即清零。
@@ -478,19 +492,12 @@ pub(in crate::domain) async fn throttle_reset(
     conn: &StorageConnection,
     bucket: &str,
 ) -> Result<()> {
-    Ok(wxlike_identity::throttle::reset_with(
-        &crate::storage::sql_port::StorageSqlExec(conn),
-        bucket,
-    )
-    .await?)
+    Ok(wxlike_identity::throttle::reset_with(conn, bucket).await?)
 }
 
 #[cfg(test)]
 mod pg_tests {
-    use super::{
-        deleted_at, open_delete_job, purge_rows,
-        throttle_check, throttle_record,
-    };
+    use super::{deleted_at, open_delete_job, purge_rows, throttle_check, throttle_record};
     use crate::storage::params;
     use crate::storage::StorageProfile;
     use crate::Db;
@@ -503,12 +510,14 @@ mod pg_tests {
         let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
         let user = "pg-account-user";
         db.with_tx(|conn| async move {
-            conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user]).await?;
+            conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user])
+                .await?;
             conn.execute(
                 "INSERT INTO identity_job(id, user_id, kind, status, requested_at) \
                  VALUES(?1, ?2, 'delete', 'queued', ?3)",
                 params!["pg-job-1", user, 7_i64],
-            ).await?;
+            )
+            .await?;
             let job = open_delete_job(&conn, user).await?.expect("job exists");
             assert_eq!(job.id, "pg-job-1");
             assert!(matches!(
@@ -517,7 +526,8 @@ mod pg_tests {
             ));
             Ok::<(), crate::error::PlatformError>(())
         })
-        .await.expect("tx commit");
+        .await
+        .expect("tx commit");
         let conn = db.acquire();
         assert_eq!(deleted_at(&conn, user).await.expect("deleted"), None);
         let counts = purge_rows(&conn, user).await.expect("purge");
@@ -540,16 +550,18 @@ mod pg_tests {
             conn.execute(
                 "DELETE FROM identity_throttle WHERE bucket = ?1",
                 params![bucket],
-            ).await?;
+            )
+            .await?;
             throttle_record(&conn, bucket, limit, 1_000).await?;
             Ok::<(), crate::error::PlatformError>(())
         })
-        .await.expect("record failure");
+        .await
+        .expect("record failure");
         assert!(db
             .with_tx(|conn| async move { throttle_check(&conn, bucket, limit, 1_100).await })
-            .await.is_err());
+            .await
+            .is_err());
     }
-
 }
 
 #[cfg(test)]
@@ -563,7 +575,8 @@ mod sqlite_purge_tests {
 
     async fn count(conn: &crate::storage::StorageConnection, sql: &str, arg: &str) -> i64 {
         conn.query_row(sql, params![arg], |r| r.get::<_, i64>(0))
-            .await.unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
+            .await
+            .unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
     }
 
     /// 按真实外键顺序播种标签子行的父行（#652 子域 C）：连接在打开时已置
@@ -577,19 +590,22 @@ mod sqlite_purge_tests {
                  VALUES(?1, ?1, 's', 'h', 1, 1000)",
                 params![id],
             )
-            .await.expect("seed user");
+            .await
+            .expect("seed user");
         }
         conn.execute(
             "INSERT INTO groups(id, name, owner_uid, created_at) VALUES('g1','g1','u1',1000)",
             params![],
         )
-        .await.expect("seed group");
+        .await
+        .expect("seed group");
         conn.execute(
             "INSERT INTO communities(id, name, owner_uid, created_at) \
              VALUES('c1','c1','u1',1000)",
             params![],
         )
-        .await.expect("seed community");
+        .await
+        .expect("seed community");
         // channel_role 由 v6 migrate_communities 建表，带 channels 外键与
         // role CHECK（relations SCHEMA 的无 FK 版本因 IF NOT EXISTS 被跳过），
         // 故必须先种 channels 父行，role 取合法值 'member'。
@@ -598,48 +614,56 @@ mod sqlite_purge_tests {
              VALUES('ch1','c1','ch1',1000)",
             params![],
         )
-        .await.expect("seed channel");
+        .await
+        .expect("seed channel");
         conn.execute(
             "INSERT INTO publishers(id, owner, name, created_at) \
              VALUES('p1','u1','p1',1000)",
             params![],
         )
-        .await.expect("seed publisher");
+        .await
+        .expect("seed publisher");
         conn.execute(
             "INSERT INTO articles(id, publisher_id, author, created_at, updated_at) \
              VALUES('a1','p1','u1',1000,1000)",
             params![],
         )
-        .await.expect("seed article");
+        .await
+        .expect("seed article");
         conn.execute(
             "INSERT INTO video_posts(id, author, media_id, created_at) \
              VALUES('v1','u1','m',1000)",
             params![],
         )
-        .await.expect("seed video");
+        .await
+        .expect("seed video");
         conn.execute(
             "INSERT INTO moments(id, author, created_at) VALUES('m1','u1',1000)",
             params![],
         )
-        .await.expect("seed moment");
+        .await
+        .expect("seed moment");
         conn.execute(
             "INSERT INTO statuses(id, owner, kind, created_at, updated_at, expires_at) \
              VALUES('s1','u1','text',1000,1000,9999999999999)",
             params![],
         )
-        .await.expect("seed status");
+        .await
+        .expect("seed status");
         conn.execute(
             "INSERT INTO sticker_packs(id, owner, name, license, created_at) \
              VALUES('pk1','u1','pk','MIT',1000)",
             params![],
         )
-        .await.expect("seed sticker pack");
+        .await
+        .expect("seed sticker pack");
         conn.execute(
             "INSERT INTO stickers(id, pack_id, media_id, created_at) \
              VALUES('st1','pk1','m',1000)",
             params![],
         )
-        .await.expect("seed sticker");
+        .await
+        .expect("seed sticker");
     }
 
     #[tokio::test]
@@ -647,10 +671,11 @@ mod sqlite_purge_tests {
         let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
         // 显式保留外键约束：purge 必须在真实 schema 约束下按子→父顺序删成功，
         // 而不是靠 PRAGMA foreign_keys = OFF 绕过（#652 子域 C）。
-        db.lock()
-            .expect("db lock")
-            .execute_batch("PRAGMA foreign_keys = ON")
-            .expect("fk on");
+        db.sqlite_maintain(|c| {
+            c.execute_batch("PRAGMA foreign_keys = ON")
+                .map_err(crate::error::PlatformError::from)
+        })
+        .expect("fk on");
 
         let conn = db.acquire();
         seed_label_parents(&conn).await;
@@ -686,12 +711,14 @@ mod sqlite_purge_tests {
             "INSERT INTO group_mutes(group_id,user_id,until_ms) VALUES('g1','u2',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO video_follows(user_id,creator,created_at) VALUES('u2','u3',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
 
         let counts = purge_rows(&conn, "u1").await.expect("purge");
         let relations = counts
@@ -707,7 +734,8 @@ mod sqlite_purge_tests {
                 &conn,
                 "SELECT COUNT(*) FROM group_mutes WHERE user_id = ?1",
                 "u1"
-            ).await,
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -715,7 +743,8 @@ mod sqlite_purge_tests {
                 &conn,
                 "SELECT COUNT(*) FROM video_follows WHERE user_id = ?1 OR creator = ?1",
                 "u1"
-            ).await,
+            )
+            .await,
             0
         );
         // 第三方行保留（用户隔离）。
@@ -724,7 +753,8 @@ mod sqlite_purge_tests {
                 &conn,
                 "SELECT COUNT(*) FROM group_mutes WHERE user_id = ?1",
                 "u2"
-            ).await,
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -732,7 +762,8 @@ mod sqlite_purge_tests {
                 &conn,
                 "SELECT COUNT(*) FROM video_follows WHERE user_id = ?1 OR creator = ?1",
                 "u2"
-            ).await,
+            )
+            .await,
             1
         );
         // groups/communities 因 owner 外键无 CASCADE 而保留（用户行只匿名化），
@@ -742,7 +773,12 @@ mod sqlite_purge_tests {
             1
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM communities WHERE id = ?1", "c1").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM communities WHERE id = ?1",
+                "c1"
+            )
+            .await,
             1
         );
 
@@ -761,10 +797,11 @@ mod sqlite_purge_tests {
     #[tokio::test]
     async fn purge_rows_clears_acs_tag_session_qr_idempotency_residuals() {
         let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
-        db.lock()
-            .expect("db lock")
-            .execute_batch("PRAGMA foreign_keys = ON")
-            .expect("fk on");
+        db.sqlite_maintain(|c| {
+            c.execute_batch("PRAGMA foreign_keys = ON")
+                .map_err(crate::error::PlatformError::from)
+        })
+        .expect("fk on");
         let conn = db.acquire();
         for id in ["u1", "u2"] {
             conn.execute(
@@ -772,7 +809,8 @@ mod sqlite_purge_tests {
                  VALUES(?1, ?1, 's', 'h', 1, 1000)",
                 params![id],
             )
-            .await.expect("seed user");
+            .await
+            .expect("seed user");
         }
         // u1 残余行：ACS 两方向 + 本人默认策略 + 群 ACL + 好友标签两方向。
         conn.execute(
@@ -780,87 +818,101 @@ mod sqlite_purge_tests {
              VALUES('u1','peer1','','',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
              VALUES('peer2','u1','','',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO friend_policy(user_id, access_auth, access_anon, updated_at) \
              VALUES('u1','','',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO group_member_acs(group_id, user_id, mode_want, mode_given, updated_at) \
              VALUES('g1','u1','','',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
              VALUES('u1','f1','t1',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
              VALUES('f2','u1','t2',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         // 身份域残余。
         conn.execute(
             "INSERT INTO identity_session_meta(sid, user_id, issued_at, expires_at) \
              VALUES('s1','u1',1000,9999999999999)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO qr_ticket_creator(ticket_id, creator, verifier, created_at) \
              VALUES('t1','u1','v',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO idempotency(user_id, key, request_hash, response, created_at) \
              VALUES('u1','k1','h','{}',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         // u2 隔离行：必须原样保留。
         conn.execute(
             "INSERT INTO friend_acs(user_id, peer_id, mode_want, mode_given, updated_at) \
              VALUES('u2','peer9','','',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO friend_tag(user_id, friend_id, tag, created_at) \
              VALUES('u2','f9','t9',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO identity_session_meta(sid, user_id, issued_at, expires_at) \
              VALUES('s2','u2',1000,9999999999999)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO qr_ticket_creator(ticket_id, creator, verifier, created_at) \
              VALUES('t2','u2','v',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
         conn.execute(
             "INSERT INTO idempotency(user_id, key, request_hash, response, created_at) \
              VALUES('u2','k2','h','{}',1000)",
             params![],
         )
-        .await.unwrap();
+        .await
+        .unwrap();
 
         let counts = purge_rows(&conn, "u1").await.expect("purge residuals");
         let bucket = |name: &str| {
@@ -892,16 +944,27 @@ mod sqlite_purge_tests {
                     params![],
                     |r| r.get(0),
                 )
-                .await.unwrap();
+                .await
+                .unwrap();
             assert_eq!(n, 0, "{table} 的 u1 残余行应被清空");
         }
         // u2 行保留（用户隔离）。
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM friend_acs WHERE user_id = ?1", "u2").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM friend_acs WHERE user_id = ?1",
+                "u2"
+            )
+            .await,
             1
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM friend_tag WHERE user_id = ?1", "u2").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM friend_tag WHERE user_id = ?1",
+                "u2"
+            )
+            .await,
             1
         );
         assert_eq!(
@@ -909,20 +972,30 @@ mod sqlite_purge_tests {
                 &conn,
                 "SELECT COUNT(*) FROM identity_session_meta WHERE user_id = ?1",
                 "u2"
-            ).await,
+            )
+            .await,
             1
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM qr_ticket_creator WHERE creator = ?1", "u2").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM qr_ticket_creator WHERE creator = ?1",
+                "u2"
+            )
+            .await,
             1
         );
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM idempotency WHERE user_id = ?1", "u2").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM idempotency WHERE user_id = ?1",
+                "u2"
+            )
+            .await,
             1
         );
         // 幂等：第二次清理全部 0。
         let again = purge_rows(&conn, "u1").await.expect("purge again");
         assert!(again.iter().all(|(_, n)| *n == 0));
     }
-
 }

@@ -3,6 +3,8 @@
 
 use super::*;
 
+use wxlike_platform::storage::params;
+
 /// **C1**：迁移建表 + 原地补列，并且**重开一次不炸**（老库升级路径）。
 #[tokio::test]
 async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
@@ -21,11 +23,15 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
         .unwrap();
 
     // 非法角色名被 CHECK 拦住：写坏的角色行比没有角色行更糟
-    let err = p.db().lock().expect("db lock").execute(
-        "INSERT INTO channel_role(channel_id, user_id, role, granted_by, created_at)
+    let err = p
+        .db()
+        .acquire()
+        .execute(
+            "INSERT INTO channel_role(channel_id, user_id, role, granted_by, created_at)
          VALUES(?1, ?2, 'boss', ?3, 1)",
-        rusqlite::params![channel, other, owner],
-    );
+            params![channel, other, owner],
+        )
+        .await;
     assert!(err.is_err(), "CHECK 约束必须拒绝未知角色");
 
     // 覆盖行落库；老库补出来的 muted 列对既有订阅行取默认 0（=不静音）
@@ -52,22 +58,22 @@ async fn c1_channel_role_table_and_muted_column_migrate_idempotently() {
         p.create_thread(&channel, &owner, 1, "话题").await.unwrap()
     };
     p.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO thread_subs(thread_id, user_id) VALUES(?1, ?2)",
-            rusqlite::params![thread, other],
+            params![thread, other],
         )
+        .await
         .unwrap();
     let muted: i64 = p
         .db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .query_row(
             "SELECT muted FROM thread_subs WHERE thread_id = ?1 AND user_id = ?2",
-            rusqlite::params![thread, other],
+            params![thread, other],
             |r| r.get(0),
         )
+        .await
         .unwrap();
     assert_eq!(muted, 0, "既有订阅不能被升级成静音");
 

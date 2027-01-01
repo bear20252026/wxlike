@@ -7,6 +7,7 @@
 //!
 //! 笔记走乐观锁版本；表情包走许可白名单 + 每用户安装序。
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -104,8 +105,9 @@ pub enum MessageAuthorityError {
 /// 权威仓储/依赖故障返回 `Err(MessageAuthorityError::Storage)`（服务层 → 500）。
 /// 真实实现由服务端挂载层注入（复用 history 消息读端口 + `Platform::may_read_conv`）；
 /// 未注入时默认 [`DenyMessage`]——**拒绝**消息收藏，而不是信任客户端字段。
+#[async_trait]
 pub trait MessageAuthority: Send + Sync {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,
@@ -115,8 +117,9 @@ pub trait MessageAuthority: Send + Sync {
 
 /// 默认拒绝所有消息收藏（消息权威端口未接入时的诚实降级）。
 pub struct DenyMessage;
+#[async_trait]
 impl MessageAuthority for DenyMessage {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         _viewer: &str,
         _conv: &str,
@@ -141,8 +144,9 @@ impl InMemoryMessage {
     }
 }
 
+#[async_trait]
 impl MessageAuthority for InMemoryMessage {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,

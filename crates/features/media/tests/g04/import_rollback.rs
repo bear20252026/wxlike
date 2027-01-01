@@ -4,8 +4,8 @@ use super::*;
 
 /// 导出计划必须与真实产品一致：同一查询序列、同一预算判定，外加
 /// “ready 行背后字节还在”的完整性预检（#122 导出计划 + 完整性校验）。
-#[test]
-fn export_plan_matches_the_package_and_flags_missing_blobs() {
+#[tokio::test]
+async fn export_plan_matches_the_package_and_flags_missing_blobs() {
     let dir = tempfile::tempdir().unwrap();
     let chat = Arc::new(ChatFixture::new(
         chat_messages(),
@@ -23,7 +23,8 @@ fn export_plan_matches_the_package_and_flags_missing_blobs() {
         "application/octet-stream",
         Purpose::File,
         b"one",
-    );
+    )
+    .await;
     let b = upload(
         &service,
         "u1",
@@ -31,7 +32,8 @@ fn export_plan_matches_the_package_and_flags_missing_blobs() {
         "application/octet-stream",
         Purpose::File,
         b"two!",
-    );
+    )
+    .await;
     let plan = service
         .plan_backup_export("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -66,8 +68,8 @@ fn export_plan_matches_the_package_and_flags_missing_blobs() {
 /// #122 恢复语义：先落盘（blob 内容校验 + fsync + 元数据同事务）再切游标
 /// （G05 快照端口）。聊天交接开始后回滚必须拒绝（端口可能已写入引用）；
 /// 端口恢复后重跑从交接点继续；completed 之后同样拒绝回滚。
-#[test]
-fn failed_chat_import_is_not_rollbackable_and_resumes() {
+#[tokio::test]
+async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     let source_dir = tempfile::tempdir().unwrap();
     let source_chat = Arc::new(ChatFixture::new(
         chat_messages(),
@@ -81,7 +83,8 @@ fn failed_chat_import_is_not_rollbackable_and_resumes() {
         "application/octet-stream",
         Purpose::File,
         b"alpha bytes",
-    );
+    )
+    .await;
     let b = upload(
         &source,
         "u1",
@@ -89,7 +92,8 @@ fn failed_chat_import_is_not_rollbackable_and_resumes() {
         "application/octet-stream",
         Purpose::File,
         b"beta bytes!",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -108,11 +112,12 @@ fn failed_chat_import_is_not_rollbackable_and_resumes() {
     for id in [&a.object_id, &b.object_id] {
         let path = target_dir.path().join(&id[..2]).join(id);
         assert!(path.is_file(), "blob {id} 必须已落盘");
-        assert!(target.authorize_read("u1", id).is_ok());
+        assert!(target.authorize_read("u1", id).await.is_ok());
     }
     assert_eq!(
         target
             .list_files("u1", FileListQuery::default())
+            .await
             .unwrap()
             .items
             .len(),
@@ -131,11 +136,12 @@ fn failed_chat_import_is_not_rollbackable_and_resumes() {
             target_dir.path().join(&id[..2]).join(id).is_file(),
             "拒绝回滚后 blob {id} 必须原样保留"
         );
-        assert!(target.authorize_read("u1", id).is_ok());
+        assert!(target.authorize_read("u1", id).await.is_ok());
     }
     assert_eq!(
         target
             .list_files("u1", FileListQuery::default())
+            .await
             .unwrap()
             .items
             .len(),
@@ -181,8 +187,8 @@ fn failed_chat_import_is_not_rollbackable_and_resumes() {
 }
 
 /// M-14：默认 NoChatSnapshot 不能把“包里有聊天记录”的导入静默当成成功。
-#[test]
-fn import_with_chat_messages_requires_a_configured_chat_port() {
+#[tokio::test]
+async fn import_with_chat_messages_requires_a_configured_chat_port() {
     let source_dir = tempfile::tempdir().unwrap();
     let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
         chat_messages(),
@@ -195,7 +201,8 @@ fn import_with_chat_messages_requires_a_configured_chat_port() {
         "application/octet-stream",
         Purpose::File,
         b"alpha bytes",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -217,14 +224,15 @@ fn import_with_chat_messages_requires_a_configured_chat_port() {
     );
     assert!(target
         .list_files("u1", FileListQuery::default())
+        .await
         .unwrap()
         .items
         .is_empty());
 }
 
 /// M-14：聊天交接（chat_committing）期间并发回滚必须被拒绝，blob 不能被删。
-#[test]
-fn rollback_during_chat_handoff_is_refused() {
+#[tokio::test]
+async fn rollback_during_chat_handoff_is_refused() {
     let source_dir = tempfile::tempdir().unwrap();
     let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
         chat_messages(),
@@ -237,7 +245,8 @@ fn rollback_during_chat_handoff_is_refused() {
         "application/octet-stream",
         Purpose::File,
         b"alpha bytes",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -274,10 +283,10 @@ fn rollback_during_chat_handoff_is_refused() {
 /// 去重内容在回滚时必须保留：目标机上本地原件先引用着同一内容地址，
 /// 导入只该加 restore 引用；回滚撤掉 restore 的文件行/引用后，
 /// 对象因仍有本地引用而保留（kept_objects），原件照常可下载。
-#[test]
-fn rollback_keeps_content_the_local_library_still_needs() {
+#[tokio::test]
+async fn rollback_keeps_content_the_local_library_still_needs() {
     let source_dir = tempfile::tempdir().unwrap();
-    let (backup_id, package, ids) = two_entry_package(source_dir.path());
+    let (backup_id, package, ids) = two_entry_package(source_dir.path()).await;
 
     let target_dir = tempfile::tempdir().unwrap();
     let faults = Arc::new(Faults::default());
@@ -294,7 +303,8 @@ fn rollback_keeps_content_the_local_library_still_needs() {
         "application/octet-stream",
         Purpose::File,
         b"the first payload lands",
-    );
+    )
+    .await;
     assert_eq!(local.object_id, ids[0]);
     faults.fail_at(2, false);
     assert!(target.import_backup("u1", "device-b", &package).is_err());
@@ -306,18 +316,21 @@ fn rollback_keeps_content_the_local_library_still_needs() {
     assert_eq!(outcome.kept_objects, 1);
     assert_eq!(outcome.removed_files, 1);
     // 本地原件完好，restore 的文件行已消失（列表回到 1 条）。
-    let page = target.list_files("u1", FileListQuery::default()).unwrap();
+    let page = target
+        .list_files("u1", FileListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].file_id, local.file_id);
-    assert!(target.authorize_read("u1", &ids[0]).is_ok());
+    assert!(target.authorize_read("u1", &ids[0]).await.is_ok());
     assert!(target.verify_object_digest(&ids[0]).unwrap().unwrap());
 }
 
 /// 并发：同一备份包同时被两个导入者落地、又赶上第三个线程申请回滚时，
 /// 状态机守卫必须保证账实一致——要么 completed（引用双份齐全），要么被
 /// 回滚守卫挡住报错，绝不允许半套 restore 引用存活、也绝不双删对象。
-#[test]
-fn concurrent_imports_of_one_package_converge() {
+#[tokio::test]
+async fn concurrent_imports_of_one_package_converge() {
     let source_dir = tempfile::tempdir().unwrap();
     let source_chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
     let source = service_at(source_dir.path()).with_chat_port(source_chat);
@@ -328,7 +341,8 @@ fn concurrent_imports_of_one_package_converge() {
         "application/octet-stream",
         Purpose::File,
         b"parallel one",
-    );
+    )
+    .await;
     upload(
         &source,
         "u1",
@@ -336,7 +350,8 @@ fn concurrent_imports_of_one_package_converge() {
         "application/octet-stream",
         Purpose::File,
         b"parallel two",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();
@@ -384,7 +399,10 @@ fn concurrent_imports_of_one_package_converge() {
     // 第三次顺序导入总能得到 2 个可下载对象、2 条文件行。
     let final_outcome = target.import_backup("u1", "device-b", &package).unwrap();
     assert_eq!(final_outcome.state, "completed");
-    let page = target.list_files("u1", FileListQuery::default()).unwrap();
+    let page = target
+        .list_files("u1", FileListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 2, "restore 文件行不许双份也不许残缺");
     let ids: Vec<&str> = page
         .items
@@ -400,7 +418,7 @@ fn concurrent_imports_of_one_package_converge() {
             .len()
     );
     for item in &page.items {
-        assert!(target.authorize_read("u1", &item.object_id).is_ok());
+        assert!(target.authorize_read("u1", &item.object_id).await.is_ok());
     }
 }
 
@@ -408,8 +426,8 @@ fn concurrent_imports_of_one_package_converge() {
 /// 导入记录重置回 `importing`。属主闸门必须在任何 `state` 写回之前拒绝，且
 /// 拒绝后属主侧终态不变（completed 仍拒绝回滚）。同属主的幂等重导/崩溃恢复
 /// （failed/rolled_back/chat_committing 续跑）由其它用例覆盖，不在此禁止。
-#[test]
-fn foreign_user_cannot_reset_another_users_backup_import_state() {
+#[tokio::test]
+async fn foreign_user_cannot_reset_another_users_backup_import_state() {
     let source_dir = tempfile::tempdir().unwrap();
     let source = service_at(source_dir.path());
     upload(
@@ -419,7 +437,8 @@ fn foreign_user_cannot_reset_another_users_backup_import_state() {
         "application/octet-stream",
         Purpose::File,
         b"alpha bytes",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();

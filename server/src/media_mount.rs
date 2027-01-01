@@ -31,6 +31,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRef, Path, Query, State};
 use axum::http::StatusCode;
@@ -67,20 +68,22 @@ impl PlatformAudience {
     }
 }
 
+#[async_trait]
 impl AudiencePort for PlatformAudience {
-    fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
+    async fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
         // 规则只有一份（审计第 5 轮的挂账就是"两处各写一遍迟早漂移"）。
-        crate::legacy_sync::block_on_platform(self.0.may_read_conv(user_id, conv_id))
+        self.0.may_read_conv(user_id, conv_id).await
     }
 
-    fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
-        crate::legacy_sync::block_on_platform(self.0.rel_is_group_member(group_id, user_id))
+    async fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
+        self.0
+            .rel_is_group_member(group_id, user_id)
+            .await
             .unwrap_or(false)
     }
 
-    fn visible_groups(&self, user_id: &str) -> Vec<String> {
-        crate::legacy_sync::block_on_platform(self.0.rel_groups_of_user(user_id))
-            .unwrap_or_default()
+    async fn visible_groups(&self, user_id: &str) -> Vec<String> {
+        self.0.rel_groups_of_user(user_id).await.unwrap_or_default()
     }
     // `visible_conversations` 故意留 trait 默认（空集）：直聊成员关系没有按用户
     // 索引，只能全表扫 `store.list_conversations()`（server 侧已有

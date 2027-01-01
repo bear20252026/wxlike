@@ -1,6 +1,7 @@
 //! HTTP contract tests: authentication, error shape, signed/revocable
 //! downloads, range reads and the platform fixture.
 
+use async_trait::async_trait;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -13,11 +14,12 @@ use wxlike_media::http::{fixture_resolver, MediaApp};
 use wxlike_media::*;
 
 struct Port;
+#[async_trait]
 impl AudiencePort for Port {
-    fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+    async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
         false
     }
-    fn may_read_group(&self, _: &str, _: &str) -> bool {
+    async fn may_read_group(&self, _: &str, _: &str) -> bool {
         false
     }
 }
@@ -186,6 +188,7 @@ async fn http_directed_share_requires_the_audience() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"directed", None)
@@ -237,6 +240,7 @@ async fn http_denies_foreign_and_forged_objects() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"a", None)
@@ -287,6 +291,7 @@ async fn http_file_center_and_platform_contracts() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"doc", None)
@@ -374,6 +379,7 @@ async fn http_backup_plan_and_rollback_contract() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, payload, None)
@@ -475,6 +481,7 @@ async fn http_backup_plan_and_rollback_contract() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &pkg_start.upload_id, 0, &package, None)
@@ -540,7 +547,7 @@ async fn http_backup_plan_and_rollback_contract() {
     let (status, _, _) = send(&app, unsigned).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // 对象仍在（回滚被拒后不得有物理副作用）。
-    assert!(service.authorize_read("u1", &done.object_id).is_ok());
+    assert!(service.authorize_read("u1", &done.object_id).await.is_ok());
 }
 
 /// #680：download 的可选会话解析必须 fail-closed——resolver 后端故障时返回 503，

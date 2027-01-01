@@ -13,9 +13,6 @@ use serde_json::{json, Value};
 use crate::error::{ContentError, Result};
 use crate::Content;
 
-/// 内容域动作分组处理器：认领自己前缀的动作并返回结果；未命中返回 `Ok(None)`。
-type ActionGroup = fn(&Content, &str, &Value, &str) -> Result<Option<Value>>;
-
 fn s<'a>(p: &'a Value, k: &str) -> Result<&'a str> {
     p.get(k)
         .and_then(Value::as_str)
@@ -58,30 +55,30 @@ fn str_list(p: &Value, k: &str) -> Vec<String> {
 /// 自己前缀的动作，未命中返回 `None`，由编排器继续尝试下一组；全部未命中才返回
 /// 「未注册动作」错误。分组之间动作前缀互不重叠，因此尝试顺序不影响路由结果，
 /// 错误码与响应 JSON 与历史单一 match 完全一致。
-pub fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Result<Value> {
-    let groups: [ActionGroup; 9] = [
-        dispatch_moments_mutations,
-        dispatch_moments_reads,
-        dispatch_official_publishers,
-        dispatch_official_articles,
-        dispatch_channel_media,
-        dispatch_channel_social,
-        dispatch_channel_governance,
-        dispatch_status,
-        dispatch_notifications,
-    ];
-    for group in groups {
-        if let Some(out) = group(svc, action, params, viewer)? {
-            return Ok(out);
-        }
+pub async fn dispatch(svc: &Content, action: &str, params: &Value, viewer: &str) -> Result<Value> {
+    macro_rules! try_group {
+        ($group:path) => {
+            if let Some(out) = $group(svc, action, params, viewer).await? {
+                return Ok(out);
+            }
+        };
     }
+    try_group!(dispatch_moments_mutations);
+    try_group!(dispatch_moments_reads);
+    try_group!(dispatch_official_publishers);
+    try_group!(dispatch_official_articles);
+    try_group!(dispatch_channel_media);
+    try_group!(dispatch_channel_social);
+    try_group!(dispatch_channel_governance);
+    try_group!(dispatch_status);
+    try_group!(dispatch_notifications);
     Err(ContentError::NotImplemented(format!(
         "未注册的内容域动作: {action}"
     )))
 }
 
 /// 朋友圈写动作（发布/草稿/点赞/评论/删除/举报）。
-fn dispatch_moments_mutations(
+async fn dispatch_moments_mutations(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -98,32 +95,38 @@ fn dispatch_moments_mutations(
             svc.moment_delete(viewer, s(params, "moment_id")?)?;
             json!({ "deleted": true })
         }
-        "moment.like" => svc.moment_like(viewer, s(params, "moment_id")?)?,
-        "moment.unlike" => svc.moment_unlike(viewer, s(params, "moment_id")?)?,
-        "moment.comment" => svc.moment_comment(
-            viewer,
-            s(params, "moment_id")?,
-            s(params, "text")?,
-            opt_s(params, "reply_to_comment_id"),
-        )?,
+        "moment.like" => svc.moment_like(viewer, s(params, "moment_id")?).await?,
+        "moment.unlike" => svc.moment_unlike(viewer, s(params, "moment_id")?).await?,
+        "moment.comment" => {
+            svc.moment_comment(
+                viewer,
+                s(params, "moment_id")?,
+                s(params, "text")?,
+                opt_s(params, "reply_to_comment_id"),
+            )
+            .await?
+        }
         "moment.comment.delete" => {
             svc.moment_comment_delete(viewer, s(params, "moment_id")?, s(params, "comment_id")?)?;
             json!({ "deleted": true })
         }
-        "moment.report" => svc.report_content(
-            viewer,
-            "moment",
-            s(params, "moment_id")?,
-            s(params, "reason")?,
-            opt_s(params, "detail").unwrap_or(""),
-        )?,
+        "moment.report" => {
+            svc.report_content(
+                viewer,
+                "moment",
+                s(params, "moment_id")?,
+                s(params, "reason")?,
+                opt_s(params, "detail").unwrap_or(""),
+            )
+            .await?
+        }
         _ => return Ok(None),
     };
     Ok(Some(out))
 }
 
 /// 朋友圈读动作（草稿列表/信息流/详情/相册）。
-fn dispatch_moments_reads(
+async fn dispatch_moments_reads(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -132,11 +135,13 @@ fn dispatch_moments_reads(
     let out = match action {
         "moment.draft.list" => svc.moment_draft_list(viewer)?,
         "moment.feed" => {
-            svc.moment_feed(viewer, opt_i64(params, "since"), limit(params, 20, 50))?
+            svc.moment_feed(viewer, opt_i64(params, "since"), limit(params, 20, 50))
+                .await?
         }
-        "moment.detail" => svc.moment_detail(viewer, s(params, "moment_id")?)?,
+        "moment.detail" => svc.moment_detail(viewer, s(params, "moment_id")?).await?,
         "moment.album" => {
-            svc.moment_album(viewer, s(params, "owner_id")?, limit(params, 30, 100))?
+            svc.moment_album(viewer, s(params, "owner_id")?, limit(params, 30, 100))
+                .await?
         }
         _ => return Ok(None),
     };
@@ -144,7 +149,7 @@ fn dispatch_moments_reads(
 }
 
 /// 公众号主体动作（创建/列表/详情/关注/取关/文章列表/未读）。
-fn dispatch_official_publishers(
+async fn dispatch_official_publishers(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -174,7 +179,7 @@ fn dispatch_official_publishers(
 }
 
 /// 公众号文章动作（创建/更新/详情/已读/反应/删除）。
-fn dispatch_official_articles(
+async fn dispatch_official_articles(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -217,7 +222,7 @@ fn dispatch_official_articles(
 }
 
 /// 视频号媒体动作（发布/信息流/详情/播放）。
-fn dispatch_channel_media(
+async fn dispatch_channel_media(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -230,35 +235,41 @@ fn dispatch_channel_media(
             opt_s(params, "caption").unwrap_or(""),
             opt_i64(params, "duration_ms").unwrap_or(0),
         )?,
-        "channel.feed" => svc.video_feed(
-            viewer,
-            opt_s(params, "mode").unwrap_or("follow"),
-            opt_s(params, "cursor"),
-            limit(params, 15, 30),
-        )?,
-        "channel.detail" => svc.video_detail(viewer, s(params, "video_id")?)?,
-        "channel.play" => svc.video_play(viewer, s(params, "video_id")?)?,
+        "channel.feed" => {
+            svc.video_feed(
+                viewer,
+                opt_s(params, "mode").unwrap_or("follow"),
+                opt_s(params, "cursor"),
+                limit(params, 15, 30),
+            )
+            .await?
+        }
+        "channel.detail" => svc.video_detail(viewer, s(params, "video_id")?).await?,
+        "channel.play" => svc.video_play(viewer, s(params, "video_id")?).await?,
         _ => return Ok(None),
     };
     Ok(Some(out))
 }
 
 /// 视频号社交动作（点赞/评论/关注/删除）。
-fn dispatch_channel_social(
+async fn dispatch_channel_social(
     svc: &Content,
     action: &str,
     params: &Value,
     viewer: &str,
 ) -> Result<Option<Value>> {
     let out = match action {
-        "channel.like" => svc.video_like(viewer, s(params, "video_id")?)?,
-        "channel.unlike" => svc.video_unlike(viewer, s(params, "video_id")?)?,
-        "channel.comment" => svc.video_comment(
-            viewer,
-            s(params, "video_id")?,
-            s(params, "text")?,
-            opt_s(params, "reply_to_comment_id"),
-        )?,
+        "channel.like" => svc.video_like(viewer, s(params, "video_id")?).await?,
+        "channel.unlike" => svc.video_unlike(viewer, s(params, "video_id")?).await?,
+        "channel.comment" => {
+            svc.video_comment(
+                viewer,
+                s(params, "video_id")?,
+                s(params, "text")?,
+                opt_s(params, "reply_to_comment_id"),
+            )
+            .await?
+        }
         "channel.follow" => svc.video_follow(viewer, s(params, "creator_id")?)?,
         "channel.unfollow" => svc.video_unfollow(viewer, s(params, "creator_id")?)?,
         "channel.delete" => {
@@ -274,7 +285,7 @@ fn dispatch_channel_social(
 ///
 /// 从 [`dispatch_channel_social`] 拆出，避免社交动作 match 过长触发认知复杂度红线；
 /// 分组前缀仍为 `channel.`，与其它 channel 组互不重叠。
-fn dispatch_channel_governance(
+async fn dispatch_channel_governance(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -282,25 +293,31 @@ fn dispatch_channel_governance(
 ) -> Result<Option<Value>> {
     let out = match action {
         // 旧 GET /api/videos/{id}/comments parity：评论列表（keyset 分页）。
-        "channel.comments" => svc.video_comments_list(
-            viewer,
-            s(params, "video_id")?,
-            opt_s(params, "cursor"),
-            limit(params, 20, 100),
-        )?,
+        "channel.comments" => {
+            svc.video_comments_list(
+                viewer,
+                s(params, "video_id")?,
+                opt_s(params, "cursor"),
+                limit(params, 20, 100),
+            )
+            .await?
+        }
         // 旧 DELETE /api/videos/{id}/comments/{comment_id} parity：软删评论。
         "channel.comment.delete" => {
             svc.video_comment_delete(viewer, s(params, "video_id")?, s(params, "comment_id")?)?;
             json!({ "deleted": true })
         }
         // 旧 POST /api/videos/{id}/report parity：走注入的举报工单端口（server 接 ReportDesk）。
-        "channel.report" => svc.report_content(
-            viewer,
-            "video",
-            s(params, "video_id")?,
-            s(params, "reason")?,
-            opt_s(params, "detail").unwrap_or(""),
-        )?,
+        "channel.report" => {
+            svc.report_content(
+                viewer,
+                "video",
+                s(params, "video_id")?,
+                s(params, "reason")?,
+                opt_s(params, "detail").unwrap_or(""),
+            )
+            .await?
+        }
         // 旧 POST /api/videos/{id}/review：审核状态机（pending→published/rejected、
         // 索引/撤权/通知/审计）与 admin gate 尚未迁入 content 域；此处诚实 501，
         // 不伪造审核成功。PR2.4 随 platform review_video 迁移 + PG 仓储补齐（见 parity 矩阵）。
@@ -316,7 +333,7 @@ fn dispatch_channel_governance(
 }
 
 /// 我的状态动作（发布/列表/详情/清除/背景/反应/过期清扫）。
-fn dispatch_status(
+async fn dispatch_status(
     svc: &Content,
     action: &str,
     params: &Value,
@@ -324,12 +341,15 @@ fn dispatch_status(
 ) -> Result<Option<Value>> {
     let out = match action {
         "status.set" => svc.status_set(viewer, params)?,
-        "status.list" => svc.status_list(viewer, opt_s(params, "scope").unwrap_or("friends"))?,
-        "status.detail" => svc.status_detail(viewer, s(params, "status_id")?)?,
+        "status.list" => {
+            svc.status_list(viewer, opt_s(params, "scope").unwrap_or("friends"))
+                .await?
+        }
+        "status.detail" => svc.status_detail(viewer, s(params, "status_id")?).await?,
         "status.clear" => svc.status_clear(viewer, s(params, "status_id")?)?,
         "status.background.save" => svc.status_background_save(viewer, s(params, "media_id")?)?,
         "status.background.get" => svc.status_background_get(viewer)?,
-        "status.react" => svc.status_react(viewer, s(params, "status_id")?)?,
+        "status.react" => svc.status_react(viewer, s(params, "status_id")?).await?,
         // status.sweep 是服务端维护动作（到期状态批量失效/撤收藏/写审计），不能由普通
         // 会话用户经通用动作面触发（#654 HIGH content）。管理员/内部调用由 server 挂载层
         // （content_mount）的 x-admin-token 闸门放行后直接调
@@ -345,7 +365,7 @@ fn dispatch_status(
 }
 
 /// 通知收件箱动作（列表/已读）。
-fn dispatch_notifications(
+async fn dispatch_notifications(
     svc: &Content,
     action: &str,
     params: &Value,

@@ -55,7 +55,7 @@ pub struct Commerce {
     pub(crate) pg: Option<PgBackend>,
     /// 每订单一条进程内支付互斥锁（弱引用缓存）：串行化同进程并发 `pay_order`，
     /// 跨连接/跨进程的取消竞争由 `orders.rs` 的数据库条件认领兜底。
-    pub(crate) order_payment_locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    pub(crate) order_payment_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     pub(crate) config: CommerceConfig,
     pub(crate) ports: Ports,
 }
@@ -85,19 +85,18 @@ impl Commerce {
     /// 打开 PostgreSQL 后端（#684 Stage 3B-1d）。
     ///
     /// 表结构由 `schema/proposals/G06/0001_ledger_commerce.sql` + 根迁移应用；
-    /// 本构造器只校验配置/供应商模式并建连接池，不执行 DDL。同步阻塞桥兼容
-    /// 普通线程、multi-thread 与 current-thread tokio 上下文（见 `pg.rs`）。
+    /// 本构造器只校验配置/供应商模式并建连接池，不执行 DDL。
     ///
     /// # Errors
     /// 配置非法、供应商模式与凭据不匹配、连接或健康检查失败。
-    pub fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
+    pub async fn open_pg(url: &str, config: CommerceConfig, ports: Ports) -> Result<Self> {
         config.validate()?;
         if ports.provider.mode() != config.credentials.mode {
             return Err(Error::BadInput(
                 "provider implementation does not match configured mode".into(),
             ));
         }
-        let pg = PgBackend::open(url)?;
+        let pg = PgBackend::open(url).await?;
         Ok(Self {
             conn: None,
             pg: Some(pg),
@@ -107,15 +106,14 @@ impl Commerce {
         })
     }
 
-    /// 从组合根显式注入的 PostgreSQL 共享句柄打开（不新建池/runtime）。
+    /// 从组合根显式注入的 PostgreSQL 连接池打开（不新建池/runtime）。
     ///
-    /// 组合根应只调用一次 `SharedPg::connect`，再把 clone 注入 commerce 与其它
-    /// PG 域，保证全进程共用一个连接池与同步桥 runtime。
+    /// 组合根应在进程内共用一个 `sqlx::PgPool`，再把它注入 commerce 与其它 PG 域。
     ///
     /// # Errors
     /// 配置非法或供应商模式不匹配。
-    pub fn open_pg_shared(
-        shared: wxlike_pg_runtime::SharedPg,
+    pub async fn open_pg_pool(
+        pool: sqlx::PgPool,
         config: CommerceConfig,
         ports: Ports,
     ) -> Result<Self> {
@@ -125,7 +123,7 @@ impl Commerce {
                 "provider implementation does not match configured mode".into(),
             ));
         }
-        let pg = PgBackend::from_shared(shared);
+        let pg = PgBackend::from_pool(pool);
         Ok(Self {
             conn: None,
             pg: Some(pg),
@@ -190,9 +188,9 @@ impl Commerce {
     ///
     /// # Errors
     /// 账本不一致或存储失败。
-    pub fn verify_books(&self) -> Result<()> {
+    pub async fn verify_books(&self) -> Result<()> {
         if let Some(pg) = &self.pg {
-            return pg.verify_books();
+            return pg.verify_books().await;
         }
         let conn = self.lock();
         wxlike_ledger::verify_journals(&conn)?;

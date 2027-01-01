@@ -3,7 +3,6 @@
 use std::sync::Arc;
 
 use crate::error::{PlatformError, Result};
-use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
 use sqlx::Row as _;
 
@@ -639,8 +638,8 @@ impl AccountSessions for Platform {
         let audience = {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
-            let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)
+            let exec = &c;
+            wxlike_identity::refresh::find_with(exec, refresh_token)
                 .await?
                 .map(|row| row.audience)
         };
@@ -676,8 +675,8 @@ impl AccountSessions for Platform {
         let row_audience = {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
-            let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)
+            let exec = &c;
+            wxlike_identity::refresh::find_with(exec, refresh_token)
                 .await?
                 .map(|row| row.audience)
         };

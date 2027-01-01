@@ -32,8 +32,7 @@ impl SqliteStorage {
     // 拆分后本文件位于 `storage::migrate::core`，`pub(super)` 只到 `migrate`
     // 入口；`storage.rs` 仍需调用，故按原可见域显式标为 `pub(in crate::storage)`。
     pub(in crate::storage) fn run_all(&self) -> Result<()> {
-        let mut c = self.lock();
-        apply_migrations(&mut c, MIGRATIONS)
+        self.with_conn(|c| apply_migrations(c, MIGRATIONS))
     }
 }
 

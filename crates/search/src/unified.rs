@@ -57,6 +57,7 @@ pub struct Item {
 pub type ProviderResult<T> = anyhow::Result<T>;
 
 /// 一个可检索的域。
+#[async_trait::async_trait]
 pub trait Provider: Send + Sync {
     /// 稳定小写名，同时是 `scope` 参数取值。
     fn kind(&self) -> &str;
@@ -78,7 +79,7 @@ pub trait Provider: Send + Sync {
     ) -> ProviderResult<Vec<Candidate>>;
 
     /// 权威表裁决：这条对 `viewer` 可见吗？
-    fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool>;
+    async fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool>;
 
     /// 取正文 + 出摘要。`None` = 索引里剩个死行，直接丢弃。
     /// 实现必须自己再挡一次未授权访问（纵深防御），不能假定
@@ -209,7 +210,7 @@ impl SearchService {
     /// **不静默退化成全量**（那会把"只能搜公开内容"的调用变成越权探测面）。
     ///
     /// 不带时间窗的入口，等价于 [`Self::search_in`] 传 [`None`]。
-    pub fn search(
+    pub async fn search(
         &self,
         viewer: &str,
         input: &str,
@@ -225,6 +226,7 @@ impl SearchService {
             limit,
             range: None,
         })
+        .await
     }
 
     /// 带时间窗的一页。`range` 是半开区间 `[start, end)`，`None` = 不加约束。
@@ -232,7 +234,7 @@ impl SearchService {
     /// 窗口只做**收窄**：它不会因为"传了个窗"就让原本不可见的行变可见，
     /// 也不会因为窗口解析失败而回退到无界（[`TimeRange::from_date`] 直接
     /// `Err`，这个 `Err` 会顺着 [`SearchError::Query`] 变成 4xx）。
-    pub fn search_in(&self, input: &SearchInInput<'_>) -> Result<Page, SearchError> {
+    pub async fn search_in(&self, input: &SearchInInput<'_>) -> Result<Page, SearchError> {
         let SearchInInput {
             viewer,
             input,
@@ -269,7 +271,7 @@ impl SearchService {
             })
             .collect();
 
-        let (items, has_more) = merge_lanes(&mut lanes, &q, viewer, batch, limit)?;
+        let (items, has_more) = merge_lanes(&mut lanes, &q, viewer, batch, limit).await?;
         let next_cursor = items
             .last()
             .map(|last| encode_typed_cursor(&last.kind, last.created_at, &last.doc_id))
@@ -314,7 +316,7 @@ impl SearchService {
 
 /// 多域归并消费：反复"补缓冲 → 取队头冠军"，直到取满 `limit` 或所有域见底。
 /// 单独成函数是为了让 [`SearchService::search`] 只负责编排，扫描/翻页细节都在这。
-fn merge_lanes(
+async fn merge_lanes(
     lanes: &mut [Lane],
     q: &NormalizedQuery,
     viewer: &str,
@@ -339,7 +341,7 @@ fn merge_lanes(
                          provider cursor may be stuck or authorization loop unbounded"
                     )));
                 }
-                lane.fill(q, viewer, batch)?;
+                lane.fill(q, viewer, batch).await?;
             }
         }
         let Some(winner) = head_winner(lanes) else {
@@ -374,7 +376,12 @@ fn head_winner(lanes: &[Lane]) -> Option<usize> {
 }
 
 impl Lane {
-    fn fill(&mut self, q: &NormalizedQuery, viewer: &str, batch: usize) -> Result<(), SearchError> {
+    async fn fill(
+        &mut self,
+        q: &NormalizedQuery,
+        viewer: &str,
+        batch: usize,
+    ) -> Result<(), SearchError> {
         let page = self
             .provider
             .candidates(q, self.range.as_ref(), self.at, &self.id, batch)?;
@@ -394,7 +401,7 @@ impl Lane {
             if !self.range.is_none_or(|r| r.contains(candidate.created_at)) {
                 continue;
             }
-            if !self.provider.authorize(viewer, &candidate.doc_id)? {
+            if !self.provider.authorize(viewer, &candidate.doc_id).await? {
                 continue;
             }
             if let Some(item) = self.provider.project(&candidate.doc_id, q)? {
@@ -434,6 +441,7 @@ mod tests {
         }
     }
 
+    #[async_trait::async_trait]
     impl Provider for Fake {
         fn kind(&self) -> &str {
             self.kind
@@ -474,7 +482,7 @@ mod tests {
                 })
                 .collect())
         }
-        fn authorize(&self, _viewer: &str, doc_id: &str) -> ProviderResult<bool> {
+        async fn authorize(&self, _viewer: &str, doc_id: &str) -> ProviderResult<bool> {
             Ok(self
                 .rows
                 .iter()
@@ -523,72 +531,80 @@ mod tests {
         page.items.iter().map(|i| i.doc_id.clone()).collect()
     }
 
-    #[test]
-    fn invisible_candidates_do_not_truncate_the_page() {
+    #[tokio::test]
+    async fn invisible_candidates_do_not_truncate_the_page() {
         // 回归用例：老实现 kind=moment、limit=2 只取 3 条候选（50/40/30），
         // 过滤掉两条不可见后回 1 条并宣布 has_more=false —— m0010 永远搜不到。
         let svc = service();
         let page = svc
             .search("u", "m0", &["moment".to_string()], None, 2)
+            .await
             .unwrap();
         assert_eq!(ids(&page), ["m0030", "m0010"], "不可见候选不占结果位");
         assert!(!page.has_more);
     }
 
-    #[test]
-    fn cross_scope_merge_is_global_order() {
-        let page = service().search("u", "00", &[], None, 10).unwrap();
+    #[tokio::test]
+    async fn cross_scope_merge_is_global_order() {
+        let page = service().search("u", "00", &[], None, 10).await.unwrap();
         assert_eq!(ids(&page), ["a0045", "m0030", "m0010"]);
         // 游标必须带 kind 段，且 kind 是最后一条结果所属域
         assert_eq!(page.next_cursor, "moment:10:m0010");
     }
 
-    #[test]
-    fn cursor_kind_mismatch_is_rejected() {
+    #[tokio::test]
+    async fn cursor_kind_mismatch_is_rejected() {
         let svc = service();
         // moment 单域取一页，游标带 moment kind
         let page = svc
             .search("u", "m0", &["moment".to_string()], None, 10)
+            .await
             .unwrap();
         assert!(page.next_cursor.starts_with("moment:"));
         // 拿 moment 游标去翻 article-only 选择集 → 跨 kind 复用被拒
-        let err = svc.search(
-            "u",
-            "a0",
-            &["article".to_string()],
-            Some(&page.next_cursor),
-            10,
-        );
+        let err = svc
+            .search(
+                "u",
+                "a0",
+                &["article".to_string()],
+                Some(&page.next_cursor),
+                10,
+            )
+            .await;
         assert!(
             matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
             "{err:?}"
         );
         // 手工构造的跨 kind 游标同样被拒
-        let err = svc.search(
-            "u",
-            "00",
-            &["moment".to_string()],
-            Some("article:10:a0045"),
-            10,
-        );
+        let err = svc
+            .search(
+                "u",
+                "00",
+                &["moment".to_string()],
+                Some("article:10:a0045"),
+                10,
+            )
+            .await;
         assert!(
             matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
             "{err:?}"
         );
         // 旧两段式游标（缺 kind）fail-closed，不做猜测兼容
-        let err = svc.search("u", "00", &[], Some("10:m0010"), 10);
+        let err = svc.search("u", "00", &[], Some("10:m0010"), 10).await;
         assert!(
             matches!(err, Err(SearchError::Query(QueryError::MalformedCursor))),
             "{err:?}"
         );
         // 同 kind 游标在同选择集内可正常翻页（对照：不误伤）
-        let ok = svc.search(
-            "u",
-            "m0",
-            &["moment".to_string()],
-            Some("moment:30:m0030"),
-            10,
-        );
+        let ok = svc
+            .search(
+                "u",
+                "m0",
+                &["moment".to_string()],
+                Some("moment:30:m0030"),
+                10,
+            )
+            .await;
         assert!(ok.is_ok(), "{:?}", ok.err());
     }
 
@@ -598,6 +614,7 @@ mod tests {
         calls: AtomicUsize,
     }
 
+    #[async_trait::async_trait]
     impl Provider for StuckFake {
         fn kind(&self) -> &str {
             self.kind
@@ -619,7 +636,7 @@ mod tests {
                 })
                 .collect())
         }
-        fn authorize(&self, _viewer: &str, _doc_id: &str) -> ProviderResult<bool> {
+        async fn authorize(&self, _viewer: &str, _doc_id: &str) -> ProviderResult<bool> {
             Ok(false)
         }
         fn project(&self, _doc_id: &str, _q: &NormalizedQuery) -> ProviderResult<Option<Item>> {
@@ -627,14 +644,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn merge_lanes_stuck_provider_is_bounded() {
+    #[tokio::test]
+    async fn merge_lanes_stuck_provider_is_bounded() {
         let stuck = Arc::new(StuckFake {
             kind: "moment",
             calls: AtomicUsize::new(0),
         });
         let svc = SearchService::new(vec![stuck.clone() as Arc<dyn Provider>]);
-        let err = svc.search("u", "m", &[], None, 10).unwrap_err();
+        let err = svc.search("u", "m", &[], None, 10).await.unwrap_err();
         assert!(matches!(err, SearchError::Internal(_)), "{err:?}");
         assert!(
             stuck.calls.load(AtomicOrdering::SeqCst) <= MAX_MERGE_FILLS + 1,
@@ -642,13 +659,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn paging_covers_every_visible_row_exactly_once() {
+    #[tokio::test]
+    async fn paging_covers_every_visible_row_exactly_once() {
         let svc = service();
         let mut seen: Vec<String> = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..12 {
-            let page = svc.search("u", "00", &[], cursor.as_deref(), 1).unwrap();
+            let page = svc
+                .search("u", "00", &[], cursor.as_deref(), 1)
+                .await
+                .unwrap();
             if page.items.is_empty() {
                 break;
             }
@@ -661,47 +681,50 @@ mod tests {
         assert_eq!(seen, ["a0045", "m0030", "m0010"]);
     }
 
-    #[test]
-    fn cursor_page_two_continues_where_page_one_stopped() {
+    #[tokio::test]
+    async fn cursor_page_two_continues_where_page_one_stopped() {
         let svc = service();
-        let first = svc.search("u", "00", &[], None, 2).unwrap();
+        let first = svc.search("u", "00", &[], None, 2).await.unwrap();
         assert_eq!(ids(&first), ["a0045", "m0030"]);
         assert!(first.has_more);
         let second = svc
             .search("u", "00", &[], Some(&first.next_cursor), 2)
+            .await
             .unwrap();
         assert_eq!(ids(&second), ["m0010"]);
         assert!(!second.has_more);
     }
 
-    #[test]
-    fn empty_authorization_returns_empty_not_an_error() {
+    #[tokio::test]
+    async fn empty_authorization_returns_empty_not_an_error() {
         let svc = SearchService::new(vec![Arc::new(Fake::new("moment", &[(1, "m1", false)]))]);
-        let page = svc.search("u", "m1", &[], None, 10).unwrap();
+        let page = svc.search("u", "m1", &[], None, 10).await.unwrap();
         assert!(page.items.is_empty());
         assert!(!page.has_more);
         assert_eq!(page.next_cursor, "");
     }
 
-    #[test]
-    fn unknown_scope_is_refused_instead_of_widening() {
-        let err = service().search("u", "a0", &["wallet".to_string()], None, 10);
+    #[tokio::test]
+    async fn unknown_scope_is_refused_instead_of_widening() {
+        let err = service()
+            .search("u", "a0", &["wallet".to_string()], None, 10)
+            .await;
         assert!(
             matches!(&err, Err(SearchError::UnknownScope(kind)) if kind == "wallet"),
             "{err:?}"
         );
     }
 
-    #[test]
-    fn query_validation_is_the_same_gate_for_every_domain() {
+    #[tokio::test]
+    async fn query_validation_is_the_same_gate_for_every_domain() {
         assert!(matches!(
-            service().search("u", "   ", &[], None, 10),
+            service().search("u", "   ", &[], None, 10).await,
             Err(SearchError::Query(QueryError::Empty))
         ));
     }
 
-    #[test]
-    fn repeated_paging_does_not_rescan_the_whole_index() {
+    #[tokio::test]
+    async fn repeated_paging_does_not_rescan_the_whole_index() {
         // 归并应当只按域打有限几次候选；游标推进后不再回头
         let arc = Arc::new(Fake::new(
             "moment",
@@ -713,7 +736,7 @@ mod tests {
             ],
         ));
         let svc = SearchService::new(vec![Arc::clone(&arc) as Arc<dyn Provider>]);
-        let page = svc.search("u", "m", &[], None, 1).unwrap();
+        let page = svc.search("u", "m", &[], None, 1).await.unwrap();
         assert_eq!(ids(&page), ["m7"]);
         assert_eq!(
             arc.fetches.load(AtomicOrdering::SeqCst),
@@ -737,8 +760,8 @@ mod tests {
         ))])
     }
 
-    #[test]
-    fn coarse_provider_window_is_narrowed_by_the_merge_layer() {
+    #[tokio::test]
+    async fn coarse_provider_window_is_narrowed_by_the_merge_layer() {
         // 借自 OpenIM：文档级 $match 只保证"至少一条在窗内"，数组元素还要
         // 再 $filter 一次。这里 provider 故意按天粗筛，归并层必须补上精确闸。
         let window = TimeRange::between(DAY0, DAY0 + 100).unwrap();
@@ -751,6 +774,7 @@ mod tests {
                 limit: 10,
                 range: Some(&window),
             })
+            .await
             .unwrap();
         assert_eq!(
             ids(&page),
@@ -760,17 +784,20 @@ mod tests {
         assert!(!page.has_more);
     }
 
-    #[test]
-    fn absent_range_is_no_constraint_not_a_widening() {
+    #[tokio::test]
+    async fn absent_range_is_no_constraint_not_a_widening() {
         // 同一份数据、同一套授权位，不传窗口 = 不加时间约束，三条都出。
         // 这条用例是为"缺省即放宽"证伪：放宽与否只由 authorize 决定，
         // 时间窗从来不是第二把开门的钥匙。
-        let page = day_service().search("u", "m0", &[], None, 10).unwrap();
+        let page = day_service()
+            .search("u", "m0", &[], None, 10)
+            .await
+            .unwrap();
         assert_eq!(ids(&page), ["m0500", "m0090", "m0010"]);
     }
 
-    #[test]
-    fn window_fully_outside_yields_empty_not_everything() {
+    #[tokio::test]
+    async fn window_fully_outside_yields_empty_not_everything() {
         let arc = Arc::new(Fake::new("moment", &[(9, "m9", true), (8, "m8", true)]));
         let svc = SearchService::new(vec![Arc::clone(&arc) as Arc<dyn Provider>]);
         let far = TimeRange::between(100_000_000, 200_000_000).unwrap();
@@ -783,6 +810,7 @@ mod tests {
                 limit: 10,
                 range: Some(&far),
             })
+            .await
             .unwrap();
         assert!(page.items.is_empty(), "窗外就是窗外，不能退化成全量");
         assert!(!page.has_more);
@@ -791,8 +819,8 @@ mod tests {
         assert_eq!(arc.fetches.load(AtomicOrdering::SeqCst), 1);
     }
 
-    #[test]
-    fn window_survives_paging() {
+    #[tokio::test]
+    async fn window_survives_paging() {
         // 翻页时窗口是每次 fill 都量的，不是只在首页量：否则第二页会把
         // 窗外行放进来。
         let window = TimeRange::between(DAY0, DAY0 + 100).unwrap();
@@ -806,6 +834,7 @@ mod tests {
                 limit: 1,
                 range: Some(&window),
             })
+            .await
             .unwrap();
         assert_eq!(ids(&first), ["m0090"]);
         assert!(first.has_more);
@@ -818,13 +847,14 @@ mod tests {
                 limit: 1,
                 range: Some(&window),
             })
+            .await
             .unwrap();
         assert_eq!(ids(&second), ["m0010"]);
         assert!(!second.has_more, "窗外那条不该被当成还有下一页");
     }
 
-    #[test]
-    fn one_day_window_is_half_open_across_the_boundary() {
+    #[tokio::test]
+    async fn one_day_window_is_half_open_across_the_boundary() {
         // OpenIM 的 sendTime 一天 = [dayStart, dayStart+1d)。
         // 借它的日期串构造，右端那一毫秒必须落在窗外。
         let date = "1970-01-01";
@@ -843,6 +873,7 @@ mod tests {
                 limit: 10,
                 range: Some(&day),
             })
+            .await
             .unwrap();
         assert_eq!(ids(&page), ["mprev"], "次日 00:00 属于下一天");
     }

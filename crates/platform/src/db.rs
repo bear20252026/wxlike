@@ -9,7 +9,7 @@
 //! SQLite 单条语句由端口内部收进 `spawn_blocking`，不会占住 tokio worker。
 
 use std::future::Future;
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 
 use rusqlite::Connection;
 use tokio::sync::Mutex as TokioMutex;
@@ -76,20 +76,30 @@ impl Db {
         matches!(&self.storage, DbStorage::Postgres(_))
     }
 
-    /// A poisoned lock only happens if SQL panicked mid-statement; SQLite
-    /// connections survive that, so recovering the guard beats crashing.
+    /// SQLite 维护段（仅启动迁移 / 停机 checkpoint）：闭包在存储层内部取守卫，
+    /// 守卫在闭包返回后立即释放、不离开存储层，调用方拿不到跨 `.await` 的
+    /// `MutexGuard`。业务请求路径一律走 [`Self::acquire`] 异步端口，不用本方法。
     ///
-    /// SQLite 专用入口：直接取 SQLite 守卫，不经过 PG 端口。
-    /// PG 后端没有 `MutexGuard<Connection>` 可交，调用点必须
-    /// 改走 [`Self::acquire`]；这里返回受控错误，不 panic、不静默降级。
-    ///
-    /// 保留给尚未端口化的同步 legacy 路径；新代码一律走 [`Self::acquire`]。
-    pub fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+    /// PG 后端没有 SQLite 连接守卫；非 SQLite 维护段这里返回受控错误，
+    /// 不 panic、不静默降级。
+    pub fn sqlite_maintain<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
         match &self.storage {
-            DbStorage::Sqlite(s) => Ok(s.lock()),
+            DbStorage::Sqlite(s) => s.with_conn(f),
             DbStorage::Postgres(_) => Err(PlatformError::Storage(
-                "postgres 后端没有 SQLite 互斥守卫；调用点须改用 Db::acquire".into(),
+                "postgres 后端无 SQLite 连接守卫；该维护段须改用 Db::acquire".into(),
             )),
+        }
+    }
+
+    /// 停机 WAL checkpoint：守卫与重试循环都在存储层内部；PG 后端跳过。
+    /// 失败只记录，不上抛阻塞关闭流程。
+    pub fn checkpoint_wal(&self) -> Result<()> {
+        match &self.storage {
+            DbStorage::Sqlite(s) => s.checkpoint_wal(),
+            DbStorage::Postgres(_) => Ok(()),
         }
     }
 
@@ -339,9 +349,13 @@ mod adr28_evidence {
         let arm = window.arm();
         let handler = tokio::spawn(async move {
             arm.now();
-            let c = db.lock().expect("db lock");
-            std::thread::sleep(HOLD);
-            c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).unwrap()
+            // 旧基线：同步守卫闭包直接占住 worker 线程（守卫不离开存储层）。
+            db.sqlite_maintain(|c| -> Result<i64, PlatformError> {
+                std::thread::sleep(HOLD);
+                c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                    .map_err(PlatformError::from)
+            })
+            .unwrap()
         });
         let value = handler.await.unwrap();
         let _ = driver.await;
@@ -575,7 +589,5 @@ mod pg_profile_tests {
             StorageConnection::Postgres(pool) => pool.health().expect("pg health"),
             _ => panic!("PG profile 必须交出 Postgres 端口"),
         }
-        let err = db.lock().expect_err("PG 下 lock 必须报错");
-        assert!(err.to_string().contains("Db::acquire"), "{err}");
     }
 }

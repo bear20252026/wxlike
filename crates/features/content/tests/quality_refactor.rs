@@ -55,42 +55,48 @@ fn moment_publish_rejects_oversized_text_and_bad_visibility() {
     );
 }
 
-#[test]
-fn moment_comment_validates_text_target_and_reply_parent() {
+#[tokio::test]
+async fn moment_comment_validates_text_target_and_reply_parent() {
     let c = svc();
     let mid = publish_moment(&c, "alice", "hello", "public");
 
-    let blank = c.moment_comment("bob", &mid, "   ", None);
+    let blank = c.moment_comment("bob", &mid, "   ", None).await;
     assert!(
         matches!(blank, Err(ContentError::BadInput(_))),
         "blank comment rejected"
     );
 
-    let missing_moment = c.moment_comment("bob", "missing-moment", "hi", None);
+    let missing_moment = c.moment_comment("bob", "missing-moment", "hi", None).await;
     assert!(
         missing_moment.is_err(),
         "comment on missing moment fails closed"
     );
 
-    let missing_parent = c.moment_comment("bob", &mid, "reply", Some("no-such-comment"));
+    let missing_parent = c
+        .moment_comment("bob", &mid, "reply", Some("no-such-comment"))
+        .await;
     assert!(missing_parent.is_err(), "reply to missing parent fails");
 
     let ok = c
         .moment_comment("bob", &mid, "nice", None)
+        .await
         .expect("comment ok");
     assert_eq!(ok["comment_count"].as_i64(), Some(1));
 }
 
-#[test]
-fn article_draft_visibility_and_update_version() {
+#[tokio::test]
+async fn article_draft_visibility_and_update_version() {
     let c = svc();
     let draft = publish_article(&c, "alice", "Draft", false);
     // 草稿：陌生人不可见，作者本人可见。
-    assert!(!c.object_visible("bob", "article", &draft).unwrap());
-    assert!(c.object_visible("alice", "article", &draft).unwrap());
+    assert!(!c.object_visible("bob", "article", &draft).await.unwrap());
+    assert!(c.object_visible("alice", "article", &draft).await.unwrap());
 
     let published = publish_article(&c, "alice", "Pub", true);
-    assert!(c.object_visible("bob", "article", &published).unwrap());
+    assert!(c
+        .object_visible("bob", "article", &published)
+        .await
+        .unwrap());
 
     let doc = json!({"blocks": [{"type": "p", "text": "body2"}]});
     let updated = c
@@ -107,8 +113,8 @@ fn article_draft_visibility_and_update_version() {
     assert!(matches!(bad_title, Err(ContentError::BadInput(_))));
 }
 
-#[test]
-fn status_set_clears_previous_active_and_is_searchable() {
+#[tokio::test]
+async fn status_set_clears_previous_active_and_is_searchable() {
     let c = svc();
     let first = c
         .status_set(
@@ -128,8 +134,8 @@ fn status_set_clears_previous_active_and_is_searchable() {
     assert_ne!(id1, id2);
 
     // 同一 owner 旧 active 被原子置 cleared：旧状态不可见，新状态可见。
-    assert!(!c.object_visible("bob", "status", &id1).unwrap());
-    assert!(c.object_visible("bob", "status", &id2).unwrap());
+    assert!(!c.object_visible("bob", "status", &id1).await.unwrap());
+    assert!(c.object_visible("bob", "status", &id2).await.unwrap());
 
     // statuses 候选查询臂（run_candidate_query 的 status 分支）能取到新状态。
     let hits = c
@@ -146,23 +152,24 @@ fn status_set_clears_previous_active_and_is_searchable() {
         .is_err());
 }
 
-#[test]
-fn object_visible_fails_closed_for_missing_and_unknown_kind() {
+#[tokio::test]
+async fn object_visible_fails_closed_for_missing_and_unknown_kind() {
     let c = svc();
-    assert!(!c.object_visible("bob", "moment", "nope").unwrap());
-    assert!(!c.object_visible("bob", "article", "nope").unwrap());
-    assert!(!c.object_visible("bob", "video", "nope").unwrap());
-    assert!(!c.object_visible("bob", "status", "nope").unwrap());
-    assert!(!c.object_visible("bob", "unknown", "nope").unwrap());
+    assert!(!c.object_visible("bob", "moment", "nope").await.unwrap());
+    assert!(!c.object_visible("bob", "article", "nope").await.unwrap());
+    assert!(!c.object_visible("bob", "video", "nope").await.unwrap());
+    assert!(!c.object_visible("bob", "status", "nope").await.unwrap());
+    assert!(!c.object_visible("bob", "unknown", "nope").await.unwrap());
 }
 
-#[test]
-fn video_feed_rejects_bad_mode_and_returns_empty_shape() {
+#[tokio::test]
+async fn video_feed_rejects_bad_mode_and_returns_empty_shape() {
     let c = svc();
-    assert!(c.video_feed("bob", "bogus", None, 10).is_err());
+    assert!(c.video_feed("bob", "bogus", None, 10).await.is_err());
 
     let recommend = c
         .video_feed("bob", "recommend", None, 10)
+        .await
         .expect("recommend feed");
     assert_eq!(recommend["items"].as_array().unwrap().len(), 0);
     assert_eq!(recommend["has_more"].as_bool(), Some(false));
@@ -170,17 +177,22 @@ fn video_feed_rejects_bad_mode_and_returns_empty_shape() {
 
     let follow = c
         .video_feed("bob", "follow", None, 10)
+        .await
         .expect("follow feed");
     assert_eq!(follow["items"].as_array().unwrap().len(), 0);
 }
 
-#[test]
-fn dispatch_routes_known_action_and_rejects_unknown() {
+#[tokio::test]
+async fn dispatch_routes_known_action_and_rejects_unknown() {
     let c = svc();
-    let unknown = dispatch(&c, "no.such.action", &json!({}), "alice").unwrap_err();
+    let unknown = dispatch(&c, "no.such.action", &json!({}), "alice")
+        .await
+        .unwrap_err();
     assert!(unknown.to_string().contains("未注册的内容域动作"));
 
     // 已知动作进入对应分组：非法状态类型返回 BadInput，而不是“未注册”。
-    let bad_status = dispatch(&c, "status.set", &json!({"kind": "bogus"}), "alice").unwrap_err();
+    let bad_status = dispatch(&c, "status.set", &json!({"kind": "bogus"}), "alice")
+        .await
+        .unwrap_err();
     assert!(matches!(bad_status, ContentError::BadInput(_)));
 }

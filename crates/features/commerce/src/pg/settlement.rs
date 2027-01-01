@@ -24,7 +24,7 @@ impl PgBackend {
     // ─────────────────────────────────────────────────────────────────────
 
     /// 创建充值单：内部生成对本人收款的支付意图（与 SQLite `create_topup` 同序）。
-    pub(crate) fn topup_create(
+    pub(crate) async fn topup_create(
         &self,
         commerce: &Commerce,
         actor: &str,
@@ -32,13 +32,9 @@ impl PgBackend {
         business_key: &str,
     ) -> Result<(Topup, PaymentTicket)> {
         let intent_key = format!("topup:{business_key}");
-        let (intent, ticket) = commerce.create_payment_intent(
-            IntentDirection::Topup,
-            actor,
-            actor,
-            amount,
-            &intent_key,
-        )?;
+        let (intent, ticket) = commerce
+            .create_payment_intent(IntentDirection::Topup, actor, actor, amount, &intent_key)
+            .await?;
         let digest = topup_digest_pg(
             actor,
             amount.minor(),
@@ -47,7 +43,7 @@ impl PgBackend {
         );
         let scoped_key = format!("topup:{business_key}");
         let now = commerce.now();
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             if let Some((existing_digest, existing)) =
                 load_topup_by_key_pg(&mut tx, &scoped_key).await?
@@ -81,12 +77,12 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok((topup, ticket.clone()))
-        })
+        }
     }
 
     /// 查充值单。
-    pub(crate) fn topup_get(&self, actor: &str, topup_id: &str) -> Result<Topup> {
-        self.block_on(async {
+    pub(crate) async fn topup_get(&self, actor: &str, topup_id: &str) -> Result<Topup> {
+        {
             let mut conn = self.pool.acquire().await?;
             let topup = load_topup_pg(&mut conn, topup_id)
                 .await?
@@ -95,29 +91,29 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             Ok(topup)
-        })
+        }
     }
 
     /// 以支付意图的真实状态刷新充值单。
-    pub(crate) fn topup_confirm(
+    pub(crate) async fn topup_confirm(
         &self,
         commerce: &Commerce,
         actor: &str,
         topup_id: &str,
     ) -> Result<Topup> {
-        let topup = self.block_on(async {
+        let topup = {
             let mut conn = self.pool.acquire().await?;
             load_topup_pg(&mut conn, topup_id)
                 .await?
                 .ok_or(CommerceError::NotFound)
-        })?;
+        }?;
         if topup.actor_id != actor {
             return Err(CommerceError::Forbidden);
         }
-        let intent = commerce.payment_intent(actor, &topup.intent_id)?;
+        let intent = commerce.payment_intent(actor, &topup.intent_id).await?;
         let status = map_intent_status_pg(intent.status);
         let now = commerce.now();
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             sqlx::query(
                 "UPDATE commerce_topups
@@ -135,7 +131,7 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -143,7 +139,7 @@ impl PgBackend {
     // ─────────────────────────────────────────────────────────────────────
 
     /// 发起退款：冻结收款方余额 → 供应商退款 → 成功才入账。
-    pub(crate) fn refund_request(
+    pub(crate) async fn refund_request(
         &self,
         commerce: &Commerce,
         actor: &str,
@@ -153,7 +149,7 @@ impl PgBackend {
     ) -> Result<Refund> {
         let digest = refund_digest_pg(intent_id, actor, amount.minor(), amount.currency().as_str());
         let now = commerce.now();
-        let (refund, created) = self.block_on(async {
+        let (refund, created) = {
             self.refund_insert(
                 commerce,
                 intent_id,
@@ -164,12 +160,12 @@ impl PgBackend {
                 now,
             )
             .await
-        })?;
+        }?;
         if !created {
             // 同参重放只回放现状；供应商退款由 refresh_refund 显式重试。
             return Ok(refund);
         }
-        self.refund_dispatch(commerce, &refund)
+        self.refund_dispatch(commerce, &refund).await
     }
 
     /// 幂等创建退款单：冻结收款方钱包，同事务提交业务记录与 hold。
@@ -248,13 +244,13 @@ impl PgBackend {
     }
 
     /// 用同一幂等键重试供应商退款。
-    pub(crate) fn refund_refresh(
+    pub(crate) async fn refund_refresh(
         &self,
         commerce: &Commerce,
         actor: &str,
         refund_id: &str,
     ) -> Result<Refund> {
-        let current = self.block_on(async {
+        let current = {
             let mut conn = self.pool.acquire().await?;
             let refund = load_refund_pg(&mut conn, refund_id)
                 .await?
@@ -262,22 +258,22 @@ impl PgBackend {
             if refund.actor_id != actor {
                 return Err(CommerceError::Forbidden);
             }
-            Ok(refund)
-        })?;
+            refund
+        };
         if current.status != RefundStatus::Processing {
             return Ok(current);
         }
-        self.refund_dispatch(commerce, &current)
+        self.refund_dispatch(commerce, &current).await
     }
 
     /// 供应商退款网络调用（事务之外）；成功走 capture，明确拒绝走同事务回滚。
-    fn refund_dispatch(&self, commerce: &Commerce, refund: &Refund) -> Result<Refund> {
-        let intent = self.block_on(async {
+    async fn refund_dispatch(&self, commerce: &Commerce, refund: &Refund) -> Result<Refund> {
+        let intent = {
             let mut conn = self.pool.acquire().await?;
             load_intent_row_pg(&mut conn, &refund.intent_id)
                 .await?
                 .ok_or(CommerceError::NotFound)
-        })?;
+        }?;
         let Some(provider_ref) = intent.provider_ref else {
             return Err(CommerceError::ProviderNotConfigured);
         };
@@ -293,13 +289,13 @@ impl PgBackend {
                         "provider refunded amount mismatch".into(),
                     ));
                 }
-                self.refund_apply(commerce, &refund.id)
+                self.refund_apply(commerce, &refund.id).await
             }
             Err(error) => {
                 if error == ProviderError::Rejected {
                     // 退款单状态更新与账本冻结释放必须在同一事务内提交（#669 #18）。
                     let now = commerce.now();
-                    self.block_on(async { self.refund_release_reject(&refund.id, now).await })?;
+                    { self.refund_release_reject(&refund.id, now).await }?;
                 }
                 Err(map_provider(error))
             }
@@ -332,9 +328,9 @@ impl PgBackend {
     }
 
     /// 退款成功入账：capture hold、条件递增意图已退金额、写 outbox。
-    fn refund_apply(&self, commerce: &Commerce, refund_id: &str) -> Result<Refund> {
+    async fn refund_apply(&self, commerce: &Commerce, refund_id: &str) -> Result<Refund> {
         let now = commerce.now();
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let refund = load_refund_pg(&mut tx, refund_id)
                 .await?
@@ -374,7 +370,7 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 
     // ─────────────────────────────────────────────────────────────────────
@@ -382,7 +378,7 @@ impl PgBackend {
     // ─────────────────────────────────────────────────────────────────────
 
     /// 发起提现：冻结 → 供应商出款 → 到账才入账。
-    pub(crate) fn withdrawal_request(
+    pub(crate) async fn withdrawal_request(
         &self,
         commerce: &Commerce,
         actor: &str,
@@ -397,7 +393,7 @@ impl PgBackend {
             amount.currency().as_str(),
         );
         let now = commerce.now();
-        let (withdrawal, created) = self.block_on(async {
+        let (withdrawal, created) = {
             self.withdrawal_insert(
                 commerce,
                 business_key,
@@ -408,7 +404,7 @@ impl PgBackend {
                 now,
             )
             .await
-        })?;
+        }?;
         if !created {
             // 同参重放只回放现状；供应商出款由 refresh_withdrawal 显式推进。
             return Ok(withdrawal);
@@ -419,13 +415,19 @@ impl PgBackend {
             account_ref: withdrawal.account_ref.clone(),
         };
         match commerce.ports.provider.payout(&request) {
-            Ok(payout) => self.withdrawal_apply(
-                commerce,
-                &withdrawal.id,
-                payout.status,
-                &payout.provider_ref,
-            ),
-            Err(error) => self.withdrawal_payout_rejected(commerce, &withdrawal, error),
+            Ok(payout) => {
+                self.withdrawal_apply(
+                    commerce,
+                    &withdrawal.id,
+                    payout.status,
+                    &payout.provider_ref,
+                )
+                .await
+            }
+            Err(error) => {
+                self.withdrawal_payout_rejected(commerce, &withdrawal, error)
+                    .await
+            }
         }
     }
 
@@ -498,7 +500,7 @@ impl PgBackend {
     }
 
     /// 供应商拒绝立即解冻；超时等其他错误保持冻结、状态转处理中。
-    fn withdrawal_payout_rejected(
+    async fn withdrawal_payout_rejected(
         &self,
         commerce: &Commerce,
         withdrawal: &Withdrawal,
@@ -506,7 +508,7 @@ impl PgBackend {
     ) -> Result<Withdrawal> {
         if error == ProviderError::Rejected {
             let now = commerce.now();
-            self.block_on(async {
+            {
                 let mut tx = self.pool.begin().await?;
                 let current = load_withdrawal_pg(&mut tx, &withdrawal.id)
                     .await?
@@ -540,12 +542,11 @@ impl PgBackend {
                     }
                 }
                 tx.commit().await?;
-                Ok(())
-            })?;
+            }
         } else {
             // 超时等：保持冻结，仅 pending → processing，不覆盖已终态。
             let now = commerce.now();
-            self.block_on(async {
+            {
                 let mut conn = self.pool.acquire().await?;
                 sqlx::query(
                     "UPDATE commerce_withdrawals SET status = 'processing', updated_at = $1
@@ -555,15 +556,14 @@ impl PgBackend {
                 .bind(&withdrawal.id)
                 .execute(&mut *conn)
                 .await?;
-                Ok(())
-            })?;
+            }
         }
         Err(map_provider(error))
     }
 
     /// 查询提现单。
-    pub(crate) fn withdrawal_list(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
-        self.block_on(async {
+    pub(crate) async fn withdrawal_list(&self, actor: &str, limit: u32) -> Result<Vec<Withdrawal>> {
+        {
             let mut conn = self.pool.acquire().await?;
             let rows = sqlx::query(
                 "SELECT id, actor_id, amount_minor, currency, status, account_ref, provider_ref,
@@ -580,11 +580,15 @@ impl PgBackend {
                 out.push(build_withdrawal_pg(&row)?);
             }
             Ok(out)
-        })
+        }
     }
 
-    pub(crate) fn withdrawal_get(&self, actor: &str, withdrawal_id: &str) -> Result<Withdrawal> {
-        self.block_on(async {
+    pub(crate) async fn withdrawal_get(
+        &self,
+        actor: &str,
+        withdrawal_id: &str,
+    ) -> Result<Withdrawal> {
+        {
             let mut conn = self.pool.acquire().await?;
             let withdrawal = load_withdrawal_pg(&mut conn, withdrawal_id)
                 .await?
@@ -593,17 +597,17 @@ impl PgBackend {
                 return Err(CommerceError::Forbidden);
             }
             Ok(withdrawal)
-        })
+        }
     }
 
     /// 用同一幂等键重新查询/提交出款，解决超时后的未知状态。
-    pub(crate) fn withdrawal_refresh(
+    pub(crate) async fn withdrawal_refresh(
         &self,
         commerce: &Commerce,
         actor: &str,
         withdrawal_id: &str,
     ) -> Result<Withdrawal> {
-        let current = commerce.withdrawal(actor, withdrawal_id)?;
+        let current = commerce.withdrawal(actor, withdrawal_id).await?;
         if matches!(
             current.status,
             WithdrawalStatus::Paid | WithdrawalStatus::Failed
@@ -618,20 +622,24 @@ impl PgBackend {
         match commerce.ports.provider.payout(&request) {
             Ok(payout) => {
                 self.withdrawal_apply(commerce, &current.id, payout.status, &payout.provider_ref)
+                    .await
             }
             Err(error) => Err(map_provider(error)),
         }
     }
 
     /// 处理中提现批量重试（后台作业 `commerce.withdrawal.refresh`）。
-    pub(crate) fn withdrawal_refresh_processing(&self, commerce: &Commerce) -> Result<usize> {
-        let due = self.block_on(async {
+    pub(crate) async fn withdrawal_refresh_processing(&self, commerce: &Commerce) -> Result<usize> {
+        let due = {
             let mut conn = self.pool.acquire().await?;
             processing_withdrawals_pg(&mut conn).await
-        })?;
+        }?;
         let mut advanced = 0usize;
         for (id, actor) in due {
-            if self.withdrawal_refresh_advanced(commerce, &actor, &id) {
+            if self
+                .withdrawal_refresh_advanced(commerce, &actor, &id)
+                .await
+            {
                 advanced += 1;
             }
         }
@@ -639,8 +647,13 @@ impl PgBackend {
     }
 
     /// 重试一笔；返回它是否推进到了终态（paid/failed）。
-    fn withdrawal_refresh_advanced(&self, commerce: &Commerce, actor: &str, id: &str) -> bool {
-        match self.withdrawal_refresh(commerce, actor, id) {
+    async fn withdrawal_refresh_advanced(
+        &self,
+        commerce: &Commerce,
+        actor: &str,
+        id: &str,
+    ) -> bool {
+        match self.withdrawal_refresh(commerce, actor, id).await {
             Ok(withdrawal) => matches!(
                 withdrawal.status,
                 WithdrawalStatus::Paid | WithdrawalStatus::Failed
@@ -651,7 +664,7 @@ impl PgBackend {
     }
 
     /// 供应商出款结果落账：Paid capture / Failed 释放 / Submitted 转处理中。
-    fn withdrawal_apply(
+    async fn withdrawal_apply(
         &self,
         commerce: &Commerce,
         withdrawal_id: &str,
@@ -659,7 +672,7 @@ impl PgBackend {
         provider_ref: &str,
     ) -> Result<Withdrawal> {
         let now = commerce.now();
-        self.block_on(async {
+        {
             let mut tx = self.pool.begin().await?;
             let withdrawal = load_withdrawal_pg(&mut tx, withdrawal_id)
                 .await?
@@ -723,7 +736,7 @@ impl PgBackend {
                 .ok_or(CommerceError::NotFound)?;
             tx.commit().await?;
             Ok(updated)
-        })
+        }
     }
 }
 

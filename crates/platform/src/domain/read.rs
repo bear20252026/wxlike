@@ -285,11 +285,11 @@ async fn participant_on_port(
         }
         OwnerType::Group => {
             // #684 3B-2f：群成员角色查询随关系域迁入 `wxlike-relations`；经平台
-            // `RelExecAdapter` 走 `RelExec` 端口，`RelError` 经 `PlatformError::from`
+            // `RelExec` 端口，`RelError` 经 `PlatformError::from`
             // 原样传播（查错 fail-closed，不吞错），与已删 `repo::groups::role_of`
             // 的 SQL / 非成员 None / 错误传播语义逐字等价。
-            let exec = crate::storage::sql_port::RelExecAdapter(port);
-            wxlike_relations::group::group_member_role_via(&exec, conv, user_id)
+            let exec = port;
+            wxlike_relations::group::group_member_role_via(exec, conv, user_id)
                 .await
                 .map_err(crate::error::PlatformError::from)?
                 .is_some()

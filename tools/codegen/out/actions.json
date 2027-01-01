@@ -978,6 +978,106 @@
         }
       ],
       "summary": "撤回一条消息（他人消息需管理员）"
+    },
+    {
+      "capability": "write",
+      "id": "msg.secret.send",
+      "params": [
+        {
+          "name": "conv",
+          "note": "会话 id",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "peer",
+          "note": "接收方 user id",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "sender_device",
+          "note": "发送设备标识",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "pre_key",
+          "note": "是否建立会话的预密钥消息",
+          "required": true,
+          "type": "Bool"
+        },
+        {
+          "name": "body",
+          "note": "密文正文",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "idempotency_key",
+          "note": "幂等键",
+          "required": true,
+          "type": "Str"
+        }
+      ],
+      "summary": "发送秘密聊天 E2EE 密文（服务端不接触明文）"
+    },
+    {
+      "capability": "write",
+      "id": "msg.typing",
+      "params": [
+        {
+          "name": "conv",
+          "note": "会话 id",
+          "required": true,
+          "type": "Str"
+        }
+      ],
+      "summary": "发送在线瞬态 typing 信号（不落库）"
+    },
+    {
+      "capability": "write",
+      "id": "msg.receipt.read",
+      "params": [
+        {
+          "name": "conv",
+          "note": "会话 id",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "msg_id",
+          "note": "已读上界消息 id",
+          "required": true,
+          "type": "Str"
+        }
+      ],
+      "summary": "发送已读回执到指定消息"
+    },
+    {
+      "capability": "write",
+      "id": "msg.forward.merge",
+      "params": [
+        {
+          "name": "to_conv",
+          "note": "目标会话",
+          "required": true,
+          "type": "Str"
+        },
+        {
+          "name": "msg_ids",
+          "note": "要合并转发的消息 id 列表",
+          "required": true,
+          "type": "StrList"
+        },
+        {
+          "name": "idempotency_key",
+          "note": "幂等键",
+          "required": true,
+          "type": "Str"
+        }
+      ],
+      "summary": "合并转发多条消息到另一个会话"
     }
   ],
   "contract": "1.0",

@@ -8,7 +8,7 @@
 //!
 //! # 接线范围（方向 2 W1c：SQLite/PG 同一实现）
 //!
-//! server 装配层经 `Db::with_identity_exec` 调用本模块，SQLite 与 PG 走同一份
+//! server 装配层经平台 `StorageConnection` 执行端口调用本模块，SQLite 与 PG 走同一份
 //! UPSERT/RETURNING SQL：SQLite 表由 `wxlike_identity::migrate`（本模块 `migrate`）
 //! 幂等建表，PG 表由 `schema/proposals/G02/0011_*.sql` +
 //! `scripts/pg_apply_migrations.sh`（M028）+ `identity_mount::assemble` 的 PG 臂

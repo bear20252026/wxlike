@@ -301,7 +301,7 @@ async fn fresh_server_db_gets_the_media_migration() {
     .await
     .unwrap();
     let platform = stack.platform.clone();
-    let tables = media_tables(&stack);
+    let tables = media_tables(&stack).await;
     for name in EXPECTED_TABLES {
         assert!(
             tables.iter().any(|t| t == name),
@@ -326,23 +326,26 @@ async fn fresh_server_db_gets_the_media_migration() {
         .expect("M009 不可重入 = 重启即挂：media 域第二次装配失败")
         .0;
 
-    let conn = platform.db().lock().expect("db lock");
-    let count: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master
-             WHERE type = 'table' AND name IN ('media_object','media_ref','media_upload',\
-             'media_upload_chunk','media_file','media_share','media_job','media_backup',\
-             'media_backup_entry')",
-            [],
-            |r| r.get(0),
-        )
+    let count: i64 = platform
+        .db()
+        .blocking(|conn| {
+            let count = conn.query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name IN ('media_object','media_ref','media_upload',\
+                 'media_upload_chunk','media_file','media_share','media_job','media_backup',\
+                 'media_backup_entry')",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(count)
+        })
+        .await
         .unwrap();
     assert_eq!(
         count as usize,
         EXPECTED_TABLES.len(),
         "第二次装配不该多出重复的 media 表"
     );
-    drop(conn);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -360,18 +363,20 @@ const EXPECTED_TABLES: [&str; 9] = [
 ];
 
 /// 平台连接读 `sqlite_master`：media 表必须与业务表**同库**（不是第二个文件）。
-fn media_tables(stack: &wxlike_server::Stack) -> Vec<String> {
-    let conn = stack.platform.db().lock().expect("db lock");
-    let mut stmt = conn
-        .prepare(
-            "SELECT name FROM sqlite_master
-             WHERE type = 'table' AND name LIKE 'media_%' ORDER BY name",
-        )
-        .unwrap();
-    let rows = stmt
-        .query_map([], |r| r.get::<_, String>(0))
+async fn media_tables(stack: &wxlike_server::Stack) -> Vec<String> {
+    stack
+        .platform
+        .db()
+        .blocking(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE type = 'table' AND name LIKE 'media_%' ORDER BY name",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
         .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    rows
 }

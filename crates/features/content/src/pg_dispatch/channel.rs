@@ -110,7 +110,7 @@ async fn assert_video_visible(
     if v.state != "published" {
         return Err(ContentError::NotFound(format!("video {video_id}")));
     }
-    if !public_content_visible(viewer, &v.author_id, &*d.relations) {
+    if !public_content_visible(viewer, &v.author_id, &*d.relations).await {
         return Err(ContentError::NotFound(format!("video {video_id}")));
     }
     Ok(v)
@@ -150,7 +150,13 @@ async fn feed(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
         .await
         .map_err(map_pg_err)?;
     // 先做拉黑/关系可见性过滤（对齐 SQLite feed 的 visible 裁决），再按 follow 模式过滤关注。
-    rows.retain(|v| public_content_visible(viewer, &v.author_id, &*d.relations));
+    let mut kept: Vec<_> = Vec::new();
+    for v in rows {
+        if public_content_visible(viewer, &v.author_id, &*d.relations).await {
+            kept.push(v);
+        }
+    }
+    rows = kept;
     if mode == "follow" {
         let creators = d
             .store
@@ -280,6 +286,7 @@ async fn report(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
     let ticket = d
         .reports
         .create_report(viewer, "video", &video_id, &reason, &detail)
+        .await
         .map_err(|e| ContentError::Internal(format!("举报工单失败: {e}")))?;
     Ok(ticket)
 }
@@ -291,7 +298,7 @@ async fn follow(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Valu
         return Err(ContentError::BadInput("不能关注自己".into()));
     }
     // 关系/拉黑闸：被拉黑创作者不可关注（public_content_visible 同口径，blocked→404）。
-    if !public_content_visible(viewer, &creator_id, &*d.relations) {
+    if !public_content_visible(viewer, &creator_id, &*d.relations).await {
         return Err(ContentError::NotFound("创作者不存在".into()));
     }
     if !d

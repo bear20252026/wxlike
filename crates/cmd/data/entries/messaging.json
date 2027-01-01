@@ -32,5 +32,9 @@
     "label": "全员禁言状态查询",
     "state": "automated",
     "command": "group.mute_all.get"
-  }
+  },
+  { "domain": "messaging", "label": "秘密聊天加密发送", "state": "automated", "command": "msg.secret.send" },
+  { "domain": "messaging", "label": "typing 信号", "state": "automated", "command": "msg.typing" },
+  { "domain": "messaging", "label": "已读回执", "state": "automated", "command": "msg.receipt.read" },
+  { "domain": "messaging", "label": "合并转发", "state": "automated", "command": "msg.forward.merge" }
 ]

@@ -10,10 +10,17 @@ use g14::Env;
 use serde_json::{json, Value};
 use wxlike_commerce::{Currency, Money, ProviderStatementRow, StatementKind};
 
-fn seed_quote(env: &Env, merchant: &str, amount: i64, quote: &str) -> String {
+async fn seed_quote(env: &Env, merchant: &str, amount: i64, quote: &str) -> String {
     let c = &env.app.g14().commerce;
-    if !c.merchants().unwrap().iter().any(|m| m.id == merchant) {
+    if !c
+        .merchants()
+        .await
+        .unwrap()
+        .iter()
+        .any(|m| m.id == merchant)
+    {
         c.open_merchant(merchant, "测试商户", "6222000012345678")
+            .await
             .unwrap();
     }
     let key = format!("seed-{}", wxlike_platform::random_hex(8));
@@ -26,10 +33,12 @@ fn seed_quote(env: &Env, merchant: &str, amount: i64, quote: &str) -> String {
             Money::from_minor(amount, Currency::CNY),
             &key,
         )
+        .await
         .unwrap();
     let paid = env
         .commerce
         .pay_order("buyer", &order.id, &format!("pay-{}", order.id))
+        .await
         .unwrap();
     assert!(
         matches!(
@@ -42,15 +51,15 @@ fn seed_quote(env: &Env, merchant: &str, amount: i64, quote: &str) -> String {
     order.id
 }
 
-fn seed(env: &Env, merchant: &str, amount: i64) -> String {
-    seed_quote(env, merchant, amount, "quote-order")
+async fn seed(env: &Env, merchant: &str, amount: i64) -> String {
+    seed_quote(env, merchant, amount, "quote-order").await
 }
 
 #[tokio::test]
 async fn merchant_scope_is_enforced_at_the_service_layer() {
     let mut env = Env::new("g14-04-scope");
-    let o1 = seed(&env, "m1", 10_000);
-    let _o2 = seed(&env, "m2", 20_000);
+    let o1 = seed(&env, "m1", 10_000).await;
+    let _o2 = seed(&env, "m2", 20_000).await;
     let fin = env.token("fin");
     let root = env.token("root");
     let (st, body) = env
@@ -97,7 +106,7 @@ async fn merchant_scope_is_enforced_at_the_service_layer() {
 #[tokio::test]
 async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
     let mut env = Env::new("g14-04-refund");
-    let order = seed(&env, "m1", 900_000);
+    let order = seed(&env, "m1", 900_000).await;
     let fin = env.ready("fin").await;
     let root = env.ready("root").await;
     let (st, body) = env
@@ -126,6 +135,7 @@ async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
             .commerce
             .domain()
             .merchant_refund(&id)
+            .await
             .unwrap()
             .unwrap()
             .apply_ref,
@@ -161,6 +171,7 @@ async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
         .commerce
         .domain()
         .merchant_refund(&id)
+        .await
         .unwrap()
         .unwrap();
     let reference = req.apply_ref.clone();
@@ -183,18 +194,25 @@ async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
             .commerce
             .domain()
             .merchant_refund(&id)
+            .await
             .unwrap()
             .unwrap()
             .apply_ref,
         reference
     );
-    env.app.g14().commerce.domain().verify_books().unwrap();
+    env.app
+        .g14()
+        .commerce
+        .domain()
+        .verify_books()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
 async fn small_refund_needs_only_one_approval() {
     let mut env = Env::new("g14-04-small");
-    let order = seed(&env, "m1", 50_000);
+    let order = seed(&env, "m1", 50_000).await;
     let fin = env.ready("fin").await;
     let (_, body) = env
         .call(
@@ -221,11 +239,18 @@ async fn small_refund_needs_only_one_approval() {
         .commerce
         .domain()
         .merchant_refund(&id)
+        .await
         .unwrap()
         .unwrap()
         .apply_ref
         .is_empty());
-    env.app.g14().commerce.domain().verify_books().unwrap();
+    env.app
+        .g14()
+        .commerce
+        .domain()
+        .verify_books()
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -237,7 +262,7 @@ async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
         kind: StatementKind::Payment,
         amount: Money::from_minor(100, Currency::CNY),
     }]);
-    let report = env.commerce.run_reconciliation().unwrap();
+    let report = env.commerce.run_reconciliation().await.unwrap();
     assert!(!report.exceptions.is_empty(), "对账应挂出差异");
     let run = report.run_id.clone();
     let diff_id = report.exceptions[0].id.clone();
@@ -268,6 +293,7 @@ async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
     let resolved = env
         .commerce
         .recon_exceptions_for_admin(Some(&run))
+        .await
         .unwrap()
         .into_iter()
         .find(|e| e.id == diff_id)
@@ -277,7 +303,7 @@ async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
         !resolved.journal_key.clone().unwrap_or_default().is_empty(),
         "平账必须落真实分录"
     );
-    env.commerce.verify_books().unwrap();
+    env.commerce.verify_books().await.unwrap();
     let (st, body) = env
         .call(
             "POST",
@@ -296,8 +322,8 @@ async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
 #[tokio::test]
 async fn csv_export_needs_pii_scope_and_blocks_formula_injection() {
     let mut env = Env::new("g14-04-export");
-    let _o1 = seed_quote(&env, "m1", 1_000, "normal-quote");
-    let _o2 = seed_quote(&env, "m1", 2_000, "second-quote-2");
+    let _o1 = seed_quote(&env, "m1", 1_000, "normal-quote").await;
+    let _o2 = seed_quote(&env, "m1", 2_000, "second-quote-2").await;
     let root = env.ready("root").await;
     let fin = env.token("fin");
     let (st, body) = env
@@ -327,7 +353,7 @@ async fn csv_export_needs_pii_scope_and_blocks_formula_injection() {
 #[tokio::test]
 async fn export_orders_rejects_missing_and_foreign_session_stepup() {
     let mut env = Env::new("g14-04-export-session");
-    let _o = seed(&env, "m1", 1_000);
+    let _o = seed(&env, "m1", 1_000).await;
     let root = env.token("root");
     let (st, body) = env
         .call(
@@ -388,7 +414,7 @@ async fn export_orders_rejects_missing_and_foreign_session_stepup() {
 #[tokio::test]
 async fn refund_request_is_idempotent_and_capped_by_order_amount() {
     let mut env = Env::new("g14-04-cap");
-    let order = seed(&env, "m1", 5_000);
+    let order = seed(&env, "m1", 5_000).await;
     let fin = env.token("fin");
     let (st, body) = env
         .call(

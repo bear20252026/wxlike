@@ -20,8 +20,13 @@ use crate::MediaService;
 impl MediaService {
     /// Submit is idempotent per `(object, preset)`: the second call returns the
     /// first job. The caller must be allowed to read the source object.
-    pub fn submit_job(&self, user_id: &str, object_id: &str, preset: Preset) -> Result<JobView> {
-        self.authorize_read(user_id, object_id)?;
+    pub async fn submit_job(
+        &self,
+        user_id: &str,
+        object_id: &str,
+        preset: Preset,
+    ) -> Result<JobView> {
+        self.authorize_read(user_id, object_id).await?;
         let existing = self.find_job(object_id, preset)?;
         if let Some(row) = existing {
             if row.owner == user_id {

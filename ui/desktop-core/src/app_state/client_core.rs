@@ -59,7 +59,7 @@ impl AppState {
 
     /// 桌面登录态变化后同步 token 到共享核心的 `HttpTransport`。
     pub(crate) fn set_http_token(&self, token: Option<String>) {
-        self.http().token = token.clone();
+        self.http().set_token(token.clone());
         if let Some(handle) = self
             .client_core
             .lock()
@@ -84,7 +84,7 @@ impl AppState {
         {
             return;
         }
-        let base = self.http_base();
+        let transport = self.transport_arc();
         let token = self.auth_token();
         let dir = data_dir.to_path_buf();
         let slot = self.client_core.clone();
@@ -92,7 +92,7 @@ impl AppState {
         tauri::async_runtime::spawn(async move {
             let secrets: Arc<dyn Secrets> =
                 Arc::new(wxlike_client_native::OsSecrets::new("wxlike", Some(&dir)));
-            match open_client_core(&base, &dir, secrets, token).await {
+            match open_client_core(transport, &dir, secrets, token).await {
                 Ok(handle) => {
                     let session = handle.session.clone();
                     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
@@ -214,13 +214,12 @@ impl AppState {
 
 /// 用给定密钥后端打开共享核心端口（不触碰 Tauri 状态，便于测试）。
 pub(super) async fn open_client_core(
-    base_url: &str,
+    transport: Arc<HttpTransport>,
     data_dir: &Path,
     secrets: Arc<dyn Secrets>,
     token: Option<String>,
 ) -> Result<ClientCoreHandle, String> {
     std::fs::create_dir_all(data_dir).map_err(|err| format!("data dir: {err}"))?;
-    let transport = Arc::new(HttpTransport::new(base_url));
     transport.set_token(token);
     let store = Arc::new(
         SqliteStore::open(data_dir.join("client.db")).map_err(|err| format!("client.db: {err}"))?,
@@ -262,7 +261,8 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("temp dir");
         let secrets =
             Arc::new(FileSecrets::open(dir.join("secrets.tsv")).expect("legacy file secrets"));
-        let handle = open_client_core("http://127.0.0.1:1", &dir, secrets, Some("t".into()))
+        let transport = Arc::new(HttpTransport::new("http://127.0.0.1:1"));
+        let handle = open_client_core(transport, &dir, secrets, Some("t".into()))
             .await
             .expect("open session");
         let state = AppState::new("http://127.0.0.1:1");

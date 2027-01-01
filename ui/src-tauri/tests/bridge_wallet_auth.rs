@@ -120,7 +120,7 @@ fn register(state: &AppState, name: &str) -> String {
 ///
 /// `Commerce::sandbox_credit` 是服务端的入账口（不是桥的），所以"余额读得到"证明的是
 /// 桥读的是真账本，不是自己算的。资金动作只走 HTTP 控制面，不需要连 hub。
-fn signed_in(
+async fn signed_in(
     http: &str,
     commerce: &wxlike_commerce::Commerce,
     name: &str,
@@ -136,6 +136,7 @@ fn signed_in(
                 wxlike_commerce::Money::from_minor(fund, wxlike_commerce::Currency::CNY),
                 &format!("fixture-{name}"),
             )
+            .await
             .unwrap_or_else(|e| panic!("{name} 沙箱注资失败：{e}"));
     }
     app.manage(state);
@@ -303,7 +304,7 @@ async fn the_request_actually_carries_the_bearer_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn revoked_session_surfaces_as_error_not_empty_payload() {
     let (http, _quic, platform, commerce) = stack_with_commerce().await;
-    let (_app, handle, alice_id) = signed_in(&http, &commerce, "r_alice", 5_000);
+    let (_app, handle, alice_id) = signed_in(&http, &commerce, "r_alice", 5_000).await;
     assert_eq!(
         balance_of(&handle),
         5_000,
@@ -343,7 +344,7 @@ async fn revoked_session_surfaces_as_error_not_empty_payload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_forbidden_surfaces_as_forbidden() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "f_alice", 5_000);
+    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "f_alice", 5_000).await;
     let bob = AppState::new(&http);
     let bob_id = register(&bob, "f_bob");
     let carol = AppState::new(&http);
@@ -376,8 +377,8 @@ async fn server_forbidden_surfaces_as_forbidden() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn balance_statement_and_transfer_are_the_real_thing() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "b_alice", 5_000);
-    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "b_bob", 0);
+    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "b_alice", 5_000).await;
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "b_bob", 0).await;
 
     assert_eq!(balance_of(&alice), 5_000, "alice 有注资");
     assert_eq!(
@@ -438,8 +439,8 @@ async fn balance_statement_and_transfer_are_the_real_thing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (app, alice, _alice_id) = signed_in(&http, &commerce, "i_alice", 5_000);
-    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "i_bob", 0);
+    let (app, alice, _alice_id) = signed_in(&http, &commerce, "i_alice", 5_000).await;
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "i_bob", 0).await;
 
     // 同一把键：prepare 一次，create 重放两次必须返回同一笔，只落一次账。
     let prepared = ok_data(
@@ -542,10 +543,10 @@ async fn idempotency_key_dedupes_a_retry_and_absence_is_honest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn redpacket_create_read_claim_round_trip() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "p_alice", 5_000);
-    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "p_bob", 0);
+    let (alice_app, alice, alice_id) = signed_in(&http, &commerce, "p_alice", 5_000).await;
+    let (bob_app, bob, bob_id) = signed_in(&http, &commerce, "p_bob", 0).await;
     // 会话外的第三个人：也走桥，好证明"读不到"是桥如实报的错，不是没登录。
-    let (carol_app, carol, _carol_id) = signed_in(&http, &commerce, "p_carol", 0);
+    let (carol_app, carol, _carol_id) = signed_in(&http, &commerce, "p_carol", 0).await;
     // commerce 红包必须绑定真实群成员（#636 无会话回退包已禁）。
     let group_id = create_group(&alice, "红包群", &[bob_id.clone()]);
 
@@ -724,7 +725,7 @@ async fn bridge_passes_server_payload_through_without_fabrication() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn money_writes_refuse_malformed_params_and_move_nothing() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (_app, handle, alice_id) = signed_in(&http, &commerce, "m_alice", 5_000);
+    let (_app, handle, alice_id) = signed_in(&http, &commerce, "m_alice", 5_000).await;
     let before = balance_of(&handle);
     let before_items = statement_items(&handle).len();
 
@@ -797,7 +798,7 @@ async fn money_writes_refuse_malformed_params_and_move_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bearer_token_never_crosses_the_bridge() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "t_alice", 5_000);
+    let (_app, handle, _alice_id) = signed_in(&http, &commerce, "t_alice", 5_000).await;
     let bob = AppState::new(&http);
     let bob_id = register(&bob, "t_bob");
     let token = handle
@@ -857,7 +858,7 @@ async fn bearer_token_never_crosses_the_bridge() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn old_wallet_actions_are_retired_and_absent_from_catalog() {
     let (http, _quic, _platform, commerce) = stack_with_commerce().await;
-    let (app, handle, _alice_id) = signed_in(&http, &commerce, "l_alice", 5_000);
+    let (app, handle, _alice_id) = signed_in(&http, &commerce, "l_alice", 5_000).await;
 
     // 旧 wallet.* 动作既不在 IMPLEMENTED 也不在 STUBBED（契约源已删、生成物已重生成）。
     for action in [

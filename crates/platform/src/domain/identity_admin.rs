@@ -10,7 +10,6 @@
 use serde::Serialize;
 
 use crate::error::{ApiError, PlatformError};
-use crate::storage::sql_port::{RelExecAdapter, StorageSqlExec};
 use crate::Platform;
 
 /// identity 域错误 → HTTP（旧 QR secret 流的错误映射随 `/api/qr/tickets` 一并删除；
@@ -100,7 +99,7 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let pending = governance::suspend_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+        let pending = governance::suspend_tx(&c, operator_token, cmd, now)
             .await
             .map_err(PlatformError::from)?;
         pending.finish(&self.governance).await.map_err(id_err)
@@ -114,7 +113,7 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let pending = governance::unsuspend_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+        let pending = governance::unsuspend_tx(&c, operator_token, cmd, now)
             .await
             .map_err(PlatformError::from)?;
         pending.finish(&self.governance).await.map_err(id_err)
@@ -128,7 +127,7 @@ impl Platform {
     ) -> Result<GovernEffect, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let effect = governance::revoke_device_tx(&StorageSqlExec(&c), operator_token, cmd, now)
+        let effect = governance::revoke_device_tx(&c, operator_token, cmd, now)
             .await
             .map_err(PlatformError::from)?;
         // 事件必须在事务提交后派发：提交失败时不能先告诉平台"设备已下线"。
@@ -144,7 +143,7 @@ impl Platform {
     ) -> Result<AdminUserView, ApiError> {
         let c = self.db().acquire();
         governance::user_view_with(
-            &StorageSqlExec(&c),
+            &c,
             operator_token,
             user_id,
             &self.governance,
@@ -162,7 +161,7 @@ impl Platform {
     ) -> Result<AdminDeviceView, ApiError> {
         let c = self.db().acquire();
         governance::device_view_with(
-            &StorageSqlExec(&c),
+            &c,
             operator_token,
             device_id,
             wxlike_core::types::now_ms() as i64,
@@ -180,16 +179,16 @@ impl Platform {
     ) -> Result<AdminGroupView, ApiError> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let exec = StorageSqlExec(&c);
+        let exec = &c;
         wxlike_identity::session::authenticate_with(
-            &exec,
+            exec,
             operator_token,
             wxlike_identity::Audience::Admin,
             now,
         )
         .await
         .map_err(id_err)?;
-        relations_governance::group_view_with(&RelExecAdapter(&c), group_id)
+        relations_governance::group_view_with(&c, group_id)
             .await
             .map_err(|err| ApiError::from(PlatformError::from(err)))
     }
@@ -204,16 +203,16 @@ impl Platform {
         let now = wxlike_core::types::now_ms() as i64;
         // 鉴权与群治理复用同一条借出连接：令牌在连接上校验，治理写入失败时一并回滚。
         let c = self.db().acquire();
-        let exec = StorageSqlExec(&c);
+        let exec = &c;
         wxlike_identity::session::authenticate_with(
-            &exec,
+            exec,
             operator_token,
             wxlike_identity::Audience::Admin,
             now,
         )
         .await
         .map_err(PlatformError::from)?;
-        let effect = relations_governance::govern_with(&RelExecAdapter(&c), cmd, now)
+        let effect = relations_governance::govern_with(&c, cmd, now)
             .await
             .map_err(PlatformError::from)?;
         for event in &effect.events {
@@ -234,7 +233,7 @@ impl Platform {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
         wxlike_identity::session::authenticate_with(
-            &StorageSqlExec(&c),
+            &c,
             operator_token,
             wxlike_identity::Audience::Admin,
             now,

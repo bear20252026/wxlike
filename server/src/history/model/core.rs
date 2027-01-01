@@ -329,6 +329,33 @@ pub(crate) struct ForwardBody {
     pub(crate) idempotency_key: String,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct SecretSendBody {
+    pub(crate) peer: String,
+    pub(crate) sender_device: String,
+    pub(crate) pre_key: bool,
+    pub(crate) body: String,
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ReadReceiptBody {
+    pub(crate) msg_id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MergeForwardBody {
+    #[serde(default)]
+    pub(crate) items: Vec<serde_json::Value>,
+    /// `msg_ids`（catalog/客户端命令面的 StrList）由服务端从归档取权威快照；
+    /// 直接 HTTP 调用方仍可传 `items` 快照（两条入口同一校验口径）。
+    #[serde(default)]
+    pub(crate) msg_ids: Vec<String>,
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct SearchQuery {
     pub(crate) q: String,

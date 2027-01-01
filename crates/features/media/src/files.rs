@@ -227,7 +227,7 @@ impl AttachmentManifest {
 }
 
 impl MediaService {
-    pub fn list_files(&self, user_id: &str, query: FileListQuery) -> Result<FilePage> {
+    pub async fn list_files(&self, user_id: &str, query: FileListQuery) -> Result<FilePage> {
         let sort = query.sort.unwrap_or_default();
         let limit = query
             .limit
@@ -239,7 +239,7 @@ impl MediaService {
             .filter(|value| !value.is_empty())
             .map(|raw| decode_cursor(sort, raw))
             .transpose()?;
-        let audiences = self.visible_audiences(user_id);
+        let audiences = self.visible_audiences(user_id).await;
         let mut args = list_base_args(user_id, &audiences);
         let mut sql = list_sql(sort, &mut args, &query, cursor.as_ref());
         args.push(Value::Integer(i64::from(limit) + 1));
@@ -248,7 +248,7 @@ impl MediaService {
         Ok(page_from_items(items, limit, sort))
     }
 
-    fn visible_audiences(&self, user_id: &str) -> Vec<String> {
+    async fn visible_audiences(&self, user_id: &str) -> Vec<String> {
         let mut out = vec![
             Audience::User {
                 id: user_id.to_string(),
@@ -259,12 +259,14 @@ impl MediaService {
         out.extend(
             self.audience
                 .visible_conversations(user_id)
+                .await
                 .into_iter()
                 .map(|id| Audience::Conversation { id }.key()),
         );
         out.extend(
             self.audience
                 .visible_groups(user_id)
+                .await
                 .into_iter()
                 .map(|id| Audience::Group { id }.key()),
         );
@@ -544,7 +546,7 @@ impl MediaService {
     /// Resolve a bearer share token. Expired and revoked tokens are both
     /// `Gone`; an unknown token is `NotFound`. A non-public share also checks
     /// the caller against the stored audience on every resolution.
-    pub fn resolve_share(
+    pub async fn resolve_share(
         &self,
         token: &str,
         caller: Option<&str>,
@@ -570,12 +572,14 @@ impl MediaService {
         let allowed = match &audience {
             Audience::Public => true,
             Audience::User { id } => caller == Some(id.as_str()),
-            Audience::Conversation { id } => {
-                caller.is_some_and(|user| self.audience.may_read_conversation(user, id))
-            }
-            Audience::Group { id } => {
-                caller.is_some_and(|user| self.audience.may_read_group(user, id))
-            }
+            Audience::Conversation { id } => match caller {
+                Some(user) => self.audience.may_read_conversation(user, id).await,
+                None => false,
+            },
+            Audience::Group { id } => match caller {
+                Some(user) => self.audience.may_read_group(user, id).await,
+                None => false,
+            },
         };
         // Owner can always open their own share, even if it was directed to
         // someone else (e.g. testing the link before sending it).
@@ -588,7 +592,7 @@ impl MediaService {
     /// Attach a logical reference (messaging, content, avatar). The caller must
     /// already be allowed to read the object; inserting a ref cannot grant
     /// access to a private object.
-    pub fn add_reference(
+    pub async fn add_reference(
         &self,
         user_id: &str,
         object_id: &str,
@@ -597,11 +601,11 @@ impl MediaService {
         audience: Audience,
         purpose: Purpose,
     ) -> Result<()> {
+        self.authorize_read(user_id, object_id).await?;
         let _lifecycle = self
             .object_lifecycle
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.authorize_read(user_id, object_id)?;
         let now = now_ms();
         let c = self.db.lock();
         let spec = RefSpec {

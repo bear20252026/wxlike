@@ -196,7 +196,7 @@ struct InsertUploadRowInput<'a> {
 }
 
 impl MediaService {
-    pub fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
+    pub async fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
         let name = ids::validate_name(&req.name)?;
         let mime = ids::validate_mime(&req.mime)?;
         ids::validate_declared_digest(&req.digest)?;
@@ -221,7 +221,8 @@ impl MediaService {
             expires_at,
             now,
         })?;
-        self.attach_if_instant(owner_id, &upload_id, &declared, req.size)?;
+        self.attach_if_instant(owner_id, &upload_id, &declared, req.size)
+            .await?;
         self.upload_status(owner_id, &upload_id)
     }
 
@@ -266,18 +267,20 @@ impl MediaService {
     /// 这个对象。任何一条不满足就退回正常上传路径——宁可多传一次，也不能把引用挂到
     /// 取不出字节的行上。第二个上传者不会新增 `media_object` 行（`ON CONFLICT DO NOTHING`
     /// 保留首次的 owner 与 mime），只多一条 `media_ref` 与一行 `media_file`。
-    fn attach_if_instant(
+    async fn attach_if_instant(
         &self,
         owner_id: &str,
         upload_id: &str,
         digest: &str,
         size: u64,
     ) -> Result<()> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(record) = object_by_id_conn(&self.db.lock(), digest)? else {
+        // Hold the DB guard only for the row lookup; drop it before awaiting
+        // the read-authorization port so the resulting future stays `Send`.
+        let record = {
+            let c = self.db.lock();
+            object_by_id_conn(&c, digest)?
+        };
+        let Some(record) = record else {
             return Ok(());
         };
         if record.status != "ready" || record.size != size || self.store.size(digest)?.is_none() {
@@ -288,11 +291,15 @@ impl MediaService {
         // 该既有对象有读权限（属主，或既有 audience 引用授权）。未授权的跨用户
         // 命中退回正常分片上传，由调用方实际上传字节完成持有证明；授权判定本身的
         // 意外错误（如 DB 故障）继续上抛，绝不静默当成"无权限"。
-        match self.authorize_read(owner_id, digest) {
+        match self.authorize_read(owner_id, digest).await {
             Ok(_grant) => {}
             Err(MediaError::Forbidden) | Err(MediaError::NotFound) => return Ok(()),
             Err(other) => return Err(other),
         }
+        let _lifecycle = self
+            .object_lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let row = self.upload_row(owner_id, upload_id)?;
         self.finish_upload_locked(&row, digest, size).map(|_| ())
     }

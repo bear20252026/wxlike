@@ -317,7 +317,7 @@ pub async fn check_with<E: SqlExec + ?Sized>(
 ///
 /// `RETURNING attempts, blocked_until` 让 UPSERT 直接返回最终行：旧实现 UPSERT 后
 /// 再单独 SELECT，并发下有读错快照与额外往返风险；SQLite（3.35+）与 PG 均支持
-/// INSERT ... ON CONFLICT ... RETURNING，平台 `StorageSqlExec::query` 走 query_row。
+/// INSERT ... ON CONFLICT ... RETURNING，平台 `StorageConnection` 的端口实现走 query_row。
 const FAILURE_UPSERT_SQL: &str = r#"
 INSERT INTO identity_throttle(bucket, window_start, attempts, blocked_until)
 VALUES(?1, ?2, 1, CASE WHEN 1 >= ?3 THEN

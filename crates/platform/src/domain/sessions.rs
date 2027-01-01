@@ -16,7 +16,6 @@
 use crate::domain::repo::sessions::{lookup_live, BackendSessionsRepo};
 use crate::domain::sessions_tx::{insert_session_on, revoke_access_on_replay};
 use crate::error::{PlatformError, Result};
-use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
 use serde::Serialize;
 use wxlike_identity::refresh::{self, Rotated};
@@ -284,7 +283,7 @@ impl Platform {
         let c = self.db().acquire();
         // P2-5：轮换状态机、重放吊销、新 access 签发、sid 挂接与旧 access 清理
         // 复用同一条借出连接；不在闭包内再开第二条连接（SQLite 同线程重入 Mutex 会死锁）。
-        let outcome = refresh::rotate_outcome_with(&StorageSqlExec(&c), raw, now).await?;
+        let outcome = refresh::rotate_outcome_with(&c, raw, now).await?;
         // P1-1：用户面重放同样在本事务删除平台 access（与 admin 面共用 helper）。
         if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) = &outcome {
             revoke_access_on_replay(&c, raw, sid).await?;
@@ -342,7 +341,7 @@ impl Platform {
         let c = self.db().acquire();
         // P2-5：与用户面同一连接——轮换 + 重放吊销 + 新 access + sid 挂接 +
         // 旧 access 清理落在同一批语句上，失败整体回滚，不留半截新会话。
-        let outcome = refresh::rotate_outcome_with(&StorageSqlExec(&c), raw, now).await?;
+        let outcome = refresh::rotate_outcome_with(&c, raw, now).await?;
         if let refresh::RotateOutcome::Rejected(refresh::RotateReject::Replay { sid }) = &outcome {
             // identity 已在本事务 revoke_sid_with（revoked_at）；平台 access
             // 按 user_id+sid 同事务删除（P1-1，与用户面共用 helper）。

@@ -18,7 +18,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 意图不可退、金额超可退额、余额不足、供应商失败或存储失败。
-    pub fn request_refund(
+    pub async fn request_refund(
         &self,
         actor: &str,
         intent_id: &str,
@@ -30,7 +30,9 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
         if let Some(pg) = &self.pg {
-            return pg.refund_request(self, actor, intent_id, amount, business_key);
+            return pg
+                .refund_request(self, actor, intent_id, amount, business_key)
+                .await;
         }
         let digest = refund_digest(intent_id, actor, amount.minor(), amount.currency().as_str());
         let now = self.now();
@@ -94,9 +96,9 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或供应商失败。
-    pub fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
+    pub async fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
         if let Some(pg) = &self.pg {
-            return pg.refund_refresh(self, actor, refund_id);
+            return pg.refund_refresh(self, actor, refund_id).await;
         }
         let current = {
             let conn = self.lock();
@@ -483,7 +485,7 @@ mod tests {
         (commerce, handle)
     }
 
-    fn pay_intent(c: &Commerce, key: &str, minor: i64) -> String {
+    async fn pay_intent(c: &Commerce, key: &str, minor: i64) -> String {
         let (intent, _) = c
             .create_payment_intent(
                 IntentDirection::Order,
@@ -492,8 +494,11 @@ mod tests {
                 Money::from_minor(minor, Currency::CNY),
                 key,
             )
+            .await
             .expect("intent");
-        c.pay_payment_intent("buyer", &intent.id).expect("pay");
+        c.pay_payment_intent("buyer", &intent.id)
+            .await
+            .expect("pay");
         intent.id
     }
 
@@ -519,10 +524,10 @@ mod tests {
 
     /// #669 #18：供应商明确拒绝时，退款单 processing -> failed 与账本冻结释放
     /// 必须在同一事务内一起提交，拒绝后卖家可用余额恢复。
-    #[test]
-    fn rejected_refund_releases_hold_and_marks_failed_atomically() {
+    #[tokio::test]
+    async fn rejected_refund_releases_hold_and_marks_failed_atomically() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-rej", 10_000);
+        let intent_id = pay_intent(&c, "refund-rej", 10_000).await;
         handle.fail_next_refund(ProviderError::Rejected);
         let err = c
             .request_refund(
@@ -531,22 +536,26 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-rej-1",
             )
+            .await
             .unwrap_err();
         assert!(matches!(err, CommerceError::ProviderRejected), "{err:?}");
 
         let (rid, status) = refund_row(&c, "refund-rej-1");
         assert_eq!(status, "failed");
         assert_eq!(hold_status(&c, &rid), "released");
-        let balance = c.wallet_balance("seller", Currency::CNY).expect("balance");
+        let balance = c
+            .wallet_balance("seller", Currency::CNY)
+            .await
+            .expect("balance");
         assert_eq!(balance.available_minor, 10_000, "拒绝后冻结必须释放");
     }
 
     /// #669 #18 回归：账本释放失败时，同一事务里的退款单状态更新必须回滚，
     /// 不得留下"账本未释放但退款单已 failed"的部分成功。
-    #[test]
-    fn release_refund_hold_rolls_back_status_when_ledger_release_fails() {
+    #[tokio::test]
+    async fn release_refund_hold_rolls_back_status_when_ledger_release_fails() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-timeout", 10_000);
+        let intent_id = pay_intent(&c, "refund-timeout", 10_000).await;
         // 非 Rejected 错误：dispatch 不释放冻结，退款单保持 processing、hold 仍 held。
         handle.fail_next_refund(ProviderError::Timeout);
         assert!(c
@@ -556,6 +565,7 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-timeout-1",
             )
+            .await
             .is_err());
         let (rid, status) = refund_row(&c, "refund-timeout-1");
         assert_eq!(status, "processing");
@@ -591,10 +601,10 @@ mod tests {
 
     /// #669 #18：退款单已被并发成功捕获（succeeded + hold captured）时，
     /// 拒绝回滚路径的条件 UPDATE 影响 0 行，绝不能再释放已捕获的冻结。
-    #[test]
-    fn release_refund_hold_does_not_release_captured_hold_for_terminal_refund() {
+    #[tokio::test]
+    async fn release_refund_hold_does_not_release_captured_hold_for_terminal_refund() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-won", 10_000);
+        let intent_id = pay_intent(&c, "refund-won", 10_000).await;
         handle.fail_next_refund(ProviderError::Timeout);
         assert!(c
             .request_refund(
@@ -603,6 +613,7 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-won-1",
             )
+            .await
             .is_err());
         let (rid, _) = refund_row(&c, "refund-won-1");
         // 模拟并发成功：退款单 succeeded、hold 已 captured。

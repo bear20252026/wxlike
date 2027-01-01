@@ -325,11 +325,12 @@ mod tests {
     }
 
     struct DenyAll;
+    #[async_trait::async_trait]
     impl crate::access::AudiencePort for DenyAll {
-        fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+        async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
             false
         }
-        fn may_read_group(&self, _: &str, _: &str) -> bool {
+        async fn may_read_group(&self, _: &str, _: &str) -> bool {
             false
         }
     }
@@ -344,7 +345,7 @@ mod tests {
         .with_runner(runner)
     }
 
-    fn upload_png(service: &MediaService) -> crate::uploads::CompletedUpload {
+    async fn upload_png(service: &MediaService) -> crate::uploads::CompletedUpload {
         let mut bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         bytes.extend(b"fixture-bytes");
         let start = service
@@ -360,6 +361,7 @@ mod tests {
                     waveform: None,
                 },
             )
+            .await
             .unwrap();
         service
             .upload_chunk("u1", &start.upload_id, 0, &bytes, None)
@@ -369,8 +371,8 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn stale_running_jobs_are_reclaimed() {
+    #[tokio::test]
+    async fn stale_running_jobs_are_reclaimed() {
         let dir = tempfile::tempdir().unwrap();
         let service = test_service(
             dir.path(),
@@ -384,9 +386,10 @@ mod tests {
                 format: "fixture".into(),
             })),
         );
-        let done = upload_png(&service);
+        let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)
+            .await
             .unwrap();
         {
             let c = service.db.lock();
@@ -403,8 +406,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn derived_artifacts_are_removed_with_their_source() {
+    #[tokio::test]
+    async fn derived_artifacts_are_removed_with_their_source() {
         let dir = tempfile::tempdir().unwrap();
         let service = test_service(
             dir.path(),
@@ -418,9 +421,10 @@ mod tests {
                 format: "fixture".into(),
             })),
         );
-        let done = upload_png(&service);
+        let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)
+            .await
             .unwrap();
         service.run_due_jobs(10).unwrap();
         let artifact = service.job_status("u1", &job.job_id).unwrap().outputs[0]

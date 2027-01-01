@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use wxlike_core::MsgKind;
 
+use wxlike_platform::storage::params;
 use wxlike_platform::PlatformState;
 
 async fn mk_app() -> (PlatformState, axum::Router, Recorder) {
@@ -95,11 +96,12 @@ async fn members_page(app: &axum::Router, token: &str, path: String) -> Vec<Stri
 /// permission checks for `admin` are still under test.
 async fn promote(state: &PlatformState, group: &str, user: &str, role: &str) {
     {
-        let c = state.db().lock().expect("db lock");
+        let c = state.db().acquire();
         c.execute(
             "UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND user_id = ?2",
-            rusqlite::params![group, user, role],
+            params![group, user, role],
         )
+        .await
         .unwrap();
     }
     state.invalidate_group(group);
@@ -121,13 +123,14 @@ fn alice_id(view: &serde_json::Value) -> String {
 async fn seed_users(state: &PlatformState, prefix: &str, count: usize) -> Vec<String> {
     let ids: Vec<String> = (0..count).map(|i| format!("{prefix}{i:04}")).collect();
     {
-        let c = state.db().lock().expect("db lock");
+        let c = state.db().acquire();
         for id in &ids {
             c.execute(
                 "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, avatar, signature, created_at)
                  VALUES(?1, ?1, 'x', 'x', 1, '', '', 0)",
-                rusqlite::params![id],
+                params![id],
             )
+            .await
             .unwrap();
         }
     }

@@ -26,7 +26,10 @@ impl AppState {
                     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                     continue;
                 };
-                let mut sub = match session.subscribe(wxlike_types::SubscribeRequest::all()).await {
+                let mut sub = match session
+                    .subscribe(wxlike_types::SubscribeRequest::all())
+                    .await
+                {
                     Ok(sub) => sub,
                     Err(err) => {
                         eprintln!("[desktop] session subscribe failed: {err}");
@@ -47,7 +50,9 @@ impl AppState {
                                 guard
                                     .as_ref()
                                     .and_then(|store| store.kv_get("account"))
-                                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+                                    .and_then(|raw| {
+                                        serde_json::from_str::<serde_json::Value>(&raw).ok()
+                                    })
                                     .and_then(|v| v["user_id"].as_str().map(str::to_string))
                             };
                             let payload = render_event_with(&env, &secret, None);

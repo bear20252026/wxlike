@@ -8,6 +8,7 @@ use axum::Router;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt as _;
+use wxlike_platform::storage::params;
 use wxlike_platform::{AccountSessions, Platform, PlatformOptions};
 
 fn app() -> Router {
@@ -322,18 +323,20 @@ async fn concurrent_registers_are_serialized() {
     );
 
     let count: i64 = {
-        let c = platform.db().lock().expect("db lock");
-        c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+        let c = platform.db().acquire();
+        c.query_row("SELECT COUNT(*) FROM users", params![], |r| r.get(0))
+            .await
             .unwrap()
     };
     assert_eq!(count, 51);
     let dupes: i64 = {
-        let c = platform.db().lock().expect("db lock");
+        let c = platform.db().acquire();
         c.query_row(
             "SELECT COUNT(*) FROM (SELECT name FROM users GROUP BY name HAVING COUNT(*) > 1)",
-            [],
+            params![],
             |r| r.get(0),
         )
+        .await
         .unwrap()
     };
     assert_eq!(dupes, 0);
@@ -446,9 +449,12 @@ async fn session_tokens_are_stored_as_digests() {
     let uid = p.register("alice", "pw").await.unwrap();
     let token = p.create_session(&uid, 60_000).await.unwrap();
     let stored: String = {
-        let c = p.db().lock().expect("db lock");
-        c.query_row("SELECT token FROM sessions LIMIT 1", [], |r| r.get(0))
-            .unwrap()
+        let c = p.db().acquire();
+        c.query_row("SELECT token FROM sessions LIMIT 1", params![], |r| {
+            r.get(0)
+        })
+        .await
+        .unwrap()
     };
     assert_ne!(
         stored, token,

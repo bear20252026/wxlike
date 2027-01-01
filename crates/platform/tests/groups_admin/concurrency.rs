@@ -15,8 +15,8 @@ use std::thread;
 
 use crate::common::{app, call, platform, req, signup, PlatformRelExt};
 use axum::http::StatusCode;
-use rusqlite::OptionalExtension as _;
 use serde_json::Value;
+use wxlike_platform::storage::{params, OptionalExt as _};
 use wxlike_platform::PlatformState;
 
 fn block_on<F: std::future::Future>(f: F) -> F::Output {
@@ -33,93 +33,102 @@ const MAX_MEMBERS: i64 = 1_000;
 // 直接 SQL 夹具（与 tests/groups/main.rs 的 seed_users 同一路径：测试库直插）。
 // ---------------------------------------------------------------------------
 
-fn seed_user(state: &PlatformState, id: &str) {
-    let c = state.db().lock().expect("db lock");
+async fn seed_user(state: &PlatformState, id: &str) {
+    let c = state.db().acquire();
     c.execute(
         "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, avatar, signature, created_at)
          VALUES(?1, ?1, 'x', 'x', 1, '', '', 0)",
-        rusqlite::params![id],
+        params![id],
     )
+    .await
     .unwrap();
 }
 
-fn seed_member(state: &PlatformState, gid: &str, uid: &str, role: &str) {
-    let c = state.db().lock().expect("db lock");
+async fn seed_member(state: &PlatformState, gid: &str, uid: &str, role: &str) {
+    let c = state.db().acquire();
     c.execute(
         "INSERT INTO group_members(group_id, user_id, role, my_remark, joined_at)
          VALUES(?1, ?2, ?3, '', 1)",
-        rusqlite::params![gid, uid, role],
+        params![gid, uid, role],
     )
+    .await
     .unwrap();
 }
 
-fn seed_join_request(state: &PlatformState, gid: &str, uid: &str, status: &str) {
-    let c = state.db().lock().expect("db lock");
+async fn seed_join_request(state: &PlatformState, gid: &str, uid: &str, status: &str) {
+    let c = state.db().acquire();
     c.execute(
         "INSERT INTO group_join_requests(group_id, user_id, status, requested_at)
          VALUES(?1, ?2, ?3, 1)",
-        rusqlite::params![gid, uid, status],
+        params![gid, uid, status],
     )
+    .await
     .unwrap();
 }
 
-fn set_approval(state: &PlatformState, gid: &str, on: bool) {
-    let c = state.db().lock().expect("db lock");
+async fn set_approval(state: &PlatformState, gid: &str, on: bool) {
+    let c = state.db().acquire();
     c.execute(
         "UPDATE groups SET approval = ?2 WHERE id = ?1",
-        rusqlite::params![gid, if on { 1 } else { 0 }],
+        params![gid, if on { 1 } else { 0 }],
     )
+    .await
     .unwrap();
 }
 
-fn seed_invite(state: &PlatformState, gid: &str, token: &str, owner: &str, now_ms: i64) {
-    let c = state.db().lock().expect("db lock");
+async fn seed_invite(state: &PlatformState, gid: &str, token: &str, owner: &str, now_ms: i64) {
+    let c = state.db().acquire();
     c.execute(
         "INSERT INTO group_invites(token, group_id, created_by, expires_at)
          VALUES(?1, ?2, ?3, ?4)",
-        rusqlite::params![token, gid, owner, now_ms + 3_600_000],
+        params![token, gid, owner, now_ms + 3_600_000],
     )
+    .await
     .unwrap();
 }
 
-fn member_count(state: &PlatformState, gid: &str) -> i64 {
-    let c = state.db().lock().expect("db lock");
+async fn member_count(state: &PlatformState, gid: &str) -> i64 {
+    let c = state.db().acquire();
     c.query_row(
         "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
-        rusqlite::params![gid],
+        params![gid],
         |r| r.get(0),
     )
+    .await
     .unwrap()
 }
 
-fn admin_count(state: &PlatformState, gid: &str) -> i64 {
-    let c = state.db().lock().expect("db lock");
+async fn admin_count(state: &PlatformState, gid: &str) -> i64 {
+    let c = state.db().acquire();
     c.query_row(
         "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND role = 'admin'",
-        rusqlite::params![gid],
+        params![gid],
         |r| r.get(0),
     )
+    .await
     .unwrap()
 }
 
-fn member_exists(state: &PlatformState, gid: &str, uid: &str) -> bool {
-    let c = state.db().lock().expect("db lock");
+async fn member_exists(state: &PlatformState, gid: &str, uid: &str) -> bool {
+    let c = state.db().acquire();
     c.query_row(
         "SELECT COUNT(*) FROM group_members WHERE group_id = ?1 AND user_id = ?2",
-        rusqlite::params![gid, uid],
+        params![gid, uid],
         |r| r.get::<_, i64>(0),
     )
+    .await
     .unwrap()
         > 0
 }
 
-fn join_request_status(state: &PlatformState, gid: &str, uid: &str) -> Option<String> {
-    let c = state.db().lock().expect("db lock");
+async fn join_request_status(state: &PlatformState, gid: &str, uid: &str) -> Option<String> {
+    let c = state.db().acquire();
     c.query_row(
         "SELECT status FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2",
-        rusqlite::params![gid, uid],
+        params![gid, uid],
         |r| r.get::<_, String>(0),
     )
+    .await
     .optional()
     .expect("read join request status")
 }
@@ -172,14 +181,14 @@ async fn setup_group() -> (PlatformState, axum::Router, String, String, String) 
 #[tokio::test]
 async fn decide_approve_then_reject_is_409_and_keeps_member() {
     let (state, app, gid, owner, owner_tok) = setup_group().await;
-    seed_user(&state, "cand");
-    seed_join_request(&state, &gid, "cand", "pending");
+    seed_user(&state, "cand").await;
+    seed_join_request(&state, &gid, "cand", "pending").await;
 
     state
         .decide_join_request(&gid, &owner, "cand", true)
         .await
         .unwrap();
-    assert_eq!(member_count(&state, &gid), 2, "批准后成员行存在");
+    assert_eq!(member_count(&state, &gid).await, 2, "批准后成员行存在");
 
     // 已 approved 再 reject：明确 409，不得把申请改成 rejected 而成员仍在。
     let err = state
@@ -188,7 +197,7 @@ async fn decide_approve_then_reject_is_409_and_keeps_member() {
         .unwrap_err();
     assert!(format!("{err:?}").contains("Blocked"), "got {err:?}");
     assert_eq!(
-        join_request_status(&state, &gid, "cand").as_deref(),
+        join_request_status(&state, &gid, "cand").await.as_deref(),
         Some("approved")
     );
     assert!(roster_ids(&app, &owner_tok, &gid)
@@ -200,24 +209,24 @@ async fn decide_approve_then_reject_is_409_and_keeps_member() {
         .decide_join_request(&gid, &owner, "cand", true)
         .await
         .unwrap();
-    assert_eq!(member_count(&state, &gid), 2);
+    assert_eq!(member_count(&state, &gid).await, 2);
 }
 
 #[tokio::test]
 async fn decide_reject_then_admin_approve_recovers() {
     let (state, _app, gid, owner, _owner_tok) = setup_group().await;
-    seed_user(&state, "cand");
-    seed_join_request(&state, &gid, "cand", "pending");
+    seed_user(&state, "cand").await;
+    seed_join_request(&state, &gid, "cand", "pending").await;
 
     state
         .decide_join_request(&gid, &owner, "cand", false)
         .await
         .unwrap();
     assert_eq!(
-        join_request_status(&state, &gid, "cand").as_deref(),
+        join_request_status(&state, &gid, "cand").await.as_deref(),
         Some("rejected")
     );
-    assert_eq!(member_count(&state, &gid), 1, "驳回不写成员");
+    assert_eq!(member_count(&state, &gid).await, 1, "驳回不写成员");
 
     // 管理员显式重新批准 rejected：允许（用户自行 token 入群仍被拒，见任务 2）。
     state
@@ -225,17 +234,17 @@ async fn decide_reject_then_admin_approve_recovers() {
         .await
         .unwrap();
     assert_eq!(
-        join_request_status(&state, &gid, "cand").as_deref(),
+        join_request_status(&state, &gid, "cand").await.as_deref(),
         Some("approved")
     );
-    assert_eq!(member_count(&state, &gid), 2);
+    assert_eq!(member_count(&state, &gid).await, 2);
 }
 
 #[tokio::test]
 async fn decide_concurrent_approve_reject_terminal_state_is_consistent() {
     let (state, _app, gid, owner, _owner_tok) = setup_group().await;
-    seed_user(&state, "cand");
-    seed_join_request(&state, &gid, "cand", "pending");
+    seed_user(&state, "cand").await;
+    seed_join_request(&state, &gid, "cand", "pending").await;
 
     let barrier = Arc::new(Barrier::new(2));
     let s1 = state.clone();
@@ -268,8 +277,10 @@ async fn decide_concurrent_approve_reject_terminal_state_is_consistent() {
         }
     }
 
-    let members = member_count(&state, &gid);
-    let status = join_request_status(&state, &gid, "cand").expect("request row");
+    let members = member_count(&state, &gid).await;
+    let status = join_request_status(&state, &gid, "cand")
+        .await
+        .expect("request row");
     match status.as_str() {
         "approved" => assert_eq!(members, 2, "approved 必须有成员行"),
         "rejected" => assert_eq!(members, 1, "rejected 必须无成员行（owner 之外）"),
@@ -284,14 +295,15 @@ async fn decide_concurrent_approve_reject_terminal_state_is_consistent() {
 #[tokio::test]
 async fn token_join_rejected_never_reopens_pending() {
     let (state, app, gid, owner, owner_tok) = setup_group().await;
-    set_approval(&state, &gid, true);
+    set_approval(&state, &gid, true).await;
     seed_invite(
         &state,
         &gid,
         "tokrej01",
         &owner,
         wxlike_core::types::now_ms() as i64,
-    );
+    )
+    .await;
     let (cand, cand_tok) = signup(&app, "cand").await;
 
     // 首次 token 入群 → pending。
@@ -305,7 +317,7 @@ async fn token_join_rejected_never_reopens_pending() {
         .await
         .unwrap();
     assert_eq!(
-        join_request_status(&state, &gid, &cand).as_deref(),
+        join_request_status(&state, &gid, &cand).await.as_deref(),
         Some("rejected")
     );
 
@@ -319,7 +331,7 @@ async fn token_join_rejected_never_reopens_pending() {
         );
     }
     assert_eq!(
-        join_request_status(&state, &gid, &cand).as_deref(),
+        join_request_status(&state, &gid, &cand).await.as_deref(),
         Some("rejected")
     );
     assert!(!roster_ids(&app, &owner_tok, &gid).await.contains(&cand));
@@ -328,14 +340,15 @@ async fn token_join_rejected_never_reopens_pending() {
 #[tokio::test]
 async fn token_join_pending_is_idempotent_under_concurrency() {
     let (state, app, gid, owner, _owner_tok) = setup_group().await;
-    set_approval(&state, &gid, true);
+    set_approval(&state, &gid, true).await;
     seed_invite(
         &state,
         &gid,
         "tokpend01",
         &owner,
         wxlike_core::types::now_ms() as i64,
-    );
+    )
+    .await;
     // signup 返回服务端生成的 user_id（非显示名 "cand2"），后续 SQL 必须绑定该 id。
     let (cand, cand_tok) = signup(&app, "cand2").await;
 
@@ -357,17 +370,17 @@ async fn token_join_pending_is_idempotent_under_concurrency() {
     }
     assert!(pending >= 1, "至少一个请求落到 pending");
     // 只有一条申请行、没有成员行（审批开）。
-    let c = state.db().lock().expect("db lock");
+    let c = state.db().acquire();
     let req_rows: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM group_join_requests WHERE group_id = ?1 AND user_id = ?2",
-            rusqlite::params![gid, cand],
+            params![gid, cand],
             |r| r.get(0),
         )
+        .await
         .unwrap();
     assert_eq!(req_rows, 1, "并发 token 入群不得产生重复申请行");
-    drop(c);
-    assert_eq!(member_count(&state, &gid), 1, "审批开时不应直接入群");
+    assert_eq!(member_count(&state, &gid).await, 1, "审批开时不应直接入群");
 }
 
 // ---------------------------------------------------------------------------
@@ -381,16 +394,16 @@ async fn add_members_concurrent_never_exceeds_cap() {
     // owner 已占 1 个名额；再塞 997 个成员 → 998，距上限 2。
     for i in 0..997 {
         let uid = format!("cap{i:04}");
-        seed_user(&state, &uid);
-        seed_member(&state, &gid, &uid, "member");
+        seed_user(&state, &uid).await;
+        seed_member(&state, &gid, &uid, "member").await;
     }
-    assert_eq!(member_count(&state, &gid), 998);
+    assert_eq!(member_count(&state, &gid).await, 998);
 
     // 8 个新用户并发各加 1 人：只允许成功到 1000。
     let mut new_users = Vec::new();
     for i in 0..8 {
         let uid = format!("new{i:02}");
-        seed_user(&state, &uid);
+        seed_user(&state, &uid).await;
         new_users.push(uid);
     }
     let barrier = Arc::new(Barrier::new(8));
@@ -422,7 +435,7 @@ async fn add_members_concurrent_never_exceeds_cap() {
     }
     assert_eq!(ok, 2, "998 + 2 到上限");
     assert_eq!(cap_err, 6, "其余并发请求被上限拒绝");
-    assert_eq!(member_count(&state, &gid), MAX_MEMBERS);
+    assert_eq!(member_count(&state, &gid).await, MAX_MEMBERS);
 }
 
 #[tokio::test]
@@ -431,30 +444,34 @@ async fn add_members_oversized_batch_rolls_back_whole() {
     // owner + 998 = 999；一批 5 人 → 1004 超限，整批回滚。
     for i in 0..998 {
         let uid = format!("batch{i:04}");
-        seed_user(&state, &uid);
-        seed_member(&state, &gid, &uid, "member");
+        seed_user(&state, &uid).await;
+        seed_member(&state, &gid, &uid, "member").await;
     }
-    assert_eq!(member_count(&state, &gid), 999);
+    assert_eq!(member_count(&state, &gid).await, 999);
     let ids: Vec<String> = (0..5).map(|i| format!("over{i}")).collect();
     for u in &ids {
-        seed_user(&state, u);
+        seed_user(&state, u).await;
     }
     let err = state.add_members(&gid, &owner, &ids).await.unwrap_err();
     assert!(format!("{err:?}").contains("group member limit exceeded"));
-    assert_eq!(member_count(&state, &gid), 999, "超限批次不得半批落库");
+    assert_eq!(
+        member_count(&state, &gid).await,
+        999,
+        "超限批次不得半批落库"
+    );
 }
 
 #[tokio::test]
 async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
     let (state, _app, gid, _owner, _owner_tok) = setup_group().await;
     // owner 建群；直接 SQL 造一名 admin、一名普通成员与若干待加入用户。
-    seed_user(&state, "a1");
-    seed_user(&state, "m1");
+    seed_user(&state, "a1").await;
+    seed_user(&state, "m1").await;
     for u in ["newu", "newu2", "newu3", "newu4"] {
-        seed_user(&state, u);
+        seed_user(&state, u).await;
     }
-    seed_member(&state, &gid, "a1", "admin");
-    seed_member(&state, &gid, "m1", "member");
+    seed_member(&state, &gid, "a1", "admin").await;
+    seed_member(&state, &gid, "m1", "member").await;
 
     // admin 合法加人成功（验证合法 owner/admin 的行为与返回类型不变）。
     let added = state
@@ -462,16 +479,17 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
         .await
         .unwrap();
     assert_eq!(added, 1);
-    assert!(member_exists(&state, &gid, "newu"));
+    assert!(member_exists(&state, &gid, "newu").await);
 
     // 事务外检查通过后、进入事务前被降权为普通成员：add_members 必须 403 且不写入。
     // 事务内复查由 groups/core.rs 的 assert_manager_in_tx 单测确定性覆盖。
     {
-        let c = state.db().lock().expect("db lock");
+        let c = state.db().acquire();
         c.execute(
             "UPDATE group_members SET role = 'member' WHERE group_id = ?1 AND user_id = 'a1'",
-            rusqlite::params![gid],
+            params![gid],
         )
+        .await
         .unwrap();
     }
     let err = state
@@ -483,7 +501,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
         "demoted admin must be Forbidden: {err:?}"
     );
     assert!(
-        !member_exists(&state, &gid, "newu2"),
+        !member_exists(&state, &gid, "newu2").await,
         "降权后不得写入新成员"
     );
 
@@ -496,15 +514,16 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
         format!("{err:?}").contains("Forbidden"),
         "plain member must be Forbidden: {err:?}"
     );
-    assert!(!member_exists(&state, &gid, "newu3"));
+    assert!(!member_exists(&state, &gid, "newu3").await);
 
     // 被移除的 actor（已无成员行）同样 403。
     {
-        let c = state.db().lock().expect("db lock");
+        let c = state.db().acquire();
         c.execute(
             "DELETE FROM group_members WHERE group_id = ?1 AND user_id = 'a1'",
-            rusqlite::params![gid],
+            params![gid],
         )
+        .await
         .unwrap();
     }
     let err = state
@@ -515,7 +534,7 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
         format!("{err:?}").contains("Forbidden"),
         "removed actor must be Forbidden: {err:?}"
     );
-    assert!(!member_exists(&state, &gid, "newu4"));
+    assert!(!member_exists(&state, &gid, "newu4").await);
 }
 
 // ---------------------------------------------------------------------------
@@ -526,10 +545,10 @@ async fn add_members_non_manager_actor_is_forbidden_and_writes_nothing() {
 async fn remove_member_concurrent_last_two_admins_keeps_one() {
     let (state, _app, gid, owner, _owner_tok) = setup_group().await;
     for a in ["adm1", "adm2"] {
-        seed_user(&state, a);
-        seed_member(&state, &gid, a, "admin");
+        seed_user(&state, a).await;
+        seed_member(&state, &gid, a, "admin").await;
     }
-    assert_eq!(admin_count(&state, &gid), 2);
+    assert_eq!(admin_count(&state, &gid).await, 2);
 
     let barrier = Arc::new(Barrier::new(2));
     let s1 = state.clone();
@@ -564,25 +583,25 @@ async fn remove_member_concurrent_last_two_admins_keeps_one() {
     }
     assert_eq!(ok, 1, "恰好移除一名 admin");
     assert_eq!(last_admin_err, 1, "另一名被最后管理员保护拒绝");
-    assert_eq!(admin_count(&state, &gid), 1, "不得删光管理员");
+    assert_eq!(admin_count(&state, &gid).await, 1, "不得删光管理员");
     // 初始 owner+adm1+adm2=3；并发移除恰一名 admin 成功，终态 owner + 剩余 1 名 admin = 2。
-    assert_eq!(member_count(&state, &gid), 2, "owner + 剩余 admin");
+    assert_eq!(member_count(&state, &gid).await, 2, "owner + 剩余 admin");
 }
 
 #[tokio::test]
 async fn remove_member_permission_matrix() {
     let (state, _app, gid, owner, _owner_tok) = setup_group().await;
-    seed_user(&state, "a1");
-    seed_user(&state, "a2");
-    seed_user(&state, "m1");
-    seed_user(&state, "m2");
-    seed_user(&state, "outsider");
-    seed_user(&state, "selfleave");
-    seed_member(&state, &gid, "a1", "admin");
-    seed_member(&state, &gid, "a2", "admin");
-    seed_member(&state, &gid, "m1", "member");
-    seed_member(&state, &gid, "m2", "member");
-    seed_member(&state, &gid, "selfleave", "member");
+    seed_user(&state, "a1").await;
+    seed_user(&state, "a2").await;
+    seed_user(&state, "m1").await;
+    seed_user(&state, "m2").await;
+    seed_user(&state, "outsider").await;
+    seed_user(&state, "selfleave").await;
+    seed_member(&state, &gid, "a1", "admin").await;
+    seed_member(&state, &gid, "a2", "admin").await;
+    seed_member(&state, &gid, "m1", "member").await;
+    seed_member(&state, &gid, "m2", "member").await;
+    seed_member(&state, &gid, "selfleave", "member").await;
 
     // admin 不能移除另一个 admin（403）。
     let err = state.remove_member(&gid, "a1", "a2").await.unwrap_err();
@@ -617,7 +636,7 @@ async fn remove_member_permission_matrix() {
         .await
         .unwrap();
     // 初始 6 人（owner/a1/a2/m1/m2/selfleave）；a2 与 selfleave 各删 1 → 4。
-    assert_eq!(member_count(&state, &gid), 4);
+    assert_eq!(member_count(&state, &gid).await, 4);
 }
 
 #[tokio::test]

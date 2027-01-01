@@ -154,16 +154,12 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
         .unwrap_or(20)
         .clamp(1, 100) as usize;
 
-    let search_service = Arc::clone(service);
-    let q = q.to_string();
-    let actor = actor.to_string();
-    let ran = tokio::task::spawn_blocking(move || {
-        search_service.search(&actor, &q, &scopes, cursor.as_deref(), limit)
-    })
-    .await;
+    let ran = service
+        .search(actor, q, &scopes, cursor.as_deref(), limit)
+        .await;
 
     match ran {
-        Ok(Ok(page)) => {
+        Ok(page) => {
             let items: Vec<Value> = page
                 .items
                 .iter()
@@ -189,13 +185,12 @@ async fn query(service: &Arc<SearchService>, actor: &str, payload: &Value) -> Re
             )
                 .into_response()
         }
-        Ok(Err(SearchError::Query(_))) | Ok(Err(SearchError::UnknownScope(_))) => {
+        Err(SearchError::Query(_)) | Err(SearchError::UnknownScope(_)) => {
             err_response(StatusCode::BAD_REQUEST, "BAD_INPUT")
         }
-        Ok(Err(SearchError::Internal(_))) => {
+        Err(SearchError::Internal(_)) => {
             err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
         }
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 

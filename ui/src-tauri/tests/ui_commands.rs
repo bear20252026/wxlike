@@ -247,6 +247,7 @@ async fn wallet_transfer_redpacket_conservation() {
             wxlike_commerce::Money::from_minor(100_000, wxlike_commerce::Currency::CNY),
             "ui-conservation-fund",
         )
+        .await
         .expect("sandbox fund alice");
     assert_eq!(balance_minor(&http, &alice_tok, "total"), 100_000);
 

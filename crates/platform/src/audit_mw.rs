@@ -99,15 +99,17 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
 
+    use crate::params;
     use crate::Platform;
 
-    fn cmd_audit_count(p: &Platform, action: &str) -> i64 {
-        let conn = p.db().lock().expect("db lock");
+    async fn cmd_audit_count(p: &Platform, action: &str) -> i64 {
+        let conn = p.db().acquire();
         conn.query_row(
             "SELECT COUNT(*) FROM audit_log WHERE action = ?1",
-            rusqlite::params![action],
+            params![action],
             |row| row.get::<_, i64>(0),
         )
+        .await
         .expect("count audit rows")
     }
 
@@ -131,7 +133,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(p.as_ref(), "cmd.probe.anon"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.anon").await,
             0,
             "未鉴权命令头不得写 audit_log（防灌库/伪造日志）"
         );
@@ -161,7 +163,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(p.as_ref(), "cmd.probe.auth"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.auth").await,
             1,
             "已认证命令必须落一条审计"
         );

@@ -60,6 +60,7 @@ pub fn channel_class_of(type_id: &str) -> Option<ChannelClass> {
         | rich_kind::VIDEO
         | "msg.forward"
         | "msg.merge"
+        | "e2ee.dm"
         | "miniapp.card"
         | "ad.card"
         | "wallet.redpacket" => Some(ChannelClass::Normal),

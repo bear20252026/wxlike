@@ -80,22 +80,26 @@ async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
     assert_eq!(me["session"]["actor"], json!("ops"));
 
     // 平台库 sessions / identity_refresh 都落 audience='admin'。
-    let conn = p.db().lock().unwrap();
-    let sess_aud: String = conn
-        .query_row(
-            "SELECT audience FROM sessions WHERE token = ?1",
-            [wxlike_platform::token_digest(&access)],
-            |r| r.get(0),
-        )
+    let access_digest = wxlike_platform::token_digest(&access);
+    let refresh_digest = wxlike_platform::token_digest(&refresh);
+    let (sess_aud, refresh_aud): (String, String) = p
+        .db()
+        .blocking(move |conn| {
+            let sess_aud: String = conn.query_row(
+                "SELECT audience FROM sessions WHERE token = ?1",
+                [access_digest],
+                |r| r.get(0),
+            )?;
+            let refresh_aud: String = conn.query_row(
+                "SELECT audience FROM identity_refresh WHERE token_hash = ?1",
+                [refresh_digest],
+                |r| r.get(0),
+            )?;
+            Ok((sess_aud, refresh_aud))
+        })
+        .await
         .unwrap();
     assert_eq!(sess_aud, "admin");
-    let refresh_aud: String = conn
-        .query_row(
-            "SELECT audience FROM identity_refresh WHERE token_hash = ?1",
-            [wxlike_platform::token_digest(&refresh)],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert_eq!(refresh_aud, "admin");
 }
 
@@ -290,13 +294,19 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
     assert_eq!(me_first, StatusCode::UNAUTHORIZED);
 
     // 平台链 revoked_at 被置位（新 refresh 所在行也被整条吊销）。
-    let conn = p.db().lock().unwrap();
-    let revoked: Option<i64> = conn
-        .query_row(
-            "SELECT revoked_at FROM identity_refresh WHERE sid = ?1 AND token_hash = ?2",
-            rusqlite::params![sid, wxlike_platform::token_digest(&new_refresh)],
-            |r| r.get(0),
-        )
+    let new_refresh_digest = wxlike_platform::token_digest(&new_refresh);
+    let sid_for_query = sid.clone();
+    let revoked: Option<i64> = p
+        .db()
+        .blocking(move |conn| {
+            let revoked = conn.query_row(
+                "SELECT revoked_at FROM identity_refresh WHERE sid = ?1 AND token_hash = ?2",
+                rusqlite::params![sid_for_query, new_refresh_digest],
+                |r| r.get(0),
+            )?;
+            Ok(revoked)
+        })
+        .await
         .unwrap();
     assert!(revoked.is_some(), "重放后整条 sid refresh 链必须被吊销");
 

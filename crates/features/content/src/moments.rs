@@ -141,28 +141,33 @@ impl Content {
     /// 排序与翻页游标对齐旧 moments 契约：最新在前（按插入序 `rowid DESC`，同毫秒
     /// 不并列、不丢行），`since` 传上一页 `next_cursor`（即上一页末行 `seq`/rowid），
     /// 取更早的行。游标是单调整数，不是时间戳，避免同毫秒多条动态翻页漏行。
-    pub fn moment_feed(&self, viewer: &str, since: Option<i64>, limit: i64) -> Result<Value> {
+    pub async fn moment_feed(&self, viewer: &str, since: Option<i64>, limit: i64) -> Result<Value> {
         let limit = limit.clamp(1, 50);
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
-             FROM moments WHERE state='active' AND (?1 IS NULL OR rowid < ?1)
-             ORDER BY rowid DESC LIMIT ?2",
-        )?;
         let batch = (limit * 4).min(200);
-        let rows = stmt.query_map(params![since, batch], map_moment)?;
+        let rows: Vec<Value> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
+                 FROM moments WHERE state='active' AND (?1 IS NULL OR rowid < ?1)
+                 ORDER BY rowid DESC LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![since, batch], map_moment)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let mut items = Vec::new();
         let mut last_seq: Option<i64> = None;
-        for row in rows {
-            let m = row?;
+        let rel = &*self.relations;
+        for m in rows {
             last_seq = m["seq"].as_i64();
             if moment_visible(
                 viewer,
                 m["author_id"].as_str().unwrap_or_default(),
                 m["visibility"].as_str().unwrap_or_default(),
                 m["audience_group"].as_str().unwrap_or_default(),
-                &*self.relations,
-            ) {
+                rel,
+            )
+            .await
+            {
                 items.push(m);
                 if items.len() as i64 >= limit {
                     break;
@@ -179,17 +184,18 @@ impl Content {
     }
 
     /// 朋友圈详情（含评论）；无权/不存在统一 404（防探测）。
-    pub fn moment_detail(&self, viewer: &str, moment_id: &str) -> Result<Value> {
-        let conn = self.lock();
-        let m = conn
-            .query_row(
+    pub async fn moment_detail(&self, viewer: &str, moment_id: &str) -> Result<Value> {
+        let m = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
                  FROM moments WHERE id=?1 AND state='active'",
                 params![moment_id],
                 map_moment,
             )
             .optional()?
-            .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?;
+            .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?
+        };
         let author = m["author_id"].as_str().unwrap_or_default();
         if !moment_visible(
             viewer,
@@ -197,25 +203,31 @@ impl Content {
             m["visibility"].as_str().unwrap_or_default(),
             m["audience_group"].as_str().unwrap_or_default(),
             &*self.relations,
-        ) {
+        )
+        .await
+        {
             return Err(ContentError::NotFound("朋友圈不存在".into()));
         }
-        let mut cstmt = conn.prepare(
-            "SELECT id,author_id,parent_id,depth,text,created_at FROM moment_comments
-             WHERE moment_id=?1 AND state='active' ORDER BY created_at ASC",
-        )?;
-        let comments = cstmt
-            .query_map(params![moment_id], |r| {
-                Ok(json!({
-                    "comment_id": r.get::<_, String>(0)?,
-                    "author_id": r.get::<_, String>(1)?,
-                    "reply_to_comment_id": r.get::<_, String>(2)?,
-                    "depth": r.get::<_, i64>(3)?,
-                    "text": r.get::<_, String>(4)?,
-                    "created_at": r.get::<_, i64>(5)?,
-                }))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let comments = {
+            let conn = self.lock();
+            let mut cstmt = conn.prepare(
+                "SELECT id,author_id,parent_id,depth,text,created_at FROM moment_comments
+                 WHERE moment_id=?1 AND state='active' ORDER BY created_at ASC",
+            )?;
+            let rows: Vec<Value> = cstmt
+                .query_map(params![moment_id], |r| {
+                    Ok(json!({
+                        "comment_id": r.get::<_, String>(0)?,
+                        "author_id": r.get::<_, String>(1)?,
+                        "reply_to_comment_id": r.get::<_, String>(2)?,
+                        "depth": r.get::<_, i64>(3)?,
+                        "text": r.get::<_, String>(4)?,
+                        "created_at": r.get::<_, i64>(5)?,
+                    }))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
         let mut out = m;
         out["comments"] = json!(comments);
         Ok(out)
@@ -256,10 +268,10 @@ impl Content {
     }
 
     /// 点赞（幂等）：唯一主键 + 事务内重算计数。
-    pub fn moment_like(&self, viewer: &str, moment_id: &str) -> Result<Value> {
+    pub async fn moment_like(&self, viewer: &str, moment_id: &str) -> Result<Value> {
+        self.assert_moment_visible(viewer, moment_id).await?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_moment_visible(&tx, viewer, moment_id)?;
         tx.execute(
             "INSERT OR IGNORE INTO moment_likes(moment_id,user_id,created_at) VALUES(?1,?2,?3)",
             params![moment_id, viewer, self.now()],
@@ -269,10 +281,10 @@ impl Content {
         Ok(json!({ "liked": true, "like_count": count }))
     }
 
-    pub fn moment_unlike(&self, viewer: &str, moment_id: &str) -> Result<Value> {
+    pub async fn moment_unlike(&self, viewer: &str, moment_id: &str) -> Result<Value> {
+        self.assert_moment_visible(viewer, moment_id).await?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_moment_visible(&tx, viewer, moment_id)?;
         tx.execute(
             "DELETE FROM moment_likes WHERE moment_id=?1 AND user_id=?2",
             params![moment_id, viewer],
@@ -283,7 +295,7 @@ impl Content {
     }
 
     /// 评论（层级 ≤2，reply 必须同一条朋友圈）。
-    pub fn moment_comment(
+    pub async fn moment_comment(
         &self,
         viewer: &str,
         moment_id: &str,
@@ -292,9 +304,9 @@ impl Content {
     ) -> Result<Value> {
         let text = text.trim();
         validate_moment_comment_text(text)?;
+        self.assert_moment_visible(viewer, moment_id).await?;
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_moment_visible(&tx, viewer, moment_id)?;
         let (parent_id, depth) = resolve_comment_parent(&tx, moment_id, reply_to)?;
         let cid = crate::new_id("cmt");
         let now = self.now();
@@ -339,24 +351,29 @@ impl Content {
     }
 
     /// 相册：按 owner 取其带媒体的朋友圈，逐条读时授权。
-    pub fn moment_album(&self, viewer: &str, owner_id: &str, limit: i64) -> Result<Value> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
-             FROM moments WHERE state='active' AND author_id=?1 AND media_ids <> '[]'
-             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
-        )?;
-        let rows = stmt.query_map(params![owner_id, limit.clamp(1, 100)], map_moment)?;
+    pub async fn moment_album(&self, viewer: &str, owner_id: &str, limit: i64) -> Result<Value> {
+        let rows: Vec<Value> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id,author_id,text,visibility,audience_group,media_ids,like_count,comment_count,created_at,rowid
+                 FROM moments WHERE state='active' AND author_id=?1 AND media_ids <> '[]'
+                 ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+            )?;
+            let mapped = stmt.query_map(params![owner_id, limit.clamp(1, 100)], map_moment)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let mut items = Vec::new();
-        for row in rows {
-            let m = row?;
+        let rel = &*self.relations;
+        for m in rows {
             if moment_visible(
                 viewer,
                 owner_id,
                 m["visibility"].as_str().unwrap_or_default(),
                 m["audience_group"].as_str().unwrap_or_default(),
-                &*self.relations,
-            ) {
+                rel,
+            )
+            .await
+            {
                 items.push(m);
             }
         }
@@ -374,14 +391,10 @@ impl Content {
     }
 
     /// 断言朋友圈对 viewer 可见（点赞/评论前）；不存在/无权统一 404。
-    fn assert_moment_visible(
-        &self,
-        conn: &Connection,
-        viewer: &str,
-        moment_id: &str,
-    ) -> Result<()> {
-        let row = conn
-            .query_row(
+    async fn assert_moment_visible(&self, viewer: &str, moment_id: &str) -> Result<()> {
+        let row = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
                 params![moment_id],
                 |r| {
@@ -394,9 +407,13 @@ impl Content {
                 },
             )
             .optional()?
-            .ok_or_else(|| ContentError::NotFound("朋友圈不存在".into()))?;
-        let (author, vis, group, state) = row;
-        if state != "active" || !moment_visible(viewer, &author, &vis, &group, &*self.relations) {
+        };
+        let Some((author, vis, group, state)) = row else {
+            return Err(ContentError::NotFound("朋友圈不存在".into()));
+        };
+        if state != "active"
+            || !moment_visible(viewer, &author, &vis, &group, &*self.relations).await
+        {
             return Err(ContentError::NotFound("朋友圈不存在".into()));
         }
         Ok(())

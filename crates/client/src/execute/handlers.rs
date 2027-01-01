@@ -530,6 +530,55 @@ pub(super) const HANDLERS: &[(&str, Handler)] = &[
             Some(&json!({ "msg_id": msg_id })),
         )
     }),
+    ("msg.secret.send", |_ex, http, p| {
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        let peer = str_param(p, "peer")?;
+        let sender_device = str_param(p, "sender_device")?;
+        let pre_key = p
+            .get("pre_key")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| "缺少参数 pre_key".to_string())?;
+        let body = str_param(p, "body")?;
+        let key = str_param(p, "idempotency_key")?;
+        http.post_idempotent(
+            &format!("/api/conv/{conv}/secret/send"),
+            &json!({
+                "peer": peer, "sender_device": sender_device,
+                "pre_key": pre_key, "body": body, "idempotency_key": key,
+            }),
+            key,
+        )
+    }),
+    ("msg.typing", |_ex, http, p| {
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        http.expect_json(
+            "POST",
+            &format!("/api/conv/{conv}/typing"),
+            Some(&json!({})),
+        )
+    }),
+    ("msg.receipt.read", |_ex, http, p| {
+        let conv = path_conv(str_param(p, "conv")?, "conv")?;
+        let msg_id = str_param(p, "msg_id")?;
+        http.expect_json(
+            "POST",
+            &format!("/api/conv/{conv}/receipt/read"),
+            Some(&json!({ "msg_id": msg_id })),
+        )
+    }),
+    ("msg.forward.merge", |_ex, http, p| {
+        let to = path_conv(str_param(p, "to_conv")?, "to_conv")?;
+        let msg_ids = p
+            .get("msg_ids")
+            .cloned()
+            .ok_or_else(|| "缺少参数 msg_ids".to_string())?;
+        let key = str_param(p, "idempotency_key")?;
+        http.post_idempotent(
+            &format!("/api/conv/{to}/forward/merge"),
+            &json!({ "to_conv": to, "msg_ids": msg_ids, "idempotency_key": key }),
+            key,
+        )
+    }),
 ];
 
 // ── 参数与编码辅助（handler 专用；测试经 execute.rs 再导出引用）──

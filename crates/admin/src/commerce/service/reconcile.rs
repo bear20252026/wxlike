@@ -3,14 +3,14 @@ use super::*;
 use crate::commerce::helpers::{domain, to_diff};
 
 impl CommerceService {
-    pub fn diffs(&self, batch: Option<&str>) -> Result<Vec<ReconDiff>> {
-        Ok(domain(self.domain.recon_exceptions_for_admin(batch))?
+    pub async fn diffs(&self, batch: Option<&str>) -> Result<Vec<ReconDiff>> {
+        Ok(domain(self.domain.recon_exceptions_for_admin(batch).await)?
             .into_iter()
             .map(to_diff)
             .collect())
     }
 
-    pub fn resolve_diff(
+    pub async fn resolve_diff(
         &self,
         actor: &str,
         role: Role,
@@ -33,7 +33,8 @@ impl CommerceService {
         }
         let diff_id = crate::target::check_target(diff_id)?;
         let before = self
-            .diffs(None)?
+            .diffs(None)
+            .await?
             .into_iter()
             .find(|d| d.id == diff_id)
             .ok_or(AdminError::NotFound)?;
@@ -45,7 +46,8 @@ impl CommerceService {
         }
         let after = to_diff(domain(
             self.domain
-                .resolve_recon_for_admin(actor, &diff_id, decision, note),
+                .resolve_recon_for_admin(actor, &diff_id, decision, note)
+                .await,
         )?);
         self.audit.append(
             Draft::new(

@@ -3,7 +3,7 @@ use super::super::helpers::csv_cell;
 use super::*;
 
 impl CommerceService {
-    pub fn export_orders(
+    pub async fn export_orders(
         &self,
         actor: &str,
         role: Role,
@@ -13,7 +13,7 @@ impl CommerceService {
     ) -> Result<String> {
         auth::require(role, Resource::Order, Action::ExportPii)?;
         self.stepup.require(actor, Action::ExportPii)?;
-        let page = self.orders(scope, filter)?;
+        let page = self.orders(scope, filter).await?;
         let mut csv =
             String::from("order_id,merchant_id,internal_no,external_no,amount_cents,state\n");
         for o in &page.rows {

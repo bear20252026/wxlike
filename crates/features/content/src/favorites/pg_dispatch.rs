@@ -100,6 +100,7 @@ impl PgFavoritesDispatcher {
         let auth = self
             .messages
             .authoritative_message(viewer, &input.source_conv, &input.source_msg_id)
+            .await
             .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
             .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
         let record = self
@@ -231,7 +232,8 @@ impl PgFavoritesDispatcher {
                     &moment.visibility,
                     &moment.audience_group,
                     rel,
-                );
+                )
+                .await;
                 (visible, moment.text)
             }
             "video" => {
@@ -245,7 +247,7 @@ impl PgFavoritesDispatcher {
                 if video.state != "published" && video.author_id != viewer {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = public_content_visible(viewer, &video.author_id, rel);
+                let visible = public_content_visible(viewer, &video.author_id, rel).await;
                 (visible, video.caption)
             }
             "article" => {
@@ -259,7 +261,7 @@ impl PgFavoritesDispatcher {
                 if article.state != "published" && article.author_id != viewer {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = public_content_visible(viewer, &article.author_id, rel);
+                let visible = public_content_visible(viewer, &article.author_id, rel).await;
                 (visible, article.title)
             }
             "status" => {
@@ -273,7 +275,7 @@ impl PgFavoritesDispatcher {
                 if status.state != "active" {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = status_visible(viewer, &status.owner_id, &status.audience, rel);
+                let visible = status_visible(viewer, &status.owner_id, &status.audience, rel).await;
                 (visible, status.text)
             }
             other => {

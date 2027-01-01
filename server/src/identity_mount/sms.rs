@@ -12,7 +12,6 @@ use wxlike_api::client_ip::TrustedClientIp;
 use wxlike_core::e2ee::PreKeyBundle;
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
-use wxlike_platform::storage::sql_port::StorageSqlExec;
 use wxlike_platform::{AccountSessions, PlatformError, PlatformState, SessionPair};
 use wxlike_security::device_keys;
 use wxlike_security::device_keys_pg;
@@ -146,10 +145,10 @@ pub(super) async fn login_challenge(
     let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     let pepper = identity_pepper(&s.pepper);
     let result = db_value(&s.platform, move |conn| async move {
-        let exec = StorageSqlExec(&conn);
+        let exec = &conn;
         {
             let issued = sms_channel::issue_and_deliver_with(
-                &exec,
+                exec,
                 &UnconfiguredSmsSender,
                 &sms_channel::IssueAndDeliverInput {
                     phone_raw: &params.phone,
@@ -183,8 +182,8 @@ async fn verify_login_phone(
 ) -> Result<String, Response> {
     let pepper = identity_pepper(&s.pepper);
     let verified = db_value(&s.platform, move |conn| async move {
-        let exec = StorageSqlExec(&conn);
-        match login_challenge::verify_with(&exec, &challenge_id, &code, &pepper, now_ms()).await {
+        let exec = &conn;
+        match login_challenge::verify_with(exec, &challenge_id, &code, &pepper, now_ms()).await {
             Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
             Err(e) => Err(id_error_response(&e)),
         }
@@ -298,9 +297,9 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
     let challenge_phone = match db_value(&s.platform, {
         let cid = challenge_id.clone();
         move |conn| async move {
-            let exec = StorageSqlExec(&conn);
+            let exec = &conn;
             {
-                login_challenge::challenge_phone_with(&exec, &cid)
+                login_challenge::challenge_phone_with(exec, &cid)
                     .await
                     .map_err(|e| id_error_response(&e))
                     .and_then(|opt| match opt {
@@ -418,7 +417,8 @@ async fn rotate_sqlite_blocking(
 ///
 /// * PG：原生 async [`device_keys_pg::rotate_pg`]（事务内 `FOR UPDATE` + epoch
 ///   CAS，写 `security_rotation` 审计），在 async handler 直接 await，不经过阻塞池；
-/// * SQLite：既有同步 [`device_keys::rotate`] 经 `spawn_blocking` + 连接守卫执行。
+/// * SQLite：既有同步 [`device_keys::rotate`] 经 `Db::blocking()` 阻塞池闭包执行，
+///   守卫在闭包内部取得并释放，不跨 await。
 ///
 /// 成功回 200 + 新 epoch；错误分类 400/404/409/500，不回显内部细节。
 pub(super) async fn keys_rotate(

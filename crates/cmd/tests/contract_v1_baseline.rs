@@ -39,7 +39,7 @@ use wxlike_cmd::domains::{entries, EntryState};
 /// 补 `GET /api/groups/{id}/mute-all` 读取端点，缺口不再是缺口）。
 /// 媒体分片上传执行链接入：+ 1 条 `media.upload.part` = **51**（CLI `--file`
 /// 切片同步契约；该命令的覆盖入口登记在 `data/entries/media.json`）。
-const BASELINE_COMMANDS: usize = 51;
+const BASELINE_COMMANDS: usize = 55;
 /// contract-v1 冻结的入口条数（评论核实的第 2 条）。
 /// `#316`：64 + 新增 4 条 relations 入口（2 条 blocked 翻成 automated，
 /// 另外 4 条命令各需一条自己的入口）= 68；
@@ -50,7 +50,7 @@ const BASELINE_COMMANDS: usize = 51;
 ///
 /// 最后一笔是 `#319`：加 5 条（media 两条 blocked 拆成七条 automated，其中两条翻转就地、其余新加）= **81**。
 /// `media.upload.part` 分片上传补登记一条 automated 入口 = **82**。
-const BASELINE_ENTRIES: usize = 82;
+const BASELINE_ENTRIES: usize = 86;
 /// 覆盖表的三态基线：automated / blocked / host_only（评论核实的第 2 条）。
 /// `#316`：automated 26→32（六条新命令各登记一次）、blocked 33→31
 /// （翻掉的是 `好友列表与新朋友`、`好友申请处理` 两条，G02 #108），
@@ -64,7 +64,7 @@ const BASELINE_ENTRIES: usize = 82;
 /// `#318` 缺口收口：automated 49→50、blocked 27→26（翻掉
 /// `全员禁言状态查询` 一条，入口总数不变——它本就在表里占着一条）。
 /// `media.upload.part` 新增一条 automated 入口：automated 50→51（blocked/host 不变）。
-const BASELINE_AUTOMATED: usize = 51;
+const BASELINE_AUTOMATED: usize = 55;
 const BASELINE_BLOCKED: usize = 26;
 const BASELINE_HOST_ONLY: usize = 5;
 /// 业务域个数（`domains.json` 的 domains 数组）。
@@ -124,6 +124,10 @@ const BASELINE_IDS: [&str; BASELINE_COMMANDS] = [
     "media.object.revoke",
     "group.kick",
     "msg.recall",
+    "msg.secret.send",
+    "msg.typing",
+    "msg.receipt.read",
+    "msg.forward.merge",
 ];
 
 /// 按业务域分组的 id 清单：#316/#317/#318/#319 各自独占一组时，
@@ -272,8 +276,8 @@ fn contract_v1_entries_per_domain_are_frozen() {
         ("content", 7),
         // #319：media 由 10 涨到 15（两条 blocked 拆成 7 条 automated）
         ("media", 16),
-        // #318：messaging 由 19 涨到 22（`群公告与全员禁言` 拆成 4 条）
-        ("messaging", 22),
+        // B2：messaging 由 22 涨到 26（秘密密文/typing/已读回执/合并转发各一条入口）
+        ("messaging", 26),
         ("miniprogram", 4),
         ("payment", 5),
         // #316：relations 由 10 条入口涨到 14（6 条新命令各一条入口，
@@ -302,7 +306,7 @@ fn contract_v1_commands_per_domain_are_frozen() {
         ("group", 9),
         ("me", 2),
         ("media", 8),
-        ("msg", 6),
+        ("msg", 10),
         ("video", 6),
     ];
     let pairs: Vec<(&str, usize)> = ids_by_domain().iter().map(|(k, v)| (*k, v.len())).collect();
@@ -322,7 +326,7 @@ fn contract_v1_commands_per_domain_are_frozen() {
 fn contract_v1_tool_surface_is_commands_plus_meta() {
     const META_TOOLS: [&str; 4] = ["im_list_commands", "im_execute", "im_inspect", "im_jobs"];
     let surface = META_TOOLS.len() + catalog::CATALOG.len();
-    assert_eq!(surface, 55, "tools/list 的面：51 条命令 + 4 个元工具");
+    assert_eq!(surface, 59, "tools/list 的面：55 条命令 + 4 个元工具");
     assert_eq!(
         catalog::CATALOG.len(),
         BASELINE_COMMANDS,
@@ -531,4 +535,4 @@ fn contract_v1_generated_surface_digest_is_frozen() {
 /// 红（coverage C11）。改为 `Param::opt` 后，catalog 声明、params 串、执行器读取
 /// 三者一致；命令数、参数集合、其余参数 required 标记与覆盖表计数均不变。
 const GENERATED_SURFACE_SHA256: &str =
-    "be8d868a676f8d32358f52a83ef4f616e6342cfe75dadf1814df68c833b391f3";
+    "aa906535f54b88acde277aa09e13fdc6e320966c809256b8ec200fb6a7643c8e";

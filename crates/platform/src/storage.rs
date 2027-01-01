@@ -456,9 +456,52 @@ impl SqliteStorage {
         Ok(storage)
     }
 
-    /// 互斥锁守卫。`Db::lock()` 直接转发，既有同步调用方零改动。
-    pub fn lock(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// SQLite 维护段（启动迁移 / 停机 checkpoint）：闭包在存储层内部取守卫，
+    /// 守卫不离开存储层，调用方拿不到跨 `.await` 的 `MutexGuard`。
+    pub(crate) fn with_conn<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut guard)
+    }
+
+    /// 停机 WAL checkpoint：守卫与重试循环都在存储层内部，不向外暴露同步锁入口。
+    ///
+    /// 停机时 worker 循环内可能仍有 detached `spawn_blocking` 短写段在途；
+    /// `wal_checkpoint(TRUNCATE)` 遇写者占用返回 busy=1，这里有限重试等待写者
+    /// 释放（等价等在途写落盘后再截断）。超时仍忙则记录并继续关闭（WAL 下次
+    /// 启动重放，不阻塞停机）。错误只记录、不上抛：关闭路径不该因磁盘问题卡住。
+    pub(crate) fn checkpoint_wal(&self) -> Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let outcome = self.with_conn(|c| {
+                let busy = c
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .map_err(PlatformError::from)?;
+                Ok(busy)
+            });
+            match outcome {
+                Ok(0) => return Ok(()),
+                Ok(1) => {
+                    if std::time::Instant::now() >= deadline {
+                        tracing::warn!("WAL checkpoint 等待写者超时（继续关闭，WAL 下次启动重放）");
+                        return Ok(());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Ok(other) => {
+                    tracing::warn!("WAL checkpoint 异常 busy={other}（继续关闭）");
+                    return Ok(());
+                }
+                Err(err) => {
+                    tracing::warn!(%err, "WAL checkpoint 失败（继续关闭）");
+                    return Ok(());
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -686,10 +729,11 @@ impl Storage for SqliteStorage {
     }
 
     fn health(&self) -> Result<()> {
-        let c = self.lock();
-        c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
-            .map(|_| ())
-            .map_err(PlatformError::from)
+        self.with_conn(|c| {
+            c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                .map(|_| ())
+                .map_err(PlatformError::from)
+        })
     }
 
     fn acquire(&self) -> StorageConnection {

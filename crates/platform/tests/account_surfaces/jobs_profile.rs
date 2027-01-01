@@ -27,7 +27,8 @@ async fn jobs_are_listed_for_the_owner_only() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         1,
         "作业确实挂在 alice 名下"
     );
@@ -36,7 +37,8 @@ async fn jobs_are_listed_for_the_owner_only() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1",
             &_bob
-        ),
+        )
+        .await,
         0
     );
 
@@ -90,11 +92,11 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["name"], "Rosa2");
     assert_eq!(
-        text(&st, "SELECT name FROM users WHERE id = ?1", &uid),
+        text(&st, "SELECT name FROM users WHERE id = ?1", &uid).await,
         "Rosa2"
     );
     assert_eq!(
-        text(&st, "SELECT signature FROM users WHERE id = ?1", &uid),
+        text(&st, "SELECT signature FROM users WHERE id = ?1", &uid).await,
         "登机口 B12"
     );
 
@@ -132,7 +134,7 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(
-        text(&st, "SELECT name FROM users WHERE id = ?1", &uid),
+        text(&st, "SELECT name FROM users WHERE id = ?1", &uid).await,
         "Rosa2",
         "失败的补丁不该留下半套资料"
     );
@@ -154,7 +156,7 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        count(&st, "SELECT COUNT(*) FROM users WHERE id = ?1", &uid),
+        count(&st, "SELECT COUNT(*) FROM users WHERE id = ?1", &uid).await,
         1
     );
 
@@ -173,14 +175,14 @@ async fn profile_update_is_audited_atomic_and_refuses_a_dead_account() {
         "已注销账号按不存在处理：{err:?}"
     );
     assert_eq!(
-        text(&st, "SELECT name FROM users WHERE id = ?1", &uid),
+        text(&st, "SELECT name FROM users WHERE id = ?1", &uid).await,
         "Rosa2",
         "被拒绝的写一行都不该动"
     );
     // 清理作业跑完之后：行被匿名化，profile.update 仍然进不来
     st.run_account_jobs().await.unwrap();
     assert_eq!(
-        text(&st, "SELECT name FROM users WHERE id = ?1", &uid),
+        text(&st, "SELECT name FROM users WHERE id = ?1", &uid).await,
         format!("deleted-{uid}")
     );
     assert!(matches!(
@@ -235,7 +237,8 @@ async fn empty_results_are_reported_as_empty_not_fabricated() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &uid
-        ),
+        )
+        .await,
         0
     );
     assert_eq!(
@@ -243,7 +246,8 @@ async fn empty_results_are_reported_as_empty_not_fabricated() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1",
             &uid
-        ),
+        )
+        .await,
         0
     );
 }

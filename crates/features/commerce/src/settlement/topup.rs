@@ -17,7 +17,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、金额超限或供应商失败。
-    pub fn create_topup(
+    pub async fn create_topup(
         &self,
         actor: &str,
         amount: Money,
@@ -27,11 +27,12 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
         if let Some(pg) = &self.pg {
-            return pg.topup_create(self, actor, amount, business_key);
+            return pg.topup_create(self, actor, amount, business_key).await;
         }
         let intent_key = format!("topup:{business_key}");
-        let (intent, ticket) =
-            self.create_payment_intent(IntentDirection::Topup, actor, actor, amount, &intent_key)?;
+        let (intent, ticket) = self
+            .create_payment_intent(IntentDirection::Topup, actor, actor, amount, &intent_key)
+            .await?;
         let digest = topup_digest(
             actor,
             amount.minor(),
@@ -76,10 +77,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
+    pub async fn topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
         store::validate_id("actor", actor)?;
         if let Some(pg) = &self.pg {
-            return pg.topup_get(actor, topup_id);
+            return pg.topup_get(actor, topup_id).await;
         }
         let conn = self.lock();
         let topup = load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)?;
@@ -93,10 +94,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权查看或存储失败。
-    pub fn confirm_topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
+    pub async fn confirm_topup(&self, actor: &str, topup_id: &str) -> Result<Topup> {
         store::validate_id("actor", actor)?;
         if let Some(pg) = &self.pg {
-            return pg.topup_confirm(self, actor, topup_id);
+            return pg.topup_confirm(self, actor, topup_id).await;
         }
         let topup = {
             let conn = self.lock();
@@ -105,7 +106,7 @@ impl Commerce {
         if topup.actor_id != actor {
             return Err(CommerceError::Forbidden);
         }
-        let intent = self.payment_intent(actor, &topup.intent_id)?;
+        let intent = self.payment_intent(actor, &topup.intent_id).await?;
         let status = map_intent_status(intent.status);
         let now = self.now();
         let conn = self.lock();

@@ -7,7 +7,7 @@
 //!
 //! 覆盖三条链路：
 //!
-//! 1. `postgres_sms_challenge_verify_roundtrip_on_pg`：经 `Db::with_identity_exec`
+//! 1. `postgres_sms_challenge_verify_roundtrip_on_pg`：经 `Db::acquire()`
 //!    拿到 identity `SqlExec` 端口，用测试 sender 走 `sms_channel::issue_and_deliver_with`
 //!    生成挑战（PG 写 `identity_challenge`），再 `login_challenge::verify_with` 校验
 //!    通过并取回 E.164 手机号——证明 SMS challenge/verify 状态机在 PG 后端真实可用。
@@ -38,7 +38,6 @@ use tower::ServiceExt as _;
 use wxlike_identity::login_challenge;
 use wxlike_identity::qr_login;
 use wxlike_identity::sms_channel;
-use wxlike_platform::storage::sql_port::StorageSqlExec;
 use wxlike_platform::{Platform, PlatformOptions};
 use wxlike_server::identity_mount;
 
@@ -168,9 +167,9 @@ async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
 
     let (challenge_id, phone_e164) = {
         let conn = platform.db().acquire();
-        let exec = StorageSqlExec(&conn);
+        let exec = &conn;
         let issued = sms_channel::issue_and_deliver_with(
-            &exec,
+            exec,
             &OkSmsSender,
             &sms_channel::IssueAndDeliverInput {
                 phone_raw: &phone,
@@ -186,7 +185,7 @@ async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
         .await
         .expect("issue + deliver SMS challenge on PG");
         let verified =
-            login_challenge::verify_with(&exec, &issued.id, &issued.code, pepper, now + 1_000)
+            login_challenge::verify_with(exec, &issued.id, &issued.code, pepper, now + 1_000)
                 .await
                 .expect("verify SMS challenge on PG");
         (issued.id, verified.phone_e164)
@@ -249,9 +248,9 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
     let seed_now = now_ms();
     let cid = {
         let conn = platform.db().acquire();
-        let exec = StorageSqlExec(&conn);
+        let exec = &conn;
         let issued = sms_channel::issue_and_deliver_with(
-            &exec,
+            exec,
             &OkSmsSender,
             &sms_channel::IssueAndDeliverInput {
                 phone_raw: &seed_phone,
@@ -341,11 +340,11 @@ async fn postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg() {
         .expect("register approving actor");
     {
         let conn = platform.db().acquire();
-        let exec = StorageSqlExec(&conn);
-        qr_login::scan_with(&exec, &secret, &actor, now_ms())
+        let exec = &conn;
+        qr_login::scan_with(exec, &secret, &actor, now_ms())
             .await
             .expect("scan ticket");
-        qr_login::approve_with(&exec, &qr_id, &actor, now_ms())
+        qr_login::approve_with(exec, &qr_id, &actor, now_ms())
             .await
             .expect("approve ticket");
     }

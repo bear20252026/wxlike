@@ -144,6 +144,10 @@ public let actionCapabilities: [String: String] = [
     "media.object.revoke": "write",
     "group.kick": "destructive",
     "msg.recall": "destructive",
+    "msg.secret.send": "write",
+    "msg.typing": "write",
+    "msg.receipt.read": "write",
+    "msg.forward.merge": "write",
 ]
 
 /// 一条命令参数的规格（与 crates/cmd 的 Param 声明同源）。
@@ -213,6 +217,10 @@ public let actionParams: [String: [ParamSpec]] = [
     "media.object.revoke": [ParamSpec(name: "object_id", type: "String", required: true, note: "对象 id（内容 digest）")],
     "group.kick": [ParamSpec(name: "conv", type: "String", required: true, note: "群 id"), ParamSpec(name: "user_id", type: "String", required: true, note: "被移出的 user_id"), ParamSpec(name: "confirmation_token", type: "String", required: false, note: "确认令牌：先 prepare，再把令牌带回来")],
     "msg.recall": [ParamSpec(name: "conv", type: "String", required: true, note: "会话 id"), ParamSpec(name: "msg_id", type: "String", required: true, note: "消息 id"), ParamSpec(name: "confirmation_token", type: "String", required: false, note: "确认令牌：先 prepare，再把令牌带回来")],
+    "msg.secret.send": [ParamSpec(name: "conv", type: "String", required: true, note: "会话 id"), ParamSpec(name: "peer", type: "String", required: true, note: "接收方 user id"), ParamSpec(name: "sender_device", type: "String", required: true, note: "发送设备标识"), ParamSpec(name: "pre_key", type: "Bool", required: true, note: "是否建立会话的预密钥消息"), ParamSpec(name: "body", type: "String", required: true, note: "密文正文"), ParamSpec(name: "idempotency_key", type: "String", required: true, note: "幂等键")],
+    "msg.typing": [ParamSpec(name: "conv", type: "String", required: true, note: "会话 id")],
+    "msg.receipt.read": [ParamSpec(name: "conv", type: "String", required: true, note: "会话 id"), ParamSpec(name: "msg_id", type: "String", required: true, note: "已读上界消息 id")],
+    "msg.forward.merge": [ParamSpec(name: "to_conv", type: "String", required: true, note: "目标会话"), ParamSpec(name: "msg_ids", type: "[String]", required: true, note: "要合并转发的消息 id 列表"), ParamSpec(name: "idempotency_key", type: "String", required: true, note: "幂等键")],
 ]
 
 /// 解码一条命令结果；未知 status 返回 nil（跳过，不抛）。

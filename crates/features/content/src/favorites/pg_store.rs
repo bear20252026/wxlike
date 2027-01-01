@@ -249,6 +249,7 @@ impl PgFavoritesStore {
         }
         let visible = authority
             .visible(user_id, kind, source_id)
+            .await
             .map_err(map_authority_error)?;
         if !visible {
             return Err(PgFavoritesError::NotFound("对象不存在或无权收藏".into()));
@@ -256,6 +257,7 @@ impl PgFavoritesStore {
         let label = if snapshot_label.trim().is_empty() {
             authority
                 .snapshot_label(kind, source_id)
+                .await
                 .map_err(map_authority_error)?
         } else {
             snapshot_label.to_string()

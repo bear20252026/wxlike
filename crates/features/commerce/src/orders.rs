@@ -1,6 +1,6 @@
 //! 订单：支付成功与交付成功是两个状态，不互相代签。
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use wxlike_ledger::{Currency, Money};
@@ -61,7 +61,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、金额超限、幂等键冲突或存储失败。
-    pub fn create_order(
+    pub async fn create_order(
         &self,
         actor: &str,
         payee: &str,
@@ -80,7 +80,9 @@ impl Commerce {
             ));
         }
         if let Some(pg) = &self.pg {
-            return pg.order_create(self, actor, payee, quote_ref, amount, business_key);
+            return pg
+                .order_create(self, actor, payee, quote_ref, amount, business_key)
+                .await;
         }
         let digest = store::digest_hex(&[
             actor,
@@ -127,15 +129,20 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权支付、订单已取消、并发取消竞争或供应商失败。
-    pub fn pay_order(&self, actor: &str, order_id: &str, business_key: &str) -> Result<Order> {
+    pub async fn pay_order(
+        &self,
+        actor: &str,
+        order_id: &str,
+        business_key: &str,
+    ) -> Result<Order> {
         store::validate_key(business_key)?;
         if let Some(pg) = &self.pg {
-            return pg.order_pay(self, actor, order_id, business_key);
+            return pg.order_pay(self, actor, order_id, business_key).await;
         }
         // 同进程并发 pay_order 串行化：后到者在锁释放后重读终态幂等返回，
         // 并把"释放预留"的竞争限制在单个持有者内。
         let order_lock = self.order_payment_lock(order_id);
-        let _serial = order_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let _serial = order_lock.lock().await;
         let order = {
             let conn = self.lock();
             load(&conn, order_id)?.ok_or(CommerceError::NotFound)?
@@ -156,15 +163,17 @@ impl Commerce {
         // 并发支付同一订单时，create_payment_intent 的 `intent:{key}` 幂等重放会
         // 收敛到同一意图，避免不同 business_key 各建一张重复支付单。
         let intent = match order.payment_intent_id.as_deref() {
-            Some(intent_id) => self.payment_intent(actor, intent_id)?,
+            Some(intent_id) => self.payment_intent(actor, intent_id).await?,
             None => {
-                let (intent, _) = self.create_payment_intent(
-                    IntentDirection::Order,
-                    actor,
-                    &order.payee_id,
-                    order.amount,
-                    &format!("order:{}:pay", order.id),
-                )?;
+                let (intent, _) = self
+                    .create_payment_intent(
+                        IntentDirection::Order,
+                        actor,
+                        &order.payee_id,
+                        order.amount,
+                        &format!("order:{}:pay", order.id),
+                    )
+                    .await?;
                 intent
             }
         };
@@ -173,7 +182,7 @@ impl Commerce {
         if let Some(settled) = self.claim_order_payment(order_id, &intent.id, self.now())? {
             return Ok(settled);
         }
-        let paid_intent = match self.pay_payment_intent(actor, &intent.id) {
+        let paid_intent = match self.pay_payment_intent(actor, &intent.id).await {
             Ok(paid) => paid,
             Err(err) => {
                 // 供应商失败/超时：释放预留回到可取消的 created，再原样上抛错误。
@@ -191,7 +200,7 @@ impl Commerce {
     }
 
     /// 订单级进程内支付互斥锁（弱引用缓存，不随订单数无限增长）。
-    pub(crate) fn order_payment_lock(&self, order_id: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn order_payment_lock(&self, order_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .order_payment_locks
             .lock()
@@ -200,7 +209,7 @@ impl Commerce {
         if let Some(existing) = locks.get(order_id).and_then(|weak| weak.upgrade()) {
             return existing;
         }
-        let lock = Arc::new(Mutex::new(()));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(order_id.to_string(), Arc::downgrade(&lock));
         lock
     }
@@ -310,7 +319,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权操作、订单未支付、单号非法或状态不允许。
-    pub fn fulfil_order(
+    pub async fn fulfil_order(
         &self,
         operator: &str,
         order_id: &str,
@@ -319,7 +328,9 @@ impl Commerce {
         store::validate_id("operator", operator)?;
         store::validate_id("provider_ref", provider_order_ref)?;
         if let Some(pg) = &self.pg {
-            return pg.order_fulfil(self, operator, order_id, provider_order_ref);
+            return pg
+                .order_fulfil(self, operator, order_id, provider_order_ref)
+                .await;
         }
         let now = self.now();
         let mut guard = self.lock();
@@ -371,9 +382,9 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权取消、订单已支付/已交付/支付进行中或状态竞争失败。
-    pub fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
+    pub async fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
         if let Some(pg) = &self.pg {
-            return pg.order_cancel(self, actor, order_id);
+            return pg.order_cancel(self, actor, order_id).await;
         }
         let now = self.now();
         let mut guard = self.lock();
@@ -415,10 +426,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn order(&self, viewer: &str, order_id: &str) -> Result<Order> {
+    pub async fn order(&self, viewer: &str, order_id: &str) -> Result<Order> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.order_get(viewer, order_id);
+            return pg.order_get(viewer, order_id).await;
         }
         let conn = self.lock();
         let order = load(&conn, order_id)?.ok_or(CommerceError::NotFound)?;
@@ -432,13 +443,17 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn order_payment(&self, viewer: &str, order_id: &str) -> Result<Option<PaymentIntent>> {
+    pub async fn order_payment(
+        &self,
+        viewer: &str,
+        order_id: &str,
+    ) -> Result<Option<PaymentIntent>> {
         if let Some(pg) = &self.pg {
-            return pg.order_payment_get(self, viewer, order_id);
+            return pg.order_payment_get(self, viewer, order_id).await;
         }
-        let order = self.order(viewer, order_id)?;
+        let order = self.order(viewer, order_id).await?;
         match order.payment_intent_id {
-            Some(intent_id) => self.payment_intent(viewer, &intent_id).map(Some),
+            Some(intent_id) => self.payment_intent(viewer, &intent_id).await.map(Some),
             None => Ok(None),
         }
     }
@@ -599,7 +614,7 @@ mod tests {
         Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports).expect("commerce")
     }
 
-    fn create_test_order(c: &Commerce, key: &str) -> String {
+    async fn create_test_order(c: &Commerce, key: &str) -> String {
         c.create_order(
             "buyer",
             "seller",
@@ -607,28 +622,35 @@ mod tests {
             Money::from_minor(1_000, Currency::CNY),
             key,
         )
+        .await
         .expect("create order")
         .id
     }
 
     /// #669 #17：created -> cancelled 原子条件迁移成功，重复取消幂等。
-    #[test]
-    fn cancel_order_cas_transitions_created_and_is_idempotent() {
+    #[tokio::test]
+    async fn cancel_order_cas_transitions_created_and_is_idempotent() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-ok");
-        let cancelled = c.cancel_order("buyer", &id).expect("cancel created order");
+        let id = create_test_order(&c, "cancel-ok").await;
+        let cancelled = c
+            .cancel_order("buyer", &id)
+            .await
+            .expect("cancel created order");
         assert_eq!(cancelled.status, OrderStatus::Cancelled);
-        let again = c.cancel_order("buyer", &id).expect("idempotent cancel");
+        let again = c
+            .cancel_order("buyer", &id)
+            .await
+            .expect("idempotent cancel");
         assert_eq!(again.status, OrderStatus::Cancelled);
     }
 
     /// #669 #17 回归：并发支付赢家已把订单推进到 paid 时，取消的条件 UPDATE
     /// 影响 0 行，输者必须按终态报 IllegalTransition 且不得覆盖赢家状态。
     /// 旧实现不校验影响行数，会在回读时把 paid 单静默当取消成功返回。
-    #[test]
-    fn cancel_order_cas_loser_paid_order_is_rejected_and_unchanged() {
+    #[tokio::test]
+    async fn cancel_order_cas_loser_paid_order_is_rejected_and_unchanged() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-paid");
+        let id = create_test_order(&c, "cancel-paid").await;
         {
             let conn = c.lock();
             conn.execute(
@@ -637,21 +659,21 @@ mod tests {
             )
             .expect("simulate concurrent pay winner");
         }
-        let err = c.cancel_order("buyer", &id).unwrap_err();
+        let err = c.cancel_order("buyer", &id).await.unwrap_err();
         assert!(
             matches!(err, CommerceError::IllegalTransition(_)),
             "{err:?}"
         );
-        let stored = c.order("buyer", &id).expect("order");
+        let stored = c.order("buyer", &id).await.expect("order");
         assert_eq!(stored.status, OrderStatus::Paid, "输者不得覆盖赢家状态");
     }
 
     /// #669 #17：支付确认 CAS 的输者分类——已 paid 幂等返回；已 cancelled
     /// 报 Conflict，不得把取消单静默当已支付返回。
-    #[test]
-    fn confirm_order_paid_cas_loser_classifies_terminal_states() {
+    #[tokio::test]
+    async fn confirm_order_paid_cas_loser_classifies_terminal_states() {
         let c = commerce();
-        let id = create_test_order(&c, "pay-idem");
+        let id = create_test_order(&c, "pay-idem").await;
         let paid = c
             .confirm_order_paid(&id, "intent-1", 1_700_000_000_000)
             .expect("first confirm");
@@ -661,8 +683,8 @@ mod tests {
             .expect("idempotent confirm");
         assert_eq!(again.status, OrderStatus::Paid);
 
-        let id2 = create_test_order(&c, "pay-cancel");
-        c.cancel_order("buyer", &id2).expect("cancel");
+        let id2 = create_test_order(&c, "pay-cancel").await;
+        c.cancel_order("buyer", &id2).await.expect("cancel");
         let err = c
             .confirm_order_paid(&id2, "intent-2", 1_700_000_000_000)
             .unwrap_err();
@@ -671,22 +693,22 @@ mod tests {
 
     /// #679：订单已被支付意图认领（支付进行中）时，取消必须被拒且不能改动
     /// 订单的支付中态；否则取消会在扣款与确认之间插队，留下"已取消已扣款"。
-    #[test]
-    fn cancel_order_rejects_payment_in_progress_claim() {
+    #[tokio::test]
+    async fn cancel_order_rejects_payment_in_progress_claim() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-claim");
+        let id = create_test_order(&c, "cancel-claim").await;
         c.lock()
             .execute(
                 "UPDATE commerce_orders SET payment_intent_id = 'intent-live' WHERE id = ?1",
                 params![id],
             )
             .expect("simulate in-flight payment claim");
-        let err = c.cancel_order("buyer", &id).unwrap_err();
+        let err = c.cancel_order("buyer", &id).await.unwrap_err();
         assert!(
             matches!(err, CommerceError::IllegalTransition(_)),
             "{err:?}"
         );
-        let stored = c.order("buyer", &id).expect("order");
+        let stored = c.order("buyer", &id).await.expect("order");
         assert_eq!(stored.status, OrderStatus::Created);
         assert_eq!(stored.payment_intent_id.as_deref(), Some("intent-live"));
     }

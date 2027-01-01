@@ -190,6 +190,7 @@ fn classify_claim(row: &IdemRow, request_hash: &str, now: i64) -> ClaimDecision 
 #[cfg(test)]
 mod idem_core_tests {
     use super::*;
+    use crate::params;
     use crate::Platform;
 
     async fn claim(
@@ -280,17 +281,23 @@ mod idem_core_tests {
             .await
             .unwrap();
 
-        let conn = p.db().lock().unwrap();
-        let count = |key: &str| -> i64 {
-            conn.query_row(
-                "SELECT COUNT(*) FROM idempotency WHERE user_id = 'u' AND key = ?1",
-                rusqlite::params![key],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert_eq!(count("old"), 0, "过期 done 行必须被 GC");
-        assert_eq!(count("new"), 1, "未过期 done 行保留");
-        assert_eq!(count("busy"), 1, "in_progress 行不被 GC（租约接管负责）");
+        async fn count(p: &Platform, key: &str) -> i64 {
+            p.db()
+                .acquire()
+                .query_row(
+                    "SELECT COUNT(*) FROM idempotency WHERE user_id = 'u' AND key = ?1",
+                    params![key],
+                    |r| r.get::<_, i64>(0),
+                )
+                .await
+                .unwrap()
+        }
+        assert_eq!(count(&p, "old").await, 0, "过期 done 行必须被 GC");
+        assert_eq!(count(&p, "new").await, 1, "未过期 done 行保留");
+        assert_eq!(
+            count(&p, "busy").await,
+            1,
+            "in_progress 行不被 GC（租约接管负责）"
+        );
     }
 }

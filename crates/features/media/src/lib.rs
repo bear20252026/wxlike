@@ -255,14 +255,16 @@ impl MediaService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
 
     struct DenyAll;
 
+    #[async_trait]
     impl AudiencePort for DenyAll {
-        fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+        async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
             false
         }
-        fn may_read_group(&self, _: &str, _: &str) -> bool {
+        async fn may_read_group(&self, _: &str, _: &str) -> bool {
             false
         }
     }

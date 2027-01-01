@@ -66,7 +66,7 @@ impl AppState {
     /// 连 hub 与网络诊断都要用它：hub 只从凭据解析身份，不接受客户端自报
     /// `user_id`（issue #3）。测试与前端也不该直接拿整个 `Http`。
     pub fn auth_token(&self) -> Option<String> {
-        self.http().token.clone()
+        self.http().effective_token()
     }
 
     /// 恢复一次登录（重启后重新载入保存的凭据；命令层不做持久化）。

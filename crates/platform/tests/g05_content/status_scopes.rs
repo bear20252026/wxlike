@@ -128,12 +128,12 @@ async fn statuses_audience_background_expiry_and_reactions() {
 
     // 服务端到期：把 expires_at 拨到过去，sweep 清可见性并留审计
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "UPDATE statuses SET expires_at = 0 WHERE id = ?1",
             params![sid],
         )
+        .await
         .unwrap();
     assert_eq!(st.sweep_expired_statuses().await.unwrap(), 1);
     let gone = ok(&app, req("GET", "/api/statuses", None, Some(&bt))).await;
@@ -149,13 +149,13 @@ async fn statuses_audience_background_expiry_and_reactions() {
     );
     let audited: i64 = st
         .db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .query_row(
             "SELECT COUNT(*) FROM audit_log WHERE action = 'status_expire' AND target = ?1",
             params![sid],
             |r| r.get(0),
         )
+        .await
         .unwrap();
     assert_eq!(audited, 1);
 
@@ -192,7 +192,7 @@ async fn statuses_audience_background_expiry_and_reactions() {
 // 直接落库造数以精确控制 rowid 顺序 / 时间戳 / 清除位；HTTP 只负责注册与好友。
 // ---------------------------------------------------------------------------
 
-fn seed_status(
+async fn seed_status(
     st: &PlatformState,
     id: &str,
     owner: &str,
@@ -203,25 +203,25 @@ fn seed_status(
     cleared_at: Option<i64>,
 ) {
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO statuses(id, owner, kind, text, media_id, background_media_id,
                                   audience, version, created_at, updated_at, expires_at, cleared_at)
              VALUES(?1, ?2, 'text', ?3, '', '', ?4, 1, ?5, ?6, ?7, ?8)",
             params![id, owner, text, audience, updated_at, updated_at, expires_at, cleared_at],
         )
+        .await
         .unwrap();
 }
 
-fn seed_status_reaction(st: &PlatformState, status_id: &str, user_id: &str, now: i64) {
+async fn seed_status_reaction(st: &PlatformState, status_id: &str, user_id: &str, now: i64) {
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO status_reactions(status_id, user_id, created_at) VALUES(?1, ?2, ?3)",
             params![status_id, user_id, now],
         )
+        .await
         .unwrap();
 }
 
@@ -256,7 +256,8 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
         now - 7_000,
         future,
         None,
-    );
+    )
+    .await;
     seed_status(
         &st,
         "a000000000000002",
@@ -266,7 +267,8 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
         now - 1_000,
         future,
         None,
-    );
+    )
+    .await;
     seed_status(
         &st,
         "b000000000000001",
@@ -276,8 +278,9 @@ async fn statuses_feed_batch_keeps_latest_per_owner_reactions_and_order() {
         now - 4_000,
         future,
         None,
-    );
-    seed_status_reaction(&st, "a000000000000002", &bob, now);
+    )
+    .await;
+    seed_status_reaction(&st, "a000000000000002", &bob, now).await;
 
     let alice_feed = ok(&app, req("GET", "/api/statuses", None, Some(&at))).await;
     assert_eq!(
@@ -372,7 +375,8 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
         now - 1_000,
         future,
         None,
-    );
+    )
+    .await;
     seed_status(
         &st,
         "s-dave",
@@ -382,7 +386,8 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
         now - 2_000,
         future,
         None,
-    );
+    )
+    .await;
     seed_status(
         &st,
         "s-erin",
@@ -392,7 +397,8 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
         now - 3_000,
         future,
         None,
-    );
+    )
+    .await;
     // dave 的过期 / 已清除行是 inactive，不参与"每人最新一条"，也不得出现在 feed。
     seed_status(
         &st,
@@ -403,7 +409,8 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
         now - 4_000,
         now - 1,
         None,
-    );
+    )
+    .await;
     seed_status(
         &st,
         "s-dave-cleared",
@@ -413,7 +420,8 @@ async fn statuses_feed_batch_preserves_visibility_block_audience_expiry_clear() 
         now - 5_000,
         future,
         Some(now - 100),
-    );
+    )
+    .await;
 
     // bob：好友的 friends/public 可见，private 与过期/清除不可见。
     let bob_feed = ok(&app, req("GET", "/api/statuses", None, Some(&bt))).await;

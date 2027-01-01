@@ -26,6 +26,7 @@ mod common;
 
 use axum::http::StatusCode;
 use serde_json::json;
+use wxlike_platform::storage::params;
 use wxlike_platform::{AccountSessions, Platform};
 
 /// 契约 1：空 `device_name` 是 repo `insert` 的既定语义——原样绑定为空串。
@@ -45,11 +46,11 @@ async fn empty_device_name_is_persisted_verbatim_as_empty_text() {
 
     // 先释放 `db()` 守卫，再走门面（同一 std Mutex 不可重入）。
     let (device_name, name_is_null, device_id) = {
-        let conn = p.db().lock().expect("db lock");
+        let conn = p.db().acquire();
         conn.query_row(
             "SELECT device_name, device_name IS NULL, device_id \
              FROM sessions WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
-            rusqlite::params![uid],
+            params![uid],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -58,6 +59,7 @@ async fn empty_device_name_is_persisted_verbatim_as_empty_text() {
                 ))
             },
         )
+        .await
         .expect("latest session row")
     };
     assert_eq!(
@@ -86,13 +88,14 @@ async fn empty_device_id_is_persisted_verbatim_and_not_null() {
         .expect("create session with empty device_id");
 
     let (device_id, is_null) = {
-        let conn = p.db().lock().expect("db lock");
+        let conn = p.db().acquire();
         conn.query_row(
             "SELECT device_id, device_id IS NULL FROM sessions \
              WHERE user_id = ?1 ORDER BY rowid DESC LIMIT 1",
-            rusqlite::params![uid],
+            params![uid],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
+        .await
         .expect("latest session row")
     };
     assert_eq!(device_id, "");
@@ -175,13 +178,14 @@ async fn existing_session_with_empty_device_id_is_accepted_as_empty_device() {
     );
 
     let device_id = {
-        let conn = state.db().lock().expect("db lock");
+        let conn = state.db().acquire();
         conn.query_row(
             "SELECT device_id FROM identity_pref WHERE user_id = ?1 \
              ORDER BY seq DESC LIMIT 1",
-            rusqlite::params![uid],
+            params![uid],
             |r| r.get::<_, String>(0),
         )
+        .await
         .expect("preference row written")
     };
     assert_eq!(device_id, "", "空 device_id 必须原样写入偏好行");
@@ -207,12 +211,13 @@ async fn list_for_user_purges_expired_sessions_at_inclusive_boundary() {
     );
 
     let count: i64 = {
-        let conn = p.db().lock().expect("db lock");
+        let conn = p.db().acquire();
         conn.query_row(
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
-            rusqlite::params![uid],
+            params![uid],
             |r| r.get(0),
         )
+        .await
         .expect("count sessions")
     };
     assert_eq!(count, 0, "过期行必须从表里删除，不能只在内存列表中过滤");

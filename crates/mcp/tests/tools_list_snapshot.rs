@@ -1,6 +1,6 @@
 //! `tools/list` 的逐字节基线（#320 的替换门）。
 //!
-//! 口径：元工具 4 个（list / execute / inspect / jobs）+ catalog 51 条 = **55 个**。
+//! 口径：元工具 4 个（list / execute / inspect / jobs）+ catalog 55 条 = **59 个**。
 //!
 //! 翻新流程（别走自证循环）：基线里的旧项一律保留，新增项按契约手工插入，
 //! **不得**用被测 rmcp 的输出整体覆盖预期；改完更新下面的 SHA-256 并在提交里写理由。
@@ -46,7 +46,9 @@ const BASELINE: &str = include_str!("snapshots/tools_list.json");
 /// media.upload.start/complete 各补 duration_ms/waveform（服务端
 /// crates/features/media/src/uploads/core.rs validate_voice_upload_meta 读取校验）。
 /// 基线由 `wxlike-mcp --print-tools` 官方诊断入口重新生成，diff 仅含上述 4 条命令。
-const BASELINE_SHA256: &str = "9df52b75067fa6c7c307ca203a9c5444f47cb2bff0f63e8a2113d758cb086c90";
+/// B2 翻新：按 catalog 顺序在 msg-recall 之后插入 msg-secret-send / msg-typing /
+/// msg-receipt-read / msg-forward-merge 4 个工具；工具总数 55→59（55 条命令 + 4 个元工具）。
+const BASELINE_SHA256: &str = "f10da03c537787539de2fb38cad5bda1ec662bcc34faaefdde1611cea13d20a8";
 
 fn server() -> Server {
     let policy = Policy::none();
@@ -81,7 +83,7 @@ fn baseline_is_54_tools_and_matches_its_own_hash() {
         "快照文件被动过"
     );
     let base: Value = serde_json::from_str(BASELINE).expect("baseline json");
-    assert_eq!(base["tools"].as_array().expect("tools").len(), 55);
+    assert_eq!(base["tools"].as_array().expect("tools").len(), 59);
 }
 
 /// 诊断通道：逐字节。
@@ -117,7 +119,7 @@ fn tools_list_frame_matches_the_baseline() {
     );
 }
 
-/// 数量口径写死：51 条命令 + 4 个元工具，多的少的都算回归。
+/// 数量口径写死：55 条命令 + 4 个元工具，多的少的都算回归。
 #[test]
 fn tool_count_is_commands_plus_four_meta_tools() {
     let dump: Value = serde_json::from_str(&server().tools_dump()).expect("dump json");

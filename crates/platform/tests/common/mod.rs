@@ -38,12 +38,13 @@ pub fn platform() -> PlatformState {
 /// 仅验证非钱包域行为的注销 worker 测试。
 pub struct ZeroFundsGate;
 
+#[async_trait::async_trait]
 impl AccountFundsGate for ZeroFundsGate {
-    fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+    async fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
         Ok(0)
     }
 
-    fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+    async fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
         Ok(0)
     }
 }

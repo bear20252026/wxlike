@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 
 use common::{app, call, req, signup};
 
-use rusqlite::params;
+use wxlike_platform::params;
 
 use serde_json::json;
 

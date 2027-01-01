@@ -70,4 +70,34 @@ pub(super) const MESSAGING_ROUTES: &[Route] = &[
         path: "/api/conv/{conv}/recall",
         body: &["msg_id"],
     },
+    Route {
+        id: "msg.secret.send",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/secret/send",
+        body: &[
+            "peer",
+            "sender_device",
+            "pre_key",
+            "body",
+            "idempotency_key",
+        ],
+    },
+    Route {
+        id: "msg.typing",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/typing",
+        body: &[],
+    },
+    Route {
+        id: "msg.receipt.read",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/receipt/read",
+        body: &["msg_id"],
+    },
+    Route {
+        id: "msg.forward.merge",
+        method: HttpMethod::Post,
+        path: "/api/conv/{to_conv}/forward/merge",
+        body: &["to_conv", "msg_ids", "idempotency_key"],
+    },
 ];

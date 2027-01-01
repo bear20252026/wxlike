@@ -17,7 +17,17 @@ impl AppState {
         if !changed {
             return false;
         }
-        *self.http() = Http::new(next);
+        *self.http() = Arc::new(wxlike_client_native::HttpTransport::new(next));
+        // 旧 Session 的端口绑定旧传输；切服务器后丢弃会话句柄，让重连用新传输重开。
+        *self
+            .client_core
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self.client_core_started.store(false, Ordering::SeqCst);
+        *self
+            .client_core_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         self.clear_persisted_identity();
         true
     }

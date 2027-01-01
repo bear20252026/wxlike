@@ -15,7 +15,6 @@
 use wxlike_persistence::{NewSession, SessionRecord};
 
 use crate::error::{PlatformError, Result};
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::{params, OptionalExt as _, StorageConnection, StorageDialect, StorageRow};
 use wxlike_identity::refresh;
 use wxlike_identity::sqlport::{ColKind, SqlExec as _, SqlParam, SqlValue};
@@ -61,14 +60,16 @@ impl<'a> BackendSessionsRepo<'a> {
         Ok(())
     }
 
-    pub(in crate::domain) async fn find_by_token(&self, token: &str) -> Result<Option<SessionRecord>> {
+    pub(in crate::domain) async fn find_by_token(
+        &self,
+        token: &str,
+    ) -> Result<Option<SessionRecord>> {
         let sql = format!(
             "SELECT token, user_id, sid, device_id, device_name, ip, created_at, expires_at, last_seen, audience
              FROM {} WHERE token = ?1",
             self.table()
         );
-        self
-            .conn
+        self.conn
             .query_row(&sql, params![token], row_record)
             .await
             .optional()
@@ -136,8 +137,8 @@ impl<'a> BackendSessionsRepo<'a> {
             ))
             ?;
         let rows = stmt
-            .query_map(params![user_id], row_record).await
-            ?
+            .query_map(params![user_id], row_record)
+            .await?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -160,7 +161,11 @@ impl<'a> BackendSessionsRepo<'a> {
             .await
     }
 
-    pub(in crate::domain) async fn delete_expired_batch(&self, now: i64, limit: i64) -> Result<usize> {
+    pub(in crate::domain) async fn delete_expired_batch(
+        &self,
+        now: i64,
+        limit: i64,
+    ) -> Result<usize> {
         let t = self.table();
         self.conn
             .execute(
@@ -176,16 +181,26 @@ impl<'a> BackendSessionsRepo<'a> {
     pub(in crate::domain) async fn revoke_by_sid(&self, user_id: &str, sid: &str) -> Result<usize> {
         self.conn
             .execute(
-                &format!("DELETE FROM {} WHERE user_id = ?1 AND sid = ?2", self.table()),
+                &format!(
+                    "DELETE FROM {} WHERE user_id = ?1 AND sid = ?2",
+                    self.table()
+                ),
                 params![user_id, sid],
             )
             .await
     }
 
-    pub(in crate::domain) async fn revoke_others(&self, user_id: &str, keep_token: &str) -> Result<usize> {
+    pub(in crate::domain) async fn revoke_others(
+        &self,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize> {
         self.conn
             .execute(
-                &format!("DELETE FROM {} WHERE user_id = ?1 AND token <> ?2", self.table()),
+                &format!(
+                    "DELETE FROM {} WHERE user_id = ?1 AND token <> ?2",
+                    self.table()
+                ),
                 params![user_id, keep_token],
             )
             .await
@@ -207,7 +222,10 @@ impl<'a> BackendSessionsRepo<'a> {
     ) -> Result<usize> {
         self.conn
             .execute(
-                &format!("DELETE FROM {} WHERE sid = ?1 AND token <> ?2", self.table()),
+                &format!(
+                    "DELETE FROM {} WHERE sid = ?1 AND token <> ?2",
+                    self.table()
+                ),
                 params![sid, token],
             )
             .await
@@ -220,7 +238,10 @@ impl<'a> BackendSessionsRepo<'a> {
     ) -> Result<usize> {
         self.conn
             .execute(
-                &format!("DELETE FROM {} WHERE user_id = ?1 AND device_id = ?2", self.table()),
+                &format!(
+                    "DELETE FROM {} WHERE user_id = ?1 AND device_id = ?2",
+                    self.table()
+                ),
                 params![user_id, device_id],
             )
             .await
@@ -229,7 +250,10 @@ impl<'a> BackendSessionsRepo<'a> {
     pub(in crate::domain) async fn touch(&self, token: &str, now: i64) -> Result<usize> {
         self.conn
             .execute(
-                &format!("UPDATE {} SET last_seen = ?2 WHERE token = ?1", self.table()),
+                &format!(
+                    "UPDATE {} SET last_seen = ?2 WHERE token = ?1",
+                    self.table()
+                ),
                 params![token, now],
             )
             .await
@@ -243,14 +267,12 @@ pub(in crate::domain) async fn ensure_active_port(
     user_id: &str,
     now: i64,
 ) -> Result<()> {
-    wxlike_identity::governance::ensure_user_active_with(&StorageSqlExec(c), user_id, now)
+    wxlike_identity::governance::ensure_user_active_with(c, user_id, now)
         .await
-        .map_err(
-            |err| match err {
-                wxlike_identity::IdError::Forbidden(_) => PlatformError::Forbidden,
-                other => other.into(),
-            },
-        )
+        .map_err(|err| match err {
+            wxlike_identity::IdError::Forbidden(_) => PlatformError::Forbidden,
+            other => other.into(),
+        })
 }
 
 /// 认证入口专用查询：会话有效且账号未注销，才返回 `user_id`。
@@ -277,7 +299,8 @@ pub(in crate::domain) async fn lookup_live(
             crate::storage::params![token],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
-        .await.optional()?;
+        .await
+        .optional()?;
     match row {
         Some((user_id, expires)) if expires > now => {
             // 封禁按认证失败处理（不回 500）；其余存储错误继续上抛。
@@ -291,7 +314,8 @@ pub(in crate::domain) async fn lookup_live(
             c.execute(
                 "DELETE FROM sessions WHERE token = ?1",
                 crate::storage::params![token],
-            ).await?;
+            )
+            .await?;
             Ok(None)
         }
         None => Ok(None),
@@ -345,15 +369,7 @@ pub(in crate::domain) async fn issue_refresh_audience(
     audience: wxlike_identity::Audience,
     now: i64,
 ) -> Result<String> {
-    Ok(refresh::issue_default_with(
-        &StorageSqlExec(conn),
-        user_id,
-        sid,
-        device_id,
-        audience,
-        now,
-    )
-    .await?)
+    Ok(refresh::issue_default_with(conn, user_id, sid, device_id, audience, now).await?)
 }
 
 /// 作废一台设备的刷新链。
@@ -363,13 +379,7 @@ pub(in crate::domain) async fn revoke_device_refresh(
     device_id: &str,
     now: i64,
 ) -> Result<usize> {
-    Ok(refresh::revoke_device_with(
-        &StorageSqlExec(conn),
-        user_id,
-        device_id,
-        now,
-    )
-    .await?)
+    Ok(refresh::revoke_device_with(conn, user_id, device_id, now).await?)
 }
 
 /// 作废一个 sid 的刷新链。
@@ -378,7 +388,7 @@ pub(in crate::domain) async fn revoke_sid_refresh(
     sid: &str,
     now: i64,
 ) -> Result<usize> {
-    Ok(refresh::revoke_sid_with(&StorageSqlExec(conn), sid, now).await?)
+    Ok(refresh::revoke_sid_with(conn, sid, now).await?)
 }
 
 /// 授予一次 step-up（SQL 在 identity `step_up::grant_with`）。
@@ -389,14 +399,7 @@ pub(in crate::domain) async fn grant_step_up(
     purpose: &str,
     now: i64,
 ) -> Result<i64> {
-    Ok(wxlike_identity::step_up::grant_default_with(
-        &StorageSqlExec(conn),
-        user_id,
-        sid,
-        purpose,
-        now,
-    )
-    .await?)
+    Ok(wxlike_identity::step_up::grant_default_with(conn, user_id, sid, purpose, now).await?)
 }
 
 /// 消费一次 step-up。
@@ -407,14 +410,7 @@ pub(in crate::domain) async fn consume_step_up(
     purpose: &str,
     now: i64,
 ) -> Result<()> {
-    Ok(wxlike_identity::step_up::consume_with(
-        &StorageSqlExec(conn),
-        user_id,
-        sid,
-        purpose,
-        now,
-    )
-    .await?)
+    Ok(wxlike_identity::step_up::consume_with(conn, user_id, sid, purpose, now).await?)
 }
 
 /// 清空一个账号的全部 step-up。
@@ -428,11 +424,7 @@ pub(in crate::domain) async fn revoke_all_step_up(
     conn: &StorageConnection,
     user_id: &str,
 ) -> Result<usize> {
-    Ok(wxlike_identity::step_up::revoke_all_with(
-        &StorageSqlExec(conn),
-        user_id,
-    )
-    .await?)
+    Ok(wxlike_identity::step_up::revoke_all_with(conn, user_id).await?)
 }
 
 /// 会话的设备名：SQL 与行宽度在本函数；只做存储端口翻译。
@@ -444,7 +436,7 @@ pub(in crate::domain) async fn device_name_by_sid(
         "SELECT device_name FROM {} WHERE sid = ?1",
         session_table(conn)
     );
-    let row = StorageSqlExec(conn)
+    let row = conn
         .query(
             &sql,
             &[SqlParam::Text(sid.to_string())],
@@ -479,7 +471,7 @@ pub(in crate::domain) async fn device_id_by_token(
         "SELECT device_id FROM {} WHERE token = ?1",
         session_table(conn)
     );
-    let row = StorageSqlExec(conn)
+    let row = conn
         .query(
             &sql,
             &[SqlParam::Text(token.to_string())],
@@ -509,7 +501,7 @@ pub(in crate::domain) async fn update_sid(
         "UPDATE {} SET sid = ?2 WHERE token = ?1",
         session_table(conn)
     );
-    Ok(StorageSqlExec(conn)
+    Ok(conn
         .exec(
             &sql,
             &[
@@ -530,7 +522,7 @@ pub(in crate::domain) async fn delete_by_sid_except_token(
         "DELETE FROM {} WHERE sid = ?1 AND token <> ?2",
         session_table(conn)
     );
-    Ok(StorageSqlExec(conn)
+    Ok(conn
         .exec(
             &sql,
             &[
@@ -550,7 +542,9 @@ mod tests {
     use wxlike_persistence::NewSession;
 
     async fn count(conn: &StorageConnection, sql: &str) -> i64 {
-        conn.query_row(sql, params![], |r| r.get(0)).await.expect("count")
+        conn.query_row(sql, params![], |r| r.get(0))
+            .await
+            .expect("count")
     }
 
     async fn fresh_sessions_platform() -> (Platform, String) {
@@ -588,7 +582,10 @@ mod tests {
     #[tokio::test]
     async fn sqlite_repo_covers_insert_list_touch_and_revoke() {
         let platform = Platform::in_memory().expect("in-memory platform");
-        let user_id = platform.register("alice", "pw123456").await.expect("register");
+        let user_id = platform
+            .register("alice", "pw123456")
+            .await
+            .expect("register");
         let conn = platform.db().acquire();
         let repo = BackendSessionsRepo::new(&conn);
 
@@ -608,10 +605,18 @@ mod tests {
         .expect("insert");
 
         assert_eq!(
-            repo.find_by_token("t1").await.unwrap().unwrap().sid.as_deref(),
+            repo.find_by_token("t1")
+                .await
+                .unwrap()
+                .unwrap()
+                .sid
+                .as_deref(),
             Some("s1")
         );
-        assert_eq!(repo.sid_by_token("t1").await.unwrap().as_deref(), Some("s1"));
+        assert_eq!(
+            repo.sid_by_token("t1").await.unwrap().as_deref(),
+            Some("s1")
+        );
         assert_eq!(
             repo.device_name_by_sid("s1").await.unwrap().as_deref(),
             Some("phone")
@@ -631,7 +636,10 @@ mod tests {
         .await
         .expect("insert meta");
         assert_eq!(repo.touch("t1", 50).await.unwrap(), 1);
-        assert_eq!(repo.find_by_token("t1").await.unwrap().unwrap().last_seen, 50);
+        assert_eq!(
+            repo.find_by_token("t1").await.unwrap().unwrap().last_seen,
+            50
+        );
         assert_eq!(repo.revoke_by_sid(&user_id, "s1").await.unwrap(), 1);
         assert!(repo.find_by_token("t1").await.unwrap().is_none());
         let meta = count(
@@ -648,7 +656,8 @@ mod tests {
         let platform = Platform::in_memory().expect("in-memory platform");
         let user_id = platform
             .register("audience-tester", "pw123456")
-            .await.expect("register");
+            .await
+            .expect("register");
         let conn = platform.db().acquire();
         let repo = BackendSessionsRepo::new(&conn);
         for (token, audience) in [("user-token", "user"), ("admin-token", "admin")] {
@@ -669,7 +678,10 @@ mod tests {
         }
 
         assert_eq!(
-            lookup_live(&conn, "user-token", 100).await.unwrap().as_deref(),
+            lookup_live(&conn, "user-token", 100)
+                .await
+                .unwrap()
+                .as_deref(),
             Some(user_id.as_str())
         );
         assert_eq!(lookup_live(&conn, "admin-token", 100).await.unwrap(), None);
@@ -687,7 +699,11 @@ mod tests {
         assert_eq!(repo.delete_expired_batch(100, 0).await.unwrap(), 0);
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions").await, 4);
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100"
+            )
+            .await,
             3
         );
     }
@@ -703,7 +719,11 @@ mod tests {
         for want in [2, 1, 0] {
             assert_eq!(repo.delete_expired_batch(100, 1).await.unwrap(), 1);
             assert_eq!(
-                count(&conn, "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100").await,
+                count(
+                    &conn,
+                    "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100"
+                )
+                .await,
                 want
             );
         }
@@ -720,7 +740,11 @@ mod tests {
         seed_session(&repo, &user_id, "live", 200, "d3").await;
         assert_eq!(repo.delete_expired_batch(100, 1000).await.unwrap(), 2);
         assert_eq!(
-            count(&conn, "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100").await,
+            count(
+                &conn,
+                "SELECT COUNT(*) FROM sessions WHERE expires_at <= 100"
+            )
+            .await,
             0
         );
         assert_eq!(count(&conn, "SELECT COUNT(*) FROM sessions").await, 1);
@@ -797,7 +821,11 @@ mod tests {
         let (platform, _user_id) = fresh_sessions_platform().await;
         let conn = platform.db().acquire();
         let repo = BackendSessionsRepo::new(&conn);
-        assert!(repo.device_id_by_token("no-such-token").await.unwrap().is_none());
+        assert!(repo
+            .device_id_by_token("no-such-token")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     #[tokio::test]
@@ -819,7 +847,14 @@ mod tests {
             .expect("query");
         assert!(absent.is_none());
         let conn = db.acquire();
-        seed_session(&BackendSessionsRepo::new(&conn), &user_id, "free-empty", 100, "").await;
+        seed_session(
+            &BackendSessionsRepo::new(&conn),
+            &user_id,
+            "free-empty",
+            100,
+            "",
+        )
+        .await;
         let present = super::device_id_by_token(&conn, "free-empty")
             .await
             .expect("query");
@@ -860,7 +895,12 @@ mod tests {
         .await
         .expect("insert");
         assert_eq!(
-            repo.find_by_token("pgtest-t1").await.unwrap().unwrap().sid.as_deref(),
+            repo.find_by_token("pgtest-t1")
+                .await
+                .unwrap()
+                .unwrap()
+                .sid
+                .as_deref(),
             Some("pgtest-sid1")
         );
         assert_eq!(repo.list_for_user("pgtest-s1", 0).await.unwrap().len(), 1);
@@ -882,12 +922,18 @@ mod tests {
         )
         .await;
         assert_eq!(meta, 0);
-        conn.execute("DELETE FROM identity_session_token WHERE user_id = 'pgtest-s1'", params![])
-            .await
-            .ok();
-        conn.execute("DELETE FROM identity_user WHERE user_id = 'pgtest-s1'", params![])
-            .await
-            .ok();
+        conn.execute(
+            "DELETE FROM identity_session_token WHERE user_id = 'pgtest-s1'",
+            params![],
+        )
+        .await
+        .ok();
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id = 'pgtest-s1'",
+            params![],
+        )
+        .await
+        .ok();
     }
 
     #[tokio::test]
@@ -931,12 +977,18 @@ mod tests {
             .await,
             0
         );
-        conn.execute("DELETE FROM identity_session_token WHERE user_id = 'pgtx-s1'", params![])
-            .await
-            .ok();
-        conn.execute("DELETE FROM identity_user WHERE user_id = 'pgtx-s1'", params![])
-            .await
-            .ok();
+        conn.execute(
+            "DELETE FROM identity_session_token WHERE user_id = 'pgtx-s1'",
+            params![],
+        )
+        .await
+        .ok();
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id = 'pgtx-s1'",
+            params![],
+        )
+        .await
+        .ok();
     }
 
     #[tokio::test]
@@ -966,11 +1018,17 @@ mod tests {
         .await
         .expect("insert");
         assert!(repo.find_by_token("pgbe-t1").await.unwrap().is_some());
-        conn.execute("DELETE FROM identity_session_token WHERE user_id = 'pgbe-s1'", params![])
-            .await
-            .ok();
-        conn.execute("DELETE FROM identity_user WHERE user_id = 'pgbe-s1'", params![])
-            .await
-            .ok();
+        conn.execute(
+            "DELETE FROM identity_session_token WHERE user_id = 'pgbe-s1'",
+            params![],
+        )
+        .await
+        .ok();
+        conn.execute(
+            "DELETE FROM identity_user WHERE user_id = 'pgbe-s1'",
+            params![],
+        )
+        .await
+        .ok();
     }
 }

@@ -10,7 +10,6 @@
 use crate::domain::repo::sessions::BackendSessionsRepo;
 use crate::domain::repo::users::BackendUsersRepo;
 use crate::error::{PlatformError, Result};
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use crate::Platform;
 use wxlike_identity::refresh;
@@ -33,7 +32,7 @@ impl Platform {
                 .await?;
             return Ok(());
         };
-        match wxlike_identity::session::logout_with(&StorageSqlExec(&c), user_id, &sid, now).await {
+        match wxlike_identity::session::logout_with(&c, user_id, &sid, now).await {
             Ok(_) => Ok(()),
             // 摘要行在同事务内已不存在/归属不符：退化为按摘要删除，保持幂等 204。
             Err(wxlike_identity::IdError::NotFound(_)) => {
@@ -108,7 +107,7 @@ pub(crate) async fn revoke_access_on_replay(
     raw: &str,
     sid: &str,
 ) -> Result<()> {
-    if let Some(row) = refresh::find_with(&StorageSqlExec(c), raw).await? {
+    if let Some(row) = refresh::find_with(c, raw).await? {
         BackendSessionsRepo::new(c)
             .revoke_by_sid(&row.user_id, sid)
             .await?;

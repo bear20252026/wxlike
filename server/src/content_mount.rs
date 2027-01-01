@@ -28,6 +28,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -272,18 +273,15 @@ async fn content_action(
     }
 
     let content = Arc::clone(&state.content);
-    let action = action.clone();
-    let ran =
-        tokio::task::spawn_blocking(move || dispatch(&content, &action, &payload, &actor)).await;
+    let value = dispatch(&content, &action, &payload, &actor).await;
 
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match value {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(err) => {
             let status =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(err.body())).into_response()
         }
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 
@@ -354,8 +352,9 @@ struct PlatformReportAdapter {
     platform: PlatformState,
 }
 
+#[async_trait]
 impl ContentReportPort for PlatformReportAdapter {
-    fn create_report(
+    async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -365,14 +364,15 @@ impl ContentReportPort for PlatformReportAdapter {
     ) -> wxlike_content::Result<serde_json::Value> {
         let reason = wxlike_report::Reason::parse(reason)
             .ok_or_else(|| ContentError::BadInput("unknown report reason".into()))?;
-        let ticket = crate::legacy_sync::block_on_platform(ReportDesk::create_report(
+        let ticket = ReportDesk::create_report(
             self.platform.as_ref(),
             reporter,
             target_kind,
             target_id,
             reason,
             detail,
-        ))
+        )
+        .await
         .map_err(|e| ContentError::Internal(format!("举报工单创建失败: {e}")))?;
         Ok(serde_json::json!({
             "ticket_id": ticket.id,
@@ -394,10 +394,11 @@ pub(crate) struct PlatformRelationGraph {
     pub(crate) platform: PlatformState,
 }
 
+#[async_trait]
 impl RelationGraph for PlatformRelationGraph {
-    fn is_friend(&self, a: &str, b: &str) -> bool {
+    async fn is_friend(&self, a: &str, b: &str) -> bool {
         // 好友专属内容：关系查询失败时保守隐藏（fail-closed），不把存储故障当成"是好友"。
-        match crate::legacy_sync::block_on_platform(self.platform.are_friends(a, b)) {
+        match self.platform.are_friends(a, b).await {
             Ok(is_friend) => is_friend,
             Err(err) => {
                 tracing::warn!("content relation is_friend 查询失败，按非好友隐藏: {err}");
@@ -406,10 +407,10 @@ impl RelationGraph for PlatformRelationGraph {
         }
     }
 
-    fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
+    async fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
         // 分组可见性：经关系事实端口取该好友的分组标签。查询失败或无分组均返回 None
         // （content 可见性里 None != 受众分组，天然保守隐藏）。
-        match crate::legacy_sync::block_on_platform(self.platform.rel_friend_group(owner, friend)) {
+        match self.platform.rel_friend_group(owner, friend).await {
             Ok(group) => group,
             Err(err) => {
                 tracing::warn!("content relation friend_group 查询失败，按无分组处理: {err}");
@@ -418,13 +419,12 @@ impl RelationGraph for PlatformRelationGraph {
         }
     }
 
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         // 双向拉黑是安全闸门：任一方向查询失败都按"已拉黑"拒绝可见性（fail-closed），
         // 不能像旧实现那样 .unwrap_or(false) 在存储故障时放行被拉黑者。
-        blocked_either_decision(
-            crate::legacy_sync::block_on_platform(self.platform.is_blocked(a, b)),
-            crate::legacy_sync::block_on_platform(self.platform.is_blocked(b, a)),
-        )
+        let forward = self.platform.is_blocked(a, b).await;
+        let reverse = self.platform.is_blocked(b, a).await;
+        blocked_either_decision(forward, reverse)
     }
 }
 

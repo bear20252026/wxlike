@@ -107,6 +107,10 @@ export const ACTIONS = [
   { id: "media.object.revoke", capability: "write" },
   { id: "group.kick", capability: "destructive" },
   { id: "msg.recall", capability: "destructive" },
+  { id: "msg.secret.send", capability: "write" },
+  { id: "msg.typing", capability: "write" },
+  { id: "msg.receipt.read", capability: "write" },
+  { id: "msg.forward.merge", capability: "write" },
 ] as const;
 
 /** 已知 action id 集合。 */
@@ -165,6 +169,10 @@ export interface ActionParams {
   "media.object.revoke": { object_id: string };
   "group.kick": { conv: string; user_id: string; confirmation_token?: string };
   "msg.recall": { conv: string; msg_id: string; confirmation_token?: string };
+  "msg.secret.send": { conv: string; peer: string; sender_device: string; pre_key: boolean; body: string; idempotency_key: string };
+  "msg.typing": { conv: string };
+  "msg.receipt.read": { conv: string; msg_id: string };
+  "msg.forward.merge": { to_conv: string; msg_ids: string[]; idempotency_key: string };
 }
 
 /**

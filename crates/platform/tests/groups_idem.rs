@@ -17,6 +17,7 @@ use axum::http::StatusCode;
 use common::{app, call, platform, req, signup, PlatformRelExt};
 use futures_util::future::join_all;
 use serde_json::{json, Value};
+use wxlike_platform::storage::params;
 use wxlike_platform::PlatformState;
 
 /// 以可选 `Idempotency-Key` POST `/api/groups`。
@@ -37,35 +38,38 @@ async fn post_group(
 }
 
 /// 该 owner 的群行数（`groups.owner_uid`）。
-fn group_count(state: &PlatformState, owner: &str) -> i64 {
-    let conn = state.db().lock().expect("db lock");
+async fn group_count(state: &PlatformState, owner: &str) -> i64 {
+    let conn = state.db().acquire();
     conn.query_row(
         "SELECT COUNT(*) FROM groups WHERE owner_uid = ?1",
-        rusqlite::params![owner],
+        params![owner],
         |r| r.get(0),
     )
+    .await
     .expect("count groups")
 }
 
 /// 通用幂等表中某 `(user_id, key)` 的行数（含 in_progress/done）。
-fn idem_count(state: &PlatformState, user: &str, key: &str) -> i64 {
-    let conn = state.db().lock().expect("db lock");
+async fn idem_count(state: &PlatformState, user: &str, key: &str) -> i64 {
+    let conn = state.db().acquire();
     conn.query_row(
         "SELECT COUNT(*) FROM idempotency WHERE user_id = ?1 AND key = ?2",
-        rusqlite::params![user, key],
+        params![user, key],
         |r| r.get(0),
     )
+    .await
     .expect("count idempotency rows")
 }
 
 /// 通用幂等表中某 `(user_id, key)` 的 `done` 回执行数。
-fn idem_done_count(state: &PlatformState, user: &str, key: &str) -> i64 {
-    let conn = state.db().lock().expect("db lock");
+async fn idem_done_count(state: &PlatformState, user: &str, key: &str) -> i64 {
+    let conn = state.db().acquire();
     conn.query_row(
         "SELECT COUNT(*) FROM idempotency WHERE user_id = ?1 AND key = ?2 AND state = 'done'",
-        rusqlite::params![user, key],
+        params![user, key],
         |r| r.get(0),
     )
+    .await
     .expect("count done idempotency rows")
 }
 
@@ -99,8 +103,8 @@ async fn cross_user_same_key_creates_two_distinct_groups() {
     let group_b = body_b["group_id"].as_str().expect("group_id");
     assert_ne!(group_a, group_b, "跨用户同键必须建出两个不同的群");
 
-    assert_eq!(group_count(&state, &alice), 1, "alice 恰好一个群");
-    assert_eq!(group_count(&state, &bob), 1, "bob 恰好一个群");
+    assert_eq!(group_count(&state, &alice).await, 1, "alice 恰好一个群");
+    assert_eq!(group_count(&state, &bob).await, 1, "bob 恰好一个群");
 
     let mine_a = my_group_ids(&router, &token_a).await;
     let mine_b = my_group_ids(&router, &token_b).await;
@@ -162,9 +166,9 @@ async fn concurrent_same_key_creates_exactly_one_group() {
         1,
         "所有 200 响应必须回放同一个 group_id，实际: {ok_group_ids:?}"
     );
-    assert_eq!(group_count(&state, &alice), 1, "并发同键恰好 1 个群");
+    assert_eq!(group_count(&state, &alice).await, 1, "并发同键恰好 1 个群");
     assert_eq!(
-        idem_done_count(&state, &alice, &key),
+        idem_done_count(&state, &alice, &key).await,
         1,
         "幂等回执恰好一行 done"
     );
@@ -193,9 +197,13 @@ async fn crash_after_claim_rolls_back_and_retry_creates_once() {
     state.fault_inject_group_create(false);
 
     // 回滚后：群行与幂等占位都不存在（不会留下"建了群但无回执"）。
-    assert_eq!(group_count(&state, &alice), 0, "崩溃事务回滚，不得留下群行");
     assert_eq!(
-        idem_count(&state, &alice, &key),
+        group_count(&state, &alice).await,
+        0,
+        "崩溃事务回滚，不得留下群行"
+    );
+    assert_eq!(
+        idem_count(&state, &alice, &key).await,
         0,
         "崩溃事务回滚，不得留下占位行"
     );
@@ -210,9 +218,9 @@ async fn crash_after_claim_rolls_back_and_retry_creates_once() {
     assert_eq!(status2, StatusCode::OK, "replay: {body2}");
     assert_eq!(body2["group_id"], group_id, "重放必须返回同一个群");
 
-    assert_eq!(group_count(&state, &alice), 1, "重试后恰好 1 个群");
+    assert_eq!(group_count(&state, &alice).await, 1, "重试后恰好 1 个群");
     assert_eq!(
-        idem_done_count(&state, &alice, &key),
+        idem_done_count(&state, &alice, &key).await,
         1,
         "恰好一行 done 回执"
     );
@@ -249,7 +257,7 @@ async fn param_drift_returns_409_and_creates_nothing() {
         StatusCode::CONFLICT,
         "name drift must 409: {body2}"
     );
-    assert_eq!(group_count(&state, &alice), 1, "漂移请求不得建群");
+    assert_eq!(group_count(&state, &alice).await, 1, "漂移请求不得建群");
 
     // 成员集合漂移。
     let (status3, body3) = post_group(
@@ -264,7 +272,7 @@ async fn param_drift_returns_409_and_creates_nothing() {
         StatusCode::CONFLICT,
         "member drift must 409: {body3}"
     );
-    assert_eq!(group_count(&state, &alice), 1, "漂移请求不得建群");
+    assert_eq!(group_count(&state, &alice).await, 1, "漂移请求不得建群");
 
     // 原参数重试：命中首次回执回放。
     let (status4, body4) = post_group(
@@ -276,7 +284,7 @@ async fn param_drift_returns_409_and_creates_nothing() {
     .await;
     assert_eq!(status4, StatusCode::OK, "original params replay: {body4}");
     assert_eq!(body4["group_id"], group_id);
-    assert_eq!(group_count(&state, &alice), 1);
+    assert_eq!(group_count(&state, &alice).await, 1);
 }
 
 /// 5. TTL：把首次 done 回执的 `created_at` 改到 1970（模拟超过 24h），
@@ -300,11 +308,12 @@ async fn ttl_expired_record_is_gc_and_key_reclaimable() {
 
     // 模拟回执已过期：created_at 置 0（1970），远早于 now - 24h。
     {
-        let conn = state.db().lock().expect("db lock");
+        let conn = state.db().acquire();
         conn.execute(
             "UPDATE idempotency SET created_at = 0 WHERE user_id = ?1 AND key = ?2",
-            rusqlite::params![alice, key],
+            params![alice, key],
         )
+        .await
         .expect("age idempotency row");
     }
 
@@ -331,7 +340,7 @@ async fn ttl_expired_record_is_gc_and_key_reclaimable() {
     let group_new = body3["group_id"].as_str().expect("group_id");
     assert_ne!(group_new, group_old, "TTL 清理后同键必须能重新占位");
     assert_eq!(
-        group_count(&state, &alice),
+        group_count(&state, &alice).await,
         3,
         "旧群 + fresh 群 + 重新占位群"
     );

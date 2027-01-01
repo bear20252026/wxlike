@@ -100,15 +100,17 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
 
     // 库里的状态：failed + 有原因 + 没有产物地址
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed"
     );
     assert!(
-        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("storage"),
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job)
+            .await
+            .contains("storage"),
         "用户得能看到为什么没导出来"
     );
     assert_eq!(
-        text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job).await,
         "",
         "没写进仓就绝不该有产物地址"
     );
@@ -146,11 +148,11 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
     assert_ne!(job2, job, "失败的作业不该被当成在排的那一条");
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job2),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job2).await,
         "done"
     );
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed",
         "旧作业的状态不该被下一次成功改写"
     );
@@ -193,7 +195,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // 取消不该有任何副作用：库里仍是 queued
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "queued"
     );
 
@@ -212,7 +214,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     assert_eq!(reply["status"], "cancelled");
     assert_eq!(reply["download_ready"], false);
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "cancelled",
         "取消必须落到库里"
     );
@@ -250,7 +252,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         2
     );
 
@@ -284,7 +287,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
         "要给出可执行的理由: {err}"
     );
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &djob),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &djob).await,
         "queued",
         "被拒绝的取消一行都不该动"
     );
@@ -293,7 +296,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
             &uid2
-        ),
+        )
+        .await,
         0,
         "会话仍是撤销后的状态，没有被复活的半套"
     );
@@ -302,7 +306,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM users WHERE id = ?1 AND deleted_at IS NOT NULL",
             &uid2
-        ),
+        )
+        .await,
         1
     );
 }
@@ -344,7 +349,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_step_up WHERE user_id = ?1",
             &uid
-        ),
+        )
+        .await,
         0
     );
 
@@ -404,7 +410,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1 AND kind = 'export'",
             &uid
-        ),
+        )
+        .await,
         1,
         "第二次请求根本没进到排队环节"
     );
@@ -443,7 +450,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_step_up WHERE user_id = ?1",
             &uid2
-        ),
+        )
+        .await,
         0
     );
 }
@@ -535,12 +543,12 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     let (_, body) = request_export(&app, &at).await;
     let job = body["job_id"].as_str().unwrap().to_string();
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "UPDATE identity_job SET kind = 'deleet' WHERE id = ?1",
             params![job],
         )
+        .await
         .unwrap();
     let _ = st.run_account_jobs().await;
 

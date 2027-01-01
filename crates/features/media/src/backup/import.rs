@@ -444,8 +444,8 @@ impl MediaService {
     /// Copy an uploaded backup package into a private work file. The object is
     /// authorized as the caller's own upload, so a foreign object id cannot be
     /// passed to the importer.
-    pub fn stage_backup_object(&self, user_id: &str, object_id: &str) -> Result<PathBuf> {
-        let grant = self.authorize_read(user_id, object_id)?;
+    pub async fn stage_backup_object(&self, user_id: &str, object_id: &str) -> Result<PathBuf> {
+        let grant = self.authorize_read(user_id, object_id).await?;
         if grant.object.owner != user_id {
             return Err(MediaError::Forbidden);
         }
@@ -461,20 +461,24 @@ impl MediaService {
         Ok(path)
     }
 
-    pub fn verify_backup_object(&self, user_id: &str, object_id: &str) -> Result<BackupSummary> {
-        let path = self.stage_backup_object(user_id, object_id)?;
+    pub async fn verify_backup_object(
+        &self,
+        user_id: &str,
+        object_id: &str,
+    ) -> Result<BackupSummary> {
+        let path = self.stage_backup_object(user_id, object_id).await?;
         let result = self.verify_backup(&path);
         std::fs::remove_file(&path).ok();
         result
     }
 
-    pub fn import_backup_object(
+    pub async fn import_backup_object(
         &self,
         user_id: &str,
         device_id: &str,
         object_id: &str,
     ) -> Result<ImportOutcome> {
-        let path = self.stage_backup_object(user_id, object_id)?;
+        let path = self.stage_backup_object(user_id, object_id).await?;
         let result = self.import_backup(user_id, device_id, &path);
         std::fs::remove_file(&path).ok();
         result

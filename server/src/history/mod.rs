@@ -20,7 +20,8 @@ mod search_port;
 
 pub use archive_port::{HistoryArchivePort, PgHistoryArchiveAdapter, SqliteHistoryArchive};
 use handlers::{
-    forward_message, history_page, one_message, recall_message, search_messages, send_message,
+    forward_merge, forward_message, history_page, one_message, recall_message, search_messages,
+    send_message, send_read_receipt, send_secret_message, send_typing,
 };
 pub use search_port::{
     MessageSearchCandidate, MessageSearchPort, PgArchiveMessageSearch, TantivyMessageSearch,
@@ -111,6 +112,10 @@ pub fn history_routes(deps: Arc<HistoryDeps>) -> Router {
         .route("/api/conv/{conv_id}/send", post(send_message))
         .route("/api/conv/{conv_id}/recall", post(recall_message))
         .route("/api/conv/{conv_id}/forward", post(forward_message))
+        .route("/api/conv/{conv_id}/forward/merge", post(forward_merge))
+        .route("/api/conv/{conv_id}/secret/send", post(send_secret_message))
+        .route("/api/conv/{conv_id}/typing", post(send_typing))
+        .route("/api/conv/{conv_id}/receipt/read", post(send_read_receipt))
         .route("/api/conv/{conv_id}/msg/{msg_id}", get(one_message))
         // P0 会话内搜索（成员校验 + 服务端 keyset 分页）。
         .route("/api/conv/{conv_id}/search", get(conv_search::search))

@@ -215,11 +215,14 @@ async fn faucet_fund(
         amount,
         "dev faucet fund via commerce sandbox_credit (admin-authenticated)"
     );
-    match commerce.sandbox_credit(
-        user_id,
-        Money::from_minor(amount, Currency::CNY),
-        &business_key,
-    ) {
+    match commerce
+        .sandbox_credit(
+            user_id,
+            Money::from_minor(amount, Currency::CNY),
+            &business_key,
+        )
+        .await
+    {
         Ok(_) => (StatusCode::NO_CONTENT, String::new()),
         Err(err) => (
             StatusCode::UNPROCESSABLE_ENTITY,

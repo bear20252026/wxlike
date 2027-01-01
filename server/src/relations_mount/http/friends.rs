@@ -94,12 +94,11 @@ async fn create_request(
     authed: Authed,
     ApiJson(body): ApiJson<RequestBody>,
 ) -> std::result::Result<(StatusCode, Json<RequestRow>), ApiError> {
-    // ADR-28 样板 ②「关系写」：已改造。
+    // ADR-28 样板 ②「关系写」：已改造为 async 端口。
     //
-    // 改之前：`platform.send_friend_request(..)?` 直接在 handler 的 await 上下文里
-    // 拿 `db().lock()` 跑完整事务，占住一个 tokio worker 直到 SQL 结束。
-    // 现在：整段（拉黑闸门 → 目标存在 → 复用/插入 → 双向 contact_log）作为一个
-    // 整体进 `spawn_blocking`——事务边界一点没动，动的只是它跑在哪根线程上。
+    // 域调用经平台 `with_tx` 拿 owned `StorageConnection` 执行整段事务
+    // （拉黑闸门 → 目标存在 → 复用/插入 → 双向 contact_log），handler 只 `await`，
+    // 不持有同步连接守卫跨 await。
     let message = body.message.clone().unwrap_or_default();
     let me = authed.user_id.clone();
     let note_text = message.clone();

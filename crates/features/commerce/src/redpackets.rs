@@ -31,10 +31,10 @@ impl Commerce {
     ///
     /// id 非法、红包不存在、非会话成员、发送方自领、重复领取幂等命中之外的
     /// 状态冲突/过期/份额抢空，或存储/记账失败。
-    pub fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
+    pub async fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
         store::validate_id("user", user)?;
         if let Some(pg) = &self.pg {
-            return pg.redpacket_claim(self, user, packet_id);
+            return pg.redpacket_claim(self, user, packet_id).await;
         }
         let packet = {
             let conn = self.lock();
@@ -44,7 +44,10 @@ impl Commerce {
         if packet.sender_id == user {
             return Err(CommerceError::Forbidden);
         }
-        if !self.is_conversation_member(&packet.conversation_id, user)? {
+        if !self
+            .is_conversation_member(&packet.conversation_id, user)
+            .await?
+        {
             return Err(CommerceError::Forbidden);
         }
         let now = self.now();

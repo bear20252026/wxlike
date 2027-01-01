@@ -20,7 +20,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、金额超限、业务键冲突或供应商失败。
-    pub fn create_payment_intent(
+    pub async fn create_payment_intent(
         &self,
         direction: IntentDirection,
         actor: &str,
@@ -34,11 +34,13 @@ impl Commerce {
         store::check_limit(amount, self.config.max_payment_minor)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.pay_create_intent(self, direction, actor, payee, amount, business_key, now);
+            return pg
+                .pay_create_intent(self, direction, actor, payee, amount, business_key, now)
+                .await;
         }
         let row = self.prepare_intent(direction, actor, payee, amount, business_key, now)?;
         let ticket = self.ticket(&row)?;
-        let intent = self.advance_provider(&row)?;
+        let intent = self.advance_provider(&row).await?;
         Ok((intent, ticket))
     }
 
@@ -104,7 +106,7 @@ impl Commerce {
     }
 
     /// 推进供应商侧状态（网络调用在事务外）。
-    fn advance_provider(&self, row: &IntentRow) -> Result<PaymentIntent> {
+    async fn advance_provider(&self, row: &IntentRow) -> Result<PaymentIntent> {
         if row.intent.provider_ref.is_some() || row.intent.status != IntentStatus::Created {
             return Ok(row.intent.clone());
         }
@@ -135,6 +137,7 @@ impl Commerce {
                     tx.commit()?;
                 }
                 self.payment_intent(&row.intent.actor_id, &row.intent.id)
+                    .await
             }
             Err(error) => {
                 if error == crate::ProviderError::Rejected {
@@ -156,11 +159,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn payment_intent(&self, viewer: &str, intent_id: &str) -> Result<PaymentIntent> {
+    pub async fn payment_intent(&self, viewer: &str, intent_id: &str) -> Result<PaymentIntent> {
         store::validate_id("viewer", viewer)?;
         store::validate_id("intent", intent_id)?;
         if let Some(pg) = &self.pg {
-            return pg.pay_intent(self, viewer, intent_id);
+            return pg.pay_intent(self, viewer, intent_id).await;
         }
         let conn = self.lock();
         let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
@@ -174,12 +177,12 @@ impl Commerce {
     ///
     /// # Errors
     /// 过期、非法状态、供应商超时/拒绝。
-    pub fn pay_payment_intent(&self, payer: &str, intent_id: &str) -> Result<PaymentIntent> {
+    pub async fn pay_payment_intent(&self, payer: &str, intent_id: &str) -> Result<PaymentIntent> {
         store::validate_id("payer", payer)?;
         store::validate_id("intent", intent_id)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.pay_pay_intent(self, payer, intent_id);
+            return pg.pay_pay_intent(self, payer, intent_id).await;
         }
         let row = {
             let conn = self.lock();
@@ -204,7 +207,7 @@ impl Commerce {
         let provider_ref = match row.intent.provider_ref.clone() {
             Some(reference) => reference,
             None => {
-                let updated = self.advance_provider(&row)?;
+                let updated = self.advance_provider(&row).await?;
                 match updated.provider_ref.clone() {
                     Some(reference) => reference,
                     None => return Err(CommerceError::ProviderUnavailable),
@@ -242,19 +245,19 @@ impl Commerce {
     ///
     /// # Errors
     /// 票据被篡改/过期、意图不可支付或供应商失败。
-    pub fn pay_with_ticket(&self, payer: &str, ticket: &str) -> Result<PaymentIntent> {
+    pub async fn pay_with_ticket(&self, payer: &str, ticket: &str) -> Result<PaymentIntent> {
         if let Some(pg) = &self.pg {
-            return pg.pay_with_ticket(self, payer, ticket);
+            return pg.pay_with_ticket(self, payer, ticket).await;
         }
-        let intent_id = self.verify_ticket(ticket)?;
-        self.pay_payment_intent(payer, &intent_id)
+        let intent_id = self.verify_ticket(ticket).await?;
+        self.pay_payment_intent(payer, &intent_id).await
     }
 
     /// 校验票据并返回意图 ID。
     ///
     /// # Errors
     /// 格式非法、签名不符、字段与意图不一致或已过期。
-    pub fn verify_ticket(&self, ticket: &str) -> Result<String> {
+    pub async fn verify_ticket(&self, ticket: &str) -> Result<String> {
         let parts: Vec<&str> = ticket.split('.').collect();
         if parts.len() != 7 || parts[0] != "v1" {
             return Err(CommerceError::InvalidSignature);
@@ -270,7 +273,7 @@ impl Commerce {
             .map_err(|_| CommerceError::InvalidSignature)?;
         let signature = parts[6];
         if let Some(pg) = &self.pg {
-            return pg.pay_verify_ticket(self, ticket);
+            return pg.pay_verify_ticket(self, ticket).await;
         }
         let conn = self.lock();
         let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
@@ -313,10 +316,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 存储失败。
-    pub fn expire_payment_intents(&self) -> Result<usize> {
+    pub async fn expire_payment_intents(&self) -> Result<usize> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.pay_expire_intents(now);
+            return pg.pay_expire_intents(now).await;
         }
         let conn = self.lock();
         Ok(conn.execute(
@@ -354,11 +357,15 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权查看、参数非法、供应商失败或存储失败。
-    pub fn refresh_payment_intent(&self, viewer: &str, intent_id: &str) -> Result<PaymentIntent> {
+    pub async fn refresh_payment_intent(
+        &self,
+        viewer: &str,
+        intent_id: &str,
+    ) -> Result<PaymentIntent> {
         store::validate_id("viewer", viewer)?;
         store::validate_id("intent", intent_id)?;
         if let Some(pg) = &self.pg {
-            return pg.pay_refresh_intent(self, viewer, intent_id);
+            return pg.pay_refresh_intent(self, viewer, intent_id).await;
         }
         let row = {
             let conn = self.lock();
@@ -372,7 +379,7 @@ impl Commerce {
         }
         let Some(provider_ref) = row.intent.provider_ref.clone() else {
             // 创建时就超时的单：先幂等补建，再按本地状态回读（鉴权已在上一步做过）。
-            self.advance_provider(&row)?;
+            self.advance_provider(&row).await?;
             let conn = self.lock();
             let updated = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
             return Ok(updated.intent);
@@ -399,7 +406,7 @@ impl Commerce {
             }
             ProviderPaymentStatus::Failed => {
                 self.mark_intent_failed(intent_id)?;
-                self.payment_intent(viewer, intent_id)
+                self.payment_intent(viewer, intent_id).await
             }
         }
     }

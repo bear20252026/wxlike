@@ -12,7 +12,6 @@ use serde_json::Value;
 use wxlike_identity::qr_rate;
 use wxlike_identity::sms_cooldown::{self, SMS_COOLDOWN_SWEEP_LIMIT, SMS_RESEND_COOLDOWN_MS};
 use wxlike_identity::IdError;
-use wxlike_platform::storage::sql_port::StorageSqlExec;
 use wxlike_platform::storage::StorageConnection;
 use wxlike_platform::PlatformState;
 
@@ -52,9 +51,9 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
                 break;
             };
             let conn = p.db().acquire();
-            let exec = StorageSqlExec(&conn);
+            let exec = &conn;
             let _ =
-                qr_rate::sweep_expired_with(&exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT).await;
+                qr_rate::sweep_expired_with(exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT).await;
         }
     });
 }
@@ -86,7 +85,7 @@ pub(super) fn now_ms() -> i64 {
 }
 
 /// 身份域 DB 段：经共享端口取 owned 连接，在 async 上下文直接把连接交给
-/// [`StorageSqlExec`] 执行；SQLite 单条语句由端口收进阻塞池，PG 原生 await。
+/// [`StorageConnection`] 执行；SQLite 单条语句由端口收进阻塞池，PG 原生 await。
 pub(super) async fn db_value<F, Fut>(platform: &PlatformState, f: F) -> Result<Value, Response>
 where
     F: FnOnce(StorageConnection) -> Fut,
@@ -105,12 +104,12 @@ pub(super) async fn sms_resend_allowed(
     now: i64,
 ) -> Result<bool, Response> {
     let conn = platform.db().acquire();
-    let exec = StorageSqlExec(&conn);
-    let allowed = sms_cooldown::check_and_record_with(&exec, &key, now, SMS_RESEND_COOLDOWN_MS)
+    let exec = &conn;
+    let allowed = sms_cooldown::check_and_record_with(exec, &key, now, SMS_RESEND_COOLDOWN_MS)
         .await
         .map_err(|e| id_error_response(&e))?;
     if allowed {
-        let _ = sms_cooldown::sweep_expired_with(&exec, now, SMS_COOLDOWN_SWEEP_LIMIT).await;
+        let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT).await;
     }
     Ok(allowed)
 }

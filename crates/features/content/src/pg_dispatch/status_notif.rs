@@ -84,7 +84,7 @@ async fn require_visible_status(
     if s.state != "active" {
         return Err(ContentError::NotFound(format!("status {status_id}")));
     }
-    if !status_visible(viewer, &s.owner_id, &s.audience, &*d.relations) {
+    if !status_visible(viewer, &s.owner_id, &s.audience, &*d.relations).await {
         return Err(ContentError::NotFound(format!("status {status_id}")));
     }
     Ok(s)
@@ -133,12 +133,13 @@ async fn list(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
         .list_all_active_statuses(limit)
         .await
         .map_err(map_pg_err)?;
-    let items: Vec<Value> = rows
-        .iter()
-        .filter(|s| status_visible(viewer, &s.owner_id, &s.audience, &*d.relations))
-        .map(status_json)
-        .collect();
-    Ok(json!({ "items": items, "limit": limit }))
+    let mut kept: Vec<Value> = Vec::new();
+    for s in &rows {
+        if status_visible(viewer, &s.owner_id, &s.audience, &*d.relations).await {
+            kept.push(status_json(s));
+        }
+    }
+    Ok(json!({ "items": kept, "limit": limit }))
 }
 
 async fn detail(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {

@@ -8,9 +8,7 @@ use super::*;
 impl AppState {
     /// 打开（或挂载）共享核心本地库。登录/测试调用传入数据目录下的 `client.db`。
     pub fn local_open(&self, path: &std::path::Path) -> Result<(), String> {
-        let store = Arc::new(
-            SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?,
-        );
+        let store = Arc::new(SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?);
         // 重启后离线也要能继续清理：TTL 与开关一起落在本地库。
         // 同时恢复 secret_convs：缓存未命中后遇网络抖动/5xx 不得 fail-open 放行明文。
         let persisted = store.load_secret_settings().unwrap_or_default();
@@ -148,9 +146,7 @@ impl AppState {
 
     /// 备份导入后重开本地库（同一 `client.db`，替换持有的连接句柄）。
     pub fn reopen_local(&self, path: &std::path::Path) -> Result<(), String> {
-        let store = Arc::new(
-            SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?,
-        );
+        let store = Arc::new(SqliteStore::open(path).map_err(|e| format!("local db: {e:#}"))?);
         *self.local.lock().unwrap_or_else(PoisonError::into_inner) = Some(store);
         Ok(())
     }

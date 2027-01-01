@@ -21,15 +21,16 @@ use crate::error::Result;
 
 /// 注销前的资金清空闸。
 ///
-/// 实现方必须只读、同步（commerce/ledger 为同步句柄），**不得**在实现内部
-/// `block_on` 或自建独立 runtime（见 `adr28_async_db_guard`）。
+/// 实现方必须只读、原生 async（唯一账本 `wxlike-commerce` 已是 async API），
+/// **不得**在实现内部 `block_on` 或自建独立 runtime。
+#[async_trait::async_trait]
 pub trait AccountFundsGate: Send + Sync {
     /// 用户在唯一账本中的**可用**余额（minor，不含锁定/托管）。
     ///
     /// 不存在钱包视为 0；存储错误必须返回 `Err`，不得映射成 0。
-    fn available_minor(&self, user_id: &str) -> Result<i64>;
+    async fn available_minor(&self, user_id: &str) -> Result<i64>;
 
     /// 用户在唯一账本中的**锁定/未结算托管**金额（minor，含待结算转账、
     /// 未领取红包冻结等）。非零即视为仍有未结清资金，阻止注销。
-    fn locked_minor(&self, user_id: &str) -> Result<i64>;
+    async fn locked_minor(&self, user_id: &str) -> Result<i64>;
 }

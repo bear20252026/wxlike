@@ -66,11 +66,9 @@ impl MediaAssetPort for AdminExportAssets {
 }
 
 /// 经 identity 域签发 Admin audience 会话（与生产 adminx 的信任模型一致）。
-// sqlite 单连接测试夹具：锁只在这个准备会话的 helper 内串行持有，不进入被测请求路径。
-#[allow(clippy::await_holding_lock)]
 async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
     let now = wxlike_core::types::now_ms() as i64;
-    let c = st.db().lock().expect("db lock");
+    let c = st.db().acquire();
     let reg = wxlike_identity::device::Registration {
         platform: "desktop".to_string(),
         label: "运营后台".to_string(),
@@ -78,23 +76,20 @@ async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
         app_version: "1.0.0".to_string(),
         identity_key: "key-privacy-admin".to_string(),
     };
-    wxlike_identity::device::register_with(
-        &wxlike_identity::sqlport::SqliteExec(&c),
-        operator_user_id,
-        "device-admin01",
-        &reg,
-        now,
-    )
-    .await
-    .unwrap();
-    session::open(
+    wxlike_identity::device::register_with(&c, operator_user_id, "device-admin01", &reg, now)
+        .await
+        .unwrap();
+    session::open_tx_with(
         &c,
-        operator_user_id,
-        "device-admin01",
-        Audience::Admin,
-        600_000,
-        "127.0.0.1",
-        now,
+        &session::SessionOpenInput {
+            user_id: operator_user_id,
+            device_id: "device-admin01",
+            audience: Audience::Admin,
+            ttl_ms: 600_000,
+            ip: "127.0.0.1",
+            now,
+            features: session::Features::empty(),
+        },
     )
     .await
     .unwrap()

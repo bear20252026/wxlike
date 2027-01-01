@@ -97,53 +97,62 @@ impl Content {
     }
 
     /// 状态列表：scope=mine 仅本人；friends（默认）好友/公开，读时授权且过滤过期。
-    pub fn status_list(&self, viewer: &str, scope: &str) -> Result<Value> {
+    pub async fn status_list(&self, viewer: &str, scope: &str) -> Result<Value> {
         let now = self.now();
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id,owner_id,kind,text,media_id,audience,background_media_id,version,created_at,expires_at
-             FROM statuses WHERE state='active' AND expires_at>?1
-             AND (?2='mine' AND owner_id=?3 OR ?2='friends')
-             ORDER BY created_at DESC LIMIT 100",
-        )?;
-        let rows = stmt.query_map(params![now, scope, viewer], map_status)?;
+        let rows: Vec<Value> = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare(
+                "SELECT id,owner_id,kind,text,media_id,audience,background_media_id,version,created_at,expires_at
+                 FROM statuses WHERE state='active' AND expires_at>?1
+                 AND (?2='mine' AND owner_id=?3 OR ?2='friends')
+                 ORDER BY created_at DESC LIMIT 100",
+            )?;
+            let mapped = stmt.query_map(params![now, scope, viewer], map_status)?;
+            mapped.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let mut items = Vec::new();
-        for row in rows {
-            let s = row?;
+        let rel = &*self.relations;
+        for s in rows {
             let owner = s["owner_id"].as_str().unwrap_or_default();
             if scope == "mine"
                 || status_visible(
                     viewer,
                     owner,
                     s["audience"].as_str().unwrap_or_default(),
-                    &*self.relations,
+                    rel,
                 )
+                .await
             {
+                let conn = self.lock();
                 items.push(self.decorate_status(&conn, viewer, s)?);
             }
         }
         Ok(json!({ "items": items, "scope": scope, "server_time": now }))
     }
 
-    pub fn status_detail(&self, viewer: &str, status_id: &str) -> Result<Value> {
+    pub async fn status_detail(&self, viewer: &str, status_id: &str) -> Result<Value> {
         let now = self.now();
-        let conn = self.lock();
-        let s = conn
-            .query_row(
+        let s = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT id,owner_id,kind,text,media_id,audience,background_media_id,version,created_at,expires_at
                  FROM statuses WHERE id=?1 AND state='active' AND expires_at>?2",
                 params![status_id, now], map_status,
             )
             .optional()?
-            .ok_or_else(|| ContentError::NotFound("状态不存在或已过期".into()))?;
+            .ok_or_else(|| ContentError::NotFound("状态不存在或已过期".into()))?
+        };
         if !status_visible(
             viewer,
             s["owner_id"].as_str().unwrap_or_default(),
             s["audience"].as_str().unwrap_or_default(),
             &*self.relations,
-        ) {
+        )
+        .await
+        {
             return Err(ContentError::NotFound("状态不存在".into()));
         }
+        let conn = self.lock();
         self.decorate_status(&conn, viewer, s)
     }
 
@@ -208,26 +217,25 @@ impl Content {
     }
 
     /// 状态反应（唯一主键，幂等切换）。
-    pub fn status_react(&self, viewer: &str, status_id: &str) -> Result<Value> {
+    pub async fn status_react(&self, viewer: &str, status_id: &str) -> Result<Value> {
         let now = self.now();
-        let conn = self.lock();
-        // 反应前置闸门：状态必须 active 且未过期，且对该观众可见（受众 + 双向拉黑）。
-        // 旧实现只查 state='active'，过期但尚未 sweep、或对该观众不可见的状态仍可被
-        // 写反应（#654 HIGH content）。不可见统一回 404，不泄露状态存在性。
-        let visible_row = conn
-            .query_row(
+        let visible_row = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT owner_id, audience FROM statuses
                  WHERE id=?1 AND state='active' AND expires_at>?2",
                 params![status_id, now],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .optional()?;
+            .optional()?
+        };
         let Some((owner, audience)) = visible_row else {
             return Err(ContentError::NotFound("状态不存在或已过期".into()));
         };
-        if !status_visible(viewer, &owner, &audience, &*self.relations) {
+        if !status_visible(viewer, &owner, &audience, &*self.relations).await {
             return Err(ContentError::NotFound("状态不存在".into()));
         }
+        let conn = self.lock();
         let had = conn
             .query_row(
                 "SELECT 1 FROM status_reactions WHERE status_id=?1 AND user_id=?2",
@@ -333,6 +341,7 @@ mod security_tests {
     use super::*;
     use crate::model::RelationGraph;
     use crate::FavoriteRevokePort;
+    use async_trait::async_trait;
     use std::collections::HashSet;
     use std::sync::Arc;
 
@@ -342,15 +351,16 @@ mod security_tests {
         blocked: HashSet<(String, String)>,
     }
 
+    #[async_trait]
     impl RelationGraph for FakeRel {
-        fn is_friend(&self, a: &str, b: &str) -> bool {
+        async fn is_friend(&self, a: &str, b: &str) -> bool {
             self.friends.contains(&(a.to_string(), b.to_string()))
                 || self.friends.contains(&(b.to_string(), a.to_string()))
         }
-        fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
+        async fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
             None
         }
-        fn blocked_either(&self, a: &str, b: &str) -> bool {
+        async fn blocked_either(&self, a: &str, b: &str) -> bool {
             self.blocked.contains(&(a.to_string(), b.to_string()))
                 || self.blocked.contains(&(b.to_string(), a.to_string()))
         }
@@ -377,8 +387,8 @@ mod security_tests {
     }
 
     /// 过期（尚未被 sweep）的状态不得再被反应。
-    #[test]
-    fn react_rejects_expired_status() {
+    #[tokio::test]
+    async fn react_rejects_expired_status() {
         let content = content_with(FakeRel {
             friends: HashSet::new(),
             blocked: HashSet::new(),
@@ -392,42 +402,42 @@ mod security_tests {
             )
             .unwrap();
         assert!(
-            content.status_react("bob", &sid).is_err(),
+            content.status_react("bob", &sid).await.is_err(),
             "过期状态不得被反应"
         );
     }
 
     /// friends 受众对非好友不可见；作者本人始终可反应且幂等切换。
-    #[test]
-    fn react_rejects_invisible_friends_status_but_allows_owner() {
+    #[tokio::test]
+    async fn react_rejects_invisible_friends_status_but_allows_owner() {
         let content = content_with(FakeRel {
             friends: HashSet::new(),
             blocked: HashSet::new(),
         });
         let sid = set_status(&content, "alice", "friends");
-        assert!(content.status_react("bob", &sid).is_err());
+        assert!(content.status_react("bob", &sid).await.is_err());
 
-        let on = content.status_react("alice", &sid).unwrap();
+        let on = content.status_react("alice", &sid).await.unwrap();
         assert_eq!(on["active"], true);
-        let off = content.status_react("alice", &sid).unwrap();
+        let off = content.status_react("alice", &sid).await.unwrap();
         assert_eq!(off["active"], false);
     }
 
     /// public 状态对未拉黑的陌生人开放反应。
-    #[test]
-    fn react_allows_public_status_for_stranger() {
+    #[tokio::test]
+    async fn react_allows_public_status_for_stranger() {
         let content = content_with(FakeRel {
             friends: HashSet::new(),
             blocked: HashSet::new(),
         });
         let sid = set_status(&content, "alice", "public");
-        let out = content.status_react("bob", &sid).unwrap();
+        let out = content.status_react("bob", &sid).await.unwrap();
         assert_eq!(out["active"], true);
     }
 
     /// 双向拉黑后，即使是 public 状态也不得反应。
-    #[test]
-    fn react_rejects_blocked_viewer_even_for_public() {
+    #[tokio::test]
+    async fn react_rejects_blocked_viewer_even_for_public() {
         let mut blocked = HashSet::new();
         blocked.insert(("alice".to_string(), "bob".to_string()));
         let content = content_with(FakeRel {
@@ -436,7 +446,7 @@ mod security_tests {
         });
         let sid = set_status(&content, "alice", "public");
         assert!(
-            content.status_react("bob", &sid).is_err(),
+            content.status_react("bob", &sid).await.is_err(),
             "拉黑后公开状态也不得反应"
         );
     }

@@ -2,8 +2,8 @@
 
 use super::*;
 
-#[test]
-fn shares_are_revocable_bearer_references() {
+#[tokio::test]
+async fn shares_are_revocable_bearer_references() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let done = upload(
@@ -13,22 +13,27 @@ fn shares_are_revocable_bearer_references() {
         "text/plain",
         Purpose::File,
         b"shared",
-    );
+    )
+    .await;
     let grant = service
         .create_share("u1", &done.file_id, 60_000, None)
         .unwrap();
     assert!(grant.url.contains("share="));
     assert_eq!(
-        service.resolve_share(&grant.token, None).unwrap().object_id,
+        service
+            .resolve_share(&grant.token, None)
+            .await
+            .unwrap()
+            .object_id,
         done.object_id
     );
     service.revoke_share("u1", &grant.share_id).unwrap();
-    assert!(service.resolve_share(&grant.token, None).is_err());
-    assert!(service.resolve_share("bogus-token", None).is_err());
+    assert!(service.resolve_share(&grant.token, None).await.is_err());
+    assert!(service.resolve_share("bogus-token", None).await.is_err());
 }
 
-#[test]
-fn directed_shares_check_the_audience_on_every_resolve() {
+#[tokio::test]
+async fn directed_shares_check_the_audience_on_every_resolve() {
     let dir = tempfile::tempdir().unwrap();
     let service = service_at(dir.path());
     let done = upload(
@@ -38,7 +43,8 @@ fn directed_shares_check_the_audience_on_every_resolve() {
         "text/plain",
         Purpose::File,
         b"directed",
-    );
+    )
+    .await;
 
     let user_grant = service
         .create_share(
@@ -48,13 +54,23 @@ fn directed_shares_check_the_audience_on_every_resolve() {
             Some(Audience::User { id: "u2".into() }),
         )
         .unwrap();
-    assert!(service.resolve_share(&user_grant.token, None).is_err());
+    assert!(service
+        .resolve_share(&user_grant.token, None)
+        .await
+        .is_err());
     assert!(service
         .resolve_share(&user_grant.token, Some("u3"))
+        .await
         .is_err());
-    assert!(service.resolve_share(&user_grant.token, Some("u2")).is_ok());
+    assert!(service
+        .resolve_share(&user_grant.token, Some("u2"))
+        .await
+        .is_ok());
     // Owner preview still works.
-    assert!(service.resolve_share(&user_grant.token, Some("u1")).is_ok());
+    assert!(service
+        .resolve_share(&user_grant.token, Some("u1"))
+        .await
+        .is_ok());
 
     let group_grant = service
         .create_share(
@@ -66,15 +82,21 @@ fn directed_shares_check_the_audience_on_every_resolve() {
         .unwrap();
     assert!(service
         .resolve_share(&group_grant.token, Some("u2"))
+        .await
         .is_ok());
     assert!(service
         .resolve_share(&group_grant.token, Some("u3"))
+        .await
         .is_err());
-    assert!(service.resolve_share(&group_grant.token, None).is_err());
+    assert!(service
+        .resolve_share(&group_grant.token, None)
+        .await
+        .is_err());
 
     service.revoke_share("u1", &user_grant.share_id).unwrap();
     assert!(service
         .resolve_share(&user_grant.token, Some("u2"))
+        .await
         .is_err());
 }
 

@@ -19,7 +19,7 @@ use crate::error::Result;
 use async_trait::async_trait;
 
 /// 关系只读事实端口。实现方（server 关系挂载）负责复用 `wxlike-relations`
-/// 规则与 `StorageSqlExec` 双后端路径，platform 不重写 SQL。
+/// 规则与 `StorageConnection` 双后端路径，platform 不重写 SQL。
 #[async_trait]
 pub trait RelationFacts: Send + Sync + 'static {
     /// `a` 与 `b` 是否互为好友（双向好友行）。

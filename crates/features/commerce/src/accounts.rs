@@ -55,11 +55,11 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法或存储失败。
-    pub fn wallet_balance(&self, owner: &str, currency: Currency) -> Result<WalletBalance> {
+    pub async fn wallet_balance(&self, owner: &str, currency: Currency) -> Result<WalletBalance> {
         store::validate_id("owner", owner)?;
         let name = store::wallet_account(owner, currency);
         if let Some(pg) = &self.pg {
-            return pg.wallet_balance(&name, currency);
+            return pg.wallet_balance(&name, currency).await;
         }
         let conn = self.lock();
         let total = match wxlike_ledger::load_account(&conn, &name) {
@@ -84,7 +84,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法或账户不存在。
-    pub fn wallet_statement(
+    pub async fn wallet_statement(
         &self,
         owner: &str,
         currency: Currency,
@@ -94,7 +94,7 @@ impl Commerce {
         store::validate_id("owner", owner)?;
         let name = store::wallet_account(owner, currency);
         if let Some(pg) = &self.pg {
-            return pg.wallet_statement(&name, currency, cursor, limit);
+            return pg.wallet_statement(&name, currency, cursor, limit).await;
         }
         let conn = self.lock();
         if wxlike_ledger::load_account(&conn, &name)?.is_none() {
@@ -112,7 +112,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 真实资金模式、参数非法、幂等键冲突或存储失败。
-    pub fn sandbox_credit(
+    pub async fn sandbox_credit(
         &self,
         owner: &str,
         amount: Money,
@@ -129,14 +129,16 @@ impl Commerce {
         let now = self.now();
         let provider = self.provider_name();
         if let Some(pg) = &self.pg {
-            return pg.sandbox_credit(
-                owner,
-                amount,
-                business_key,
-                self.config.fund_class,
-                self.provider_name(),
-                now,
-            );
+            return pg
+                .sandbox_credit(
+                    owner,
+                    amount,
+                    business_key,
+                    self.config.fund_class,
+                    self.provider_name(),
+                    now,
+                )
+                .await;
         }
         let key = format!("grant:{owner}:{business_key}");
         let mut guard = self.lock();

@@ -57,8 +57,8 @@ pub(crate) async fn request_by_pair(
     from_uid: &str,
     to_uid: &str,
 ) -> Result<Option<(String, String)>> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend_read::friend_request_by_pair_via(&exec, from_uid, to_uid)
+    let exec = c;
+    wxlike_relations::friend_read::friend_request_by_pair_via(exec, from_uid, to_uid)
         .await
         .map_err(Into::into)
 }
@@ -74,8 +74,8 @@ pub(crate) async fn insert_request(
     message: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::insert_friend_request_via(&exec, id, from_uid, to_uid, message, now)
+    let exec = c;
+    wxlike_relations::friend::insert_friend_request_via(exec, id, from_uid, to_uid, message, now)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
@@ -89,8 +89,8 @@ pub(crate) async fn reopen_request(
     message: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::reopen_friend_request_via(&exec, id, message, now)
+    let exec = c;
+    wxlike_relations::friend::reopen_friend_request_via(exec, id, message, now)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
@@ -103,8 +103,8 @@ pub(crate) async fn request_by_id(
     c: &StorageConnection,
     req_id: &str,
 ) -> Result<Option<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let row = wxlike_relations::friend_read::friend_request_by_id_via(&exec, req_id)
+    let exec = c;
+    let row = wxlike_relations::friend_read::friend_request_by_id_via(exec, req_id)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(row.map(request_record_from))
@@ -114,8 +114,8 @@ pub(crate) async fn request_by_id(
 /// 据 `false` 转 Conflict）。SQL 收敛到
 /// [`wxlike_relations::friend::accept_friend_request_via`]。
 pub(crate) async fn accept_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::accept_friend_request_via(&exec, req_id)
+    let exec = c;
+    let changed = wxlike_relations::friend::accept_friend_request_via(exec, req_id)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
@@ -124,8 +124,8 @@ pub(crate) async fn accept_request(c: &StorageConnection, req_id: &str) -> Resul
 /// 条件拒绝申请：仅 pending 行被置为平台口径的 `declined`（非富命令的 `rejected`）。
 /// SQL 收敛到 [`wxlike_relations::friend::decline_friend_request_via`]。
 pub(crate) async fn decline_request(c: &StorageConnection, req_id: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::decline_friend_request_via(&exec, req_id)
+    let exec = c;
+    let changed = wxlike_relations::friend::decline_friend_request_via(exec, req_id)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
@@ -140,8 +140,8 @@ pub(crate) async fn ensure_friend(
     source: &str,
     now: i64,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::ensure_friend_via(&exec, user_id, friend_id, source, now)
+    let exec = c;
+    wxlike_relations::friend::ensure_friend_via(exec, user_id, friend_id, source, now)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())
@@ -153,8 +153,8 @@ pub(crate) async fn incoming_requests(
     c: &StorageConnection,
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(&exec, me)
+    let exec = c;
+    let rows = wxlike_relations::friend_read::incoming_friend_requests_via(exec, me)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
@@ -166,8 +166,8 @@ pub(crate) async fn outgoing_requests(
     c: &StorageConnection,
     me: &str,
 ) -> Result<Vec<RequestRecord>> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(&exec, me)
+    let exec = c;
+    let rows = wxlike_relations::friend_read::outgoing_friend_requests_via(exec, me)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(rows.into_iter().map(request_record_from).collect())
@@ -223,8 +223,8 @@ pub(crate) async fn friends(c: &StorageConnection, me: &str) -> Result<Vec<Frien
 /// [`wxlike_relations::friend::mutual_friends_via`]（双向 COUNT==2）区分：平台
 /// 移除好友前的方向预检、陌生人首条消息短路都用本函数。
 pub(crate) async fn are_friends(c: &StorageConnection, a: &str, b: &str) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend_read::friend_exists_via(&exec, a, b)
+    let exec = c;
+    wxlike_relations::friend_read::friend_exists_via(exec, a, b)
         .await
         .map_err(Into::into)
 }
@@ -237,8 +237,8 @@ pub(crate) async fn set_remark(
     friend: &str,
     remark: &str,
 ) -> Result<bool> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    let changed = wxlike_relations::friend::set_friend_remark_via(&exec, remark, me, friend)
+    let exec = c;
+    let changed = wxlike_relations::friend::set_friend_remark_via(exec, remark, me, friend)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)?;
     Ok(changed == 1)
@@ -251,8 +251,8 @@ pub(crate) async fn delete_friend(
     user_id: &str,
     friend_id: &str,
 ) -> Result<()> {
-    let exec = wxlike_platform::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::friend::delete_friend_via(&exec, user_id, friend_id)
+    let exec = c;
+    wxlike_relations::friend::delete_friend_via(exec, user_id, friend_id)
         .await
         .map_err(wxlike_platform::error::PlatformError::from)
         .map(|_| ())

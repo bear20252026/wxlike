@@ -79,7 +79,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、金额超限或给自己转账。
-    pub fn prepare_transfer(
+    pub async fn prepare_transfer(
         &self,
         sender: &str,
         payee: &str,
@@ -96,7 +96,7 @@ impl Commerce {
             ));
         }
         if let Some(pg) = &self.pg {
-            return pg.prepare_transfer(self, sender, payee, amount, memo);
+            return pg.prepare_transfer(self, sender, payee, amount, memo).await;
         }
         build_transfer_draft(self, sender, payee, amount, memo)
     }
@@ -105,7 +105,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 令牌不符/过期、nonce 重放、余额不足、幂等键冲突或存储失败。
-    pub fn create_transfer(
+    pub async fn create_transfer(
         &self,
         sender: &str,
         draft: &TransferDraft,
@@ -129,15 +129,17 @@ impl Commerce {
         ]);
         let scoped_key = format!("transfer:{business_key}");
         if let Some(pg) = &self.pg {
-            return pg.transfer_create(
-                self,
-                draft,
-                confirmation_token,
-                now,
-                &nonce_hash,
-                &digest,
-                &scoped_key,
-            );
+            return pg
+                .transfer_create(
+                    self,
+                    draft,
+                    confirmation_token,
+                    now,
+                    &nonce_hash,
+                    &digest,
+                    &scoped_key,
+                )
+                .await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -222,10 +224,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权操作、已过期或状态不允许。
-    pub fn accept_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
+    pub async fn accept_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.transfer_accept(self, payee, transfer_id, now);
+            return pg.transfer_accept(self, payee, transfer_id, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -283,10 +285,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权操作或状态不允许。
-    pub fn reject_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
+    pub async fn reject_transfer(&self, payee: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.transfer_reject(payee, transfer_id, now);
+            return pg.transfer_reject(payee, transfer_id, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -318,10 +320,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在、无权操作或尚未到期。
-    pub fn expire_transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
+    pub async fn expire_transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.transfer_expire(actor, transfer_id, now);
+            return pg.transfer_expire(actor, transfer_id, now).await;
         }
         let mut guard = self.lock();
         let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -351,10 +353,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
+    pub async fn transfer(&self, actor: &str, transfer_id: &str) -> Result<Transfer> {
         store::validate_id("actor", actor)?;
         if let Some(pg) = &self.pg {
-            return pg.transfer_get(actor, transfer_id);
+            return pg.transfer_get(actor, transfer_id).await;
         }
         let conn = self.lock();
         let transfer = load(&conn, transfer_id)?.ok_or(CommerceError::NotFound)?;
@@ -373,10 +375,10 @@ impl Commerce {
     ///
     /// # Errors
     /// 选取到期清单时存储失败。
-    pub fn expire_due_transfers(&self) -> Result<usize> {
+    pub async fn expire_due_transfers(&self) -> Result<usize> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.expire_due_transfers(now);
+            return pg.expire_due_transfers(now).await;
         }
         let due = crate::sweep::due_ids(&self.lock(), "commerce_transfers", "pending", now)?;
         let mut guard = self.lock();

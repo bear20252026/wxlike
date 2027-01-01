@@ -95,20 +95,50 @@ pub(crate) fn rich_msg_body(kind: &str, body: &serde_json::Value) -> Result<MsgB
 
 impl AppState {
     /// 经共享核心执行一条 catalog 命令（内部助手；调用方负责规整 params）。
+    ///
+    /// 写命令必须带幂等键：调用方给了 `key` 就用它，否则从 params 里取，
+    /// 再否则生成一次性键。读命令不会走到这里（本模块的动作都是写）。
     fn dispatch_action(
         &self,
         action: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        self.dispatch_action_with_key(action, params, None)
+    }
+
+    fn dispatch_action_with_key(
+        &self,
+        action: &str,
+        params: serde_json::Value,
+        key: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_KEY: AtomicU64 = AtomicU64::new(0);
+        let raw_key = key
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                params
+                    .get("idempotency_key")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "desktop-{}-{}-{}",
+                    action.replace('.', "-"),
+                    wxlike_core::types::now_ms(),
+                    NEXT_KEY.fetch_add(1, Ordering::Relaxed)
+                )
+            });
+        let idempotency = wxlike_types::IdempotencyKey::parse(raw_key.clone())
+            .map_err(|err| format!("非法幂等键：{err}"))?;
         let action_id = wxlike_types::ActionId::parse(action)
             .map_err(|err| format!("{action} action id: {err}"))?;
-        let trace = wxlike_types::TraceId::derive(
-            params
-                .get("msg_id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("desktop"),
-        );
-        let request = wxlike_types::ActionRequest::new(action_id, params, trace);
+        let trace = wxlike_types::TraceId::derive(&raw_key);
+        let request = wxlike_types::ActionRequest::new(action_id, params, trace)
+            .with_idempotency(idempotency);
         match self.dispatch_client_core(request)? {
             wxlike_types::ActionOutcome::Empty => Ok(serde_json::json!({})),
             wxlike_types::ActionOutcome::Ok { data } => Ok(data),
@@ -161,20 +191,113 @@ impl AppState {
         Ok(())
     }
 
-    /// Sends one secret-chat message。
+    /// Sends one secret-chat message through the shared core router.
     ///
-    /// E2EE 密文发送命令尚未接入共享核心 router：在补齐 `client-core` 对应命令前
-    /// fail-closed，绝不退化成明文或旧 QUIC 发送。
+    /// E2EE 密文通过 `msg.secret.send` 进入 Session 的写路径；任何加密/路由失败都
+    /// 原样返回错误，绝不退化成明文或旧 QUIC 发送。返回 `true` 表示服务端已接受，
+    /// `false` 表示已落入 Session 自己的持久 outbox。
     pub fn send_secret_text_status(
         &self,
         conv_id: &str,
         to: Vec<String>,
         text: &str,
-        _key: Option<&str>,
+        key: Option<&str>,
     ) -> Result<bool, String> {
-        let _ = self.seal_secret_payload(&to, text)?;
-        let _ = conv_id;
-        Err("秘密聊天加密发送尚未接入共享核心路由（fail-closed）".to_string())
+        let payload = self.seal_secret_payload(&to, text)?;
+        let peer = payload
+            .get("peer")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("秘密聊天密文缺少 peer")?;
+        let sender_device = payload
+            .get("sender_device")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("秘密聊天密文缺少 sender_device")?;
+        let pre_key = payload
+            .get("pre_key")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("秘密聊天密文缺少 pre_key")?;
+        let ciphertext = payload
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("秘密聊天密文缺少 body")?;
+        let reply = self.dispatch_action_with_key(
+            "msg.secret.send",
+            serde_json::json!({
+                "conv": conv_id,
+                "peer": peer,
+                "sender_device": sender_device,
+                "pre_key": pre_key,
+                "body": ciphertext,
+            }),
+            key,
+        )?;
+        Ok(reply.get("queued").and_then(serde_json::Value::as_bool) != Some(true))
+    }
+
+    /// Sends one secret-chat text (accepting only the encrypted path).
+    pub fn send_secret_text(
+        &self,
+        conv_id: &str,
+        to: Vec<String>,
+        text: &str,
+    ) -> Result<(), String> {
+        let _ = self.send_secret_text_status(conv_id, to, text, None)?;
+        Ok(())
+    }
+
+    /// Transient "I'm typing" signal through the shared core router.
+    pub fn send_typing(&self, conv_id: &str, _to: Vec<String>) -> Result<(), String> {
+        self.dispatch_action("msg.typing", serde_json::json!({ "conv": conv_id }))?;
+        Ok(())
+    }
+
+    /// Read receipt for everything up to `up_to_hex`.
+    pub fn send_read_receipt(&self, conv_id: &str, up_to_hex: &str) -> Result<(), String> {
+        let up_to: MsgId = decode_msg_id(up_to_hex).ok_or("bad msg id")?;
+        self.dispatch_action(
+            "msg.receipt.read",
+            serde_json::json!({ "conv": conv_id, "msg_id": hex_str(&up_to) }),
+        )?;
+        Ok(())
+    }
+
+    /// Merged forward: several message snapshots bundled into one card.
+    pub fn merge_forward(
+        &self,
+        to_conv: &str,
+        _to: Vec<String>,
+        items: &[serde_json::Value],
+    ) -> Result<(), String> {
+        if items.is_empty() {
+            return Err("没有选中要合并转发的消息".into());
+        }
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(from) = item
+                .get("conv_id")
+                .or_else(|| item.get("from_conv"))
+                .or_else(|| item.get("origin_conv"))
+                .and_then(serde_json::Value::as_str)
+            {
+                if !from.is_empty() && self.conv_is_secret(from)? {
+                    return Err("选中项里有秘密聊天的消息，不能转发".into());
+                }
+            }
+            let id = item
+                .get("msg_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|v| !v.is_empty())
+                .ok_or("合并转发条目缺少 msg_id")?;
+            ids.push(id.to_string());
+        }
+        if self.conv_is_secret(to_conv)? {
+            return Err("不能转发到秘密聊天".into());
+        }
+        self.dispatch_action(
+            "msg.forward.merge",
+            serde_json::json!({ "to_conv": to_conv, "msg_ids": ids }),
+        )?;
+        Ok(())
     }
 
     /// Encrypt one secret-chat text into a keyed E2EE_DM payload（加密策略保留；

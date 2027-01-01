@@ -37,10 +37,10 @@ pub(in crate::domain) async fn shares_group(
     // SQLite/PG 同一份）：两边都必须是成员、排除已解散群（issue #634 P1-6，
     // 解散是软删除、group_members 行仍在）、LEFT JOIN 兼容迁移前缺少
     // group_meta 行的老群（视为未解散）、无共同群返回 false。这里只做
-    // `RelExecAdapter` 适配与 `RelError → PlatformError` 映射；认领闸门
+    // `RelExec` 端口适配与 `RelError → PlatformError` 映射；认领闸门
     // （self、双向 blocks、好友）仍在 `Platform::may_claim_keys_of`。
-    let exec = crate::storage::sql_port::RelExecAdapter(c);
-    wxlike_relations::group::shares_active_group_via(&exec, a, b)
+    let exec = c;
+    wxlike_relations::group::shares_active_group_via(exec, a, b)
         .await
         .map_err(Into::into)
 }

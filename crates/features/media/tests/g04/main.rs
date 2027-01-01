@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use std::time::Duration;
 
+use async_trait::async_trait;
 use wxlike_media::backup;
 
 use wxlike_media::backup::{
@@ -40,20 +41,21 @@ impl Default for Port {
     }
 }
 
+#[async_trait]
 impl AudiencePort for Port {
-    fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
+    async fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
         self.conversations
             .iter()
             .any(|(user, conv)| user == user_id && conv == conv_id)
     }
 
-    fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
+    async fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
         self.groups
             .iter()
             .any(|(user, group)| user == user_id && group == group_id)
     }
 
-    fn visible_conversations(&self, user_id: &str) -> Vec<String> {
+    async fn visible_conversations(&self, user_id: &str) -> Vec<String> {
         self.conversations
             .iter()
             .filter(|(user, _)| user == user_id)
@@ -61,7 +63,7 @@ impl AudiencePort for Port {
             .collect()
     }
 
-    fn visible_groups(&self, user_id: &str) -> Vec<String> {
+    async fn visible_groups(&self, user_id: &str) -> Vec<String> {
         self.groups
             .iter()
             .filter(|(user, _)| user == user_id)
@@ -79,7 +81,7 @@ fn chunked_service(root: &Path, chunk: u64) -> MediaService {
     MediaService::open(config, None, Arc::new(Port::default())).unwrap()
 }
 
-fn upload(
+async fn upload(
     service: &MediaService,
     owner: &str,
     name: &str,
@@ -100,6 +102,7 @@ fn upload(
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     // 秒传：同内容的对象已经就绪时 upload_start 就把会话落成 completed，
     // 不再有 open 会话可以接分片。
@@ -536,7 +539,7 @@ fn scene(root: &Path) -> Scene {
     }
 }
 
-fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Vec<String>) {
+async fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Vec<String>) {
     let source_chat = Arc::new(ChatFixture::new(
         chat_messages(),
         ChatImportReport::default(),
@@ -549,7 +552,8 @@ fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Vec<Stri
         "application/octet-stream",
         Purpose::File,
         b"the first payload lands",
-    );
+    )
+    .await;
     let second = upload(
         &source,
         "u1",
@@ -557,7 +561,8 @@ fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Vec<Stri
         "application/octet-stream",
         Purpose::File,
         b"the second payload dies",
-    );
+    )
+    .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
         .unwrap();

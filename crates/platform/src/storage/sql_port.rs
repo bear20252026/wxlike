@@ -1,5 +1,6 @@
-//! `wxlike_identity::sqlport::SqlExec` / `QrExec` 的平台实现：把 owned
-//! [`StorageConnection`] 适配成文本/整数参数 + 按列类型取一行的最小执行面。
+//! `wxlike_identity::sqlport::SqlExec`（`QrExec` 别名）与 `wxlike_relations::exec::RelExec`
+//! 的平台实现：直接把 [`StorageConnection`] 暴露成文本/整数参数 + 按列类型取一行
+//! 的最小执行面。
 //!
 //! 只做参数与行的翻译，不含 SQL；SQL 与状态机留在各自域里。
 
@@ -11,30 +12,6 @@ use crate::storage::port::{Param, Params};
 use crate::storage::{StorageConnection, StorageDialect, StorageRow};
 use wxlike_identity::qr_login::{QrExec, QrKind, QrParam, QrValue};
 use wxlike_relations::exec::{RelExec, RelKind, RelParam, RelValue};
-
-/// 身份域异步执行器的平台后端适配器。持有存储句柄的共享引用；
-/// [`StorageConnection`] 本身 owned、Clone、Send + Sync，故引用跨 `.await` 安全。
-#[derive(Clone, Copy)]
-pub struct StorageSqlExec<'b>(pub &'b StorageConnection);
-
-impl<'b> StorageSqlExec<'b> {
-    pub fn new(conn: &'b StorageConnection) -> Self {
-        Self(conn)
-    }
-}
-
-/// relations 域异步 [`RelExec`] 端口的平台后端适配器（RelExec 段专属）。
-///
-/// 与 identity 段的 [`StorageSqlExec`] 分开命名，避免 relations 调用方继续
-/// 引用旧同步桥类型；内部仍委托同一存储执行面。
-#[derive(Clone, Copy)]
-pub struct RelExecAdapter<'b>(pub &'b StorageConnection);
-
-impl<'b> RelExecAdapter<'b> {
-    pub fn new(conn: &'b StorageConnection) -> Self {
-        Self(conn)
-    }
-}
 
 fn param(p: &QrParam) -> Param {
     match p {
@@ -108,7 +85,10 @@ fn cell(r: &StorageRow, i: usize, kind: &QrKind) -> Result<QrValue, PlatformErro
     }
 }
 
-impl<'b> QrExec for StorageSqlExec<'b> {
+/// 身份域异步执行端口：直接由 owned、Clone、Send + Sync 的 [`StorageConnection`]
+/// 实现。SQLite 语句由存储端口内部收进阻塞池，PG 原生 sqlx `.await`；连接句柄
+/// 本身无生命周期，跨 `.await` 安全。
+impl QrExec for StorageConnection {
     fn exec<'a>(
         &'a self,
         sql: &'a str,
@@ -116,7 +96,7 @@ impl<'b> QrExec for StorageSqlExec<'b> {
     ) -> Pin<Box<dyn Future<Output = Result<usize, wxlike_identity::IdError>> + Send + 'a>> {
         Box::pin(async move {
             let bound = Params::new(params.iter().map(param).collect());
-            self.0.execute(sql, bound).await.map_err(db_err)
+            self.execute(sql, bound).await.map_err(db_err)
         })
     }
 
@@ -133,7 +113,6 @@ impl<'b> QrExec for StorageSqlExec<'b> {
         Box::pin(async move {
             let bound = Params::new(params.iter().map(param).collect());
             let row = self
-                .0
                 .query_row(sql, bound, |r: &StorageRow| {
                     let mut out = Vec::with_capacity(kinds.len());
                     for (i, kind) in kinds.iter().enumerate() {
@@ -160,7 +139,7 @@ impl<'b> QrExec for StorageSqlExec<'b> {
     > {
         Box::pin(async move {
             let bound = Params::new(params.iter().map(param).collect());
-            let stmt = self.0.prepare(sql).map_err(db_err)?;
+            let stmt = self.prepare(sql).map_err(db_err)?;
             let rows = stmt
                 .query_map(bound, |r: &StorageRow| {
                     let mut out = Vec::with_capacity(kinds.len());
@@ -186,19 +165,18 @@ impl<'b> QrExec for StorageSqlExec<'b> {
         returning_col: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<i64, wxlike_identity::IdError>> + Send + 'a>> {
         Box::pin(async move {
-            match self.0.dialect() {
+            match self.dialect() {
                 StorageDialect::Sqlite => {
                     // 单 gate + 单次阻塞任务内完成 INSERT 与 last_insert_rowid，
                     // 避免两次取 gate 之间被插队。
                     let bound = Params::new(params.iter().map(param).collect());
-                    self.0.execute_last_rowid(sql, bound).await.map_err(db_err)
+                    self.execute_last_rowid(sql, bound).await.map_err(db_err)
                 }
                 StorageDialect::Postgres => {
                     // 列名由调用方按目标表主键显式给出（当前均为 `seq`），不再硬编码。
                     let sql = format!("{sql} RETURNING {returning_col}");
                     let bound = Params::new(params.iter().map(param).collect());
                     let value = self
-                        .0
                         .query_row(&sql, bound, |r: &StorageRow| r.get::<_, i64>(0))
                         .await
                         .map_err(db_err)?;
@@ -213,10 +191,9 @@ impl<'b> QrExec for StorageSqlExec<'b> {
         name: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<bool, wxlike_identity::IdError>> + Send + 'a>> {
         Box::pin(async move {
-            match self.0.dialect() {
+            match self.dialect() {
                 StorageDialect::Sqlite => {
                     let value = self
-                        .0
                         .query_row(
                             "SELECT COUNT(*) FROM sqlite_master \
                              WHERE type IN ('table', 'view') AND name = ?1",
@@ -230,7 +207,6 @@ impl<'b> QrExec for StorageSqlExec<'b> {
                 StorageDialect::Postgres => {
                     // 限定 current_schema()，避免同名表在其它 schema 下被误判存在（#635 P2）。
                     let value = self
-                        .0
                         .query_row(
                             "SELECT COUNT(*) FROM information_schema.tables \
                              WHERE table_schema = current_schema() AND table_name = ?1",
@@ -297,7 +273,9 @@ fn rel_value(v: QrValue) -> RelValue {
     }
 }
 
-impl<'b> RelExec for RelExecAdapter<'b> {
+/// relations 域异步 [`RelExec`] 端口：同样直接由 [`StorageConnection`] 实现，
+/// 内部复用身份段的 [`QrExec`] 执行面与错误映射。
+impl RelExec for StorageConnection {
     fn exec<'a>(
         &'a self,
         sql: &'a str,
@@ -305,9 +283,7 @@ impl<'b> RelExec for RelExecAdapter<'b> {
     ) -> Pin<Box<dyn Future<Output = Result<usize, wxlike_relations::RelError>> + Send + 'a>> {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-            <StorageSqlExec as QrExec>::exec(&StorageSqlExec(self.0), sql, &bound)
-                .await
-                .map_err(rel_err)
+            QrExec::exec(self, sql, &bound).await.map_err(rel_err)
         })
     }
 
@@ -326,10 +302,9 @@ impl<'b> RelExec for RelExecAdapter<'b> {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
             let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
-            let rows =
-                <StorageSqlExec as QrExec>::query(&StorageSqlExec(self.0), sql, &bound, &kinds)
-                    .await
-                    .map_err(rel_err)?;
+            let rows = QrExec::query(self, sql, &bound, &kinds)
+                .await
+                .map_err(rel_err)?;
             Ok(rows.map(|row| row.into_iter().map(rel_value).collect()))
         })
     }
@@ -347,14 +322,9 @@ impl<'b> RelExec for RelExecAdapter<'b> {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
             let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
-            let rows = <StorageSqlExec as QrExec>::query_many(
-                &StorageSqlExec(self.0),
-                sql,
-                &bound,
-                &kinds,
-            )
-            .await
-            .map_err(rel_err)?;
+            let rows = QrExec::query_many(self, sql, &bound, &kinds)
+                .await
+                .map_err(rel_err)?;
             Ok(rows
                 .into_iter()
                 .map(|row| row.into_iter().map(rel_value).collect())
@@ -370,14 +340,9 @@ impl<'b> RelExec for RelExecAdapter<'b> {
     ) -> Pin<Box<dyn Future<Output = Result<i64, wxlike_relations::RelError>> + Send + 'a>> {
         Box::pin(async move {
             let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-            <StorageSqlExec as QrExec>::insert_returning(
-                &StorageSqlExec(self.0),
-                sql,
-                &bound,
-                returning_col,
-            )
-            .await
-            .map_err(rel_err)
+            QrExec::insert_returning(self, sql, &bound, returning_col)
+                .await
+                .map_err(rel_err)
         })
     }
 }
@@ -410,7 +375,7 @@ mod error_mapping_tests {
     //! #652 MEDIUM 8：跨端口错误必须保留可判别变体，不能一律压成 Storage 字符串。
     //! SQLite 必跑；PG 侧的 23505 分类由 `port::pg_error` 单测/PG harness 覆盖。
 
-    use super::{db_err, rel_err, StorageSqlExec};
+    use super::{db_err, rel_err};
     use crate::error::PlatformError;
     use crate::storage::StorageProfile;
     use crate::Db;
@@ -558,8 +523,7 @@ mod error_mapping_tests {
         // 证明底层 rusqlite 错误没有被压成 Storage 字符串。
         let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
         let conn = db.acquire();
-        let exec = StorageSqlExec(&conn);
-        let err = exec
+        let err = conn
             .exec("SELECT * FROM no_such_table_xyz", &[])
             .await
             .expect_err("bad sql must error");
@@ -569,12 +533,11 @@ mod error_mapping_tests {
 
 #[cfg(test)]
 mod pg_identity_tests {
-    //! 真实 PostgreSQL 身份仓储往返：经 [`super::StorageSqlExec`] 走 storage 端口，
+    //! 真实 PostgreSQL 身份仓储往返：经 [`StorageConnection`] 走 storage 端口，
     //! 验证 identity 域 `*_with` SQL 在 PG 方言下可执行（占位符/RETURNING/ON CONFLICT）。
     //! 无 `WXLIKE_TEST_PG_URL` 时普通 return（不使用 `#[ignore]`）；pg-integration job
     //! 要求至少一个 `postgres_` 测试真正连库执行（见 ci/jobs/build/pg_platform_tests.sh）。
 
-    use super::StorageSqlExec;
     use crate::storage::{PostgresPool, StorageConnection};
     use wxlike_identity::device::{self, Registration};
     use wxlike_identity::refresh;
@@ -625,7 +588,6 @@ mod pg_identity_tests {
         drop(conn);
 
         let conn = StorageConnection::Postgres(std::sync::Arc::clone(&pg));
-        let exec = StorageSqlExec(&conn);
 
         // 1) 设备注册（identity_device INSERT + SELECT 往返）。
         let reg = Registration {
@@ -635,7 +597,7 @@ mod pg_identity_tests {
             app_version: "2.0.0".to_string(),
             identity_key: "pgid-key-1".to_string(),
         };
-        let device = device::register_with(&exec, USER, DEVICE, &reg, NOW)
+        let device = device::register_with(&conn, USER, DEVICE, &reg, NOW)
             .await
             .expect("register device on postgres");
         assert_eq!(device.user_id, USER);
@@ -643,11 +605,11 @@ mod pg_identity_tests {
         assert_eq!(device.platform, "desktop");
 
         // 2) 刷新令牌签发 + 按摘要读回（identity_refresh INSERT/SELECT）。
-        let raw = refresh::issue_with(&exec, USER, SID, DEVICE, Audience::User, 0, NOW)
+        let raw = refresh::issue_with(&conn, USER, SID, DEVICE, Audience::User, 0, NOW)
             .await
             .expect("issue refresh on postgres");
         assert!(!raw.is_empty());
-        let chain = refresh::find_with(&exec, &raw)
+        let chain = refresh::find_with(&conn, &raw)
             .await
             .expect("find refresh")
             .expect("refresh row exists");
@@ -658,10 +620,10 @@ mod pg_identity_tests {
         assert_eq!(chain.audience, Audience::User);
 
         // 3) 全局令牌序列号轮转（identity_token_serial UPSERT ... RETURNING serial）。
-        let serial1 = session::rotate_serial_with(&exec, NOW)
+        let serial1 = session::rotate_serial_with(&conn, NOW)
             .await
             .expect("rotate serial 1");
-        let serial2 = session::rotate_serial_with(&exec, NOW + 1)
+        let serial2 = session::rotate_serial_with(&conn, NOW + 1)
             .await
             .expect("rotate serial 2");
         assert_eq!(serial1, 1);
@@ -688,14 +650,13 @@ mod pg_identity_tests {
         drop(conn);
 
         let conn = StorageConnection::Postgres(std::sync::Arc::clone(&pg));
-        let exec = StorageSqlExec(&conn);
         let limit = wxlike_identity::throttle::Limit {
             max_attempts: 1,
             window_ms: 1_000,
             block_ms: i64::MAX,
         };
         let now = i64::MAX - 100;
-        let status = wxlike_identity::throttle::record_failure_with(&exec, BUCKET, limit, now)
+        let status = wxlike_identity::throttle::record_failure_with(&conn, BUCKET, limit, now)
             .await
             .expect("pg upsert ... returning");
         assert_eq!(status.attempts, 1);

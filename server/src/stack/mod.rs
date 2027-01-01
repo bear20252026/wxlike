@@ -1023,7 +1023,8 @@ async fn assemble_apps(
     .await?;
     // G06/N7：支付回调域装一次 = 顺带把 commerce/ledger 表幂等建到 sidecar 库。
     let (commerce_app, commerce) =
-        commerce_mount::assemble_with_secrets_and_shared_pg(platform, db_path, pg_shared, secrets)?;
+        commerce_mount::assemble_with_secrets_and_shared_pg(platform, db_path, pg_shared, secrets)
+            .await?;
     // #684 三账本合一：把唯一 commerce/ledger 账本注入 platform 注销资金闸。
     // 未注入时 platform 注销作业 fail-closed 拒绝；此处装配后即真实注入。
     platform.set_account_funds_gate(std::sync::Arc::new(

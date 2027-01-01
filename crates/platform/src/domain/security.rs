@@ -12,7 +12,7 @@
 //! **领域层**：本模块含 `impl Platform`（口令透明升级、TOTP 开关）与纯算法
 //! 函数（argon2id 哈希/校验、TOTP 生成/校验）。它原来住在 crate 根——那是
 //! handler 层的位置，于是「handler 不碰 SQL」这条编译期保证对它无效：
-//! `impl Platform` 里的 `self.db().lock()?` 就写在 handler 层的文件里。
+//! `impl Platform` 里的 SQL 也只能经 `self.db().acquire()` 异步端口访问。
 //! 搬进 `domain` 后，handler 只能调方法，看不到 SQL。
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
@@ -298,6 +298,7 @@ impl Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::params;
     use crate::Platform;
 
     /// P4 透明升级 + AR-3/H-3：注册即 argon2id（不再有 PBKDF2 窗口期）；
@@ -307,32 +308,34 @@ mod tests {
         let p = Platform::in_memory().unwrap();
         let _uid = p.register("alice", "pw").await.unwrap();
 
-        let algo = |name: &str| -> String {
-            let c = p.db().lock().expect("db lock");
-            c.query_row(
-                "SELECT pw_algo FROM users WHERE name = ?1",
-                rusqlite::params![name],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
+        async fn algo(p: &Platform, name: &str) -> String {
+            p.db()
+                .acquire()
+                .query_row(
+                    "SELECT pw_algo FROM users WHERE name = ?1",
+                    params![name],
+                    |r| r.get::<_, String>(0),
+                )
+                .await
+                .unwrap()
+        }
         // AR-3/H-3（第四轮审计）：注册是最后一个还在写 PBKDF2 的口令产生点，
         // 现在与文档声明一致——"新注册一律 argon2id"
-        assert_eq!(algo("alice"), "argon2id", "注册即 argon2id");
+        assert_eq!(algo(&p, "alice").await, "argon2id", "注册即 argon2id");
 
         // 遗留路径：老库里 pbkdf2 行的透明升级仍要工作
         let (salt, hash) =
             crate::auth::hash_password("legacy-pw", crate::auth::DEFAULT_ROUNDS).unwrap();
         p.db()
-            .lock()
-            .expect("db lock")
+            .acquire()
             .execute(
                 "INSERT INTO users(id, name, pw_salt, pw_hash, pw_rounds, pw_algo, created_at)
                  VALUES('legacy01', 'bob', ?1, ?2, ?3, 'pbkdf2', 0)",
-                rusqlite::params![salt, hash, crate::auth::DEFAULT_ROUNDS as i64],
+                params![salt, hash, crate::auth::DEFAULT_ROUNDS as i64],
             )
+            .await
             .unwrap();
-        assert_eq!(algo("bob"), "pbkdf2", "人造遗留行");
+        assert_eq!(algo(&p, "bob").await, "pbkdf2", "人造遗留行");
         assert_eq!(
             p.verify_credentials("bob", "legacy-pw")
                 .await
@@ -340,7 +343,7 @@ mod tests {
                 .unwrap(),
             "legacy01"
         );
-        assert_eq!(algo("bob"), "argon2id", "首次登录成功即透明升级");
+        assert_eq!(algo(&p, "bob").await, "argon2id", "首次登录成功即透明升级");
         assert_eq!(
             p.verify_credentials("bob", "legacy-pw")
                 .await
