@@ -5256,6 +5256,7 @@ dependencies = [
 name = "wxlike-commerce"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -5270,7 +5271,6 @@ dependencies = [
  "wxlike-ledger",
  "wxlike-limits",
  "wxlike-persistence",
- "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5292,6 +5292,7 @@ dependencies = [
 name = "wxlike-content"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "rand 0.8.8",
  "rusqlite",
@@ -5645,6 +5646,7 @@ name = "wxlike-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "tantivy",
  "wxlike-content",
  "wxlike-core",
