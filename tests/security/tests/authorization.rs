@@ -365,6 +365,7 @@ async fn favorites_are_owner_scoped() {
         &json!({"kind": "moment", "id": "m-owner-1", "snapshot_label": "只有我能看"}),
         &a_id,
     )
+    .await
     .expect("owner add favorite via action stack");
     let fid = add["id"]
         .as_str()
@@ -373,11 +374,12 @@ async fn favorites_are_owner_scoped() {
 
     // 属主经 `favorite.get` 可读自己的收藏。
     let own = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &a_id)
+        .await
         .expect("属主读自己的收藏");
     assert_eq!(own["id"].as_str(), Some(fid.as_str()));
 
     // 跨用户：b 用同一 id 直取必须被拒（域内 `WHERE id=? AND user_id=?`，NotFound 防探测）。
-    let denied = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &b_id);
+    let denied = favorite_dispatch(&favorites, "favorite.get", &json!({"id": fid}), &b_id).await;
     assert!(
         matches!(
             denied,
@@ -390,8 +392,9 @@ async fn favorites_are_owner_scoped() {
 /// 测试用对象权威：允许所有对象可见（属主隔离用例不关心对象可见性裁决本身）。
 struct AllowAllObjects;
 
+#[async_trait::async_trait]
 impl ObjectAuthority for AllowAllObjects {
-    fn visible(
+    async fn visible(
         &self,
         _viewer: &str,
         _kind: &str,
@@ -400,7 +403,7 @@ impl ObjectAuthority for AllowAllObjects {
         Ok(true)
     }
 
-    fn snapshot_label(
+    async fn snapshot_label(
         &self,
         _kind: &str,
         _source_id: &str,
