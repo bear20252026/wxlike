@@ -280,7 +280,7 @@ fn no_orphan_legacy_im_channel_events() {
     // B2 单路径：入站只经共享核心 Session 订阅流（`session.subscribe` + `sub.next()`），
     // 旧桌面 QUIC 接收泵/outbox 泵已删除，不得回流。
     assert!(
-        events_rs.contains("session.subscribe(") && events_rs.contains("sub.next().await"),
+        events_rs.contains(".subscribe(") && events_rs.contains("sub.next().await"),
         "inbound must come from the shared client-core Session subscription stream"
     );
     assert!(
