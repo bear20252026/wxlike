@@ -45,6 +45,7 @@ SCAN_ROOTS = (
     "crates/features",
     "crates/admin/src",
     "crates/rtc/src",
+    "crates/sqlstore/src",
     "crates/video/src",
     "crates/ledger/src",
     # #682 PR2.2：favorites 已并入 crates/features/content/src/favorites/，

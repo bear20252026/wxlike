@@ -24,11 +24,11 @@
       "note": "锁均为内存态（音频队列/房间活跃标记），无 async 持连接锁；纳入扫描以防退化。"
     },
     {
-      "crate": "wxlike-video",
-      "manifest": "crates/video/Cargo.toml",
-      "src": "crates/video/src",
+      "crate": "wxlike-sqlstore",
+      "manifest": "crates/sqlstore/Cargo.toml",
+      "src": "crates/sqlstore/src",
       "status": "covered",
-      "note": "读面已走 *_blocking 卸载；纳入扫描以防退化。"
+      "note": "A2 统一原生 async 存储端口：生产依赖含 tokio+可选 rusqlite（sqlite-tests），PG 走 sqlx await、SQLite 走 spawn_blocking；纳入扫描防 async 持锁退化。"
     },
     {
       "crate": "wxlike-ledger",
