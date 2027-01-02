@@ -68,6 +68,7 @@ _FALLBACK_SELECT_FLAGS = {
     "e2e": ["rust", "ci", "full_tier"],
     "pg-migration": ["rust", "full_tier"],
     "pg-integration": ["rust"],
+    "pg-fullstack": ["rust"],
     "redis-integration": ["rust"],
     "performance": ["rust", "ci", "full_tier"],
     # 原生移动端作业（2026-12-19 起带 job 级 if: mobile || full_tier）：

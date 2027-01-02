@@ -9,8 +9,32 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wxlike"
+          --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - name: 等 PostgreSQL 就绪 + 应用根 migrations
+        shell: bash
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null
+          bash scripts/pg_apply_root_migrations.sh
       - name: toolchain
         shell: bash
         run: |
@@ -57,6 +81,11 @@ jobs:
       - name: C11 production unwrap/expect clippy (ui/src-tauri)
         run: cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used
       - name: C9 Tauri command tests
+        env:
+          WXLIKE_STORAGE: postgres
+          WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+          WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+          WXLIKE_PG_PARTIAL_OPT_IN: "1"
         run: cargo test --locked --manifest-path ui/src-tauri/Cargo.toml
       - name: C9 updater signature negative test
         shell: bash

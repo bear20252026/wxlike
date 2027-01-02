@@ -441,6 +441,49 @@ jobs:
         key: ${{ runner.os }}-pg-integration-${{ env.RUSTUP_TOOLCHAIN }}
     - name: crates/platform PG 仓储测试（真实 PG，WXLIKE_TEST_PG_URL）
       run: bash ci/jobs/build/pg_platform_tests.sh
+  pg-fullstack:
+    name: pg-fullstack (ubuntu-only, server 全栈 PG)
+    needs:
+    - select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_STORAGE: postgres
+      WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_PG_PARTIAL_OPT_IN: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
+      shell: bash
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
+    - name: toolchain
+      shell: bash
+      run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+        rustup default "$RUSTUP_TOOLCHAIN"
+
+        '
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        add-rust-environment-hash-key: false
+        key: ${{ runner.os }}-pg-fullstack-${{ env.RUSTUP_TOOLCHAIN }}
+    - name: server 全栈 PG 用例（admin_embed / graceful_shutdown）
+      run: cargo test -p wxlike-server --locked --test admin_embed --test graceful_shutdown
   redis-integration:
     name: redis-integration
     needs:
@@ -629,10 +672,17 @@ jobs:
     - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c
       with:
         tool: cargo-llvm-cov
-    - name: 等 PostgreSQL 就绪
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
       shell: bash
-      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
     - name: C11 measure workspace (blocking)
+      env:
+        WXLIKE_STORAGE: postgres
+        WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_PG_PARTIAL_OPT_IN: '1'
       run: cargo llvm-cov --workspace --locked --no-report
     - name: C11 measure ledger PG parity (blocking)
       env:
@@ -690,6 +740,7 @@ jobs:
     - e2e
     - pg-migration
     - pg-integration
+    - pg-fullstack
     - redis-integration
     - performance
     - mobile-android
@@ -713,11 +764,28 @@ jobs:
     - select
     if: (needs.select.outputs.rust == 'true' || needs.select.outputs.ci == 'true') && needs.select.outputs.full_tier == 'true'
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
       with:
         python-version: '3.12'
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
+      shell: bash
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
     - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
     - name: C9 build server image
       uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
@@ -738,6 +806,8 @@ jobs:
     - name: C9 start -> login -> send -> restart recovery
       env:
         WXLIKE_SMOKE_EVIDENCE: ${{ github.workspace }}/.smoke-evidence
+        WXLIKE_STORAGE: postgres
+        WXLIKE_PG_PARTIAL_OPT_IN: '1'
       run: bash containers/server/smoke.sh wxlike-server:ci
     - name: C9 image SBOM
       uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610
@@ -948,8 +1018,23 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
     - name: toolchain
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
@@ -992,6 +1077,11 @@ jobs:
     - name: C11 production unwrap/expect clippy (ui/src-tauri)
       run: cargo clippy --locked --manifest-path ui/src-tauri/Cargo.toml -- -D clippy::unwrap_used -D clippy::expect_used
     - name: C9 Tauri command tests
+      env:
+        WXLIKE_STORAGE: postgres
+        WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_PG_PARTIAL_OPT_IN: '1'
       run: cargo test --locked --manifest-path ui/src-tauri/Cargo.toml
     - name: C9 updater signature negative test
       shell: bash
@@ -1104,8 +1194,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
     - name: toolchain
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -1119,6 +1224,10 @@ jobs:
       shell: bash
       env:
         WXLIKE_E2E_EVIDENCE: ${{ github.workspace }}/e2e-evidence
+        WXLIKE_STORAGE: postgres
+        WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_PG_PARTIAL_OPT_IN: '1'
       run: bash tests/e2e/ci.sh
     - name: C11 evidence summary
       if: always()
@@ -1139,8 +1248,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: --health-cmd "pg_isready -U postgres -d wxlike" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: 等 PostgreSQL 就绪 + 应用根 migrations
+      shell: bash
+      env:
+        DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi\n  sleep 2\ndone\npg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null\nbash scripts/pg_apply_root_migrations.sh\n"
     - name: toolchain
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
@@ -1151,6 +1275,11 @@ jobs:
     - name: C11 build server
       run: cargo build --locked -p wxlike-server
     - name: C11 measured load against budgets
+      env:
+        WXLIKE_STORAGE: postgres
+        WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+        WXLIKE_PG_PARTIAL_OPT_IN: '1'
       run: "python3 tests/perf/run.py \\\n  --server-bin target/debug/wxlike-server \\\n  --budgets ci/jobs/performance/budgets.json \\\n  --evidence-dir performance-evidence\n"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
       if: always()

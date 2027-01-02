@@ -1,0 +1,55 @@
+jobs:
+  # 方案 B（issue #738 B1A-media）：ubuntu-only 全栈 PG 回归。
+  # media/服务端全栈启动已 PG-only，无 PG 连接池即 fail-closed。windows/macos 等
+  # 无容器 PG 的 runner 上，需要 PG 的 server 全栈用例在测试 harness 层显式
+  # early-return（见 admin_embed / graceful_shutdown 的 pg_url() 门控）；这些用例
+  # 的真实覆盖由本作业在 ubuntu 上接真实 PG19 执行，不只 skip。
+  pg-fullstack:
+    name: pg-fullstack (ubuntu-only, server 全栈 PG)
+    needs: [select]
+    if: needs.select.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:19.0
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: wxlike
+        ports:
+        - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d wxlike"
+          --health-interval 10s --health-timeout 5s --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_STORAGE: postgres
+      WXLIKE_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_TEST_PG_URL: postgresql://postgres:postgres@localhost:5432/wxlike
+      WXLIKE_PG_PARTIAL_OPT_IN: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
+      - name: 等 PostgreSQL 就绪 + 应用根 migrations
+        shell: bash
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 30); do
+            if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null
+          bash scripts/pg_apply_root_migrations.sh
+      - name: toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup default "$RUSTUP_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          key: ${{ runner.os }}-pg-fullstack-${{ env.RUSTUP_TOOLCHAIN }}
+      - name: server 全栈 PG 用例（admin_embed / graceful_shutdown）
+        run: cargo test -p wxlike-server --locked --test admin_embed --test graceful_shutdown

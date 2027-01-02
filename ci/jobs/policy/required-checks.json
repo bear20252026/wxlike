@@ -21,6 +21,7 @@
     "e2e",
     "pg-migration",
     "pg-integration",
+    "pg-fullstack",
     "redis-integration",
     "performance",
     "audit-python",
