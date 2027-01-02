@@ -16,7 +16,7 @@
 //! `wxlike_security::device_keys_pg::rotate_pg`（事务内 `FOR UPDATE` + epoch CAS，
 //! 写 `security_rotation` 审计），SQLite 走既有同步 `wxlike_security::device_keys::rotate`
 //! 经阻塞框架执行。设备不存在→404、身份未变→409、验签/归属失败→400、存储故障→500，
-//! 不回显内部细节。PG 三表由 M032（`schema/proposals/G02/0013_security_device_keys_pg.sql`）
+//! 不回显内部细节。PG 三表由 M032（根迁移 `migrations/0028_security_device_keys.sql`）
 //! 建立，SQLite 由 `wxlike_security::migrate` 幂等建表。
 //!
 //! 子模块按子域拆分：`sms`（登录方式/挑战/校验/重发/密钥轮换）、`qr`（扫码
@@ -73,7 +73,7 @@ pub fn assemble_with_secrets(
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
     {
         // 走 storage 端口取连接：SQLite 变体执行 wxlike_identity::migrate 建表；
-        // PG 变体的身份表由 scripts/pg_apply_migrations.sh 预应用（PgStorage::open
+        // PG 变体的身份表由 scripts/pg_apply_root_migrations.sh 预应用（PgStorage::open
         // 用 require_objects/require_columns 守卫），这里幂等补跑 identity_job
         // 开放作业部分唯一索引（见下方 PG 臂），不再 warn 跳过。
         match platform.db().acquire() {

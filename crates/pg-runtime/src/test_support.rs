@@ -107,6 +107,7 @@ pub struct PgIsolation {
     admin: SharedPg,
     shared: SharedPg,
     db_name: String,
+    dsn: String,
 }
 
 impl PgIsolation {
@@ -154,6 +155,7 @@ impl PgIsolation {
             admin,
             shared,
             db_name,
+            dsn: isolated_url,
         })
     }
 
@@ -166,9 +168,7 @@ impl PgIsolation {
     /// 克隆库的连接 DSN。
     #[must_use]
     pub fn dsn(&self) -> &str {
-        self.shared
-            .url()
-            .expect("isolated SharedPg was opened from a DSN")
+        &self.dsn
     }
 
     /// 隔离库名。

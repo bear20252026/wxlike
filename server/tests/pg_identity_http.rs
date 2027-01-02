@@ -2,7 +2,7 @@
 //!
 //! 与 `crates/platform` 的 PG 仓储测试同一约定：有 `WXLIKE_TEST_PG_URL` 就连真实
 //! PG 跑，没设置就开头 return 跳过（**不使用 `#[ignore]`**）。CI 的
-//! `pg-integration` job 在 `scripts/pg_apply_migrations.sh` 之后经
+//! `pg-integration` job 在 `scripts/pg_apply_root_migrations.sh` 之后经
 //! `ci/jobs/build/pg_platform_tests.sh` 选中本二进制的 `postgres_` 族并真实执行。
 //!
 //! 这里不启动整个 `start_stack`（它会另开多个 SQLite sidecar 与 QUIC/后台 worker），
