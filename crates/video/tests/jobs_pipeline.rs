@@ -20,9 +20,7 @@ async fn state(tag: &str) -> Option<VideoState> {
     // （issue #8 的默认策略是"只放行公网"，测试要自己把这道门打开）。
     let policy = VideoPolicy::default()
         .with_callbacks(CallbackPolicy::allow_hosts(["127.0.0.1".to_string()]).allow_private(true));
-    let Some(store) = pg_store_with(policy, tag).await else {
-        return None;
-    };
+    let store = pg_store_with(policy, tag).await?;
     Some(VideoState { store })
 }
 
