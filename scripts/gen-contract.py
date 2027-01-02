@@ -355,9 +355,12 @@ def write_if_changed(path: Path, content: str, check: bool, drift: list[str]) ->
     # 但写模式若发现字节里仍有 CR（历史 CRLF 生成物），仍要落盘成 LF。
     normalized = current.replace("\r\n", "\n") if current is not None else None
     eol_dirty = raw is not None and b"\r\n" in raw
-    if normalized == content and not eol_dirty:
-        return
-    if check:
+    if normalized == content:
+        # 内容一致。check 模式不因检出端行尾（CRLF）假红；只有写模式需要把
+        # 历史 CRLF 字节落盘成 LF，避免把 Windows 检出 artifact 误判成契约漂移。
+        if check or not eol_dirty:
+            return
+    elif check:
         drift.append(str(path.relative_to(ROOT)))
         return
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,8 +1,8 @@
 # 架构收敛路线图（方向与验收参考）
 
-> 生效：2026-12-25｜基线：`origin/main @ 1b1e8070`｜状态文档：[current-state.md](current-state.md)
+> 生效：2027-01-02｜基线：`origin/main @ cfc475aa`｜状态文档：[current-state.md](current-state.md)
 >
-> 本文记录方向、候选工作项和“怎么判断真的完成”，**不是审批清单、开工许可或串行闸门**。旧 `docs/architecture/10-migration-roadmap.md`、`docs/parallel-tracks.md` 的轨道规则，以及把 RFC `#571` 两个方向当作并行施工图的读法已废止（`#571` 作为设计讨论留在 GitHub issue）。事实变化时更新 current-state，方向变化时直接改本文即可。
+> 本文记录方向、候选工作项和“怎么判断真的完成”，**不是审批清单、开工许可或串行闸门**。旧 `docs/architecture/10-migration-roadmap.md`、`docs/parallel-tracks.md` 的轨道规则，以及把 RFC `#571` 两个方向当作并行施工图的读法已废止（`#571` 作为设计讨论留在 GitHub issue）。事实变化时更新 current-state，方向变化时直接改本文即可。Plan B 硬约束见 §0.1。
 
 ## 0. 工作原则（只保留少量真正重要的）
 
@@ -11,6 +11,15 @@
 3. **共享热点直接改**：需要改共享文件就直接改共享文件，通过小批量 PR 和正常 review 解决冲突。不设“热点文件单 owner 串行”或“禁止触碰”，也不要为了避开冲突复制一套平行实现。旧 `parallel-tracks.md` 的“新增 crate 优先”规则已废止。
 4. **允许并行与探索，不冻结功能**：阶段编号用于讨论和排优先级，不是准入门槛。独立功能、原型、体验/性能优化可以随时推进，只要不把临时方案变成新的第二套生产标准；如果依赖尚未统一的边界，先做接口决策或隔离实验。技术底线仍然有效：fail-closed、迁移可回滚、真机/外部证据不造假。
 5. **文档是地图不是审批机关**：PR 不必绑定某个 Phase 或条目；路线、优先级和拆分方式可以随现实调整，直接更新本文或 current-state/issue 即可。
+
+## 0.1 Plan B 硬约束（严格收敛，不可绕过）
+
+> RFC `#668` 的 Plan B 路线（Wave B0–B3，`#737`–`#741`）。以下四条取代旧的"服务端长期保留 SQLite 默认 + 双 SQL 改写器 + 桌面平行核心"隐式偏移；后续 PR 必须以旧轨删除、单一运行时、生产接线为完成条件。
+
+1. **服务端最终 PG-only**：生产服务端唯一数据库是 PostgreSQL；禁止新增服务端 SQLite 代码或新的 SQL 方言字符串改写器。现存服务端 SQLite 只用于本地单节点开发与测试，随 Wave 推进退出生产路径。
+2. **旧存储层待删**：`crates/sqlstore` 与 `crates/platform/src/storage/port.rs`、`crates/platform/src/storage/pg_upsert.rs` 是待删除对象；新代码不得再向这些旧桥接线。
+3. **桌面核心收敛**：`ui/desktop-core/src/core_bridge/` 必须解散进 `client-core`，最终删除 `ui/desktop-core/`；桌面不保留第二套平行核心。
+4. **门禁反 Goodhart**：保持 `SMALL_CHANGE_MAX_LINES = 5000`；`quality-gate.py` 的风格/形状/体量指标纯观测（warning 不阻断），硬阻断只卡行为与安全不变量（`#657`）。
 
 ## 1. Phase 0：现状与账本对齐（可与其他工作并行）
 
@@ -36,7 +45,7 @@
 
 ### A2 单共享 PgPool + 去 sync-over-async
 
-- ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 全部改走共享池，生产构造点只剩 `crates/pg-runtime`）。~~隐式 DSN 注册表改组合根显式注入~~（2026-12-26 完成：`server/src/stack/mod.rs::prepare_stack_runtime` 只创建一次 `SharedPg` 并显式注入各域，移除按 DSN 的全局注册表；单进程 1 个 `PgPool`/1 个同步桥 runtime）。
+- ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 生产请求路径全部改走共享池，生产组合根的 `PgPool` 构造只在 `crates/pg-runtime`。残留的 `PgBackend::open`（`crates/features/commerce/src/pg/mod.rs:43`）与 `PgLedgerRepo::open` 是测试/工具入口，B1.3 收进 `#[cfg(test)]` 或改由组合根注入 `SharedPg`）。~~隐式 DSN 注册表改组合根显式注入~~（2026-12-26 完成：`server/src/stack/mod.rs::prepare_stack_runtime` 只创建一次 `SharedPg` 并显式注入各域，移除按 DSN 的全局注册表；单进程 1 个 `PgPool`/1 个同步桥 runtime）。
 - 2027-01-01 收口：A2 已完成 media/video/admin/commerce/platform 请求路径原生 async 存储端口迁移（旧 `StorageSqlExec`/`legacy_sync` 与同步 `block_on`/`spawn_blocking` 桥清零；剩余 `block_on` 仅启动/schema 守卫、MCP stdio、测试/FFI 边界）；B2 桌面端单路径完成（唯一 `client_core::Session`，发送/接收/持久 outbox/补发全由 Session 负责，旧 `messages.db`/outbox/接收泵删除，未就绪 fail-closed）；B3 移动端 Rust `Secrets` seam 已接 Android Keystore/iOS Keychain，Android CI 真实产出三 ABI `.so` + 263 JVM 单测 + 42,475,771 字节 debug APK，iOS 仍受 macOS/Xcode/真机证据限制；生产 PG 拓扑/备份窗口与 coturn 公网 NAT/TLS 签收仍未完成（仅配置/模板/预检脚本）。
 - ~~清理生产请求路径的 `PostgresPool::block_on` / `block_in_place`；将 commerce、ledger、platform storage 以及 identity/sessions/devices/keys/recovery、relations 剩余同步 SQL（`server/src/relations_mount/repo/*`、`server/src/identity_mount/legacy/*`、`crates/platform/src/domain/identity/repo/*`）迁为 `sqlx::PgPool` 原生 async，并删除旧同步双后端代码与 `StorageSqlExec` 方言重写桥。~~（2027-01-01 完成：请求路径统一原生 async 存储端口，SQL 适配文件已改 async，旧同步桥与 `StorageSqlExec`/`legacy_sync` 清零；只保留启动/schema、MCP stdio、测试/FFI 显式同步边界。）
 - ~~HTTP 成员快照路径的 sync-over-async 桥~~（2026-12-29 起收口，2027-01-01 核对同步包装也已统一 async：新增 `PendingMemberSnapshot` 快照任务，社区入群/建频道/踢人（`crates/platform/src/{communities,perms}.rs`）与群建群/拉人/踢人/退群（`server/src/relations_mount/http/groups.rs`）及邀请 token 直入群/入群审批通过（`server/src/relations_mount/http/groups_admin.rs`）的 HTTP handler 改为在 offload 内收集快照任务、`.await` 后直接调信箱端口 `reset_member_snapshot`，生产请求路径不再经 `block_on_message_port`；同步 API 路径同样 `.await` 信箱端口，残留注释已清理。回归覆盖见 `crates/platform/tests/mailbox_members.rs::http_membership_mutations_refresh_mailbox_snapshot`；账户注销清理也会在提交后重置受影响群/频道的信箱快照（`account_deletion_resets_group_and_channel_mailbox_snapshots`），删除频道后同步清空该频道快照（`deleting_channel_clears_its_mailbox_snapshot`）。
@@ -63,8 +72,8 @@
 
 ## 3. Phase B：桌面端 + Web 收敛到单核单协议
 
-- **B1 统一 wire v3（握手已单轨）**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；QUIC `Client::connect_verified` 也已改发 v3 `ClientHello{device_id:"desktop-tauri"}` + `Hello` 并等 `Auth`，桌面自持 QUIC 泵（仍喂 `next_event`）已吃 v3；服务端删除 v2 `Hello` 首帧与 v2 控制帧分支，`MIN_SUPPORTED=3`，旧握手/`ClientHello protocol=2` 直接 `HelloReject`（2026-12-25）；`client-web` 去掉 20ms 轮询改为回调 `Waker` 唤醒（2026-12-25）。桌面 `ui/desktop-core` 接收泵已改用 `QuicEventSource`（2026-12-25），建连后发 `Subscribe{conv:*}` 并按本地 `MAX(seq)` 逐会话 `Resume`；剩余：接入 `client-core::Session` 并删除自建 1 秒 outbox OS 线程。
-- **B2 桌面端接入共享核心（部分完成）**：`ui/desktop-core` 接收泵已改走 `QuicEventSource`/`EventSource`，并发送 `Subscribe`+`Resume`；剩余改用 `client-core::Session`，删除独立 1 秒 outbox OS 线程与重复本地状态层，发送/重连/租约/幂等只保留一套。
+- **B1 统一 wire v3（握手已单轨）**：`crates/transport-client` 已成为唯一握手/重连/游标语义实现：`ClientHello{device_id, protocol:3}` + `Hello`→`HelloAck`/`Auth` + `Subscribe` + 按会话 `Resume`（2026-12-25 落地，FFI/移动端已接）；QUIC `Client::connect_verified` 也已改发 v3 `ClientHello{device_id:"desktop-tauri"}` + `Hello` 并等 `Auth`；服务端删除 v2 `Hello` 首帧与 v2 控制帧分支，`MIN_SUPPORTED=3`，旧握手/`ClientHello protocol=2` 直接 `HelloReject`（2026-12-25）；`client-web` 去掉 20ms 轮询改为回调 `Waker` 唤醒（2026-12-25）。
+- **B2 桌面端接入共享核心（Session 单路径已完成）**：`AppState` 持有进程内唯一 `client_core::Session`，入站事件由 `Session::subscribe` 驱动，出站/补发/重连/幂等全由 Session 负责，旧自建接收泵、独立 outbox 线程与重复本地状态层已删除。剩余 Plan B 工作是按 §0.1 第 3 条把 `ui/desktop-core/src/core_bridge/` 解散进 `client-core`，最终删除整个 `ui/desktop-core/`。
 - **B3 幂等与密钥（发送侧已统一，桌面密钥默认已接 OS 后端，本地唯一约束已下沉）**：带 `idempotency_key` 的 text/image/voice/file/sticker 已统一走 HTTP 幂等发送 + 同键重放/同键 QUIC 回退（2026-12-25），服务端 `idempotent_msg_id` 与客户端 `messaging_quic_fallback_msg_id` 同算法；无幂等键直发路径已移除（`act_messaging_send` 经 `messaging_effective_key` 派生/校验，键与 `client_msg_id` 均空直接拒绝，测试 `messaging_effective_key_derives_and_rejects_missing` 钉死）。桌面 `NativeCore::open` 默认改 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底，不再写明文 `secrets.tsv`），`OsSecrets` 实现 `Secrets` 端口且有缓存密钥入 keyring 单测。2026-12-26 修复 keyring 3 未开平台 feature 导致全平台落 memory mock 的生产缺陷；2026-12-27 为修复 RUSTSEC-2026-0724 改为 keyring-core + 各平台 store（macOS apple-native-keyring-store、Windows windows-native-keyring-store、Linux zbus-secret-service-keyring-store 2 → zbus 6.9.0），并移除桌面 tauri-plugin-notification 2.x（改直接调用 notify-rust 4.19，避开 zbus 5.19）；GitHub runner 的 Windows Credential Manager 与 macOS Keychain 真实往返测试通过（run 51948407734，`docs/ops/secrets-os-backed.md`）。客户端本地存储唯一约束兜底已于 2026-12-28 收口：统一 schema v2 迁移去重后建部分唯一索引 `idx_local_messages_conv_msg_uniq(conv_id, msg_id) WHERE msg_id <> ''`（ADR-004），桌面 `LocalStore::append` 删除应用层"先查后插"改为直接 `INSERT ... ON CONFLICT DO NOTHING` 依赖数据库约束，并新增跨连接重复写入/空 `msg_id` 豁免回归测试（`ui/desktop-core/src/store/messages.rs::unique_constraint_tests`）。**剩余仅移动端**：Android Keystore/iOS Keychain 尚未接入 Rust `Secrets` seam 且无真机/runner 证据（`SECRETS-OS-BACKED` 仍 open）。
 - **B4 核心 IM 对等**：`apps/desktop-web` 新壳完成核心 IM 页面与 8 状态模型，未实现能力显示 `Unavailable(reason)`，生产零 demo/mock 回退；逐步关闭 `OLD-UI-RETIREMENT`。
 - **B5 宿主边界收口**：`ui/src-tauri` 的 `NATIVE_PLATFORM_COMMANDS`（`win_control`/`win_state`/`mac_prefs`/`mac_set_appearance`/`mac_set_badge`/`mac_focus_window`）保持有界例外，补与 `core_dispatch` 一致的锁策略/错误信封测试；新增 raw IPC 需在 `ui/README.md` 与 `ci/jobs/tests/test_ci.py` 同步登记并说明为何不能走 `core_dispatch`。
@@ -88,13 +97,13 @@
 
 **验收参考**：真实设备/外部服务证据、CI 覆盖每发布平台；单测/代码存在不等于发布验收。
 
-## 6. 当前进度快照（2026-12-25）
+## 6. 当前进度快照（2027-01-02，基线 `cfc475aa`）
 
 | 项目 | 状态 |
 | --- | --- |
-| `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
+| `#683`（admin 内嵌/发布域） | CLOSED（已合入 main，基线 `cfc475aa`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
-| `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
+| `#668`（架构收敛总 issue） | OPEN；Plan B 严格收敛路线（§0.1），Wave B0 见 `#737` |
 | Phase A | A1 `pg_stack_blockers()` 仅保留生产拓扑/备份窗口签收项（代码/本地 PG 演练已闭环）；A2 已完成（2027-01-01：原生 async 存储端口，去 `StorageSqlExec`/同步桥）；**A3 已完成（2026-12-28：MqHub 热路径 offload、`seq_concurrency_api` 去串行锁/恢复 4 worker、p95/p99 投递预算与本地实测）**；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
