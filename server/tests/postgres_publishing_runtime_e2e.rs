@@ -18,6 +18,7 @@ use wxlike_admin::publishing::{
 };
 use wxlike_admin::{AuditLog, Role, StepUp, Store};
 use wxlike_api::AppSecrets;
+use wxlike_platform::storage::PostgresPool;
 use wxlike_platform::{Platform, PlatformOptions};
 use wxlike_publishing::PublishingDomain;
 use wxlike_server::{discover_mount, mini_mount};
@@ -73,33 +74,31 @@ fn service_ids(body: &Value) -> Vec<String> {
         .collect()
 }
 
-async fn clear_step_up(store: &Store, actor: &str) {
-    store
-        .conn()
-        .execute(
-            "DELETE FROM g14_stepup WHERE account_id = ?1",
-            wxlike_sqlstore::params![actor],
-        )
+async fn clear_step_up(pool: &sqlx::PgPool, actor: &str) {
+    sqlx::query("DELETE FROM admin.g14_stepup WHERE account_id = $1")
+        .bind(actor)
+        .execute(pool)
         .await
         .expect("clear admin step-up window");
 }
 
-async fn seed_step_up(store: &Store, actor: &str) {
+async fn seed_step_up(pool: &sqlx::PgPool, actor: &str) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_millis() as i64;
-    store
-        .conn()
-        .execute(
-            "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
-             VALUES (?1, ?2, ?3, 'totp') \
-             ON CONFLICT(account_id) DO UPDATE SET session_key=excluded.session_key, \
-                verified_at_ms=excluded.verified_at_ms, method=excluded.method",
-            wxlike_sqlstore::params![actor, "e2e-session", now],
-        )
-        .await
-        .expect("seed admin step-up window");
+    sqlx::query(
+        "INSERT INTO admin.g14_stepup (account_id, session_key, verified_at_ms, method) \
+         VALUES ($1, $2, $3, 'totp') \
+         ON CONFLICT(account_id) DO UPDATE SET session_key=excluded.session_key, \
+            verified_at_ms=excluded.verified_at_ms, method=excluded.method",
+    )
+    .bind(actor)
+    .bind("e2e-session")
+    .bind(now)
+    .execute(pool)
+    .await
+    .expect("seed admin step-up window");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -161,9 +160,13 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     let token = register(&app, &format!("pub-e2e-{suffix}")).await;
 
     // 经真实 admin PublishingService（RBAC/step-up/审计台账）驱动控制面。
-    let admin_store = Store::open_memory().await.expect("admin sqlite store");
+    // admin 台账落原生 PG（与发布域同一个迁移库）；step-up 开窗/清窗直连 sqlx 池。
+    let admin_pool = PostgresPool::open(&url).expect("admin postgres pool");
+    let admin_store = Store::open_pg(admin_pool)
+        .await
+        .expect("admin g14 store on shared pool");
     let actor = "e2e-ops";
-    seed_step_up(&admin_store, actor).await;
+    seed_step_up(&sql_pool, actor).await;
     let audit = AuditLog::new(admin_store.clone());
     let port = Arc::new(DomainContentPort::new(Arc::clone(&domain)));
     let svc = PublishingService::new(
@@ -335,7 +338,7 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     .await
     .expect("approve miniapp review");
     // step-up 反例：无验码窗口时破坏性下架必须被拒绝；补窗口后再执行。
-    clear_step_up(&admin_store, actor).await;
+    clear_step_up(&sql_pool, actor).await;
     assert!(
         svc.decide(
             actor,
@@ -349,7 +352,7 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
         .is_err(),
         "缺少 step-up 窗口时发布域下架命令必须被拒绝"
     );
-    seed_step_up(&admin_store, actor).await;
+    seed_step_up(&sql_pool, actor).await;
     svc.decide(
         actor,
         role,

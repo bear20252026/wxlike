@@ -21,7 +21,9 @@ fn backoff_ladder_matches_the_outbox() {
 
 #[tokio::test]
 async fn submit_same_bytes_does_not_expose_the_other_owners_job() {
-    let store = store("cross-owner");
+    let Some(store) = maybe_store("cross-owner").await else {
+        return;
+    };
     let bytes = bytes_of("same-content");
     let alice = store
         .submit_job(&bytes, "alice", Some("http://127.0.0.1:9/cb"))
@@ -55,7 +57,9 @@ async fn submit_same_bytes_does_not_expose_the_other_owners_job() {
 
 #[tokio::test]
 async fn submit_is_idempotent_by_content_hash() {
-    let store = store("idempotent");
+    let Some(store) = maybe_store("idempotent").await else {
+        return;
+    };
     let bytes = bytes_of("same-bytes");
     let expect_id = store.content_id(&bytes);
 
@@ -92,7 +96,9 @@ async fn submit_is_idempotent_by_content_hash() {
 
 #[tokio::test]
 async fn due_respects_the_clock_and_reclaims_stale_running() {
-    let store = store("due");
+    let Some(store) = maybe_store("due").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("due"), "tester", None)
         .await
@@ -130,7 +136,9 @@ async fn due_respects_the_clock_and_reclaims_stale_running() {
 
 #[tokio::test]
 async fn stale_running_job_is_reclaimed_and_run() {
-    let store = store("stale-run");
+    let Some(store) = maybe_store("stale-run").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("stale-run"), "tester", None)
         .await
@@ -159,7 +167,9 @@ async fn stale_running_job_is_reclaimed_and_run() {
 
 #[tokio::test]
 async fn failures_burn_attempts_then_go_terminal() {
-    let store = store("fail");
+    let Some(store) = maybe_store("fail").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("fail"), "tester", None)
         .await
@@ -209,7 +219,9 @@ async fn failures_burn_attempts_then_go_terminal() {
 
 #[tokio::test]
 async fn throttled_does_not_burn_attempts_and_permanent_fails_at_once() {
-    let store = store("throttle");
+    let Some(store) = maybe_store("throttle").await else {
+        return;
+    };
     let throttled = store
         .submit_job(&bytes_of("throttle-a"), "tester", None)
         .await
@@ -242,7 +254,9 @@ async fn throttled_does_not_burn_attempts_and_permanent_fails_at_once() {
 
 #[tokio::test]
 async fn requeue_only_touches_failed_jobs() {
-    let store = store("requeue");
+    let Some(store) = maybe_store("requeue").await else {
+        return;
+    };
     let pending = store
         .submit_job(&bytes_of("requeue-p"), "tester", None)
         .await
@@ -266,7 +280,9 @@ async fn requeue_only_touches_failed_jobs() {
 
 #[tokio::test]
 async fn success_stores_the_result_and_clears_staged_bytes() {
-    let store = store("success");
+    let Some(store) = maybe_store("success").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("success"), "tester", None)
         .await

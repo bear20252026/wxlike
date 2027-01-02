@@ -8,21 +8,22 @@ mod support;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use std::time::Duration;
-use support::{make_sample_video, require_tools, spawn_sink, temp_root};
+use support::{make_sample_video, pg_store_with, require_tools, spawn_sink, temp_root};
 use tower::ServiceExt as _;
 use wxlike_video::{
     routes, CallbackPolicy, CallbackState, Ingested, Job, JobState, VideoPolicy, VideoState,
     VideoStore, MAX_JOB_ATTEMPTS,
 };
 
-fn state(tag: &str) -> VideoState {
+async fn state(tag: &str) -> Option<VideoState> {
     // 回调测试打的是本机 sink：白名单里放 127.0.0.1，并显式允许私网
     // （issue #8 的默认策略是"只放行公网"，测试要自己把这道门打开）。
     let policy = VideoPolicy::default()
         .with_callbacks(CallbackPolicy::allow_hosts(["127.0.0.1".to_string()]).allow_private(true));
-    VideoState {
-        store: VideoStore::new(temp_root(tag)).with_policy(policy),
-    }
+    let Some(store) = pg_store_with(policy, tag).await else {
+        return None;
+    };
+    Some(VideoState { store })
 }
 
 async fn poll_until_done(store: &VideoStore, job_id: &str, rounds: u32) -> Job {
@@ -42,7 +43,9 @@ async fn poll_until_done(store: &VideoStore, job_id: &str, rounds: u32) -> Job {
 #[ignore = "needs ffmpeg: cargo test -p wxlike-video --test jobs_pipeline -- --ignored"]
 async fn submitted_job_transcodes_becomes_playable_and_calls_back() {
     require_tools();
-    let st = state("pipeline");
+    let Some(st) = state("pipeline").await else {
+        return;
+    };
     let src_dir = temp_root("pipeline-src");
     // 720p 源 → 阶梯应产出 360 与 720 两档
     let sample = std::fs::read(make_sample_video(&src_dir, 1280, 720, 3, "hd.mp4")).unwrap();
@@ -125,7 +128,9 @@ async fn submitted_job_transcodes_becomes_playable_and_calls_back() {
 #[ignore = "needs ffmpeg: cargo test -p wxlike-video --test jobs_pipeline -- --ignored"]
 async fn garbage_upload_fails_with_a_readable_error_and_can_be_retried() {
     require_tools();
-    let st = state("pipeline-garbage");
+    let Some(st) = state("pipeline-garbage").await else {
+        return;
+    };
     let job = st
         .store
         .submit_job(b"this is not a video", "tester", None)
@@ -166,7 +171,9 @@ async fn garbage_upload_fails_with_a_readable_error_and_can_be_retried() {
 #[ignore = "needs ffmpeg: cargo test -p wxlike-video --test jobs_pipeline -- --ignored"]
 async fn job_result_and_sync_upload_agree_on_every_field() {
     require_tools();
-    let st = state("pipeline-agree");
+    let Some(st) = state("pipeline-agree").await else {
+        return;
+    };
     let src_dir = temp_root("pipeline-agree-src");
     let sample = std::fs::read(make_sample_video(&src_dir, 640, 360, 2, "sd.mp4")).unwrap();
 

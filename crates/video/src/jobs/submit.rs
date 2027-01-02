@@ -1,10 +1,9 @@
 //! 作业提交与入库：幂等提交、回调地址白名单、已可播内容补账、源文件落 pending。
 //!
-//! DB 写入走统一 async SQL 端口：PG 分支由 `PgVideo` 承接，SQLite 分支由
-//! sqlstore 端口承接；本地文件操作（哈希/rename/落 pending）保持同步，纯 IO。
+//! 元数据写入只走原生 async PG 仓储 [`crate::pg::PgVideo`]；本地文件操作
+//! （哈希/rename/落 pending）保持同步，纯 IO。
 
 use super::*;
-use wxlike_sqlstore::{params, Connection};
 
 impl VideoStore {
     /// 回调地址：客户端给的过白名单，服务端默认地址只做 trim。
@@ -36,47 +35,6 @@ impl VideoStore {
             other => other,
         };
         Ok(url)
-    }
-
-    /// 已可播的内容：补一条 succeeded 作业行，回调状态只升不降。
-    async fn record_ready_job(
-        &self,
-        conn: &Connection,
-        job_id: &str,
-        owner: &str,
-        size: u64,
-        url: &Option<String>,
-        now: i64,
-    ) -> anyhow::Result<()> {
-        let result = self.ingested_from_meta(job_id)?;
-        conn.execute(
-            "INSERT INTO video_jobs(job_id, owner, state, attempts, next_retry_at, created_at,
-                                    updated_at, source_size, result, callback_state,
-                                    callback_url, callback_next_retry_at)
-             VALUES(?1, ?7, 'succeeded', 0, ?2, ?2, ?2, ?3, ?4, ?5, ?6, ?2)
-             ON CONFLICT(job_id) DO UPDATE SET
-                state = 'succeeded',
-                result = excluded.result,
-                updated_at = excluded.updated_at,
-                -- 已有行的 owner/callback_url 不能被后来者改写；回调状态只升不降，
-                -- 否则 B 重提同一份内容会把 A 还没发的 terminal callback 压掉。
-                callback_state = CASE WHEN video_jobs.callback_state = 'delivered'
-                                      THEN 'delivered' ELSE video_jobs.callback_state END,
-                callback_next_retry_at = CASE WHEN video_jobs.callback_state = 'pending'
-                                              THEN video_jobs.callback_next_retry_at
-                                              ELSE excluded.callback_next_retry_at END",
-            params![
-                job_id,
-                now,
-                size as i64,
-                serde_json::to_string(&result)?,
-                CallbackState::for_url(url).as_str(),
-                url,
-                owner
-            ],
-        )
-        .await?;
-        Ok(())
     }
 
     /// 源文件直接移动到 pending 目录：同一视频根目录内 rename，不复制。
@@ -145,97 +103,37 @@ impl VideoStore {
         let (job_id, size) = self.hash_file(source)?;
         anyhow::ensure!(size > 0, "empty upload");
         let url = self.resolve_callback(callback_url)?;
-        if let Some(pg) = self.pg() {
-            self.submit_job_file_pg(pg, source, &job_id, owner, size, &url)
-                .await
-        } else {
-            self.submit_job_file_sqlite(source, &job_id, owner, size, &url)
-                .await
-        }
-    }
-
-    /// SQLite 分支：配额闸门与 `video_jobs` 写入走本地 sqlstore 端口。
-    async fn submit_job_file_sqlite(
-        &self,
-        source: &Path,
-        job_id: &str,
-        owner: &str,
-        size: u64,
-        url: &Option<String>,
-    ) -> anyhow::Result<JobSubmit> {
+        let pg = self.require_pg()?;
         self.check_quota(owner, size).await?;
         let now = wxlike_core::types::now_ms() as i64;
-        let db = self.db().await?;
 
-        if self.contains(job_id) {
-            self.record_ready_job(&db.conn(), job_id, owner, size, url, now)
-                .await?;
-            return self.submit_reply(job_id, owner, false).await;
-        }
-
-        self.write_pending_source_from_file(job_id, source)?;
-        let inserted = db
-            .conn()
-            .execute(
-                "INSERT INTO video_jobs(job_id, owner, state, attempts, next_retry_at, created_at,
-                                        updated_at, source_size, callback_state, callback_url)
-                 VALUES(?1, ?6, 'pending', 0, ?2, ?2, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(job_id) DO NOTHING",
-                params![
-                    job_id,
-                    now,
-                    size as i64,
-                    CallbackState::for_url(url).as_str(),
-                    url,
-                    owner
-                ],
-            )
-            .await?;
-        self.submit_reply(job_id, owner, inserted == 1).await
-    }
-
-    /// PG 分支：哈希/rename 等本地文件操作与 SQLite 路径一致，
-    /// 只有配额闸门与 `video_jobs` 写入走 `PgVideo`。源字节仍落本地 pending 目录，
-    /// 转码产物也仍在本地对象目录——本切片只迁三表元数据，不迁二进制对象。
-    async fn submit_job_file_pg(
-        &self,
-        pg: &crate::PgVideo,
-        source: &Path,
-        job_id: &str,
-        owner: &str,
-        size: u64,
-        url: &Option<String>,
-    ) -> anyhow::Result<JobSubmit> {
-        self.check_quota_pg(owner, size).await?;
-        let now = wxlike_core::types::now_ms() as i64;
-
-        if self.contains(job_id) {
-            let result = self.ingested_from_meta(job_id)?;
+        if self.contains(&job_id) {
+            let result = self.ingested_from_meta(&job_id)?;
             let result_json = serde_json::to_string(&result)?;
             pg.record_ready_job(
-                job_id,
+                &job_id,
                 owner,
                 size,
                 &result_json,
-                CallbackState::for_url(url).as_str(),
+                CallbackState::for_url(&url).as_str(),
                 url.as_deref(),
                 now,
             )
             .await?;
-            return self.submit_reply(job_id, owner, false).await;
+            return self.submit_reply(&job_id, owner, false).await;
         }
 
-        self.write_pending_source_from_file(job_id, source)?;
+        self.write_pending_source_from_file(&job_id, source)?;
         let inserted = pg
             .enqueue_job(
-                job_id,
+                &job_id,
                 owner,
                 size,
-                CallbackState::for_url(url).as_str(),
+                CallbackState::for_url(&url).as_str(),
                 url.as_deref(),
                 now,
             )
             .await?;
-        self.submit_reply(job_id, owner, inserted).await
+        self.submit_reply(&job_id, owner, inserted).await
     }
 }

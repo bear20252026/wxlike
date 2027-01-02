@@ -4,6 +4,9 @@
 //! `WXLIKE_VIDEO_STATS_TOKEN`，而进程环境变量是全局的：同二进制里再开一个并行
 //! 测试就会互相踩。阶段顺序本身就是断言的一部分（没配 token → 503，配了 → 认头）。
 
+#[path = "support/mod.rs"]
+mod support;
+
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use tower::ServiceExt as _;
@@ -14,17 +17,10 @@ use wxlike_video::{
 
 /// 手搭一个"已转码完成"的对象：`duration_ms = 3000`，完成度才算得出。
 ///
-/// 目录名带进程内自增序号：只靠 `pid + 毫秒` 时，同一毫秒启动的两个并行用例会共用
-/// 一个目录，一个在写 `meta.json`、另一个在读，读到半截就是随机失败。
-fn fake_object() -> (VideoState, String) {
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "wxlike-video-stats-{}-{}-{}",
-        std::process::id(),
-        wxlike_core::types::now_ms(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let store = VideoStore::new(dir);
+/// 元数据三表走原生 PG 仓储；`WXLIKE_TEST_PG_URL` 未设置时返回 `None`，
+/// 调用方 early-return（与既有 PG 集成测试同一约定）。
+async fn fake_object() -> Option<(VideoState, String)> {
+    let store = support::pg_store("stats").await?;
     let id = "d".repeat(64);
     let obj = store.dir_public(&id);
     std::fs::create_dir_all(&obj).unwrap();
@@ -49,7 +45,7 @@ fn fake_object() -> (VideoState, String) {
         serde_json::to_vec_pretty(&meta).unwrap(),
     )
     .unwrap();
-    (VideoState { store }, id)
+    Some((VideoState { store }, id))
 }
 
 async fn post_json(
@@ -139,7 +135,10 @@ async fn get_raw(
 async fn watch_events_are_recorded_aggregated_and_gated() {
     // 阶段 0：确保没配名单 token（开发者本机可能配了）
     std::env::remove_var(STATS_TOKEN_ENV);
-    let (state, id) = fake_object();
+    let Some((state, id)) = fake_object().await else {
+        eprintln!("skip: WXLIKE_TEST_PG_URL 未设置");
+        return;
+    };
     let app = routes(state.clone());
     let view = format!("/api/video/{id}/view");
 
@@ -495,7 +494,10 @@ fn selection_route_reports_why_it_chose_a_rendition() {
 /// 同一个 `event_id` 重发（客户端超时重试）只能落一行，回执是同一个 `event_id`。
 #[tokio::test]
 async fn replayed_event_id_is_recorded_once() {
-    let (state, id) = fake_object();
+    let Some((state, id)) = fake_object().await else {
+        eprintln!("skip: WXLIKE_TEST_PG_URL 未设置");
+        return;
+    };
     let app = routes(state.clone());
     let view = format!("/api/video/{id}/view");
     let body = serde_json::json!({
@@ -523,7 +525,10 @@ async fn replayed_event_id_is_recorded_once() {
 /// 脚本化的突发上报会在令牌用完后拿到 429，而不是无限写库。
 #[tokio::test]
 async fn a_scripted_burst_is_rate_limited() {
-    let (state, id) = fake_object();
+    let Some((state, id)) = fake_object().await else {
+        eprintln!("skip: WXLIKE_TEST_PG_URL 未设置");
+        return;
+    };
     let app = routes(state);
     let view = format!("/api/video/{id}/view");
     let burst = WATCH_BURST as usize;
@@ -576,25 +581,25 @@ async fn a_scripted_burst_is_rate_limited() {
 /// 超过保留期的事件在下一次上报时被清掉，且不会误删新事件。
 #[tokio::test]
 async fn expired_watch_events_are_pruned_on_write() {
-    let (state, id) = fake_object();
+    let Some((state, id)) = fake_object().await else {
+        eprintln!("skip: WXLIKE_TEST_PG_URL 未设置");
+        return;
+    };
     let app = routes(state.clone());
-    // 先碰一次 /stats，让 `video.db` 建出来（库是懒建的）。
-    let (status, _) = get_json_with(&app, &format!("/api/video/{id}/stats"), &[]).await;
-    assert_eq!(status, StatusCode::OK);
+    let pg = state.store.pg().expect("PG 仓储已注入").clone();
 
     let now = wxlike_core::types::now_ms() as i64;
     let ancient = now - 91 * 24 * 60 * 60 * 1000;
-    {
-        let conn = wxlike_sqlstore::Connection::open(&state.store.root().join("video.db")).unwrap();
-        conn.execute(
-            "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
-                                      position_ms, completed, created_at)
-             VALUES(?1, 'ancient', 's-old', 1000, 1000, 0, ?2)",
-            wxlike_sqlstore::params![id, ancient],
-        )
-        .await
-        .unwrap();
-    }
+    sqlx::query(
+        "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
+                                  position_ms, completed, created_at)
+         VALUES($1, 'ancient', 's-old', 1000, 1000, 0, $2)",
+    )
+    .bind(&id)
+    .bind(ancient)
+    .execute(pg.pool())
+    .await
+    .expect("seed ancient watch event");
 
     let (status, body) = post_json(
         &app,
@@ -616,7 +621,15 @@ async fn expired_watch_events_are_pruned_on_write() {
 /// `event_id` 也有长度上限：不能拿它当无界字段往库里塞。
 #[tokio::test]
 async fn oversized_event_id_is_rejected() {
-    let (state, id) = fake_object();
+    let dir = std::env::temp_dir().join(format!(
+        "wxlike-video-oversized-{}-{}",
+        std::process::id(),
+        wxlike_core::types::now_ms()
+    ));
+    let state = VideoState {
+        store: VideoStore::new(dir),
+    };
+    let id = "e".repeat(64);
     let app = routes(state);
     let (status, body) = post_json(
         &app,

@@ -13,6 +13,8 @@
 //! 是**哪个字段**错了。`axum::Json` 的原生行为是纯文本 + "第 1 行第 11 列"，
 //! 调用方看不出是哪个字段。
 
+mod support;
+
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use tower::ServiceExt as _;
@@ -186,9 +188,17 @@ async fn select_with_zero_kbps_is_a_json_422() {
 }
 
 /// 作业面：查询与重试不存在的作业都是 404，形状一致。
+///
+/// 作业存在性归属落在 PG 元数据三表；无 `WXLIKE_TEST_PG_URL` 时跳过（不做本地
+/// SQLite 回退）。
 #[tokio::test]
 async fn unknown_job_is_a_json_404_on_both_routes() {
-    let app = app();
+    let Some(store) =
+        support::pg_store_with(VideoPolicy::trusted_local("tester"), "errcontract-job").await
+    else {
+        return;
+    };
+    let app = routes(VideoState { store });
     for (method, uri) in [
         (Method::GET, format!("/api/video/jobs/{}", missing_id())),
         (
@@ -270,9 +280,9 @@ async fn live_push_without_secret_is_a_json_503() {
 
 /// M-15：500 只给固定一句，SQL/IO/磁盘路径只进日志。
 ///
-/// 造一个坏库（`video.db` 不是 SQLite 文件）让 `/stats` 走进 500 分支；
-/// 旧实现把 `{e:#}` 直接拼进响应体，客户端能看到 "file is not a database"
-/// 甚至路径；新实现必须逐字等于固定文案。
+/// 未注入 PG 仓储时，元数据查询走显式内部错误分支；旧 SQLite 实现曾用一个损坏的
+/// `video.db` 把 "file is not a database" 甚至路径拼进响应体。新实现必须逐字等于
+/// 固定文案，仓储类型与本地路径都不进响应体。
 #[tokio::test]
 async fn internal_errors_do_not_leak_storage_details() {
     let dir = std::env::temp_dir().join(format!(
@@ -281,7 +291,6 @@ async fn internal_errors_do_not_leak_storage_details() {
         wxlike_core::types::now_ms()
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("video.db"), b"this is not a sqlite database").unwrap();
     let app = routes(VideoState {
         store: VideoStore::new(&dir),
     });
