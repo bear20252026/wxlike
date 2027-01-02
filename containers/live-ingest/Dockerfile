@@ -19,6 +19,8 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY server ./server
 COPY scripts ./scripts
+# wxlike-platform（video 传递依赖）在编译期 include_str! 读取割接导入器 catalog 夹具快照。
+COPY composition/data-import/inventory ./composition/data-import/inventory
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p wxlike-video --bin wxlike-live-ingest && \

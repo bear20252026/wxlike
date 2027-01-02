@@ -34,10 +34,10 @@ pub fn pg_url() -> Option<String> {
 /// 默认关闭：沿用基准共享库 + 唯一 tag 的既有语义；显式开启后每个用例从已迁移
 /// 基准库克隆一份独立数据库，用例结束自动回收，用例之间互不污染、可并行。
 fn isolation_mode() -> bool {
-    match std::env::var("WXLIKE_TEST_PG_ISOLATION").ok().as_deref() {
-        Some("database") | Some("1") | Some("true") => true,
-        _ => false,
-    }
+    matches!(
+        std::env::var("WXLIKE_TEST_PG_ISOLATION").ok().as_deref(),
+        Some("database") | Some("1") | Some("true")
+    )
 }
 
 /// 用给定 DSN 打开一个 PG 后端 `Db`。
@@ -49,12 +49,6 @@ fn open_db_url(url: &str) -> Db {
         None,
     )
     .expect("open pg db")
-}
-
-/// 打开一个已迁移的 PG 后端 `Db`（基准共享库）。调用方须先确认 [`pg_url`] 为 `Some`。
-pub fn open_db() -> Db {
-    let url = pg_url().expect("pg url checked before open");
-    open_db_url(&url)
 }
 
 /// 在 PG 执行器上运行一段 identity 域脚本；`WXLIKE_TEST_PG_URL` 缺失时返回 `None`。
@@ -71,7 +65,7 @@ pub async fn with_pg<T: 'static>(
     // 由调用方 early-return 跳过；绝不能走到 open_db_url 内的 expect 而在无 PG 的
     // 主测试 job 里 panic。
     pg_url()?;
-    let isolation = isolation_mode().then(|| PgIsolation::from_env()).flatten();
+    let isolation = isolation_mode().then(PgIsolation::from_env).flatten();
     let url: String = isolation
         .as_ref()
         .map(|iso| iso.dsn().to_owned())
