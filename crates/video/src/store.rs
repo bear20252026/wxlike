@@ -17,7 +17,7 @@ use crate::stats;
 /// `thumb.png` · `meta.json`. A rename-into-place after a full temp
 /// transcode keeps partial jobs invisible.
 ///
-/// 元数据三表（播放统计 / 转码作业 / 归属）只走原生 async PG 仓储 [`PgVideo`]
+/// 元数据三表（播放统计 / 转码作业 / 归属）只走原生 async PG 仓储 [`crate::PgVideo`]
 /// （见 `crate::pg`）；`{root}/live/{channel}/` 是直播窗口（见 `live` 模块；
 /// channel 是公开频道 id，私有 stream_key 只经 `x-wxlike-stream-key` 请求头传递）。
 /// 对象目录本身仍然只在转码完整成功后出现，所以老代码的"目录存在=可播"这条

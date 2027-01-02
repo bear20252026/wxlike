@@ -391,7 +391,7 @@ impl VideoStore {
     ///
     /// 顺序是刻意的：先认幂等键，再限流，最后才落库。客户端重试被去重时
     /// **不消耗**限流令牌，否则网络抖动会把正常用户挡在门外。
-    /// 持久化走原生 async PG 仓储 [`PgVideo`]。
+    /// 持久化走原生 async PG 仓储 [`crate::PgVideo`]。
     pub async fn record_watch(
         &self,
         video_id: &str,
