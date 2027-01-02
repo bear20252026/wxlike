@@ -18,9 +18,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use wxlike_identity::sqlport::{SqlExec, SqlParam};
+use wxlike_pg_runtime::test_support::PgIsolation;
 use wxlike_platform::storage::{StorageConnection, StorageProfile};
 use wxlike_platform::Db;
-use wxlike_pg_runtime::test_support::PgIsolation;
 
 /// 读取 PG DSN；空串视为未设置。
 pub fn pg_url() -> Option<String> {
@@ -71,12 +71,12 @@ pub async fn with_pg<T: 'static>(
     // 由调用方 early-return 跳过；绝不能走到 open_db_url 内的 expect 而在无 PG 的
     // 主测试 job 里 panic。
     pg_url()?;
-    let isolation = isolation_mode().then(PgIsolation::from_env).flatten();
-    let url = isolation
+    let isolation = isolation_mode().then(|| PgIsolation::from_env()).flatten();
+    let url: String = isolation
         .as_ref()
-        .map(PgIsolation::dsn)
+        .map(|iso| iso.dsn().to_owned())
         .unwrap_or_else(|| pg_url().expect("pg url checked before open"));
-    let db = open_db_url(url);
+    let db = open_db_url(&url);
     let conn = db.acquire();
     let out = f(&conn).await;
     // `isolation` 在此 drop：克隆库被结束时回收。

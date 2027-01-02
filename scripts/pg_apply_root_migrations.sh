@@ -19,7 +19,8 @@
 #   5. 迁移文件内【不写】BEGIN/COMMIT，事务边界由本执行器统一包裹。
 #
 # CI opt-in 钩子（默认/生产路径不灌测试数据、不回放断言）：
-#   APPLY_FIXTURES=1  回放 ci/jobs/build/pg_m017_backfill_fixture.sql（CI 专用测试种子）；
+#   APPLY_FIXTURES=1  在 M017 回填迁移（0016）之前回放 pg_m017_backfill_fixture.sql
+#                    （CI 专用旧侧车种子，供 M017 INSERT...SELECT 回填，对齐旧 M 序边界）；
 #   APPLY_ASSERTS=1   按既定顺序回放 ci/jobs/build/pg_migration_asserts*.sql 行为断言；
 #   REPLAY_IDEMPOTENT=1 在版本门控首跑后，把全部根迁移再直接重放一遍，
 #                     证明 IF NOT EXISTS / CREATE OR REPLACE 在已填充库上仍幂等
@@ -93,6 +94,11 @@ psql_run() {
   "${PSQL_BIN}" -X "${DATABASE_URL}" -v ON_ERROR_STOP=1 -q -f "${sql_file}"
 }
 
+# M017 回填 fixture 注入点：该 fixture 模拟“旧侧车数据”，必须在 M017 回填迁移
+# （0016_identity_session_meta 的 INSERT ... SELECT）执行之前落库，回填才能把它
+# 搬进 identity_session_meta。对齐旧 pg_apply_migrations.sh 的 M016→M017 边界顺序；
+# 仅 CI 显式 APPLY_FIXTURES=1 回放，默认/生产路径绝不向任意 DATABASE_URL 灌测试假数据。
+M017_BACKFILL_MIGRATION="0016_identity_session_meta"
 # 首跑：版本门控逐文件应用。
 for f in "${files[@]}"; do
   base="$(basename "${f}" .sql)"
@@ -109,6 +115,12 @@ for f in "${files[@]}"; do
     echo "pg_apply_root_migrations: 迁移文件名必须为 NNNN_snake_name.sql（4 位数字 + 第 5 字符 '_' + name 仅 [A-Za-z0-9_]）: ${base}" >&2
     exit 1
   fi
+  # M017 边界：先落旧侧车 fixture，再跑回填迁移。
+  if [[ "${APPLY_FIXTURES:-0}" == "1" ]]; then
+    if [[ "${base}" == "${M017_BACKFILL_MIGRATION}" ]]; then
+      psql_run "ci/jobs/build/pg_m017_backfill_fixture.sql"
+    fi
+  fi
   apply_one "${f}" "${version}" "${name}"
 done
 
@@ -118,11 +130,6 @@ if [[ "${REPLAY_IDEMPOTENT:-0}" == "1" ]]; then
   for f in "${files[@]}"; do
     psql_run "${f}"
   done
-fi
-
-# M017 回填 fixture：仅 CI 显式 opt-in；默认/生产路径绝不向任意 DATABASE_URL 灌测试假数据。
-if [[ "${APPLY_FIXTURES:-0}" == "1" ]]; then
-  psql_run "ci/jobs/build/pg_m017_backfill_fixture.sql"
 fi
 
 # 迁移断言回放：按既定顺序逐条核对表/列/索引/触发器/函数/行为；任一断言失败即非零退出。

@@ -3,7 +3,7 @@
 -- 限流桶在 PG 上必须存在、主键/过期索引与 G02/0010 DDL 一致，且 UPSERT 原子
 -- 计数语义与 Rust 侧 `qr_rate::count_and_check_with`（crates/features/identity/src/
 -- qr_rate.rs）对齐：同一 (key, bucket_start) 首次插入 count=1，冲突后 DO UPDATE
--- 自增返回 2。由 scripts/pg_apply_migrations.sh 在 APPLY_ASSERTS=1 时回放
+-- 自增返回 2。由 scripts/pg_apply_root_migrations.sh 在 APPLY_ASSERTS=1 时回放
 -- （pg-integration CI 作业以 APPLY_ASSERTS=1 调用该脚本）。
 --
 -- 只读 catalog 断言 + 自清理夹具行；不修改任何业务数据，可重复回放。

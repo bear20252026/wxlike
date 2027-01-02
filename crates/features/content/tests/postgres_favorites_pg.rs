@@ -1,7 +1,7 @@
 //! 原生 PostgreSQL 收藏仓储 + 根迁移轨道真实集成测试（issue #682 PR 2.1）。
 //!
 //! 仅在 `WXLIKE_TEST_PG_URL` 存在时执行（pg-integration job 注入并已由
-//! scripts/pg_apply_migrations.sh 应用 migrations/0001）；缺失时开头 return 跳过，
+//! scripts/pg_apply_root_migrations.sh 应用 migrations/0001）；缺失时开头 return 跳过，
 //! 不计 ignored、不报错。所有测试函数统一 `postgres_` 前缀，由
 //! ci/jobs/build/pg_platform_tests.sh 的 PG-FAVORITES-TESTS 段自动发现。
 //!

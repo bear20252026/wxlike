@@ -100,23 +100,20 @@ pub fn assemble_with_secrets(
                 // 补跑 identity_job 的开放作业部分唯一索引（对齐 SQLite
                 // ensure_job_open_unique），不再 warn 跳过。其余身份表（user/session/
                 // refresh/challenge/qr/consent/pref/...）由根迁移统一建表。
-                let ddl =
-                    include_str!("../../../migrations/0022_identity_job_open_unique.sql");
+                let ddl = include_str!("../../../migrations/0022_identity_job_open_unique.sql");
                 pg.execute_script(ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg migrate: {e}"))?;
                 // M027 扫码建票共享限流桶（对齐 SQLite qr_rate::migrate 建表）；
                 // QR HTTP 链路在 PG 下经后端无关执行器 UPSERT/RETURNING 写该表。
-                let counter_ddl = include_str!(
-                    "../../../migrations/0023_identity_qr_create_counter.sql"
-                );
+                let counter_ddl =
+                    include_str!("../../../migrations/0023_identity_qr_create_counter.sql");
                 pg.execute_script(counter_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg counter migrate: {e}"))?;
 
                 // M028 短信重发冷却共享表（PG 侧幂等补跑；SQLite 由
                 // wxlike_identity::migrate 建同构表，server 不再保留进程内 map）。
-                let sms_cooldown_ddl = include_str!(
-                    "../../../migrations/0024_identity_sms_resend_cooldown.sql"
-                );
+                let sms_cooldown_ddl =
+                    include_str!("../../../migrations/0024_identity_sms_resend_cooldown.sql");
                 pg.execute_script(sms_cooldown_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg sms cooldown migrate: {e}"))?;
 

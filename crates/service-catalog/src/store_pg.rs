@@ -53,7 +53,7 @@ pub struct PgOrderStore {
 }
 
 impl PgOrderStore {
-    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
+    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_root_migrations.sh`
     /// （M036）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgOfflineStore` 同风格）。
     pub async fn open(url: &str) -> Result<Arc<Self>> {
         let shared = wxlike_pg_runtime::SharedPg::connect(url)

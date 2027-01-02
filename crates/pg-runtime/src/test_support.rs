@@ -59,7 +59,11 @@ fn dbname_from_url(url: &str) -> Option<&str> {
     let after_at = after_scheme.rsplit('@').next()?;
     let path = after_at.split('/').nth(1)?;
     let db = path.split('?').next()?;
-    if db.is_empty() { None } else { Some(db) }
+    if db.is_empty() {
+        None
+    } else {
+        Some(db)
+    }
 }
 
 /// 把 DSN 中的库名替换为 `new_db`，保留用户/密码/主机/端口/查询参数。
@@ -67,7 +71,10 @@ fn with_database(url: &str, new_db: &str) -> Option<String> {
     let scheme = url
         .strip_prefix("postgresql://")
         .map(|rest| ("postgresql://", rest))
-        .or_else(|| url.strip_prefix("postgres://").map(|rest| ("postgres://", rest)))?;
+        .or_else(|| {
+            url.strip_prefix("postgres://")
+                .map(|rest| ("postgres://", rest))
+        })?;
     let (auth, rest) = scheme.1.split_once('@')?;
     let (hostport, path) = rest.split_once('/')?;
     let params = path.split_once('?').map(|(_, q)| q);
@@ -137,7 +144,9 @@ impl PgIsolation {
         })?;
 
         let isolated_url = with_database(base_url, &db_name).ok_or_else(|| {
-            sqlx::Error::Io(std::io::Error::other("cannot rewrite DSN for isolated database"))
+            sqlx::Error::Io(std::io::Error::other(
+                "cannot rewrite DSN for isolated database",
+            ))
         })?;
         let shared = SharedPg::open(&isolated_url)?;
 

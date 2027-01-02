@@ -216,7 +216,7 @@ impl PostgresPool {
 
     /// 在专属 runtime 上执行一段多语句 DDL 脚本（simple query 协议，支持 `;` 分隔
     /// 与 `BEGIN/COMMIT`）。供服务端启动时幂等补齐身份域 PG 迁移；常规 PG schema
-    /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
+    /// 仍由 `scripts/pg_apply_root_migrations.sh` 预应用，并由 [`Self::require_objects`]
     /// / [`Self::require_columns`] 在打开连接时守卫。
     pub fn execute_script(&self, sql: &str) -> Result<()> {
         // Multi-instance startup runs the same idempotent DDL from every node.
