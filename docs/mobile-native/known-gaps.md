@@ -7,17 +7,17 @@
 
 ## A. 工具链与构建环境
 
-### G1. 本机无 Android SDK/NDK/JDK，未交叉编译 `.so`、未打 APK
-- 现状：Linux 云主机无 `ANDROID_HOME`、无 `cargo-ndk`、无三个 android rust target；`scripts/mobile/build-android-so.sh --preflight` 如实输出 `so_ready=0` 与缺失项（exit 0 仅为 CI 解析，不代表可构建）。
-- 证据：`bash scripts/mobile/build-android-so.sh --preflight`（本机输出 `so_missing=cargo-ndk ANDROID_HOME rust target ...`）；`apps/mobile-android/app/src/main/jniLibs/` 仅有 `.gitkeep`。
-- 影响：三 ABI `libwxlike_ffi.so`、debug/release APK、AAB 均未产出（见 `release-manifest.md`）。
-- 关闭条件：在装有 JDK 17 + Android SDK（platforms;android-35、build-tools;35.0.0）+ NDK + `cargo-ndk` 的 runner 上，`build-android-so.sh` 三 ABI 真实产出并被 `gradlew` 打包进 APK。
+### G1. 本机无 Android SDK/NDK/JDK17；CI runner 已真实产出三 ABI `.so` 与 debug APK（2027-01-02）
+- 现状：当前 Linux 云主机无 `ANDROID_HOME`、无 `cargo-ndk`、JDK 为 11；`bash scripts/mobile/build-android-so.sh --preflight` 输出 `so_ready=0 so_missing=ANDROID_HOME/ANDROID_SDK_ROOT gradle_ready=0 gradle_missing=ANDROID_HOME`。但 GitHub `mobile-android` job（run 53277454496 / job 165000883896）在 ubuntu-latest + JDK17 + SDK/NDK 上真实完成：三 ABI `.so` 编译（arm64-v8a 6,493,672 B / armeabi-v7a 4,698,860 B / x86_64 6,994,808 B）、263 个 JVM 单测通过、`assembleDebug` 成功，APK 42,475,771 B（sha256 `a1e4d5fa7eaa02817d369f2d16cacc33ae7555cc63d868f1efdddb771bcf2497`），三 ABI 库经 `unzip -l` 校验。
+- 证据：CI log job 165000883896（`TOTAL testDebugUnitTest: tests=263` / `APK_VERIFIED` / artifact `wxlike-mobile-android-debug-apk-…`）；本机 preflight 失败输出。
+- 影响：Android debug 构建与 JVM 单测已有真实 CI 证据；本地 Linux 仍不能复现，release AAB/签名 APK 未产出。
+- 关闭条件：签名 release APK/AAB + 真机证据；本地复现需 JDK17 + Android SDK 35 + NDK 27.2 + `cargo-ndk` + 三 Android rust target。
 
-### G2. Android 壳缺 Gradle wrapper，`./gradlew assembleDebug` 尚不能干净复现
-- 现状：`apps/mobile-android/` 有 `build.gradle.kts`、`settings.gradle.kts`、`gradle/wrapper/gradle-wrapper.properties`，但**没有** `gradlew`/`gradlew.bat`/`gradle-wrapper.jar`。
-- 证据：`find apps/mobile-android -maxdepth 3 -name 'gradlew*'` 无结果；`app/build.gradle.kts` 声明 `compileSdk=35`、`minSdk=26`、`abiFilters=[arm64-v8a, armeabi-v7a, x86_64]`。
-- 影响：CI `mobile-android` job 的 gradle 步骤当前会 skip（`gradle_ready=0`）；新检出需先用 Android Studio 或 `gradle wrapper` 生成 wrapper。
-- 关闭条件：提交可复现的 wrapper（含 jar），`./gradlew assembleDebug` 在干净 runner 通过，APK 内含三 ABI `.so`。
+### G2. Android Gradle wrapper 已入库，`./gradlew testDebugUnitTest assembleDebug` 已在 CI 干净 runner 通过（2027-01-02）
+- 现状：`apps/mobile-android/` 已有 `gradlew`/`gradlew.bat`/`gradle-wrapper.jar`；CI job 在干净 checkout 上安装 JDK17/SDK/NDK 后跑通 `testDebugUnitTest`（263 tests）与 `assembleDebug`，硬断言 APK 存在且含三 ABI `.so`。
+- 证据：`apps/mobile-android/gradlew`；CI job 165000883896 日志 `BUILD SUCCESSFUL`、`APK_VERIFIED bytes=42475771`。
+- 影响：本地 Linux 仍因缺 JDK17/SDK 无法复现（`gradle_ready=0`），但干净 CI runner 已可复现。
+- 关闭条件（本地可复现）：在 JDK17 + Android SDK 35/NDK 环境运行 `(cd apps/mobile-android && ./gradlew --no-daemon testDebugUnitTest assembleDebug)`。
 
 ### G3. 无 macOS/Xcode，iOS 不能 `swift build`/`xcodebuild`/打 xcframework
 - 现状：本机非 Darwin，无 `xcodebuild`；`apps/mobile-ios/` 只有 `project.yml`（XcodeGen 描述）与源码，**无 `.xcodeproj`/`.xcworkspace`/`Package.swift`**，也无 `apps/mobile-ios/Frameworks/wxlike_ffi.xcframework`。
@@ -25,11 +25,11 @@
 - 影响：`wxlike_ffi.xcframework`、iOS `.app`/IPA 均未产出；Swift 壳未经过编译器验证。
 - 关闭条件：macOS runner 上 `build-rust.sh` + `make-xcframework.sh` 产出 device+simulator 切片 xcframework，`xcodegen generate` + `xcodebuild build CODE_SIGNING_ALLOWED=NO` 通过。
 
-### G4. 两壳均无单元/UI 测试，静态校验不替代编译
-- 现状：`apps/mobile-android` 无 `src/test`/`androidTest`，`apps/mobile-ios` 无 `*Tests.swift`；`verify-bindings.mjs` 是正则/词法级静态交叉校验。
-- 证据：`find apps/mobile-android -path '*test*' -name '*.kt'`、`find apps/mobile-ios -name '*Tests*.swift'` 均无结果。
-- 影响：Kotlin/Swift 编译期错误、协程/并发、Swift 并发 actor 隔离、资源/清单合并等均未被捕获。
-- 关闭条件：壳工程接入可在 CI 运行的测试（Android `test`/`androidTest`、iOS XCTest），并在对应 runner 绿。
+### G4. Android JVM 单测 263 项已在 CI 真实运行；iOS 仍无 XCTest/编译验证
+- 现状：Android `testDebugUnitTest` 26 个测试类共 263 tests / 0 failures（logic/state machine 为主，JVM 单测，不含仪器/UI 真机）；iOS 无 `*Tests*.swift`，Swift 壳仅过 `verify_actions.py`/`verify_swift_static.py` 静态守卫。
+- 证据：CI job 165000883896 `TOTAL testDebugUnitTest: tests=263 failures=0 errors=0 skipped=0`；`python3 apps/mobile-ios/scripts/verify_actions.py`、`verify_swift_static.py` RC=0。
+- 影响：Android JVM 侧逻辑已有编译+单测覆盖；Android 仪器测试、iOS 编译/XCTest、Swift 并发 actor 隔离仍未验证。
+- 关闭条件：Android 接入 `androidTest`（可选真机/模拟器），iOS 在 macOS runner 补齐 XCTest 与 `xcodebuild`。
 
 ## B. 真机、签名与发布
 
@@ -43,9 +43,10 @@
 - 证据：`ci/jobs/mobile-release/job.yml` 旧 Flutter 签名流程（`if:false` 退役）；`docs/mobile-native/release-manifest.md` 签名行均为 `blocked(reason)`。
 - 关闭条件：`mobile-release` environment 配置签名 secret，apksigner/`codesign` 校验证书指纹，产物进入 release manifest 并绑定测试证据。
 
-### G7. 未产出任何 APK/AAB/IPA/xcframework（见 release-manifest）
-- 现状：所有原生二进制发布物状态为 `not-built` 或 `blocked(reason)`；本地 `cargo build` 产出的是 Linux host `target/debug/libwxlike_ffi.so`，**不是** Android ABI 产物，不计入 manifest。
-- 关闭条件：见 `release-manifest.md` 复现命令与 `acceptance-map.md` 证据。
+### G7. Android debug APK 已由 CI 真实产出；release AAB/签名 APK、iOS xcframework/IPA 仍未产出
+- 现状：`mobile-android` job 165000883896 产出 debug APK 42,475,771 B（artifact `wxlike-mobile-android-debug-apk-…`，三 ABI `.so` 已校验）与 263 项 JVM 单测通过；release APK/AAB、iOS xcframework/.app/IPA 仍 `not-built`/`blocked(reason)`，无真机证据。本地云的 Linux host `target/debug/libwxlike_ffi.so` 仍不计入移动产物。
+- 证据：`docs/mobile-native/release-manifest.md` 第 1 节（CI artifact 字节数/sha256）与 CI job 165000883896 日志。
+- 关闭条件：签名 release APK/AAB、macOS runner 的 xcframework/IPA、真机与推送证据（见 `release-manifest.md` 与 `acceptance-map.md`）。
 
 ## C. 功能与运行时缺口
 
@@ -155,5 +156,5 @@
   但**缺少构建通过 + 端到端可用**的完整闭环，不得读作 REAL。
 - 本轮 `scripts/qa/verify-all.sh` 会复跑 Rust、绑定、desktop-web、CI 测试与 Android/iOS 静态盘点；
   其 PASS/FAIL/SKIP 原始输出与日志目录见 `artifacts/agent-reports/qa-report.md`。
-- 并行批次若在本附录之后继续改壳，上层合并时应在 `docs/full-platform-delivery/completion-matrix-2026-12-12.md`
-  的「本轮并行批次结果」列回填，而不是直接改写本表历史结论。
+- 并行批次若在本附录之后继续改壳，上层合并时应在 `docs/architecture/current-state.md` / `roadmap.md`
+  回填，而不是直接改写本表历史结论（旧 completion matrix 已随旧交付目录清理）。

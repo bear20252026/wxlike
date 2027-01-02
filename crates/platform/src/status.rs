@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::error::{ApiError, PlatformError};
 use crate::extract::ApiJson;
 use crate::PlatformState;
@@ -40,10 +39,11 @@ async fn set_status(
     let user = authed.user_id.clone();
     // 设置状态（含清旧行、消费背景草稿、写索引）与取扇出收件人是同一个
     // 同步临界区，一次 offload 搬走。
-    let (view, to) = offload(&platform, move |p| {
-        let view = p.set_status(&user, &body)?;
-        Ok((view, p.friend_ids(&user)?))
-    })
+    let (view, to) = async {
+        let p = &platform;
+        let view = p.set_status(&user, &body).await?;
+        Ok::<_, crate::PlatformError>((view, p.friend_ids(&user).await?))
+    }
     .await?;
     platform
         .emit(crate::system_envelope(
@@ -61,7 +61,11 @@ async fn list_statuses(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let user = authed.user_id.clone();
-    let items = offload(&platform, move |p| p.statuses(&user)).await?;
+    let items = async {
+        let p = &platform;
+        p.statuses(&user).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({
         "items": items,
         "snapshot_version": wxlike_core::types::now_ms(),
@@ -74,9 +78,12 @@ async fn one(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<StatusView>, ApiError> {
     let user = authed.user_id.clone();
-    let view = offload(&platform, move |p| p.status(&user, &id))
-        .await?
-        .ok_or_else(|| ApiError::from(PlatformError::NotFound))?;
+    let view = async {
+        let p = &platform;
+        p.status(&user, &id).await
+    }
+    .await?
+    .ok_or_else(|| ApiError::from(PlatformError::NotFound))?;
     Ok(Json(view))
 }
 
@@ -87,10 +94,11 @@ async fn clear_one(
 ) -> std::result::Result<StatusCode, ApiError> {
     let user = authed.user_id.clone();
     let cleared_for = user.clone();
-    let (to, _) = offload(&platform, move |p| {
-        p.clear_status(&cleared_for, &id)?;
-        Ok((p.friend_ids(&cleared_for)?, ()))
-    })
+    let (to, _) = async {
+        let p = &platform;
+        p.clear_status(&cleared_for, &id).await?;
+        Ok::<_, crate::PlatformError>((p.friend_ids(&cleared_for).await?, ()))
+    }
     .await?;
     platform
         .emit(crate::system_envelope(
@@ -109,10 +117,11 @@ async fn clear_all(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let user = authed.user_id.clone();
     let all_for = user.clone();
-    let (cleared, to) = offload(&platform, move |p| {
-        let cleared = p.clear_all_statuses(&all_for)?;
-        Ok((cleared, p.friend_ids(&all_for)?))
-    })
+    let (cleared, to) = async {
+        let p = &platform;
+        let cleared = p.clear_all_statuses(&all_for).await?;
+        Ok::<_, crate::PlatformError>((cleared, p.friend_ids(&all_for).await?))
+    }
     .await?;
     platform
         .emit(crate::system_envelope(
@@ -131,7 +140,11 @@ async fn react(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let user = authed.user_id.clone();
-    let (active, count) = offload(&platform, move |p| p.react_status(&user, &id)).await?;
+    let (active, count) = async {
+        let p = &platform;
+        p.react_status(&user, &id).await
+    }
+    .await?;
     Ok(Json(
         serde_json::json!({ "active": active, "count": count }),
     ))
@@ -148,9 +161,10 @@ async fn save_background(
         StatusCode::CREATED,
         // 背景草稿先校验归属再落行，一次 offload 内完成
         Json(
-            offload(&platform, move |p| {
-                p.save_status_background(&user, &media_id)
-            })
+            async {
+                let p = &platform;
+                p.save_status_background(&user, &media_id).await
+            }
             .await?,
         ),
     ))
@@ -162,7 +176,7 @@ async fn background(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let user = authed.user_id.clone();
     Ok(Json(serde_json::json!({
-        "background": offload(&platform, move |p| p.status_background(&user)).await?,
+        "background": async { let p = &platform; p.status_background(&user).await }.await?,
     })))
 }
 
@@ -171,6 +185,10 @@ async fn remove_background(
     authed: Authed,
 ) -> std::result::Result<StatusCode, ApiError> {
     let user = authed.user_id.clone();
-    offload(&platform, move |p| p.remove_status_background(&user)).await?;
+    async {
+        let p = &platform;
+        p.remove_status_background(&user).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }

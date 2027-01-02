@@ -9,6 +9,7 @@ name = "wxlike-server"
 path = "src/main.rs"
 
 [dependencies]
+wxlike-pg-runtime = { path = "../crates/pg-runtime" }
 wxlike-net = { path = "../crates/net" }
 wxlike-mq = { path = "../crates/mq" }
 wxlike-platform = { path = "../crates/platform" }

@@ -20,9 +20,14 @@ use crate::MediaService;
 impl MediaService {
     /// Submit is idempotent per `(object, preset)`: the second call returns the
     /// first job. The caller must be allowed to read the source object.
-    pub fn submit_job(&self, user_id: &str, object_id: &str, preset: Preset) -> Result<JobView> {
-        self.authorize_read(user_id, object_id)?;
-        let existing = self.find_job(object_id, preset)?;
+    pub async fn submit_job(
+        &self,
+        user_id: &str,
+        object_id: &str,
+        preset: Preset,
+    ) -> Result<JobView> {
+        self.authorize_read(user_id, object_id).await?;
+        let existing = self.find_job(object_id, preset).await?;
         if let Some(row) = existing {
             if row.owner == user_id {
                 return Ok(view_of(row));
@@ -32,9 +37,9 @@ impl MediaService {
         let now = now_ms();
         let job_id = ids::opaque_id("job");
         let budget = serde_json::to_string(&Budget::default())?;
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "INSERT OR IGNORE INTO media_job
                     (job_id, owner, object_id, preset, state, attempts, next_retry_at,
                      budget, outputs, error, created_at, updated_at)
@@ -48,35 +53,36 @@ impl MediaService {
                     budget,
                     now
                 ],
-            )?;
-        }
+            )
+            .await?;
         let row = self
-            .find_job(object_id, preset)?
+            .find_job(object_id, preset)
+            .await?
             .ok_or_else(|| MediaError::internal("job insert vanished"))?;
         Ok(view_of(row))
     }
 
-    pub fn job_status(&self, user_id: &str, job_id: &str) -> Result<JobView> {
-        Ok(view_of(self.owned_job(user_id, job_id)?))
+    pub async fn job_status(&self, user_id: &str, job_id: &str) -> Result<JobView> {
+        Ok(view_of(self.owned_job(user_id, job_id).await?))
     }
 
-    pub fn cancel_job(&self, user_id: &str, job_id: &str) -> Result<JobView> {
-        let row = self.owned_job(user_id, job_id)?;
+    pub async fn cancel_job(&self, user_id: &str, job_id: &str) -> Result<JobView> {
+        let row = self.owned_job(user_id, job_id).await?;
         if row.state.terminal() {
             return Ok(view_of(row));
         }
         self.flag_cancel(job_id);
         let now = now_ms();
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "UPDATE media_job SET state = 'canceled', updated_at = ?1
                  WHERE job_id = ?2 AND owner = ?3 AND state IN ('pending', 'running')",
                 params![now, job_id, user_id],
-            )?;
-        }
+            )
+            .await?;
         self.remove_work_dir(job_id);
-        self.owned_job(user_id, job_id).map(view_of)
+        self.owned_job(user_id, job_id).await.map(view_of)
     }
 
     fn flag_cancel(&self, job_id: &str) {
@@ -94,29 +100,31 @@ impl MediaService {
         std::fs::remove_dir_all(self.store.work_path(job_id)).ok();
     }
 
-    fn find_job(&self, object_id: &str, preset: Preset) -> Result<Option<JobRow>> {
+    async fn find_job(&self, object_id: &str, preset: Preset) -> Result<Option<JobRow>> {
         Ok(self
             .db
-            .lock()
+            .conn()
             .query_row(
                 "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
                  FROM media_job WHERE object_id = ?1 AND preset = ?2",
                 params![object_id, preset.as_str()],
                 row_from_sql,
             )
+            .await
             .optional()?)
     }
 
-    fn owned_job(&self, user_id: &str, job_id: &str) -> Result<JobRow> {
+    async fn owned_job(&self, user_id: &str, job_id: &str) -> Result<JobRow> {
         let row = self
             .db
-            .lock()
+            .conn()
             .query_row(
                 "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
                  FROM media_job WHERE job_id = ?1",
                 params![job_id],
                 row_from_sql,
             )
+            .await
             .optional()?;
         match row {
             Some(row) if row.owner == user_id => Ok(row),
@@ -124,29 +132,29 @@ impl MediaService {
         }
     }
 
-    fn due_job_ids(&self, now: i64, limit: u32) -> Result<Vec<String>> {
-        let c = self.db.lock();
-        let mut stmt = c.prepare(
+    async fn due_job_ids(&self, now: i64, limit: u32) -> Result<Vec<String>> {
+        let mut stmt = self.db.conn().prepare(
             "SELECT job_id FROM media_job
              WHERE (state = 'pending' AND next_retry_at <= ?1)
                 OR (state = 'running' AND updated_at < ?2)
              ORDER BY created_at LIMIT ?3",
         )?;
         let stale_before = now - self.config.job_stale_ms;
-        let rows = stmt.query_map(params![now, stale_before, i64::from(limit)], |r| r.get(0))?;
+        let rows = stmt
+            .query_map(params![now, stale_before, i64::from(limit)], |r| r.get(0))
+            .await?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Process due jobs synchronously. Call from the scheduler thread; each job
-    /// owns a private work directory and never holds the database lock while a
-    /// child process runs.
-    pub fn run_due_jobs(&self, limit: u32) -> Result<usize> {
+    /// Process due jobs. Each job owns a private work directory and never holds
+    /// the database lock while a child process runs.
+    pub async fn run_due_jobs(&self, limit: u32) -> Result<usize> {
         let now = now_ms();
-        let ids = self.due_job_ids(now, limit)?;
+        let ids = self.due_job_ids(now, limit).await?;
         let mut done = 0;
         for job_id in ids {
-            if self.claim_job(&job_id, now)? {
-                self.execute_job(&job_id);
+            if self.claim_job(&job_id, now).await? {
+                self.execute_job(&job_id).await;
                 done += 1;
             }
         }
@@ -161,9 +169,8 @@ impl MediaService {
     /// 客户端只能轮询到一个永远不动的状态。挂载路由（#295）没有暴露这一点，
     /// 因为测试是直接调用 `run_due_jobs` 才绿的。
     ///
-    /// 为什么每轮都要 `spawn_blocking`：`run_due_jobs` 是同步的，而
-    /// `execute_job` 里会等 ffmpeg 子进程退出。直接跑在 async 任务里会占住
-    /// 一个 tokio worker 线程——转一个视频，别的请求就得排队。
+    /// ffmpeg 子进程等待在 `Self::run_job` 内部用 `spawn_blocking` 隔离到
+    /// 阻塞池；这里的 async 循环只做调度与 DB 编排。
     pub fn spawn_job_worker(
         self: Arc<Self>,
         every: Duration,
@@ -177,87 +184,104 @@ impl MediaService {
         })
     }
 
-    /// 一轮：把到点的作业整段丢进阻塞池跑，结果只记日志。
+    /// 一轮：跑完到点的作业，结果只记日志。
     async fn worker_round(self: &Arc<Self>, batch: u32) {
-        let svc = Arc::clone(self);
-        match tokio::task::spawn_blocking(move || svc.run_due_jobs(batch)).await {
-            Ok(Ok(0)) => {}
-            Ok(Ok(n)) => tracing::info!(jobs = n, "media 作业循环：一轮做完"),
-            Ok(Err(err)) => tracing::warn!(error = %err, "media 作业循环：一轮失败"),
-            Err(err) => tracing::warn!(error = %err, "media 作业循环：扫描线程崩了"),
+        match self.run_due_jobs(batch).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(jobs = n, "media 作业循环：一轮做完"),
+            Err(err) => tracing::warn!(error = %err, "media 作业循环：一轮失败"),
         }
     }
 
-    fn claim_job(&self, job_id: &str, now: i64) -> Result<bool> {
-        let c = self.db.lock();
-        let changed = c.execute(
-            "UPDATE media_job SET state = 'running', attempts = attempts + 1, updated_at = ?1
-             WHERE job_id = ?2 AND (state = 'pending' OR state = 'running')",
-            params![now, job_id],
-        )?;
+    async fn claim_job(&self, job_id: &str, now: i64) -> Result<bool> {
+        let changed = self
+            .db
+            .conn()
+            .execute(
+                "UPDATE media_job SET state = 'running', attempts = attempts + 1, updated_at = ?1
+                 WHERE job_id = ?2 AND (state = 'pending' OR state = 'running')",
+                params![now, job_id],
+            )
+            .await?;
         Ok(changed > 0)
     }
 
-    fn execute_job(&self, job_id: &str) {
-        let outcome = self.run_job(job_id);
+    async fn execute_job(&self, job_id: &str) {
+        let outcome = self.run_job(job_id).await;
         self.remove_work_dir(job_id);
         if let Err(err) = outcome {
-            self.settle_failure(job_id, err);
+            self.settle_failure(job_id, err).await;
         }
     }
 
-    fn run_job(&self, job_id: &str) -> Result<()> {
-        let row = self.job_row_any(job_id)?;
+    async fn run_job(&self, job_id: &str) -> Result<()> {
+        let row = self.job_row_any(job_id).await?;
         if row.state == JobState::Canceled {
             return Ok(());
         }
-        let source = self.object(&row.object_id)?;
+        let source = self.object(&row.object_id).await?;
         let work = self.store.work_path(job_id);
         std::fs::create_dir_all(&work)?;
         let input = work.join("input.bin");
-        self.copy_source(&source, &input)?;
+        self.copy_source(&source, &input).await?;
         self.sniff_input(&input)?;
-        let probe = self.runner.probe(&input, &row.budget)?;
+        // 子进程等待是真正的阻塞 IO，隔离到阻塞池，不占 tokio worker。
+        let probe = {
+            let runner = self.runner.clone();
+            let input = input.clone();
+            let budget = row.budget.clone();
+            match tokio::task::spawn_blocking(move || runner.probe(&input, &budget)).await {
+                Ok(inner) => inner?,
+                Err(e) => return Err(MediaError::internal(format!("job task join: {e}"))),
+            }
+        };
         validate_probe(&probe, row.preset, &row.budget)?;
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(job_id.to_string(), Arc::clone(&cancel));
+            .insert(job_id.to_string(), cancel.clone());
+        let output_dir = work.join("out");
+        std::fs::create_dir_all(&output_dir)?;
         let request = TransformRequest {
-            input,
+            input: input.clone(),
             preset: row.preset,
-            output_dir: work.join("out"),
+            output_dir,
             budget: row.budget.clone(),
             deadline_ms: now_ms() + row.budget.timeout_ms as i64,
             cancel,
         };
-        std::fs::create_dir_all(&request.output_dir)?;
-        let result = self.runner.transform(&request);
+        let outputs = {
+            let runner = self.runner.clone();
+            match tokio::task::spawn_blocking(move || runner.transform(&request)).await {
+                Ok(inner) => inner?,
+                Err(e) => return Err(MediaError::internal(format!("job task join: {e}"))),
+            }
+        };
         self.cancels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(job_id);
-        let outputs = result?;
-        self.publish_artifacts(&row, &outputs)
+        self.publish_artifacts(&row, &outputs).await
     }
 
-    fn job_row_any(&self, job_id: &str) -> Result<JobRow> {
+    async fn job_row_any(&self, job_id: &str) -> Result<JobRow> {
         let row = self
             .db
-            .lock()
+            .conn()
             .query_row(
                 "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
                  FROM media_job WHERE job_id = ?1",
                 params![job_id],
                 row_from_sql,
             )
+            .await
             .optional()?;
         row.ok_or(MediaError::NotFound)
     }
 
-    fn copy_source(&self, source: &ObjectRecord, input: &Path) -> Result<()> {
-        let Some(mut file) = self.store.open(&source.object_id)? else {
+    async fn copy_source(&self, source: &ObjectRecord, input: &Path) -> Result<()> {
+        let Some(mut file) = self.store.open(&source.object_id).await? else {
             return Err(MediaError::NotFound);
         };
         let mut out = std::fs::File::create(input)?;
@@ -276,44 +300,47 @@ impl MediaService {
     /// Derived artifacts live exactly as long as their source. Called from
     /// [`crate::files::MediaService::gc_object`] before the source blob is
     /// removed, so a cleanup never leaves an orphan rendition behind.
-    pub(crate) fn purge_derived_for_source(&self, source_id: &str) -> Result<usize> {
+    pub(crate) async fn purge_derived_for_source(&self, source_id: &str) -> Result<usize> {
         let jobs: Vec<(String, String)> = {
-            let c = self.db.lock();
-            let mut stmt =
-                c.prepare("SELECT job_id, outputs FROM media_job WHERE object_id = ?1")?;
-            let rows = stmt.query_map(params![source_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
+            let mut stmt = self
+                .db
+                .conn()
+                .prepare("SELECT job_id, outputs FROM media_job WHERE object_id = ?1")?;
+            let rows = stmt
+                .query_map(params![source_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .await?;
             rows.collect::<std::result::Result<_, _>>()?
         };
         let mut removed = 0;
         for (job_id, raw) in jobs {
             let outputs: Vec<Artifact> = serde_json::from_str(&raw).unwrap_or_default();
             for artifact in outputs {
-                {
-                    let c = self.db.lock();
-                    crate::access::remove_ref_conn(
-                        &c,
-                        &artifact.object_id,
-                        RefType::Derived,
-                        &job_id,
-                        now_ms(),
-                    )?;
-                }
-                if self.gc_object(&artifact.object_id)? {
+                crate::access::remove_ref_conn(
+                    &self.db.conn(),
+                    &artifact.object_id,
+                    RefType::Derived,
+                    &job_id,
+                    now_ms(),
+                )
+                .await?;
+                if self.gc_object(&artifact.object_id).await? {
                     removed += 1;
                 }
             }
-            let c = self.db.lock();
-            c.execute(
-                "UPDATE media_job SET outputs = '[]' WHERE job_id = ?1",
-                params![job_id],
-            )?;
+            self.db
+                .conn()
+                .execute(
+                    "UPDATE media_job SET outputs = '[]' WHERE job_id = ?1",
+                    params![job_id],
+                )
+                .await?;
         }
         Ok(removed)
     }
 
-    fn publish_artifacts(&self, row: &JobRow, outputs: &[TransformOutput]) -> Result<()> {
+    async fn publish_artifacts(&self, row: &JobRow, outputs: &[TransformOutput]) -> Result<()> {
         if outputs.is_empty() {
             return Err(MediaError::Unsupported("runner produced no outputs".into()));
         }
@@ -327,7 +354,7 @@ impl MediaService {
                 )));
             }
             let digest = stream_digest_file(&output.path)?;
-            self.store.put_file(&digest, &output.path)?;
+            self.store.put_file(&digest, &output.path).await?;
             artifacts.push(Artifact {
                 kind: output.kind.clone(),
                 object_id: digest.clone(),
@@ -336,53 +363,54 @@ impl MediaService {
                 mime: output.mime.clone(),
             });
         }
-        self.finish_success(row, artifacts)
+        self.finish_success(row, artifacts).await
     }
 
-    fn finish_success(&self, row: &JobRow, artifacts: Vec<Artifact>) -> Result<()> {
+    async fn finish_success(&self, row: &JobRow, artifacts: Vec<Artifact>) -> Result<()> {
         let now = now_ms();
         let outputs = serde_json::to_string(&artifacts)?;
-        {
-            let c = self.db.lock();
-            let tx = c.unchecked_transaction()?;
-            for artifact in &artifacts {
+        self.db
+            .with_tx(|tx| async move {
+                for artifact in &artifacts {
+                    tx.execute(
+                        "INSERT INTO media_object
+                            (object_id, owner, size, digest, mime, status, access_epoch, created_at)
+                         VALUES(?1, ?2, ?3, ?1, ?4, 'ready', 0, ?5)
+                         ON CONFLICT(object_id) DO NOTHING",
+                        params![
+                            artifact.object_id,
+                            row.owner,
+                            artifact.size as i64,
+                            artifact.mime,
+                            now
+                        ],
+                    )
+                    .await?;
+                    let audience = Audience::User {
+                        id: row.owner.clone(),
+                    };
+                    let spec = RefSpec {
+                        ref_type: RefType::Derived,
+                        ext_id: &row.job_id,
+                        owner: &row.owner,
+                        audience: &audience,
+                        purpose: Purpose::Derived,
+                    };
+                    add_ref_conn(&tx, &artifact.object_id, &spec, now).await?;
+                }
                 tx.execute(
-                    "INSERT INTO media_object
-                        (object_id, owner, size, digest, mime, status, access_epoch, created_at)
-                     VALUES(?1, ?2, ?3, ?1, ?4, 'ready', 0, ?5)
-                     ON CONFLICT(object_id) DO NOTHING",
-                    params![
-                        artifact.object_id,
-                        row.owner,
-                        artifact.size as i64,
-                        artifact.mime,
-                        now
-                    ],
-                )?;
-                let audience = Audience::User {
-                    id: row.owner.clone(),
-                };
-                let spec = RefSpec {
-                    ref_type: RefType::Derived,
-                    ext_id: &row.job_id,
-                    owner: &row.owner,
-                    audience: &audience,
-                    purpose: Purpose::Derived,
-                };
-                add_ref_conn(&tx, &artifact.object_id, &spec, now)?;
-            }
-            tx.execute(
-                "UPDATE media_job SET state = 'succeeded', outputs = ?1, error = NULL,
-                        updated_at = ?2 WHERE job_id = ?3",
-                params![outputs, now, row.job_id],
-            )?;
-            tx.commit()?;
-        }
-        Ok(())
+                    "UPDATE media_job SET state = 'succeeded', outputs = ?1, error = NULL,
+                            updated_at = ?2 WHERE job_id = ?3",
+                    params![outputs, now, row.job_id],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
     }
 
-    fn settle_failure(&self, job_id: &str, err: MediaError) {
-        let Ok(row) = self.job_row_any(job_id) else {
+    async fn settle_failure(&self, job_id: &str, err: MediaError) {
+        let Ok(row) = self.job_row_any(job_id).await else {
             return;
         };
         if row.state == JobState::Canceled {
@@ -399,15 +427,15 @@ impl MediaService {
         } else {
             (JobState::Failed, now)
         };
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "UPDATE media_job SET state = ?1, error = ?2, next_retry_at = ?3, updated_at = ?4
                  WHERE job_id = ?5 AND state <> 'canceled'",
                 params![state.as_str(), err.to_string(), next_retry, now, job_id],
             )
+            .await
             .ok();
-        }
         tracing::warn!(job_id, error = %err, "media job failed");
     }
 }

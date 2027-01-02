@@ -4,6 +4,7 @@ import { useBreakpoint } from "../theme";
 import { DiscoverMenuList, DiscoverMenuPage } from "./discover/menu";
 import { DiscoverSettingsModal } from "./discover/settings-modal";
 import { DiscoverSearchPanel } from "./discover/search-panel";
+import { ChannelsPanel } from "./discover/channels-panel";
 import { ArticlesListColumn } from "./articles";
 import "./discover/discover.css";
 
@@ -20,6 +21,7 @@ export function DiscoverList() {
 
   if (sub === "articles") return <ArticlesListColumn />;
   if (sub === "mini") return <DiscoverMenuList selected="mini" />;
+  if (sub === "channels") return <DiscoverMenuList selected="channels" />;
   if (sub === "moments") return <DiscoverMenuList selected="moments" />;
   if (sub === "search") return <DiscoverMenuList selected="search" />;
   return <DiscoverMenuList />;
@@ -34,6 +36,7 @@ export function DiscoverContent({ sub }: { sub?: string }) {
 
   // 发现搜索面板（R42-A4）：真实接 search.query，窄档/宽档均在内容区渲染。
   if (sub === "search") return <DiscoverSearchPanel />;
+  if (sub === "channels") return <ChannelsPanel />;
 
   if (compact) {
     return (

@@ -10,8 +10,6 @@
 //! * 到期效果（退款分录/解冻）由调用方的 `expire` 闭包给出——红包退未领
 //!   份额、转账解冻退回，各自的账本语义留在各自模块。
 
-use std::sync::MutexGuard;
-
 use rusqlite::{params, Connection, TransactionBehavior};
 
 use crate::error::Result;
@@ -44,10 +42,10 @@ pub(crate) fn due_ids(
 /// 是否仍到期，`expire` 落到期效果。任何一步失败/不再到期都只跳过该条。
 /// 返回本轮成功到期的条数。
 ///
-/// 锁守卫由调用方在循环里取（`self.lock()` 的生命周期 tied to self，
-/// 泛型闭包返回守卫写不出成立的签名）；本函数只负责事务与复核骨架。
+/// 连接锁由 `Commerce::with_sqlite` 端口在闭包内取放；本函数只负责事务与
+/// 复核骨架，拿到的是 `&mut Connection`。
 pub(crate) fn expire_due<T>(
-    guard: &mut MutexGuard<'_, Connection>,
+    conn: &mut Connection,
     due: Vec<String>,
     now: i64,
     load: impl Fn(&Connection, &str) -> Result<Option<T>>,
@@ -56,7 +54,7 @@ pub(crate) fn expire_due<T>(
 ) -> usize {
     let mut expired = 0usize;
     for id in due {
-        let Ok(tx) = guard.transaction_with_behavior(TransactionBehavior::Immediate) else {
+        let Ok(tx) = conn.transaction_with_behavior(TransactionBehavior::Immediate) else {
             continue;
         };
         let Ok(Some(item)) = load(&tx, &id) else {

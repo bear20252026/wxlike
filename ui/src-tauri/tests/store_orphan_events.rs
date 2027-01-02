@@ -6,7 +6,7 @@
 //! 1. 用**手写静态扫描器**（不依赖 regex/Cargo.toml 改动）抽取后端 `emit("name")`
 //!    与前后端 `listen("name")` / 前端包装订阅 `onHostEvent("name")`；
 //! 2. 用合成源码证明扫描器真能识别孤儿发射点（防止测试自身假绿）；
-//! 3. 硬断言冻结面：`call://` 命名空间零发射、`callrtc/` 模块零原始事件发射、
+//! 3. 硬断言冻结面：`call://` 命名空间零发射、`callrtc/` 模块已删除且不得回流、
 //!    且 `call://rtc` 字面量在 `src/` 下不再作为 emit 出现。
 //!
 //! 范围说明：`call://` 通话面在 0.6.0 冻结（媒体延后、服务端 501）；
@@ -71,7 +71,9 @@ fn extract_listeners(content: &str) -> HashSet<String> {
 
 /// 递归收集目录下指定扩展名的源文件（跳过 target/node_modules）。
 fn collect_files(dir: &Path, exts: &[&str], out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -96,8 +98,7 @@ fn read_utf8(path: &Path) -> String {
 
 fn repo_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = <root>/ui/src-tauri
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn backend_src() -> Vec<PathBuf> {
@@ -150,7 +151,11 @@ fn no_orphan_emit_in_frozen_call_namespace() {
         collect_files(dir, &["rs"], &mut rs_files);
     }
     let mut frontend_files = Vec::new();
-    collect_files(&root.join("apps/desktop-web/src"), &["ts", "tsx", "js", "jsx", "vue"], &mut frontend_files);
+    collect_files(
+        &root.join("apps/desktop-web/src"),
+        &["ts", "tsx", "js", "jsx", "vue"],
+        &mut frontend_files,
+    );
 
     let mut listeners = HashSet::new();
     for f in &rs_files {
@@ -198,21 +203,12 @@ fn no_orphan_emit_in_frozen_call_namespace() {
             .collect::<Vec<_>>()
     );
 
-    // 硬断言 2：callrtc 模块内不得再直接发射原始事件（状态只走 status 快照命令）。
-    let mut callrtc_files = Vec::new();
+    // 硬断言 2：已删除的桌面 callrtc 引擎（专用 OS 线程 + 300ms 信令轮询）不得回流。
     for dir in &src {
-        let callrtc_dir = dir.join("callrtc");
-        if callrtc_dir.is_dir() {
-            collect_files(&callrtc_dir, &["rs"], &mut callrtc_files);
-        }
-    }
-    for f in callrtc_files {
-        let content = read_utf8(&f);
-        let emits = extract_emits(&content);
         assert!(
-            emits.is_empty(),
-            "callrtc/ 模块在 0.6.0 冻结期不得 emit 原始事件: {} -> {emits:?}",
-            f.display()
+            !dir.join("callrtc").exists(),
+            "已删除的桌面 callrtc 引擎不得重新引入: {}",
+            dir.join("callrtc").display()
         );
     }
 
@@ -281,14 +277,20 @@ fn no_orphan_legacy_im_channel_events() {
         !events_rs.contains("emit(\"im-in\""),
         "im-in raw emit must be removed from events.rs"
     );
+    // B2 单路径：入站只经共享核心 Session 订阅流（`session.subscribe` + `sub.next()`），
+    // 旧桌面 QUIC 接收泵/outbox 泵已删除，不得回流。
     assert!(
-        events_rs.contains("record_hub_disconnected("),
-        "disconnect state accounting must survive im-down removal"
+        events_rs.contains(".subscribe(") && events_rs.contains("sub.next().await"),
+        "inbound must come from the shared client-core Session subscription stream"
+    );
+    assert!(
+        !events_rs.contains("recv_pump_loop") && !events_rs.contains("next_event("),
+        "legacy desktop recv pump must stay deleted"
     );
 
     let hub_rs = read_utf8(&core_src.join("app_state/hub.rs"));
     assert!(
-        hub_rs.contains("flush_with_limiter("),
-        "outbox flush (real send path) must survive im-outbox emit removal"
+        hub_rs.contains("fn set_server(") && !hub_rs.contains("start_outbox_pump"),
+        "server switch must stay on the Session path without reviving the desktop outbox pump"
     );
 }

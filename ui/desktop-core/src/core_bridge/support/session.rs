@@ -17,7 +17,7 @@ pub(crate) fn persist_auth_token_secure<R: tauri::Runtime>(
     token: &str,
 ) -> Result<(), BridgeError> {
     platform_secret_set(app, AUTH_TOKEN_SECRET_KEY, token)?;
-    // 安全存储成功后删除 messages.db 里的明文 token（account 为非密资料，保留）。
+    // 安全存储成功后删除 client.db 里的明文 token（account 为非密资料，保留）。
     let _ = with_local(state, |store| store.kv_delete("auth_token"));
     Ok(())
 }
@@ -87,7 +87,7 @@ pub fn open_session<R: tauri::Runtime>(
             .map_err(|e| BridgeError::Other(format!("取数据目录失败：{e}")))?,
     };
     if !state.local_ready() {
-        state.local_open(&data_dir.join("messages.db"))?;
+        state.local_open(&data_dir.join("client.db"))?;
     }
     // 第七轮 A1：拿到 user_id 且本地库已开后、任何 core_subscribe/重启补发之前，
     // 把匿名 scope（server\n-）的水位合并进当前账号 scope。内部已兜底：库未开跳过、
@@ -100,7 +100,7 @@ pub fn open_session<R: tauri::Runtime>(
         .flatten()
         .filter(|sha| !sha.is_empty());
     core.lock_state().passcode_sha = saved_passcode;
-    // 会话凭据落系统钥匙串 / AEAD 加密文件（不再明文写 messages.db kv）；
+    // 会话凭据落系统钥匙串 / AEAD 加密文件（不再明文写 client.db kv）；
     // account 是非密资料，仍落 kv 供 restore 展示。
     if let Some(token) = state.auth_token() {
         persist_auth_token_secure(app, state, &token)?;
@@ -111,7 +111,7 @@ pub fn open_session<R: tauri::Runtime>(
             )
         });
     }
-    connect_hub_best_effort(app, state, &data_dir);
+    start_core_session_best_effort(app, state, &data_dir);
     let account = json!({
         "user_id": user_id,
         "name": name,
@@ -125,33 +125,16 @@ pub fn open_session<R: tauri::Runtime>(
     Ok(projection)
 }
 
-/// hub 连接（尽力而为）：`/endpoints` 给出 QUIC 端口，TOFU 固定证书后
-/// 连接并起双泵；连不上不阻断登录——消息进 outbox，重连后由泵补发。
-///
-/// 死锁备忘：`state.http()` 的临时 MutexGuard 不能活在 if-let 条件里，
-/// 否则后面 `auth_token()` 再锁同一把锁就是自己跟自己死锁（审计 R5 实锤）。
-pub fn connect_hub_best_effort<R: tauri::Runtime>(
+/// 启动共享核心会话并挂事件订阅：打开 `client_core::Session`（其持久 outbox 负责
+/// 离线补发与幂等重试），随后由 Session 的 `EventSubscription` 驱动入站分发。
+/// 连不上不阻断登录——Session 未就绪时发送/读取 fail-closed，重连由核心承担。
+pub fn start_core_session_best_effort<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
     data_dir: &std::path::Path,
 ) {
-    let endpoints_quic = state
-        .http()
-        .expect_json("GET", "/endpoints", None)
-        .ok()
-        .and_then(|v| v["quic"].as_str().map(str::to_string));
-    let Some(quic) = endpoints_quic else {
-        return;
-    };
-    let pins = data_dir.join("tofu-pins.json");
-    if state
-        .connect_hub(&quic, &state.auth_token().unwrap_or_default(), &pins)
-        .is_ok()
-    {
-        state.start_outbox_pump();
-        // 收包泵自带代次守卫：重复登录/重连不会叠出双泵。
-        let _ = state.start_recv_pump(app.clone());
-    }
+    state.start_client_core_session(data_dir);
+    state.start_subscription_loop(app.clone());
 }
 
 pub fn short_hash(input: &str) -> String {
@@ -205,7 +188,7 @@ pub fn ensure_local<R: tauri::Runtime>(
             .map_err(|e| BridgeError::Other(format!("取数据目录失败：{e}")))?,
     };
     state
-        .local_open(&data_dir.join("messages.db"))
+        .local_open(&data_dir.join("client.db"))
         .map_err(BridgeError::Other)?;
     // 首次开库（登录/restore）：把进程内 event_seq 抬到持久水位之上，并按保留策略清理。
     after_local_open_maintenance(app);
@@ -214,12 +197,12 @@ pub fn ensure_local<R: tauri::Runtime>(
 
 pub fn with_local<T>(
     state: &AppState,
-    f: impl FnOnce(&LocalStore) -> anyhow::Result<T>,
+    f: impl FnOnce(&SqliteStore) -> Result<T, wxlike_client_core::ports::StoreError>,
 ) -> Result<T, BridgeError> {
     let slot = state.local_arc();
     let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
     match guard.as_ref() {
-        Some(store) => f(store).map_err(|e| BridgeError::Other(format!("本地库操作失败：{e:#}"))),
+        Some(store) => f(store).map_err(|e| BridgeError::Other(format!("本地库操作失败：{e}"))),
         None => Err(BridgeError::Other("本地库未打开（先登录）".into())),
     }
 }
@@ -315,7 +298,7 @@ pub fn sign_out_confirmed<R: tauri::Runtime>(
     // 必须在 core.clear_account() 之前捕获账号：clear_account 会清空内存投影，
     // 之后只能退化为全清。账号已知 → 清该账号全部 scope；未知 → 全清。
     let account_user_id = core.account_user_id();
-    state.http().token = None;
+    state.set_http_token(None);
     core.clear_account();
     // 安全存储里的凭据与旧明文 kv 都要抹掉，否则 restore 会把这张已撤销的票再捡回来；
     // 应用锁口令摘要同样不能留给下一个账号。

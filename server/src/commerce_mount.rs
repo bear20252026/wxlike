@@ -23,8 +23,8 @@
 //!    `group_members` 表（`PlatformMembership`），不再用 DenyAll 兜底；
 //!    StaticMembership 只存在于 commerce 的测试夹具。
 //!
-//! ADR-28：回调/动作/对账处理会碰 SQLite（同步 rusqlite），整段经
-//! `spawn_blocking` 进阻塞池，async handler 不持连接锁；后台作业同理。
+//! commerce 域方法已异步化：回调/动作/对账在 async handler 里直接 `.await`，
+//! 后台作业循环同样直接 await 域方法，不再走同步阻塞桥。
 
 use std::sync::Arc;
 
@@ -53,16 +53,16 @@ pub const SIGNATURE_HEADER: &str = "x-payment-signature";
 /// 平台 `group_members` 表，与 hub 投递用的是同一份成员真相。真实供应商凭据
 /// 下的回调/对账取证需要 live provider 挂载后由 G16 重跑（见
 /// integration-requests/G06）；live 凭据不存在时本装配不伪造。
-pub fn assemble(
+pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
     let secrets = crate::env::dev_secrets()?;
-    assemble_with_secrets(platform, db_path, &secrets)
+    assemble_with_secrets(platform, db_path, &secrets).await
 }
 
 /// 组合根生产路径：使用启动期集中加载/校验的 [`AppSecrets`]（不再直接读 env）。
-pub fn assemble_with_secrets(
+pub async fn assemble_with_secrets(
     platform: &PlatformState,
     db_path: Option<&str>,
     secrets: &AppSecrets,
@@ -74,43 +74,87 @@ pub fn assemble_with_secrets(
         Arc::new(SandboxProvider::new()),
         secrets,
     )
+    .await
 }
 
-/// 生产/组合根装配：PG 后端配置时走 `Commerce::open_pg`（commerce_* + ledger_*
+/// 生产/组合根装配：PG 后端配置时走共享 PG 池（commerce_* + ledger_*
 /// 全部落 PostgreSQL）；否则保持 SQLite 侧车 `commerce.db` 零回归。
-pub fn assemble_with_secrets_and_pg(
+pub async fn assemble_with_secrets_and_pg(
     platform: &PlatformState,
     db_path: Option<&str>,
     pg_url: Option<&str>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    assemble_with_provider_and_pg(
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::open(url)
+                .map_err(|err| anyhow::anyhow!("commerce PG connect failed: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_provider_shared_pg(
         platform,
         db_path,
-        pg_url,
+        shared.as_ref(),
         Arc::new(SandboxProvider::new()),
         secrets,
     )
+    .await
+}
+
+/// 组合根显式注入共享 PG 句柄的装配（不按 DSN 另建池）。
+pub async fn assemble_with_secrets_and_shared_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    assemble_with_provider_shared_pg(
+        platform,
+        db_path,
+        pg,
+        Arc::new(SandboxProvider::new()),
+        secrets,
+    )
+    .await
 }
 
 /// 与 [`assemble`] 相同的装配，但允许注入供应商端口与已加载的 [`AppSecrets`]。
 /// 生产走沙箱默认；集成测试用它注入可故障注入的沙箱句柄，以在**真实挂载 handler**
 /// 上验证 PROVIDER_TIMEOUT / PROVIDER_UNAVAILABLE 的 HTTP 分类（不是另拼近似 app）。
-pub fn assemble_with_provider(
+pub async fn assemble_with_provider(
     platform: &PlatformState,
     db_path: Option<&str>,
     provider: Arc<dyn wxlike_commerce::PaymentProvider>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
-    assemble_with_provider_and_pg(platform, db_path, None, provider, secrets)
+    assemble_with_provider_and_pg(platform, db_path, None, provider, secrets).await
 }
 
 /// 与 [`assemble_with_provider`] 相同，但允许选择 PostgreSQL 后端（集成测试注入
 /// 故障沙箱时也可覆盖 PG 路径）。
-pub fn assemble_with_provider_and_pg(
+pub async fn assemble_with_provider_and_pg(
     platform: &PlatformState,
     db_path: Option<&str>,
     pg_url: Option<&str>,
+    provider: Arc<dyn wxlike_commerce::PaymentProvider>,
+    secrets: &AppSecrets,
+) -> anyhow::Result<(Router, Arc<Commerce>)> {
+    let shared = match pg_url {
+        Some(url) => Some(
+            wxlike_pg_runtime::SharedPg::open(url)
+                .map_err(|err| anyhow::anyhow!("commerce PG connect failed: {err}"))?,
+        ),
+        None => None,
+    };
+    assemble_with_provider_shared_pg(platform, db_path, shared.as_ref(), provider, secrets).await
+}
+
+/// 共享 PG 句柄版本（组合根生产路径）：commerce 与其它 PG 域共用同一池/runtime。
+pub async fn assemble_with_provider_shared_pg(
+    platform: &PlatformState,
+    db_path: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
     provider: Arc<dyn wxlike_commerce::PaymentProvider>,
     secrets: &AppSecrets,
 ) -> anyhow::Result<(Router, Arc<Commerce>)> {
@@ -128,14 +172,16 @@ pub fn assemble_with_provider_and_pg(
 
     let ports = Ports::new(provider, Arc::new(PlatformMembership(platform.clone())));
     let config = CommerceConfig::sandbox(secret);
-    let commerce = match pg_url {
-        Some(url) => Commerce::open_pg(url, config, ports),
+    let commerce = match pg {
+        Some(shared) => Commerce::open_pg_pool(shared.pool().clone(), config, ports)
+            .await
+            .map_err(|err| anyhow::anyhow!("commerce open failed: {err}"))?,
         None => {
             let path = crate::sidecar_dir(db_path, "commerce").join("commerce.db");
             Commerce::open(path.to_str(), config, ports)
+                .map_err(|err| anyhow::anyhow!("commerce open failed: {err}"))?
         }
-    }
-    .map_err(|err| anyhow::anyhow!("commerce open failed: {err}"))?;
+    };
     let commerce = Arc::new(commerce);
 
     // 回调面：无会话，只信原始 body 签名。两条入口共用同一套事件表与入账
@@ -179,7 +225,7 @@ async fn commerce_action(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(response) => return *response,
     };
@@ -206,27 +252,18 @@ fn parse_payload(body: &Bytes) -> Option<serde_json::Value> {
     serde_json::from_slice(body).ok()
 }
 
-/// 在阻塞线程里跑命令分发，把 `dispatch` 的三态结果映射回 HTTP。
+/// 跑命令分发，把 `dispatch` 的结果映射回 HTTP。
 async fn run_action(
     commerce: &Arc<Commerce>,
     actor: String,
     action: String,
     payload: serde_json::Value,
 ) -> Response {
-    let commerce = Arc::clone(commerce);
-    let ran = tokio::task::spawn_blocking(move || {
-        wxlike_commerce::http::dispatch(&commerce, &actor, &action, &payload)
-    })
-    .await;
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match wxlike_commerce::http::dispatch(commerce, &actor, &action, &payload).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(err) => {
             let (status, label) = classify(&err);
             error_response(status, label)
-        }
-        Err(err) => {
-            tracing::error!(%err, "commerce 动作阻塞任务异常结束");
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
         }
     }
 }
@@ -290,23 +327,11 @@ async fn callback_lookup(
         return error_response(StatusCode::FORBIDDEN, "FORBIDDEN");
     }
     let commerce = Arc::clone(&state.commerce);
-    let ran = tokio::task::spawn_blocking(move || {
-        wxlike_commerce::http::provider_callback_get(&commerce, &operation_id)
-    })
-    .await;
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match wxlike_commerce::http::provider_callback_get(&commerce, &operation_id).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(err) => {
             let (status, label) = classify(&err);
             (status, Json(serde_json::json!({"error": label}))).into_response()
-        }
-        Err(err) => {
-            tracing::error!(%err, "commerce 台账查询阻塞任务异常结束");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "INTERNAL"})),
-            )
-                .into_response()
         }
     }
 }
@@ -336,22 +361,7 @@ async fn provider_callback(
         .unwrap_or("")
         .to_string();
 
-    // ADR-28：域入口会碰 SQLite，整段进阻塞池；await 上下文不持连接锁。
-    let ran = tokio::task::spawn_blocking(move || {
-        wxlike_commerce::http::provider_callback(&commerce, &raw, &signature)
-    })
-    .await;
-    let result = match ran {
-        Ok(inner) => inner,
-        Err(err) => {
-            tracing::error!(%err, "commerce 回调阻塞任务异常结束");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "INTERNAL"})),
-            )
-                .into_response();
-        }
-    };
+    let result = wxlike_commerce::http::provider_callback(&commerce, &raw, &signature).await;
     match result {
         Ok(value) => (StatusCode::OK, Json(value)).into_response(),
         Err(err) => {
@@ -389,27 +399,14 @@ async fn payment_webhook(
         .unwrap_or("")
         .to_string();
 
-    // ADR-28：域入口会碰 SQLite，整段进阻塞池；await 上下文不持连接锁。
-    let ran = tokio::task::spawn_blocking(move || {
-        wxlike_commerce::http::webhook(&commerce, &raw, &signature)
-    })
-    .await;
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match wxlike_commerce::http::webhook(&commerce, &raw, &signature).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(err) => {
             let (status, label) = classify(&err);
             if status.is_server_error() {
                 tracing::warn!(%err, "commerce webhook 失败");
             }
             (status, Json(serde_json::json!({"error": label}))).into_response()
-        }
-        Err(err) => {
-            tracing::error!(%err, "commerce webhook 阻塞任务异常结束");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": "INTERNAL"})),
-            )
-                .into_response()
         }
     }
 }
@@ -417,18 +414,19 @@ async fn payment_webhook(
 /// 群成员端口 → 平台 `group_members` 表（G06-04 要求的真实成员事实）。
 ///
 /// 平台的群会话 id 就是裸群 id（`create_group` 生成的 16 hex），与 hub 投递
-/// 用的 `PlatformMembership` 同一份真相；这里只做同步查询（commerce 域在
-/// 自己的阻塞上下文里调用它），查库失败如实报错 → 域内映射为
+/// 用的 `PlatformMembership` 同一份真相；查库失败如实报错 → 域内映射为
 /// MEMBERSHIP_UNAVAILABLE，不猜"大概是成员"。
 struct PlatformMembership(PlatformState);
 
+#[async_trait::async_trait]
 impl GroupMembership for PlatformMembership {
-    fn is_member(&self, conversation: &str, user: &str) -> wxlike_commerce::Result<bool> {
+    async fn is_member(&self, conversation: &str, user: &str) -> wxlike_commerce::Result<bool> {
         // 查库失败的具体原因只落日志，不透给调用方；域内会统一映射为
         // MEMBERSHIP_UNAVAILABLE（失败关闭，不猜成员）。
         // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
         self.0
             .rel_is_group_member(conversation, user)
+            .await
             .map_err(|err| {
                 tracing::warn!(%err, "commerce 群成员查询失败");
                 CommerceError::MembershipUnavailable
@@ -448,7 +446,7 @@ impl GroupMembership for PlatformMembership {
 /// * `commerce.reconcile.daily`（24h 一轮，近似每日）：生成新 run + open
 ///   exceptions，不自动改账；审批补账仍走 admin 的 `reconcile.resolve`。
 ///
-/// ADR-28：所有同步 SQL 段整段进 `spawn_blocking`；async 循环只负责节拍。
+/// 后台作业循环只负责节拍；每轮直接 await commerce 域方法，不再保留同步阻塞桥。
 pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinHandle<()>> {
     use std::time::Duration;
     let mut workers = vec![
@@ -456,25 +454,25 @@ pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinH
             Arc::clone(&commerce),
             Duration::from_secs(60),
             "commerce.payment.expire",
-            |c| c.expire_payment_intents(),
+            sweep_expire_payment_intents,
         ),
         spawn_sweep(
             Arc::clone(&commerce),
             Duration::from_secs(60),
             "commerce.transfer.expire",
-            |c| c.expire_due_transfers(),
+            sweep_expire_due_transfers,
         ),
         spawn_sweep(
             Arc::clone(&commerce),
             Duration::from_secs(60),
             "commerce.redpacket.expire",
-            |c| c.expire_due_red_packets(),
+            sweep_expire_due_red_packets,
         ),
         spawn_sweep(
             Arc::clone(&commerce),
             Duration::from_secs(60),
             "commerce.withdrawal.refresh",
-            |c| c.refresh_processing_withdrawals(),
+            sweep_refresh_processing_withdrawals,
         ),
     ];
     // 对账会生成新 run + open exceptions（不改账）。测试需要自己控制对账
@@ -484,15 +482,63 @@ pub fn spawn_commerce_workers(commerce: Arc<Commerce>) -> Vec<tokio::task::JoinH
             commerce,
             Duration::from_secs(24 * 60 * 60),
             "commerce.reconcile.daily",
-            |c| c.run_reconciliation().map(|report| report.exceptions.len()),
+            sweep_run_reconciliation,
         ));
     }
     workers
 }
 
+/// 单条 commerce 后台作业的一轮推进：用 `BoxFuture` 擦除借用生命周期，
+/// 让 `spawn_sweep` 只收一个静态函数指针（闭包无法表达 `for<'a>` 借用）。
+type Sweep = for<'a> fn(
+    &'a Commerce,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + 'a>,
+>;
+
+fn sweep_expire_payment_intents(
+    commerce: &Commerce,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + '_>>
+{
+    Box::pin(async move { commerce.expire_payment_intents().await })
+}
+
+fn sweep_expire_due_transfers(
+    commerce: &Commerce,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + '_>>
+{
+    Box::pin(async move { commerce.expire_due_transfers().await })
+}
+
+fn sweep_expire_due_red_packets(
+    commerce: &Commerce,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + '_>>
+{
+    Box::pin(async move { commerce.expire_due_red_packets().await })
+}
+
+fn sweep_refresh_processing_withdrawals(
+    commerce: &Commerce,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + '_>>
+{
+    Box::pin(async move { commerce.refresh_processing_withdrawals().await })
+}
+
+fn sweep_run_reconciliation(
+    commerce: &Commerce,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = wxlike_commerce::Result<usize>> + Send + '_>>
+{
+    Box::pin(async move {
+        commerce
+            .run_reconciliation()
+            .await
+            .map(|report| report.exceptions.len())
+    })
+}
+
 /// 单个 commerce 后台作业的节拍循环：先睡 `every` 再跑一轮（保持既有“启动后
-/// 先等一个周期”的时序，不改成启动即跑）；同步 SQL 段经 [`run_sweep`] 整段进
-/// 阻塞池，async 循环只负责节拍与结果日志。
+/// 先等一个周期”的时序，不改成启动即跑）；async 循环负责节拍、结果日志，
+/// sweep 直接 await 域方法。
 ///
 /// 循环体抽成具名 async fn，使 spawn 点只负责把这个长生命周期 worker 挂上
 /// runtime；它不是按请求 spawn，固定每条作业一个任务，句柄由
@@ -502,7 +548,7 @@ async fn commerce_sweep_loop(
     commerce: Arc<Commerce>,
     every: std::time::Duration,
     name: &'static str,
-    sweep: fn(&Commerce) -> wxlike_commerce::Result<usize>,
+    sweep: Sweep,
 ) {
     loop {
         tokio::time::sleep(every).await;
@@ -510,30 +556,22 @@ async fn commerce_sweep_loop(
     }
 }
 
-/// 一条节拍循环：每 `every` 把同步域方法整段丢进阻塞池跑一轮。
+/// 一条节拍循环：每 `every` 直接 await 一轮域方法。
 fn spawn_sweep(
     commerce: Arc<Commerce>,
     every: std::time::Duration,
     name: &'static str,
-    sweep: fn(&Commerce) -> wxlike_commerce::Result<usize>,
+    sweep: Sweep,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(commerce_sweep_loop(commerce, every, name, sweep))
 }
 
 /// 跑一轮 sweep 并按结果记日志。
-async fn run_sweep(
-    commerce: &Arc<Commerce>,
-    name: &'static str,
-    sweep: fn(&Commerce) -> wxlike_commerce::Result<usize>,
-) {
-    let commerce = Arc::clone(commerce);
-    // ADR-28：sweep 是同步 rusqlite 段，整段进阻塞池。
-    let ran = tokio::task::spawn_blocking(move || sweep(&commerce)).await;
-    match ran {
-        Ok(Ok(n)) if n > 0 => tracing::info!(job = name, affected = n, "commerce 作业推进"),
-        Ok(Ok(_)) => {}
-        Ok(Err(err)) => tracing::warn!(job = name, %err, "commerce 作业本轮失败"),
-        Err(err) => tracing::error!(job = name, %err, "commerce 作业阻塞任务异常结束"),
+async fn run_sweep(commerce: &Arc<Commerce>, name: &'static str, sweep: Sweep) {
+    match sweep(commerce).await {
+        Ok(n) if n > 0 => tracing::info!(job = name, affected = n, "commerce 作业推进"),
+        Ok(_) => {}
+        Err(err) => tracing::warn!(job = name, %err, "commerce 作业本轮失败"),
     }
 }
 
@@ -565,8 +603,9 @@ fn classify(err: &CommerceError) -> (StatusCode, &'static str) {
         }
         CommerceError::MembershipUnavailable => (StatusCode::BAD_GATEWAY, "MEMBERSHIP_UNAVAILABLE"),
         CommerceError::ProviderUnavailable => (StatusCode::BAD_GATEWAY, "PROVIDER_UNAVAILABLE"),
-        CommerceError::Ledger(_) | CommerceError::Storage(_) | CommerceError::PgStorage(_) => {
-            (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")
-        }
+        CommerceError::Ledger(_)
+        | CommerceError::Storage(_)
+        | CommerceError::PgStorage(_)
+        | CommerceError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }

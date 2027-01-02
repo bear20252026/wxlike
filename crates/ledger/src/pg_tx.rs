@@ -1,10 +1,10 @@
 //! 外部事务内联 PG API（#684 Stage 3B-1d 前置）。
 //!
-//! 这些异步函数与 [`crate::PgLedgerRepo`] 的同步 trait 方法复用同一套 SQL、
+//! 这些异步函数与 [`crate::PgLedgerRepo`] 的 async 端口方法复用同一套 SQL、
 //! 校验与幂等逻辑（`crate::repo::pg::{helpers, posting, hold}`），区别只在事务
 //! 所有权：
 //!
-//! * [`crate::PgLedgerRepo`] 的 trait 方法自己 `pool.begin()` / `commit()` /
+//! * [`crate::PgLedgerRepo`] 的端口方法自己 `pool.begin()` / `commit()` /
 //!   出错 `rollback()`，适合独立调用；
 //! * 本模块的函数只接收调用方持有的 `&mut sqlx::PgConnection`（通常是
 //!   `&mut sqlx::Transaction`），**不** begin/commit/rollback。调用方可以在同一个
@@ -122,7 +122,7 @@ pub async fn post_checked(
     now_ms: i64,
     digest: &str,
 ) -> Result<LedgerPostReport> {
-    // 与 PgLedgerRepo trait 方法一致：先复用同一套输入构造/校验管道，再进事务体。
+    // 与 PgLedgerRepo 端口方法一致：先复用同一套输入构造/校验管道，再进事务体。
     let _model_req = crate::repo::build_request(req)?;
     posting::post_checked_on(conn, req, now_ms, digest).await
 }

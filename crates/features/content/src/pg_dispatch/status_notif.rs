@@ -84,7 +84,7 @@ async fn require_visible_status(
     if s.state != "active" {
         return Err(ContentError::NotFound(format!("status {status_id}")));
     }
-    if !status_visible(viewer, &s.owner_id, &s.audience, &*d.relations) {
+    if !status_visible(viewer, &s.owner_id, &s.audience, &*d.relations).await {
         return Err(ContentError::NotFound(format!("status {status_id}")));
     }
     Ok(s)
@@ -98,13 +98,13 @@ async fn set(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, 
     if !STATUS_AUDIENCES.contains(&audience.as_str()) {
         return Err(ContentError::BadInput(format!("非法 audience: {audience}")));
     }
-    if !media_id.is_empty() && !d.media.image_owned(viewer, &media_id) {
+    if !media_id.is_empty() && !d.media.image_owned(viewer, &media_id).await {
         return Err(ContentError::Forbidden(format!(
             "媒体 {media_id} 非本人上传"
         )));
     }
     let background = p_str(p, "background_media_id").unwrap_or("").to_string();
-    if !background.is_empty() && !d.media.image_owned(viewer, &background) {
+    if !background.is_empty() && !d.media.image_owned(viewer, &background).await {
         return Err(ContentError::Forbidden(format!(
             "背景 {background} 非本人上传"
         )));
@@ -133,12 +133,13 @@ async fn list(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value,
         .list_all_active_statuses(limit)
         .await
         .map_err(map_pg_err)?;
-    let items: Vec<Value> = rows
-        .iter()
-        .filter(|s| status_visible(viewer, &s.owner_id, &s.audience, &*d.relations))
-        .map(status_json)
-        .collect();
-    Ok(json!({ "items": items, "limit": limit }))
+    let mut kept: Vec<Value> = Vec::new();
+    for s in &rows {
+        if status_visible(viewer, &s.owner_id, &s.audience, &*d.relations).await {
+            kept.push(status_json(s));
+        }
+    }
+    Ok(json!({ "items": kept, "limit": limit }))
 }
 
 async fn detail(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
@@ -166,7 +167,7 @@ async fn background_save(
     viewer: &str,
 ) -> Result<Value, ContentError> {
     let media_id = req_str(p, "media_id")?;
-    if !d.media.image_owned(viewer, &media_id) {
+    if !d.media.image_owned(viewer, &media_id).await {
         return Err(ContentError::Forbidden(format!(
             "媒体 {media_id} 非本人上传"
         )));

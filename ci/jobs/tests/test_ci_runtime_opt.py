@@ -231,6 +231,16 @@ class TestJobShardWiringTest(unittest.TestCase):
         self.assertIn("matrix.shard != 0", noop["if"])
         self.assertIn("echo", noop["run"])
 
+    def test_full_tier_shard_one_noop_runs_on_ubuntu_not_macos(self) -> None:
+        # full 档 shard1 是 no-op，必须改落到 ubuntu-latest，避免 macOS/Windows
+        # runner 容量排队取消拖红 gate；quick 档仍按 matrix.os 跑真实分片。
+        runs_on = self.test_job["runs-on"]
+        self.assertIn("full_tier == 'true'", runs_on)
+        self.assertIn("matrix.shard == 1", runs_on)
+        self.assertIn("ubuntu-latest", runs_on)
+        self.assertIn("matrix.os", runs_on)
+        self.assertEqual(self.generated_test["runs-on"], runs_on)
+
     def test_full_tier_shard_one_skips_heavy_setup(self) -> None:
         # full 档 shard1 腿只跑 no-op：checkout/toolchain/rust-cache 都必须带
         # 「quick 两片都跑，full 仅 shard0」门控，避免重复装工具链/恢复缓存。

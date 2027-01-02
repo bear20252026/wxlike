@@ -5,7 +5,7 @@ import com.wxlike.mobile.ui.v2.WxNav
 
 // F 组：朋友圈主页 / 小店与卡包 / 贴图作品
 //
-// 真实度结论（与 artifacts/agent-reports/android-report.md 页面矩阵一致）：
+// 真实度结论（与页面矩阵一致）：
 // 三个域在 45 个类型化 FFI 方法中均无入口，服务端也没有对应路由，
 // 统一渲染 WxBlockedScreen，不渲染伪造条目，写操作禁用并说明缺失层。
 

@@ -59,12 +59,14 @@ fn cny(minor: i64) -> wxlike_commerce::Money {
 }
 
 /// 创建一个订单意图并返回 (intent_id, provider_ref)。buyer 先注资以免余额不足。
-fn make_intent(commerce: &Commerce, key: &str) -> (String, String) {
+async fn make_intent(commerce: &Commerce, key: &str) -> (String, String) {
     commerce
         .sandbox_credit("buyer", cny(100_000), &format!("fund:{key}"))
+        .await
         .expect("fund buyer");
     let intent = commerce
         .create_payment_intent(IntentDirection::Order, "buyer", "seller", cny(9_900), key)
+        .await
         .expect("intent")
         .0;
     (intent.id, intent.provider_ref.expect("provider ref"))
@@ -126,7 +128,7 @@ async fn unsigned_callback_is_401_not_404() {
 #[tokio::test]
 async fn forged_signature_is_401() {
     let stack = boot().await;
-    let (intent_id, provider_ref) = make_intent(&stack.commerce, "forge");
+    let (intent_id, provider_ref) = make_intent(&stack.commerce, "forge").await;
     let raw = callback_body(
         "op-forge",
         "evt-forge",
@@ -142,7 +144,7 @@ async fn forged_signature_is_401() {
 #[tokio::test]
 async fn signed_callback_settles_once_and_replay_is_single_effect() {
     let stack = boot().await;
-    let (intent_id, provider_ref) = make_intent(&stack.commerce, "once");
+    let (intent_id, provider_ref) = make_intent(&stack.commerce, "once").await;
     let raw = callback_body("op-1", "evt-1", &intent_id, &provider_ref, 9_900, now_ms());
     let sig = stack.commerce.webhook_signature(&raw);
 
@@ -162,10 +164,11 @@ async fn signed_callback_settles_once_and_replay_is_single_effect() {
     }
 
     // 域内账本自洽（一借一贷）。
-    stack.commerce.verify_books().expect("balanced");
+    stack.commerce.verify_books().await.expect("balanced");
     let seller = stack
         .commerce
         .wallet_balance("seller", wxlike_commerce::Currency::CNY)
+        .await
         .expect("balance")
         .total();
     assert_eq!(seller, cny(9_900), "卖方只入账一次");
@@ -174,7 +177,7 @@ async fn signed_callback_settles_once_and_replay_is_single_effect() {
 #[tokio::test]
 async fn same_operation_changed_params_is_conflict() {
     let stack = boot().await;
-    let (intent_id, provider_ref) = make_intent(&stack.commerce, "conflict");
+    let (intent_id, provider_ref) = make_intent(&stack.commerce, "conflict").await;
     let raw = callback_body("op-c", "evt-c", &intent_id, &provider_ref, 9_900, now_ms());
     let sig = stack.commerce.webhook_signature(&raw);
     let (status, _) = send(&stack.app, callback_request(&raw, Some(&sig))).await;
@@ -191,7 +194,7 @@ async fn same_operation_changed_params_is_conflict() {
 #[tokio::test]
 async fn new_operation_same_event_is_replay() {
     let stack = boot().await;
-    let (intent_id, provider_ref) = make_intent(&stack.commerce, "replay");
+    let (intent_id, provider_ref) = make_intent(&stack.commerce, "replay").await;
     let raw = callback_body("op-r1", "evt-r", &intent_id, &provider_ref, 9_900, now_ms());
     let sig = stack.commerce.webhook_signature(&raw);
     let (status, _) = send(&stack.app, callback_request(&raw, Some(&sig))).await;
@@ -225,7 +228,7 @@ async fn file_backed_restart_replay_stays_single_effect() {
     let commerce_db_path = dir.join("commerce").join("commerce.db");
     let db_str = commerce_db_path.to_str().unwrap();
 
-    let (intent_id, provider_ref) = make_intent(&stack.commerce, "restart");
+    let (intent_id, provider_ref) = make_intent(&stack.commerce, "restart").await;
     let raw = callback_body(
         "op-rs",
         "evt-rs",
@@ -256,6 +259,7 @@ async fn file_backed_restart_replay_stays_single_effect() {
     let sig_after = reopened.webhook_signature(&raw);
     let outcome = reopened
         .handle_provider_callback(&raw, &sig_after)
+        .await
         .expect("replay after restart");
     assert!(outcome.replayed, "重启后重投应判重放");
     assert_eq!(entry_rows(db_str, &intent_id), 2, "重启后分录仍两行");

@@ -24,7 +24,7 @@
 //! 本模块**不接 server mount**（PR 2.2 边界）；PR 2.2 可 `PgContentStore::from_pool`
 //! 注入 `server/src/content_mount.rs`，并与 `PgFavoritesStore` 共享同一 `PgPool`。
 
-use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::Row;
 
 use crate::favorites::PgFavoritesStore;
@@ -185,22 +185,26 @@ pub struct PgStatus {
 #[derive(Clone)]
 pub struct PgContentStore {
     pub(crate) pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgContentStore {
     /// 建立连接池并 `SELECT 1` 探活。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
-        Ok(Self { pool })
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
+        Ok(Self {
+            pool,
+            _shared: Some(shared),
+        })
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试断言与清理。

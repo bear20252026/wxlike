@@ -35,8 +35,8 @@ fn pg_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-#[test]
-fn sqlite_profile_maps_to_sqlite_backend() {
+#[tokio::test]
+async fn sqlite_profile_maps_to_sqlite_backend() {
     let profile = StorageProfile::parse(None, None, None).expect("default sqlite profile");
     assert_eq!(
         message_backend_from_profile(profile).expect("map"),
@@ -44,8 +44,8 @@ fn sqlite_profile_maps_to_sqlite_backend() {
     );
 }
 
-#[test]
-fn postgres_profile_maps_to_postgres_backend() {
+#[tokio::test]
+async fn postgres_profile_maps_to_postgres_backend() {
     let profile =
         StorageProfile::parse(Some("postgres"), Some("postgres://u:p@h/db"), None).unwrap();
     let backend = message_backend_from_profile(profile).expect("map");
@@ -57,8 +57,8 @@ fn postgres_profile_maps_to_postgres_backend() {
     );
 }
 
-#[test]
-fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
+#[tokio::test]
+async fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
     let backend = MessageBackend::Postgres {
         url: "postgres://u:p@h/db".to_string(),
     };
@@ -66,7 +66,7 @@ fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
     // #652 CRITICAL 1：PG 仍为部分可用，台账必须非空；禁止空列表宣称全栈就绪。
     assert!(
         !pg_stack_blockers().is_empty(),
-        "PG 阻塞台账必须保持非空（sqlite_mailbox 桥接 / 节点本地 sidecar / 未端口操作仍在）"
+        "PG 阻塞台账必须保持非空（节点本地 sidecar / 设备本地会话语义仍在）"
     );
 
     // 默认 fail-closed（纯函数参数 false，不依赖进程 env，避免测试并发污染）。
@@ -93,8 +93,8 @@ fn postgres_full_stack_guard_default_denies_and_opt_in_allows() {
         .expect("SQLite 在 opt-in 下同样放行");
 }
 
-#[test]
-fn postgres_partial_opt_in_value_parses_explicit_flags() {
+#[tokio::test]
+async fn postgres_partial_opt_in_value_parses_explicit_flags() {
     // 默认关闭；无法识别的值 fail-closed，不把拼写错误当成显式同意。
     assert!(!pg_partial_opt_in_value(None));
     assert!(!pg_partial_opt_in_value(Some("")));
@@ -109,8 +109,8 @@ fn postgres_partial_opt_in_value_parses_explicit_flags() {
     assert!(pg_partial_opt_in_value(Some(" 1 ")));
 }
 
-#[test]
-fn postgres_missing_url_is_rejected_by_profile_parse() {
+#[tokio::test]
+async fn postgres_missing_url_is_rejected_by_profile_parse() {
     assert!(StorageProfile::parse(Some("postgres"), None, None).is_err());
 }
 

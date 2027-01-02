@@ -4,6 +4,7 @@
 //! 撤权（对象收藏）与源删除同事务的要求由服务端挂载层把
 //! [`Favorites::revoke_object`] 与内容删除放进同一连接事务；本 crate 提供原语。
 
+use async_trait::async_trait;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -24,16 +25,17 @@ use crate::favorites::store::open_conn;
 /// HTTP 500），**不得**在适配器里 `.unwrap_or(false)` / `.unwrap_or_default()`
 /// 静默吞错把 DB 故障伪装成"不可见"（那会误回 404，掩盖存储事故）。只有明确
 /// 裁决为不可见时才返回 `Ok(false)`，由服务层转 404 防探测。
+#[async_trait]
 pub trait ObjectAuthority: Send + Sync {
     /// 可见性裁决。`Ok(false)` = 明确不可见（→404）；`Err` = 权威故障（→500）。
-    fn visible(
+    async fn visible(
         &self,
         viewer: &str,
         kind: &str,
         source_id: &str,
     ) -> std::result::Result<bool, ContentError>;
     /// 收藏快照标签；权威查询故障返回 `Err`，不得静默吞成空串。
-    fn snapshot_label(
+    async fn snapshot_label(
         &self,
         kind: &str,
         source_id: &str,
@@ -42,8 +44,9 @@ pub trait ObjectAuthority: Send + Sync {
 
 /// 默认拒绝所有对象收藏（G05-01/02/04 权威表未接入时的诚实降级）。
 pub struct DenyObject;
+#[async_trait]
 impl ObjectAuthority for DenyObject {
-    fn visible(
+    async fn visible(
         &self,
         _viewer: &str,
         _kind: &str,
@@ -51,7 +54,7 @@ impl ObjectAuthority for DenyObject {
     ) -> std::result::Result<bool, ContentError> {
         Ok(false)
     }
-    fn snapshot_label(
+    async fn snapshot_label(
         &self,
         _kind: &str,
         _source_id: &str,
@@ -127,7 +130,11 @@ impl Favorites {
     /// 安全：`text/media_id/sender/sent_at_ms/kind` 等快照字段**全部以服务端权威
     /// 回查为准**，客户端请求体里的同名字段一律不采信；并先校验 `user` 是该会话
     /// 成员（#654 HIGH 8）。权威端口缺失或非成员时 fail-closed 返回 404。
-    pub fn add_message(&self, user: &str, input: &MessageFavoriteInput) -> Result<FavoriteRecord> {
+    pub async fn add_message(
+        &self,
+        user: &str,
+        input: &MessageFavoriteInput,
+    ) -> Result<FavoriteRecord> {
         if input.source_conv.trim().is_empty() || input.source_msg_id.trim().is_empty() {
             return Err(FavError::BadInput("source_conv/source_msg_id 必填".into()));
         }
@@ -136,6 +143,7 @@ impl Favorites {
         let auth = self
             .messages
             .authoritative_message(user, &input.source_conv, &input.source_msg_id)
+            .await
             .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
             .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
         let now = now_ms();
@@ -159,19 +167,23 @@ impl Favorites {
     }
 
     /// 对象收藏（引用）：先权威鉴权，再落部分唯一索引；重复收藏返回同一行。
-    pub fn add_object(&self, user: &str, input: &ObjectFavoriteInput) -> Result<FavoriteRecord> {
+    pub async fn add_object(
+        &self,
+        user: &str,
+        input: &ObjectFavoriteInput,
+    ) -> Result<FavoriteRecord> {
         if input.kind.trim().is_empty() || input.id.trim().is_empty() {
             return Err(FavError::BadInput("kind/id 必填".into()));
         }
         // 先授权后落库：不可见（含陌生人私密内容）一律 404，不确认存在性。
         // 权威端口故障（Err）经 `?` 映射为 FavError::Storage → HTTP 500，
         // 绝不把存储故障误当成"不可见"回 404。
-        let visible = self.objects.visible(user, &input.kind, &input.id)?;
+        let visible = self.objects.visible(user, &input.kind, &input.id).await?;
         if !visible {
             return Err(FavError::NotFound("对象不存在或无权收藏".into()));
         }
         let label = if input.snapshot_label.trim().is_empty() {
-            self.objects.snapshot_label(&input.kind, &input.id)?
+            self.objects.snapshot_label(&input.kind, &input.id).await?
         } else {
             input.snapshot_label.clone()
         };
@@ -506,7 +518,11 @@ impl Favorites {
     // ------------------------------------------------------------------
 
     /// 创建表情集合：license 白名单 + 媒体本人图片/大小 + 包内 ≤100 张。
-    pub fn sticker_pack_create(&self, user: &str, input: &StickerPackInput) -> Result<StickerPack> {
+    pub async fn sticker_pack_create(
+        &self,
+        user: &str,
+        input: &StickerPackInput,
+    ) -> Result<StickerPack> {
         if input.name.trim().is_empty() {
             return Err(FavError::BadInput("表情包名称必填".into()));
         }
@@ -531,15 +547,19 @@ impl Favorites {
             }
         };
         for s in &input.stickers {
-            if !self.media.owns_image(user, &s.media_id) {
+            if !self.media.owns_image(user, &s.media_id).await {
                 return Err(FavError::Forbidden(
                     "贴纸媒体必须是创建者本人上传的图片".into(),
                 ));
             }
             // 尺寸查不到（None）一律 fail-closed：不能因无法确认大小就跳过 5MiB 上限。
-            let size = self.media.image_size_bytes(&s.media_id).ok_or_else(|| {
-                FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
-            })?;
+            let size = self
+                .media
+                .image_size_bytes(&s.media_id)
+                .await
+                .ok_or_else(|| {
+                    FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
+                })?;
             if size > STICKER_MAX_BYTES {
                 return Err(FavError::BadInput("单张表情图超过 5MiB 上限".into()));
             }
@@ -960,34 +980,38 @@ mod tests {
         assert!(!versions.is_empty());
     }
 
-    #[test]
-    fn sticker_license_and_ownership_gate() {
+    #[tokio::test]
+    async fn sticker_license_and_ownership_gate() {
         let s = svc();
-        let bad = s.sticker_pack_create(
-            "creator",
-            &StickerPackInput {
-                name: "p".into(),
-                license: "proprietary".into(),
-                visibility: "public".into(),
-                stickers: vec![StickerInput {
-                    media_id: "m1".into(),
-                    name: "c".into(),
-                }],
-            },
-        );
+        let bad = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "proprietary".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .await;
         assert!(matches!(bad, Err(FavError::BadInput(_))));
-        let foreign = s.sticker_pack_create(
-            "creator",
-            &StickerPackInput {
-                name: "p".into(),
-                license: "cc0-1.0".into(),
-                visibility: "public".into(),
-                stickers: vec![StickerInput {
-                    media_id: "foreign".into(),
-                    name: "c".into(),
-                }],
-            },
-        );
+        let foreign = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "foreign".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .await;
         assert!(matches!(foreign, Err(FavError::Forbidden(_))));
         let pack = s
             .sticker_pack_create(
@@ -1002,6 +1026,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         let added = s.sticker_install("fan", &pack.id).unwrap();
         assert_eq!(added, 1);
@@ -1012,8 +1037,8 @@ mod tests {
         assert!(s.sticker_installed("fan").unwrap().is_empty());
     }
 
-    #[test]
-    fn message_favorite_snapshot_survives_and_search_escapes_wildcards() {
+    #[tokio::test]
+    async fn message_favorite_snapshot_survives_and_search_escapes_wildcards() {
         let s = svc();
         let f = s
             .add_message(
@@ -1029,6 +1054,7 @@ mod tests {
                     snapshot_label: String::new(),
                 },
             )
+            .await
             .unwrap();
         let dup = s
             .add_message(
@@ -1044,6 +1070,7 @@ mod tests {
                     snapshot_label: String::new(),
                 },
             )
+            .await
             .unwrap();
         assert_eq!(f.id, dup.id);
         let hits = s.search("a", "100%_x", 10).unwrap();
@@ -1076,8 +1103,8 @@ mod tests {
         assert_eq!(revoke_object_on_conn(&conn, "moment", "m1").unwrap(), 0);
     }
 
-    #[test]
-    fn add_message_uses_authoritative_snapshot_and_checks_membership() {
+    #[tokio::test]
+    async fn add_message_uses_authoritative_snapshot_and_checks_membership() {
         let s = svc();
         let forged = MessageFavoriteInput {
             source_conv: "c1".into(),
@@ -1090,10 +1117,10 @@ mod tests {
             snapshot_label: "fake".into(),
         };
         // 非会话成员 → 404（fail-closed，不确认消息存在性）。
-        let outsider = s.add_message("x", &forged);
+        let outsider = s.add_message("x", &forged).await;
         assert!(matches!(outsider, Err(FavError::NotFound(_))));
         // 成员但客户端伪造快照字段 → 落库的是服务端权威回查值。
-        let f = s.add_message("a", &forged).unwrap();
+        let f = s.add_message("a", &forged).await.unwrap();
         assert_eq!(f.text, "100%_x");
         assert_eq!(f.sender, "b");
         assert_eq!(f.media_id, "");
@@ -1101,8 +1128,8 @@ mod tests {
         assert_eq!(f.sent_at_ms, 1);
     }
 
-    #[test]
-    fn sticker_private_pack_cannot_be_installed_by_other_user() {
+    #[tokio::test]
+    async fn sticker_private_pack_cannot_be_installed_by_other_user() {
         let s = svc();
         let pack = s
             .sticker_pack_create(
@@ -1117,6 +1144,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         // 他人不能安装私密包（旧实现只查存在性，可凭 pack_id 安装）。
         let denied = s.sticker_install("fan", &pack.id);
@@ -1127,8 +1155,8 @@ mod tests {
         assert!(s.sticker_pack_get("fan", &pack.id).is_err());
     }
 
-    #[test]
-    fn sticker_pack_list_includes_installed_pack_via_sticker_join() {
+    #[tokio::test]
+    async fn sticker_pack_list_includes_installed_pack_via_sticker_join() {
         let s = svc();
         let pack = s
             .sticker_pack_create(
@@ -1143,6 +1171,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         s.sticker_install("fan", &pack.id).unwrap();
         let list = s.sticker_pack_list("fan").unwrap();
@@ -1165,6 +1194,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         let list2 = s.sticker_pack_list("fan").unwrap();
         assert!(
@@ -1173,8 +1203,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sticker_create_rejects_when_size_unknown_fail_closed() {
+    #[tokio::test]
+    async fn sticker_create_rejects_when_size_unknown_fail_closed() {
         let mut media = InMemoryMedia::default();
         media.owned.insert("m2".into(), "creator".into());
         // 故意不写 sizes：image_size_bytes 返回 None。
@@ -1192,6 +1222,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap_err();
         assert!(
             matches!(err, FavError::Forbidden(_)),
@@ -1199,8 +1230,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sticker_pack_create_rejects_unknown_visibility() {
+    #[tokio::test]
+    async fn sticker_pack_create_rejects_unknown_visibility() {
         let s = svc();
         let err = s
             .sticker_pack_create(
@@ -1215,6 +1246,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap_err();
         assert!(matches!(err, FavError::BadInput(_)));
     }
@@ -1226,8 +1258,9 @@ mod tests {
         label: String,
     }
 
+    #[async_trait]
     impl ObjectAuthority for MockObjectAuthority {
-        fn visible(
+        async fn visible(
             &self,
             _viewer: &str,
             _kind: &str,
@@ -1240,7 +1273,7 @@ mod tests {
             }
         }
 
-        fn snapshot_label(
+        async fn snapshot_label(
             &self,
             _kind: &str,
             _source_id: &str,
@@ -1274,26 +1307,26 @@ mod tests {
         Favorites::in_memory(Arc::new(InMemoryMedia::default()), objects).unwrap()
     }
 
-    #[test]
-    fn add_object_visible_false_returns_404_not_success() {
+    #[tokio::test]
+    async fn add_object_visible_false_returns_404_not_success() {
         let s = svc_with_objects(Arc::new(MockObjectAuthority {
             allow: false,
             fail_storage: false,
             label: String::new(),
         }));
-        let err = s.add_object("u", &object_input()).unwrap_err();
+        let err = s.add_object("u", &object_input()).await.unwrap_err();
         assert!(matches!(err, FavError::NotFound(_)), "{err:?}");
         assert_eq!(err.status(), 404, "明确不可见必须 404 防探测");
     }
 
-    #[test]
-    fn add_object_authority_storage_failure_returns_500_not_404() {
+    #[tokio::test]
+    async fn add_object_authority_storage_failure_returns_500_not_404() {
         let s = svc_with_objects(Arc::new(MockObjectAuthority {
             allow: false,
             fail_storage: true,
             label: String::new(),
         }));
-        let err = s.add_object("u", &object_input()).unwrap_err();
+        let err = s.add_object("u", &object_input()).await.unwrap_err();
         assert!(
             matches!(err, FavError::Storage(_)),
             "权威存储故障必须映射为 Storage(500)，不得被误判成 404: {err:?}"
@@ -1301,25 +1334,25 @@ mod tests {
         assert_eq!(err.status(), 500);
     }
 
-    #[test]
-    fn add_object_success_uses_authority_snapshot_label() {
+    #[tokio::test]
+    async fn add_object_success_uses_authority_snapshot_label() {
         let s = svc_with_objects(Arc::new(MockObjectAuthority {
             allow: true,
             fail_storage: false,
             label: "权威快照标题".into(),
         }));
-        let rec = s.add_object("u", &object_input()).unwrap();
+        let rec = s.add_object("u", &object_input()).await.unwrap();
         assert_eq!(rec.snapshot_label, "权威快照标题");
     }
 
-    #[test]
-    fn add_object_label_storage_failure_returns_500() {
+    #[tokio::test]
+    async fn add_object_label_storage_failure_returns_500() {
         let s = svc_with_objects(Arc::new(MockObjectAuthority {
             allow: true,
             fail_storage: true,
             label: String::new(),
         }));
-        let err = s.add_object("u", &object_input()).unwrap_err();
+        let err = s.add_object("u", &object_input()).await.unwrap_err();
         assert!(matches!(err, FavError::Storage(_)), "{err:?}");
         assert_eq!(err.status(), 500);
     }

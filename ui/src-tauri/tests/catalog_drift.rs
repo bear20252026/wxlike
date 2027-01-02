@@ -34,7 +34,8 @@ use wxlike_ui_lib::core_bridge::{capabilities, CoreState, IMPLEMENTED_ACTIONS};
 fn bridge_source() -> &'static str {
     static SRC: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SRC.get_or_init(|| {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../desktop-core/src/core_bridge");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../desktop-core/src/core_bridge");
         let mut files = Vec::new();
         collect_rs(&root, &mut files);
         files.sort();
@@ -982,7 +983,9 @@ fn the_commerce_vertical_slice_stays_registered() {
         "七条资金主链路动作都要有臂"
     );
     assert!(
-        fund_handlers.iter().all(|handler| handler == "act_commerce_action"),
+        fund_handlers
+            .iter()
+            .all(|handler| handler == "act_commerce_action"),
         "资金动作必须统一走 act_commerce_action：{fund_handlers:?}"
     );
 

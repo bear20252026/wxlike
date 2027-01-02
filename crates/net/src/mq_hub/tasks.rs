@@ -3,20 +3,26 @@
 use std::sync::Arc;
 
 use tokio::task::JoinHandle;
-use wxlike_core::Store;
 use wxlike_mq::hub_queue;
 
 use super::model::DELIVERY_RETENTION_MS;
 use super::routing::deliver_bytes;
 use super::session::serve_conn;
 use super::state::{HubState, PreauthPermit};
+use super::store_offload::offload_store;
 
 /// QUIC accept loop：每个进来的连接单独起一个 `serve_conn` 任务。
 pub(super) fn spawn_accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) -> JoinHandle<()> {
     tokio::spawn(accept_loop(endpoint, state))
 }
 async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
-    while let Some(incoming) = endpoint.accept().await {
+    loop {
+        let incoming = tokio::select! {
+            biased;
+            _ = state.shutdown.cancelled() => break,
+            incoming = endpoint.accept() => incoming,
+        };
+        let Some(incoming) = incoming else { break };
         let Ok(conn) = incoming.await else { continue };
         // 预鉴权预算必须在 accept_bi()/起握手任务**之前**获取：否则空连接可以
         // 先占住控制流、再慢慢发 Hello，绕过全局/每 IP 的未认证连接上限。
@@ -33,9 +39,11 @@ async fn accept_loop(endpoint: quinn::Endpoint, state: Arc<HubState>) {
         spawn_conn_task(conn, state.clone(), permit);
     }
 }
-/// 一条连接一个任务；连接级错误只记一行。
+/// 一条连接一个任务；连接级错误只记一行。任务交给 `conn_tasks` 追踪，
+/// 优雅停机时可按宽限期等待连接泵退出并完成注销。
 fn spawn_conn_task(conn: quinn::Connection, state: Arc<HubState>, permit: Option<PreauthPermit>) {
-    tokio::spawn(async move {
+    let tasks = state.conn_tasks.clone();
+    tasks.spawn(async move {
         if let Err(err) = serve_conn(conn, state, permit).await {
             eprintln!("[mq-hub] conn error: {err:#}");
         }
@@ -135,14 +143,26 @@ async fn reclaim_stale(
 /// 投递任务的清理（issue #11）：任务行只在"这条消息可能还要补投"时有意义。
 /// 留一周足够覆盖客户端重试窗口，再老的删掉——否则表只增不减。
 pub(super) fn spawn_delivery_prune(state: Arc<HubState>) -> Option<JoinHandle<()>> {
-    let store = state.storage.clone()?;
-    Some(tokio::spawn(prune_deliveries_loop(store)))
+    if state.delivery_outbox.is_none() && state.storage.is_none() {
+        return None;
+    }
+    Some(tokio::spawn(prune_deliveries_loop(state)))
 }
-async fn prune_deliveries_loop(store: Arc<Store>) {
+async fn prune_deliveries_loop(state: Arc<HubState>) {
     let period = DELIVERY_RETENTION_MS / 4;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(period as u64)).await;
-        match store.prune_deliveries(DELIVERY_RETENTION_MS) {
+        let outcome: anyhow::Result<usize> = if let Some(outbox) = &state.delivery_outbox {
+            outbox.prune_deliveries(DELIVERY_RETENTION_MS).await
+        } else if let Some(store) = &state.storage {
+            offload_store(store.clone(), |store| {
+                store.prune_deliveries(DELIVERY_RETENTION_MS)
+            })
+            .await
+        } else {
+            return;
+        };
+        match outcome {
             Ok(0) => {}
             Ok(n) => tracing::debug!(rows = n, "pruned delivery outbox"),
             Err(err) => eprintln!("[mq-hub] prune delivery outbox failed: {err:#}"),

@@ -4,10 +4,10 @@ use super::*;
 //
 // - `app.server.config.get/set`：基址优先级 本地 SQLite kv `server.base_url`
 //   > 环境变量 `WXLIKE_SERVER` > 常量 `AppState::DEFAULT_BASE_URL`。
-// - `app.connection.status`：只反映真实连接尝试（connect_hub / 收包泵断流 /
-//   重连），从没尝试过报 `unknown`，绝不凭空报 `online`。
-// - `app.connection.reconnect`：后台线程真实走 `/endpoints` + QUIC 握手 +
-//   收包泵，立即返回 `connecting`；结果通过 `core://event` 与 status 反映。
+// - `app.connection.status`：只反映共享核心会话就绪态与断流记账
+//   （会话打开 / 订阅断流 / 重连），从没尝试过报 `unknown`，绝不凭空报 `online`。
+// - `app.connection.reconnect`：后台线程重新打开共享核心会话并挂事件订阅，
+//   立即返回 `connecting`；结果通过 `core://event` 与 status 反映。
 
 pub(crate) fn act_app_server_config_get<R: tauri::Runtime>(
     _app: &tauri::AppHandle<R>,
@@ -45,7 +45,7 @@ pub(crate) fn act_app_server_config_set<R: tauri::Runtime>(
     // 重建 Http 基址（内部会清掉绑定旧服务器的持久化身份）。
     state.set_server(&base_url);
     // 断开旧 hub：清 client/地址槽、抬泵代次让旧收包泵退场。
-    state.disconnect_hub_for_server_switch();
+    state.reset_connection_for_switch();
     // 清旧服务器与新服务器 × 当前账号两个精确 scope key：旧服务器的游标不能带到新服务器，
     // 新 key 也确保无跨服务器/跨账号残留。必须在下面 reconnecting 事件落盘之前完成。
     let old_key = persist_scope_key(&old_base, old_account.as_deref());
@@ -87,8 +87,7 @@ pub(crate) fn act_app_connection_reconnect<R: tauri::Runtime>(
     _core: &CoreState,
     _req: &CoreRequest,
 ) -> Result<serde_json::Value, BridgeError> {
-    // 真实尝试开始：记账 + 事件。后台线程跑阻塞的 /endpoints 与 QUIC 握手，
-    // 避免卡住 core_dispatch 命令线程；状态由 conn 记账与事件回传。
+    // 后台线程重新打开共享核心会话；状态由连接记账与 Session 就绪态反映。
     state.record_connect_attempt();
     let base_url = state.http_base();
     emit_core(
@@ -112,11 +111,9 @@ pub(crate) fn act_app_connection_reconnect<R: tauri::Runtime>(
                 .app_data_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("wxlike-ui")),
         };
-        // 复用既有 best-effort 连接路径（/endpoints → connect_hub → 起收发泵），
-        // 不另起一套下载/连接逻辑。
-        connect_hub_best_effort(&app2, &state, &data_dir);
+        start_core_session_best_effort(&app2, &state, &data_dir);
 
-        if state.is_connected() && state.hub_is_alive() {
+        if state.hub_is_alive() {
             state.record_hub_connected();
             emit_core(
                 &app2,
@@ -126,7 +123,7 @@ pub(crate) fn act_app_connection_reconnect<R: tauri::Runtime>(
             );
         } else {
             state.record_hub_disconnected(
-                "重连后仍未建立 hub 连接（/endpoints 或 QUIC 握手失败；未登录时无 token 也会失败）",
+                "重连后共享核心会话尚未就绪（未登录或网络不可达）",
             );
             emit_core(
                 &app2,

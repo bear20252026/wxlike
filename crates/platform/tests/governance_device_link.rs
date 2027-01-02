@@ -56,7 +56,7 @@ fn sidecar(path: &str) -> rusqlite::Connection {
     conn
 }
 
-fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
+async fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
     let reg = wxlike_identity::device::Registration {
         platform: "desktop".to_string(),
         label: "测试设备".to_string(),
@@ -71,12 +71,13 @@ fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
 }
 
 /// 经 identity 域 API 签发 Admin audience 操作者会话。
-fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
-    ensure_device(conn, user_id, "device-admin0001");
+async fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
+    ensure_device(conn, user_id, "device-admin0001").await;
     let grant = session::open(
         conn,
         user_id,
@@ -86,6 +87,7 @@ fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
     grant.access_token
 }
@@ -164,13 +166,14 @@ async fn suspend_pushes_user_disconnect_command() {
     let victim = register(&app, "link-victim").await;
     let operator_id = register(&app, "link-operator").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     // 先造一个会话：sessions_revoked > 0 才会触发断连命令。
     login(&app, "link-victim").await;
 
     let receipt = platform
         .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .await
         .expect("embedded admin direct suspend");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
 
@@ -183,11 +186,12 @@ async fn device_revoke_pushes_device_command() {
     let victim = register(&app, "link-dev-victim").await;
     let operator_id = register(&app, "link-dev-operator").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
-    ensure_device(&conn, &victim, "dev-victim-1");
+    let operator_token = admin_session(&conn, &operator_id).await;
+    ensure_device(&conn, &victim, "dev-victim-1").await;
 
     let receipt = platform
         .admin_revoke_device_direct(&operator_token, "dev-victim-1", "lost", "ops", "")
+        .await
         .expect("embedded admin direct revoke device");
     assert_eq!(receipt["after"]["state"], "revoked", "{receipt}");
 
@@ -207,11 +211,12 @@ async fn idempotent_suspend_replay_does_not_redisconnect() {
     let victim = register(&app, "link-idem").await;
     let operator_id = register(&app, "link-idem-operator").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
     login(&app, "link-idem").await;
 
     let first = platform
         .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .await
         .expect("first direct suspend");
     assert!(!first["already"].as_bool().unwrap_or(false), "{first}");
     assert_eq!(
@@ -223,6 +228,7 @@ async fn idempotent_suspend_replay_does_not_redisconnect() {
     // 用户又踢下线）。
     let second = platform
         .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "")
+        .await
         .expect("idempotent direct suspend");
     assert_eq!(second["already"], true, "{second}");
     assert!(

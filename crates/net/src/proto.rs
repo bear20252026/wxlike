@@ -1,13 +1,9 @@
 //! G03-04: protocol v3 control plane — negotiation, capabilities and the
 //! carrier-independent binary vectors.
 //!
-//! v2 is the frozen legacy shape (`Hello/Auth`-only, account-scoped routes,
-//! socket-write acknowledgement). v3 adds the six named control frames the card
-//! requires — `ClientHello`, `Auth`, `Subscribe`, `Event`, `Ack`, `Resume` — as
-//! **append-only [`WireFrame`] variants**: bincode encodes an enum by variant
-//! index, so appending keeps every v2 frame byte-identical. A v2 peer can still
-//! talk; it simply never receives a v3 frame, because the hub only sends one
-//! after the peer declared v3 in its `ClientHello`.
+//! v2 的 `Hello` 直连已退役；唯一握手路径是 v3 的
+//! `ClientHello` → `Hello` → `HelloAck` + `Auth`，控制帧
+//! `Subscribe`/`Event`/`Ack`/`Resume` 只属于 v3 连接。
 //!
 //! The vectors in [`vectors`] are the shared fixture: the WS and QUIC tests feed
 //! the same bytes through their real transport and must get the same decoded
@@ -19,8 +15,8 @@ use crate::wire::WireFrame;
 
 /// v3 = device-scoped control plane (ClientHello/Subscribe/Event/Ack/Resume).
 pub const PROTOCOL_V3: u8 = 3;
-/// Oldest protocol the hub still serves.
-pub const MIN_SUPPORTED: u8 = 2;
+/// 唯一被 hub 接受的协议世代（v2 已退役）。
+pub const MIN_SUPPORTED: u8 = 3;
 
 /// What a peer claims to support. Unknown bits are ignored, so a newer client
 /// cannot be rejected by an older hub for capabilities it does not use.
@@ -80,45 +76,20 @@ pub struct Negotiated {
 }
 
 impl Negotiated {
-    /// A v2 peer: account-scoped route, acknowledgement on socket write.
-    pub const V2: Negotiated = Negotiated {
-        version: 2,
-        stored_ack: false,
-        resume: false,
-        event_hints: false,
-    };
-
-    /// Version negotiation: reject anything the build cannot serve, and never
-    /// let a peer talk itself *up* by claiming a version it does not implement
-    /// — features still come from the declared capability bits.
+    /// Version negotiation: 只接受 v3，拒绝旧版和未知版本；特性位只从声明的
+    /// capability bits 读取，绝不把对端“谈高”。
     pub fn negotiate(declared: u8, bits: u32) -> Result<Self, u8> {
-        if !(MIN_SUPPORTED..=PROTOCOL_V3).contains(&declared) {
+        if declared != PROTOCOL_V3 {
             return Err(declared);
         }
         let caps = caps_of(bits);
         Ok(Self {
-            version: if declared >= PROTOCOL_V3 {
-                PROTOCOL_V3
-            } else {
-                2
-            },
-            stored_ack: caps.contains(&Capability::StoredAck) && declared >= PROTOCOL_V3,
-            resume: caps.contains(&Capability::Resume) && declared >= PROTOCOL_V3,
-            event_hints: caps.contains(&Capability::EventHints) && declared >= PROTOCOL_V3,
+            version: PROTOCOL_V3,
+            stored_ack: caps.contains(&Capability::StoredAck),
+            resume: caps.contains(&Capability::Resume),
+            event_hints: caps.contains(&Capability::EventHints),
         })
     }
-}
-
-/// Is this frame one of the v3 control frames? (A v2-only connection that sends
-/// one is a protocol error, not a feature: the hub must close, not ignore.)
-pub fn is_v3_control(frame: &WireFrame) -> bool {
-    matches!(
-        frame,
-        WireFrame::ClientHello { .. }
-            | WireFrame::Subscribe { .. }
-            | WireFrame::Ack { .. }
-            | WireFrame::Resume { .. }
-    )
 }
 
 /// One shared-fixture entry: the bytes and the frame they must decode to.
@@ -368,10 +339,10 @@ mod tests {
     }
 
     #[test]
-    fn negotiation_refuses_unknown_versions_and_talks_nothing_up() {
+    fn negotiation_refuses_legacy_and_unknown_versions_and_talks_nothing_up() {
         assert_eq!(Negotiated::negotiate(1, 7), Err(1));
+        assert_eq!(Negotiated::negotiate(2, 7), Err(2), "v2 已退役");
         assert_eq!(Negotiated::negotiate(9, 7), Err(9));
-        assert_eq!(Negotiated::negotiate(2, 7).unwrap(), Negotiated::V2);
         let all = caps_of(caps_bits(&[
             Capability::StoredAck,
             Capability::Resume,

@@ -7,9 +7,9 @@
 //! * 短信通道在本构建未接供应商：`UnconfiguredSmsSender` fail-closed，挑战/重发
 //!   一律 501 `SMS_CHANNEL_NOT_CONFIGURED`，**绝不回显/伪造验证码**。
 //! * 错误只回稳定分类码（`{"error":"CODE"}`），不回显内部细节。
-//! * 同步 DB 段经后端无关执行器（`Db::with_identity_exec` → identity `SqlExec`）
-//!   整段进 `spawn_blocking`（ADR-28），SQLite/PG 共用同一份域 SQL，async handler
-//!   不持连接锁跨 await。
+//! * DB 段经后端无关执行端口：identity `SqlExec` 由 `StorageConnection` 直接实现，
+//!   SQLite/PG 共用同一份域 SQL，async handler 经 `acquire()`/`with_tx` 取 owned
+//!   连接，不持同步连接守卫跨 await。
 //!
 //! 说明：`/api/keys/rotate` 已装配真实轮换（#684 3B-2a）：请求体解析为
 //! `PreKeyBundle`（反序列化失败 400），actor 只来自会话；PG 走原生 async
@@ -77,14 +77,22 @@ pub fn assemble_with_secrets(
         // 用 require_objects/require_columns 守卫），这里幂等补跑 identity_job
         // 开放作业部分唯一索引（见下方 PG 臂），不再 warn 跳过。
         match platform.db().acquire() {
-            StorageConnection::Sqlite(conn) => {
-                wxlike_identity::migrate(&conn)
-                    .map_err(|e| anyhow::anyhow!("identity migrate: {e}"))?;
-                // #684 3B-2a：设备密钥三表（security_device_key/verify/rotation）
-                // 幂等建表，供 /api/keys/rotate 的 SQLite 路径调用
-                // wxlike_security::device_keys（与 PG M032 同语义）。
-                wxlike_security::migrate(&conn)
-                    .map_err(|e| anyhow::anyhow!("security migrate: {e}"))?;
+            StorageConnection::Sqlite { .. } => {
+                // 启动维护段：守卫在存储层闭包内部取得并释放，不跨 await。
+                platform
+                    .db()
+                    .sqlite_maintain(|conn| -> wxlike_platform::error::Result<()> {
+                        wxlike_identity::migrate(conn)
+                            .map_err(wxlike_platform::error::PlatformError::from)?;
+                        // #684 3B-2a：设备密钥三表（security_device_key/verify/rotation）
+                        // 幂等建表，供 /api/keys/rotate 的 SQLite 路径调用
+                        // wxlike_security::device_keys（与 PG M032 同语义）。
+                        wxlike_security::migrate(conn).map_err(|err| {
+                            wxlike_platform::error::PlatformError::Storage(err.to_string())
+                        })?;
+                        Ok(())
+                    })
+                    .map_err(|e| anyhow::anyhow!("identity/security sqlite migrate: {e}"))?;
             }
             StorageConnection::Postgres(pg) => {
                 // PG 身份 schema 由 scripts/pg_apply_migrations.sh 预应用，

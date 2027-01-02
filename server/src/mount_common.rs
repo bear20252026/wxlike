@@ -9,25 +9,25 @@
 //! 调用方一律回 401，掩盖了存储故障。现在统一走 [`actor_of_checked`]
 //! （`Ok(None)`=无效凭据→401，`Err`=存储故障→500）或 [`actor_or_response`]
 //! （直接返回装箱 `Response`）；[`authed_json`] 在此基础上再解析 JSON。
-//! 这些 helper 是同步函数：连接锁在里面拿、里面放，async handler 调用时
-//! 不持锁跨 await。
+//! 这些 helper 是原生 async：PostgreSQL 直接 `await sqlx` 查询，SQLite 由平台
+//! 内部投到 blocking pool，不在 Tokio worker 上同步阻塞。
 
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use wxlike_platform::{AccountSessions, Authed, PlatformError, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformError, PlatformState};
 
 /// 会话鉴权严格版：缺失/无效凭据 → `Ok(None)`（调用方回 401）；平台存储故障 →
 /// `Err`（调用方应回 500，不能把 DB 故障折叠成 401，#636 P1 错误保真）。
-pub(crate) fn actor_of_checked(
+pub(crate) async fn actor_of_checked(
     platform: &PlatformState,
     headers: &HeaderMap,
 ) -> Result<Option<String>, PlatformError> {
     let Some(token) = Authed::bearer_from(headers) else {
         return Ok(None);
     };
-    platform.lookup_token(token)
+    platform.clone().lookup_token_async(token).await
 }
 
 /// 把 [`actor_of_checked`] 的结果归一为 HTTP 前置响应：
@@ -56,11 +56,11 @@ pub(crate) fn classify_actor_result(
 /// `Err(500)`。供身份/commerce 等在 #636 范围内的挂载使用。
 ///
 /// `Err` 装箱：axum `Response` 超过 clippy `result_large_err` 阈值，错误是冷路径。
-pub(crate) fn actor_or_response(
+pub(crate) async fn actor_or_response(
     platform: &PlatformState,
     headers: &HeaderMap,
 ) -> Result<String, Box<Response>> {
-    classify_actor_result(actor_of_checked(platform, headers))
+    classify_actor_result(actor_of_checked(platform, headers).await)
 }
 
 /// 稳定错误形状：`{"error": "<分类>"}`。只回分类，不回显内部细节。
@@ -93,13 +93,13 @@ pub(crate) fn unique_tmp_path(path: &std::path::Path) -> std::path::PathBuf {
 ///
 /// `Err` 装箱：axum `Response` 本体超过 clippy `result_large_err` 的 128 字节
 /// 阈值；错误是冷路径（鉴权失败/坏输入才走），装箱不影响热路径。
-pub(crate) fn authed_json(
+pub(crate) async fn authed_json(
     platform: &PlatformState,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<(String, serde_json::Value), Box<Response>> {
     // 区分无效凭据（401）与平台存储故障（500），不把 DB 错误折叠成 401（#636 P1）。
-    let actor = classify_actor_result(actor_of_checked(platform, headers))?;
+    let actor = classify_actor_result(actor_of_checked(platform, headers).await)?;
     let Some(payload) = parse_json(body) else {
         return Err(Box::new(err_response(StatusCode::BAD_REQUEST, "BAD_INPUT")));
     };
@@ -113,23 +113,23 @@ mod tests {
     use wxlike_platform::PlatformError;
 
     /// 缺凭据 / 无效会话（`Ok(None)`）必须是 401，不能与存储故障混淆。
-    #[test]
-    fn classify_invalid_credential_is_401() {
+    #[tokio::test]
+    async fn classify_invalid_credential_is_401() {
         let err = classify_actor_result(Ok(None)).expect_err("None 必须被拒绝");
         assert_eq!(err.status(), StatusCode::UNAUTHORIZED);
     }
 
     /// 平台存储故障（`Err`）必须保真为 500，不能被旧 `actor_of` 折叠成 401（#636）。
-    #[test]
-    fn classify_storage_failure_is_500_not_401() {
+    #[tokio::test]
+    async fn classify_storage_failure_is_500_not_401() {
         let err = classify_actor_result(Err(PlatformError::Storage("db down".into())))
             .expect_err("存储故障必须返回错误响应");
         assert_eq!(err.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     /// 有效会话返回 actor，不产生错误响应。
-    #[test]
-    fn classify_valid_session_returns_actor() {
+    #[tokio::test]
+    async fn classify_valid_session_returns_actor() {
         let actor = classify_actor_result(Ok(Some("alice".to_string()))).expect("有效会话");
         assert_eq!(actor, "alice");
     }

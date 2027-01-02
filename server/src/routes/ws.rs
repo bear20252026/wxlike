@@ -5,7 +5,7 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
 use wxlike_net::HubHandle;
-use wxlike_platform::{AccountSessions, PlatformState};
+use wxlike_platform::{AccountSessionsAsync, PlatformState};
 
 /// 把 platform 的 `sessions` 表包装成 hub 的认证器（issue #3 / A01）。
 ///
@@ -17,12 +17,13 @@ pub(crate) struct SessionAuth {
     pub(crate) platform: PlatformState,
 }
 
+#[async_trait::async_trait]
 impl wxlike_net::HubAuthenticator for SessionAuth {
-    fn authenticate(&self, token: &str) -> Option<wxlike_net::HubIdentity> {
+    async fn authenticate(&self, token: &str) -> Option<wxlike_net::HubIdentity> {
         if token.is_empty() {
             return None;
         }
-        match self.platform.lookup_token(token) {
+        match self.platform.clone().lookup_token_async(token).await {
             Ok(Some(user_id)) => Some(wxlike_net::HubIdentity {
                 user_id,
                 // 发给客户端的会话标识**不是 token 本身**：用它的指纹，
@@ -39,13 +40,13 @@ impl wxlike_net::HubAuthenticator for SessionAuth {
         }
     }
 
-    fn is_revoked(&self, token: &str) -> bool {
+    async fn is_revoked(&self, token: &str) -> bool {
         // 会话被删（退出登录 / 远程下线）或过期 → 长连接也该断。
         // `lookup_token` 对过期行会顺手删掉，所以这里直接复用它的语义。
         // 查库失败一律按"已吊销"fail-closed（#654 HIGH ws）：旧实现 Err 分支返回
         // false（放行），DB 故障期间被踢/过期会话会残留长连接；现在心跳查库失败
         // 即断开，客户端在 DB 恢复后重连。
-        revoked_decision(self.platform.lookup_token(token))
+        revoked_decision(self.platform.clone().lookup_token_async(token).await)
     }
 }
 
@@ -136,8 +137,8 @@ pub(crate) fn ws_routes(handle: HubHandle) -> Router {
 mod tests {
     use super::*;
 
-    #[test]
-    fn revoked_decision_fails_closed_on_db_error() {
+    #[tokio::test]
+    async fn revoked_decision_fails_closed_on_db_error() {
         // 查到有效会话 → 不吊销。
         assert!(!revoked_decision::<&str>(Ok(Some("user-1".to_string()))));
         // 会话不存在/已过期 → 吊销。
@@ -146,8 +147,8 @@ mod tests {
         assert!(revoked_decision::<&str>(Err("database unavailable")));
     }
 
-    #[test]
-    fn origin_policy_allows_absent_and_exact_whitelisted_only() {
+    #[tokio::test]
+    async fn origin_policy_allows_absent_and_exact_whitelisted_only() {
         let allowed = vec!["https://app.example.com".to_string()];
         // 无 Origin（原生/服务端客户端）放行，身份仍由 Hello token 兜底。
         assert!(origin_allowed(None, &allowed));

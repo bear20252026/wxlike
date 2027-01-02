@@ -48,8 +48,8 @@ async fn negotiation_through_relay_connects_and_carries_audio() {
 
     // 直聊会话开房：成员资格按 d-a~b 判定，不依赖群表
     let conv = format!("d-{alice}~{bob}");
-    state.start_call(&conv, &alice, 8).unwrap();
-    state.join_call(&conv, &bob).unwrap();
+    state.start_call(&conv, &alice, 8).await.unwrap();
+    state.join_call(&conv, &bob).await.unwrap();
 
     // -- 两个媒体引擎（sans-I/O，没有真 socket）
     let mut caller = MediaSession::new(true);
@@ -66,10 +66,11 @@ async fn negotiation_through_relay_connects_and_carries_audio() {
             &alice,
             serde_json::from_value::<Signal>(invite).unwrap(),
         )
+        .await
         .unwrap();
     assert_eq!(dropped, 0);
 
-    let inbox = state.take_call_signals(&conv, &bob).unwrap();
+    let inbox = state.take_call_signals(&conv, &bob).await.unwrap();
     assert_eq!(inbox.len(), 1, "offer 必须到达对端");
     let SignalContent::Invite { sdp, .. } = &inbox[0].content else {
         panic!("expected invite, got {:?}", inbox[0].content);
@@ -85,8 +86,9 @@ async fn negotiation_through_relay_connects_and_carries_audio() {
             &bob,
             serde_json::from_value::<Signal>(accept).unwrap(),
         )
+        .await
         .unwrap();
-    let inbox = state.take_call_signals(&conv, &alice).unwrap();
+    let inbox = state.take_call_signals(&conv, &alice).await.unwrap();
     assert_eq!(inbox.len(), 1);
     let SignalContent::Accept { sdp } = &inbox[0].content else {
         panic!("expected accept");
@@ -131,8 +133,8 @@ async fn video_flag_survives_relay() {
     let (alice, _ta) = signup(&router, "a2").await;
     let (bob, _tb) = signup(&router, "b2").await;
     let conv = format!("d-{alice}~{bob}");
-    state.start_call(&conv, &alice, 8).unwrap();
-    state.join_call(&conv, &bob).unwrap();
+    state.start_call(&conv, &alice, 8).await.unwrap();
+    state.join_call(&conv, &bob).await.unwrap();
 
     let mut caller = MediaSession::new(true);
     caller.add_host_candidate("192.0.2.30:40000".parse().unwrap());
@@ -143,9 +145,10 @@ async fn video_flag_survives_relay() {
     });
     state
         .post_call_signal(&conv, &alice, serde_json::from_value(body).unwrap())
+        .await
         .unwrap();
 
-    let inbox = state.take_call_signals(&conv, &bob).unwrap();
+    let inbox = state.take_call_signals(&conv, &bob).await.unwrap();
     match &inbox[0].content {
         SignalContent::Invite { video, .. } => assert!(*video),
         other => panic!("unexpected {other:?}"),

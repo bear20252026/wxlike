@@ -54,6 +54,10 @@ pub const CATALOG: &[CommandSpec] = &[
     MEDIA_OBJECT_REVOKE,
     GROUP_KICK,
     MSG_RECALL,
+    MSG_SECRET_SEND,
+    MSG_TYPING,
+    MSG_RECEIPT_READ,
+    MSG_FORWARD_MERGE,
 ];
 
 /// 列出我参与的会话（含未读数）
@@ -864,6 +868,74 @@ const MSG_RECALL: CommandSpec = spec(&SpecInput {
         Param::req("conv", ParamType::Str, "会话 id"),
         Param::req("msg_id", ParamType::Str, "消息 id"),
         Param::opt("confirmation_token", ParamType::Str, "确认令牌：先 prepare，再把令牌带回来"),
+    ],
+});
+
+/// 发送秘密聊天 E2EE 密文（服务端不接触明文）
+const MSG_SECRET_SEND: CommandSpec = spec(&SpecInput {
+    id: "msg.secret.send",
+    summary: "发送秘密聊天 E2EE 密文（服务端不接触明文）",
+    params: "{conv: string, peer: string, sender_device: string, pre_key: boolean, body: string, idempotency_key: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::Required,
+    args: &[
+        Param::req("conv", ParamType::Str, "会话 id"),
+        Param::req("peer", ParamType::Str, "接收方 user id"),
+        Param::req("sender_device", ParamType::Str, "发送设备标识"),
+        Param::req("pre_key", ParamType::Bool, "是否建立会话的预密钥消息"),
+        Param::req("body", ParamType::Str, "密文正文"),
+        Param::req("idempotency_key", ParamType::Str, "幂等键"),
+    ],
+});
+
+/// 发送在线瞬态 typing 信号（不落库）
+const MSG_TYPING: CommandSpec = spec(&SpecInput {
+    id: "msg.typing",
+    summary: "发送在线瞬态 typing 信号（不落库）",
+    params: "{conv: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
+        Param::req("conv", ParamType::Str, "会话 id"),
+    ],
+});
+
+/// 发送已读回执到指定消息
+const MSG_RECEIPT_READ: CommandSpec = spec(&SpecInput {
+    id: "msg.receipt.read",
+    summary: "发送已读回执到指定消息",
+    params: "{conv: string, msg_id: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::None,
+    args: &[
+        Param::req("conv", ParamType::Str, "会话 id"),
+        Param::req("msg_id", ParamType::Str, "已读上界消息 id"),
+    ],
+});
+
+/// 合并转发多条消息到另一个会话
+const MSG_FORWARD_MERGE: CommandSpec = spec(&SpecInput {
+    id: "msg.forward.merge",
+    summary: "合并转发多条消息到另一个会话",
+    params: "{to_conv: string, msg_ids: string[], idempotency_key: string}",
+    capability: Capability::Write,
+    needs_conv: true,
+    scope: ScopeClass::Conversation,
+    confirmation: Confirmation::None,
+    idempotency: Idempotency::Required,
+    args: &[
+        Param::req("to_conv", ParamType::Str, "目标会话"),
+        Param::req("msg_ids", ParamType::StrList, "要合并转发的消息 id 列表"),
+        Param::req("idempotency_key", ParamType::Str, "幂等键"),
     ],
 });
 

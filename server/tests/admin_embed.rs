@@ -53,8 +53,8 @@ fn status_of(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> u16 
     }
 }
 
-#[test]
-fn non_loopback_admin_bind_is_rejected() {
+#[tokio::test]
+async fn non_loopback_admin_bind_is_rejected() {
     for bad in ["0.0.0.0:8090", "[::]:8090", "192.168.1.10:8090"] {
         let addr: std::net::SocketAddr = bad.parse().unwrap();
         let err = validate_loopback(addr).expect_err("非回环 admin 监听必须拒绝");
@@ -75,9 +75,10 @@ async fn embedded_admin_uses_admin_audience_and_never_relaxes_write_gate() {
     let accounts_db = dir.join("adminx.db");
     // 在 admin 打开库之前先建好账号并拿一枚真实本地会话 token（不经 /api/login，
     // 避免本测试依赖平台 admin 归属用户配置）。
-    let accounts = AccountStore::open(&accounts_db).unwrap();
+    let accounts = AccountStore::open(&accounts_db).await.unwrap();
     accounts
         .add("embed-ops", "correct-horse-battery", Role::Superadmin)
+        .await
         .unwrap();
     let (_, session_token) = accounts
         .login(
@@ -87,6 +88,7 @@ async fn embedded_admin_uses_admin_audience_and_never_relaxes_write_gate() {
             60_000,
             "127.0.0.1",
         )
+        .await
         .unwrap();
 
     let cfg = cfg_for(&dir, &accounts_db, "127.0.0.1:0");

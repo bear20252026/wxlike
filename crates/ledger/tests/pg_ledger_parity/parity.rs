@@ -3,8 +3,8 @@ use wxlike_ledger::{init_schema, SqliteLedgerRepo};
 
 use crate::common::{nanos, run_script, setup_pg, teardown_pg};
 
-#[test]
-fn pg_ledger_sqlite_pg_parity() {
+#[tokio::test]
+async fn pg_ledger_sqlite_pg_parity() {
     let Some(url) = std::env::var("WXLIKE_TEST_PG_URL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -22,34 +22,25 @@ fn pg_ledger_sqlite_pg_parity() {
     let conn = Connection::open(&sqlite_path).expect("open sqlite temp file");
     init_schema(&conn).expect("init sqlite schema");
     let sqlite_repo = SqliteLedgerRepo::new(&conn);
-    let sqlite_snap = run_script(&sqlite_repo).expect("sqlite script");
+    let sqlite_snap = run_script(&sqlite_repo).await.expect("sqlite script");
     drop(conn);
     let _ = std::fs::remove_file(&sqlite_path);
     let _ = std::fs::remove_file(format!("{}.wal", sqlite_path.display()));
     let _ = std::fs::remove_file(format!("{}.shm", sqlite_path.display()));
 
     // ---- PG 临时 schema（真实 5432）----
-    let (pg, schema) = setup_pg(&url);
-    let version: String = pg
-        .block_on(async {
-            sqlx::query_scalar("select version()")
-                .fetch_one(pg.pool())
-                .await
-        })
+    let (pg, schema) = setup_pg(&url).await;
+    let version: String = sqlx::query_scalar("select version()")
+        .fetch_one(pg.pool())
+        .await
         .expect("select version()");
-    let db: String = pg
-        .block_on(async {
-            sqlx::query_scalar("select current_database()")
-                .fetch_one(pg.pool())
-                .await
-        })
+    let db: String = sqlx::query_scalar("select current_database()")
+        .fetch_one(pg.pool())
+        .await
         .expect("current_database()");
-    let current_schema: String = pg
-        .block_on(async {
-            sqlx::query_scalar("select current_schema()")
-                .fetch_one(pg.pool())
-                .await
-        })
+    let current_schema: String = sqlx::query_scalar("select current_schema()")
+        .fetch_one(pg.pool())
+        .await
         .expect("current_schema()");
     eprintln!("PG 连接证据: version={version} db={db} schema={current_schema}");
     assert!(
@@ -57,7 +48,7 @@ fn pg_ledger_sqlite_pg_parity() {
         "必须连到 PG19，实际: {version}"
     );
 
-    let pg_snap = run_script(&pg).expect("pg script");
+    let pg_snap = run_script(&pg).await.expect("pg script");
 
     // ---- 逐字段 parity ----
     assert_eq!(sqlite_snap, pg_snap, "SQLite 与 PG 业务快照必须完全一致");
@@ -88,5 +79,5 @@ fn pg_ledger_sqlite_pg_parity() {
     );
     assert_eq!(sqlite_snap.closings[0].balance_total, 0);
 
-    teardown_pg(&pg, &schema);
+    teardown_pg(&pg, &schema).await;
 }

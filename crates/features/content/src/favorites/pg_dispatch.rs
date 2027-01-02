@@ -100,6 +100,7 @@ impl PgFavoritesDispatcher {
         let auth = self
             .messages
             .authoritative_message(viewer, &input.source_conv, &input.source_msg_id)
+            .await
             .map_err(|e| FavError::Internal(format!("消息权威校验失败: {e}")))?
             .ok_or_else(|| FavError::NotFound("消息不存在或无权收藏".into()))?;
         let record = self
@@ -231,7 +232,8 @@ impl PgFavoritesDispatcher {
                     &moment.visibility,
                     &moment.audience_group,
                     rel,
-                );
+                )
+                .await;
                 (visible, moment.text)
             }
             "video" => {
@@ -245,7 +247,7 @@ impl PgFavoritesDispatcher {
                 if video.state != "published" && video.author_id != viewer {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = public_content_visible(viewer, &video.author_id, rel);
+                let visible = public_content_visible(viewer, &video.author_id, rel).await;
                 (visible, video.caption)
             }
             "article" => {
@@ -259,7 +261,7 @@ impl PgFavoritesDispatcher {
                 if article.state != "published" && article.author_id != viewer {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = public_content_visible(viewer, &article.author_id, rel);
+                let visible = public_content_visible(viewer, &article.author_id, rel).await;
                 (visible, article.title)
             }
             "status" => {
@@ -273,7 +275,7 @@ impl PgFavoritesDispatcher {
                 if status.state != "active" {
                     return Err(FavError::NotFound("对象不存在或无权收藏".into()));
                 }
-                let visible = status_visible(viewer, &status.owner_id, &status.audience, rel);
+                let visible = status_visible(viewer, &status.owner_id, &status.audience, rel).await;
                 (visible, status.text)
             }
             other => {
@@ -429,7 +431,7 @@ impl PgFavoritesDispatcher {
         let input: StickerPackInput = serde_json::from_value(p.clone())
             .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
         // 媒体归属 + 5MiB 上限（与 SQLite 服务语义一致）。
-        self.validate_sticker_media(viewer, &input)?;
+        self.validate_sticker_media(viewer, &input).await?;
         let pack = self
             .store
             .create_sticker_pack(viewer, &input)
@@ -438,19 +440,19 @@ impl PgFavoritesDispatcher {
         Ok(json!(pack))
     }
 
-    fn validate_sticker_media(
+    async fn validate_sticker_media(
         &self,
         viewer: &str,
         input: &StickerPackInput,
     ) -> Result<(), FavError> {
         for s in &input.stickers {
-            if !self.media.owns_image(viewer, &s.media_id) {
+            if !self.media.owns_image(viewer, &s.media_id).await {
                 return Err(FavError::Forbidden(format!(
                     "表情包媒体 {} 非本人上传",
                     s.media_id
                 )));
             }
-            if let Some(size) = self.media.image_size_bytes(&s.media_id) {
+            if let Some(size) = self.media.image_size_bytes(&s.media_id).await {
                 if size > 5 * 1024 * 1024 {
                     return Err(FavError::BadInput("表情包图片超过 5MiB".into()));
                 }

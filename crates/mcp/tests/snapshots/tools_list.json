@@ -2152,6 +2152,193 @@
       },
       "name": "msg-recall",
       "title": "撤回一条消息（他人消息需管理员）"
+    },
+    {
+      "_meta": {
+        "wxlike/actionId": "msg.secret.send",
+        "wxlike/confirmation": "none",
+        "wxlike/host": "none",
+        "wxlike/platforms": [
+          "desktop",
+          "web",
+          "android",
+          "ios"
+        ],
+        "wxlike/scope": "conversation"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "发送秘密聊天 E2EE 密文（服务端不接触明文）｜参数：{conv: string, peer: string, sender_device: string, pre_key: boolean, body: string, idempotency_key: string}",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "密文正文",
+            "type": "string"
+          },
+          "conv": {
+            "description": "会话 id",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "description": "幂等键",
+            "type": "string"
+          },
+          "peer": {
+            "description": "接收方 user id",
+            "type": "string"
+          },
+          "pre_key": {
+            "description": "是否建立会话的预密钥消息",
+            "type": "boolean"
+          },
+          "sender_device": {
+            "description": "发送设备标识",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conv",
+          "peer",
+          "sender_device",
+          "pre_key",
+          "body",
+          "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "name": "msg-secret-send",
+      "title": "发送秘密聊天 E2EE 密文（服务端不接触明文）"
+    },
+    {
+      "_meta": {
+        "wxlike/actionId": "msg.typing",
+        "wxlike/confirmation": "none",
+        "wxlike/host": "none",
+        "wxlike/platforms": [
+          "desktop",
+          "web",
+          "android",
+          "ios"
+        ],
+        "wxlike/scope": "conversation"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "发送在线瞬态 typing 信号（不落库）｜参数：{conv: string}",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "conv": {
+            "description": "会话 id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conv"
+        ],
+        "type": "object"
+      },
+      "name": "msg-typing",
+      "title": "发送在线瞬态 typing 信号（不落库）"
+    },
+    {
+      "_meta": {
+        "wxlike/actionId": "msg.receipt.read",
+        "wxlike/confirmation": "none",
+        "wxlike/host": "none",
+        "wxlike/platforms": [
+          "desktop",
+          "web",
+          "android",
+          "ios"
+        ],
+        "wxlike/scope": "conversation"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "发送已读回执到指定消息｜参数：{conv: string, msg_id: string}",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "conv": {
+            "description": "会话 id",
+            "type": "string"
+          },
+          "msg_id": {
+            "description": "已读上界消息 id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conv",
+          "msg_id"
+        ],
+        "type": "object"
+      },
+      "name": "msg-receipt-read",
+      "title": "发送已读回执到指定消息"
+    },
+    {
+      "_meta": {
+        "wxlike/actionId": "msg.forward.merge",
+        "wxlike/confirmation": "none",
+        "wxlike/host": "none",
+        "wxlike/platforms": [
+          "desktop",
+          "web",
+          "android",
+          "ios"
+        ],
+        "wxlike/scope": "conversation"
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "合并转发多条消息到另一个会话｜参数：{to_conv: string, msg_ids: string[], idempotency_key: string}",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "idempotency_key": {
+            "description": "幂等键",
+            "type": "string"
+          },
+          "msg_ids": {
+            "description": "要合并转发的消息 id 列表",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "to_conv": {
+            "description": "目标会话",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to_conv",
+          "msg_ids",
+          "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "name": "msg-forward-merge",
+      "title": "合并转发多条消息到另一个会话"
     }
   ]
 }

@@ -18,8 +18,9 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         blobs: Mutex<HashMap<String, Vec<u8>>>,
     }
 
+    #[async_trait::async_trait]
     impl MediaAssetPort for MemoryAssets {
-        fn verify_object(
+        async fn verify_object(
             &self,
             _owner: &str,
             _object_id: &str,
@@ -27,21 +28,21 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         ) -> Result<AvatarAsset, MediaAssetError> {
             Err(MediaAssetError::NotFound)
         }
-        fn verify_avatar(
+        async fn verify_avatar(
             &self,
             _owner: &str,
             _object_id: &str,
         ) -> Result<AvatarAsset, MediaAssetError> {
             Err(MediaAssetError::NotFound)
         }
-        fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(key.to_string(), bytes.to_vec());
             Ok(bytes.len() as u64)
         }
-        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
             Ok(self
                 .blobs
                 .lock()
@@ -56,27 +57,30 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         inner: Arc<dyn MediaAssetPort>,
     }
 
+    #[async_trait::async_trait]
     impl MediaAssetPort for Offline {
-        fn verify_object(
+        async fn verify_object(
             &self,
             owner: &str,
             object_id: &str,
             require_image: bool,
         ) -> Result<AvatarAsset, MediaAssetError> {
-            self.inner.verify_object(owner, object_id, require_image)
+            self.inner
+                .verify_object(owner, object_id, require_image)
+                .await
         }
-        fn verify_avatar(
+        async fn verify_avatar(
             &self,
             owner: &str,
             object_id: &str,
         ) -> Result<AvatarAsset, MediaAssetError> {
-            self.inner.verify_avatar(owner, object_id)
+            self.inner.verify_avatar(owner, object_id).await
         }
-        fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        async fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
             Err(MediaAssetError::Unavailable)
         }
-        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
-            self.inner.get_artifact(key)
+        async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+            self.inner.get_artifact(key).await
         }
     }
 
@@ -100,15 +104,17 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
 
     // 库里的状态：failed + 有原因 + 没有产物地址
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed"
     );
     assert!(
-        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("storage"),
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job)
+            .await
+            .contains("storage"),
         "用户得能看到为什么没导出来"
     );
     assert_eq!(
-        text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job).await,
         "",
         "没写进仓就绝不该有产物地址"
     );
@@ -146,11 +152,11 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
     assert_ne!(job2, job, "失败的作业不该被当成在排的那一条");
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job2),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job2).await,
         "done"
     );
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed",
         "旧作业的状态不该被下一次成功改写"
     );
@@ -193,7 +199,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // 取消不该有任何副作用：库里仍是 queued
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "queued"
     );
 
@@ -212,7 +218,7 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     assert_eq!(reply["status"], "cancelled");
     assert_eq!(reply["download_ready"], false);
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "cancelled",
         "取消必须落到库里"
     );
@@ -250,7 +256,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         2
     );
 
@@ -277,13 +284,14 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
     );
     let err = st
         .cancel_account_job(&uid2, &djob)
+        .await
         .expect_err("注销作业不可取消：凭证撤销没有回滚路径");
     assert!(
         err.to_string().contains("deletion cannot be cancelled"),
         "要给出可执行的理由: {err}"
     );
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &djob),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &djob).await,
         "queued",
         "被拒绝的取消一行都不该动"
     );
@@ -292,7 +300,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
             &uid2
-        ),
+        )
+        .await,
         0,
         "会话仍是撤销后的状态，没有被复活的半套"
     );
@@ -301,7 +310,8 @@ async fn cancel_stops_a_queued_export_and_never_undoes_a_deletion() {
             &st,
             "SELECT COUNT(*) FROM users WHERE id = ?1 AND deleted_at IS NOT NULL",
             &uid2
-        ),
+        )
+        .await,
         1
     );
 }
@@ -343,7 +353,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_step_up WHERE user_id = ?1",
             &uid
-        ),
+        )
+        .await,
         0
     );
 
@@ -403,7 +414,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1 AND kind = 'export'",
             &uid
-        ),
+        )
+        .await,
         1,
         "第二次请求根本没进到排队环节"
     );
@@ -442,7 +454,8 @@ async fn step_up_ticket_is_single_use_and_never_mints_without_verification() {
             &st,
             "SELECT COUNT(*) FROM identity_step_up WHERE user_id = ?1",
             &uid2
-        ),
+        )
+        .await,
         0
     );
 }
@@ -534,17 +547,17 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     let (_, body) = request_export(&app, &at).await;
     let job = body["job_id"].as_str().unwrap().to_string();
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "UPDATE identity_job SET kind = 'deleet' WHERE id = ?1",
             params![job],
         )
+        .await
         .unwrap();
     let _ = st.run_account_jobs().await;
 
     // 最小权限：导出文档取的是本人可见数据，凭据列一个都不进
-    let doc = String::from_utf8(st.export_document(&uid).unwrap()).unwrap();
+    let doc = String::from_utf8(st.export_document(&uid).await.unwrap()).unwrap();
     for banned in [
         "pw_hash",
         "pw_salt",
@@ -560,8 +573,8 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     );
 
     // 重复注销申请会打一条 warn（本卡唯一"看得见"的取消/拒绝日志路径）
-    st.schedule_deletion(&uid).unwrap();
-    let _ = st.schedule_deletion(&uid);
+    st.schedule_deletion(&uid).await.unwrap();
+    let _ = st.schedule_deletion(&uid).await;
 
     let lines = capture.0.lock().unwrap().join("\n");
     for banned in [PREF_VALUE, PASSWORD, SIGNATURE, &token] {
@@ -572,7 +585,7 @@ async fn logs_and_audit_never_carry_personal_values_or_credentials() {
     }
 
     // 审计表同样只有键名/字段名，没有值
-    let audit = st.audit_of(&uid, 50).unwrap();
+    let audit = st.audit_of(&uid, 50).await.unwrap();
     let rendered = format!("{audit:?}");
     for banned in [PREF_VALUE, PASSWORD, SIGNATURE] {
         assert!(

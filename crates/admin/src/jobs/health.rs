@@ -32,21 +32,24 @@ pub struct HealthSummary {
 
 /// 采集健康摘要。审计链校验在同一次调用里做——健康面要是说"一切都好"，
 /// 至少得真的验过链。
-pub fn health_summary(store: &Store, audit: &AuditLog, uptime_ms: u128) -> Result<HealthSummary> {
+pub async fn health_summary(
+    store: &Store,
+    audit: &AuditLog,
+    uptime_ms: u128,
+) -> Result<HealthSummary> {
     let mut counts = HashMap::new();
-    {
-        let conn = store.lock();
-        for (label, table) in [
-            ("cases", "g14_case"),
-            ("jobs", "g14_job"),
-            ("privacy_requests", "g14_privacy_request"),
-        ] {
-            let n: i64 =
-                conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
-            counts.insert(label, n);
-        }
+    let conn = store.conn();
+    for (label, table) in [
+        ("cases", "g14_case"),
+        ("jobs", "g14_job"),
+        ("privacy_requests", "g14_privacy_request"),
+    ] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .await?;
+        counts.insert(label, n);
     }
-    let chain = audit.verify()?;
+    let chain = audit.verify().await?;
     Ok(HealthSummary {
         // 链断了是事故；链自洽但有写失败同样是事故——有动作没留下追责记录。
         ok: chain.broken_at.is_none() && chain.append_failures == 0,

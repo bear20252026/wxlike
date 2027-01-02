@@ -152,6 +152,7 @@ async fn actor_comes_from_token_not_payload() {
     stack
         .commerce
         .sandbox_credit(&bob_id, cny(5_000), "fund:actor-bob")
+        .await
         .expect("fund bob");
 
     // alice 的令牌 + 请求体自报 actor=bob：余额必须按 alice（令牌）算，
@@ -184,6 +185,7 @@ async fn balance_and_statement_are_self_scoped_reads() {
     stack
         .commerce
         .sandbox_credit(&user_id, cny(12_345), "fund:wallet-reader")
+        .await
         .expect("fund");
 
     let (status, body) = send(
@@ -220,6 +222,7 @@ async fn payment_create_is_idempotent_and_conflict_on_changed_params() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:pay-buyer")
+        .await
         .expect("fund buyer");
 
     let payload = json!({
@@ -268,6 +271,7 @@ async fn payment_error_classification() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:err-buyer")
+        .await
         .expect("fund");
 
     // BAD_INPUT：金额不是十进制字符串。
@@ -363,6 +367,7 @@ async fn payment_refresh_pending_changes_nothing_and_is_read_safe() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:refresh-buyer")
+        .await
         .expect("fund");
 
     let (status, created) = send(
@@ -416,6 +421,7 @@ async fn payment_refresh_forbidden_for_outsider() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:refresh-owner")
+        .await
         .expect("fund");
     let (status, created) = send(
         &stack.app,
@@ -458,18 +464,22 @@ async fn provider_timeout_maps_to_504_and_leaves_state_unknown() {
         Arc::clone(&provider) as Arc<dyn wxlike_commerce::PaymentProvider>,
         &secrets,
     )
+    .await
     .unwrap();
 
     // 直接经平台注册一个会话（与 register 路由同一套 sessions 表）。
     // register 返回**生成的 user_id**（名字只是查重键），会话与钱包都必须用 id。
     let user_id = platform
         .register("timeoutbuyer", "pw")
+        .await
         .expect("register user");
     let token = platform
         .create_session(&user_id, wxlike_platform::DEFAULT_SESSION_TTL_MS)
+        .await
         .expect("session");
     commerce
         .sandbox_credit(&user_id, cny(100_000), "fund:timeout")
+        .await
         .expect("fund");
 
     let (status, created) = send(
@@ -501,6 +511,7 @@ async fn provider_timeout_maps_to_504_and_leaves_state_unknown() {
     // 本地状态不变（仍 pending/created），分录为 0：超时不能本地写已支付。
     let intent = commerce
         .payment_intent(&user_id, &intent_id)
+        .await
         .expect("read intent");
     assert!(
         matches!(
@@ -525,6 +536,7 @@ async fn transfer_prepare_create_accept_is_idempotent() {
     stack
         .commerce
         .sandbox_credit(&sender_id, cny(100_000), "fund:transfer-sender")
+        .await
         .expect("fund sender");
 
     // prepare：无副作用，返回绑定收款人/金额/备注/nonce 的确认令牌。
@@ -560,6 +572,7 @@ async fn transfer_prepare_create_accept_is_idempotent() {
     let balance = stack
         .commerce
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("balance");
     assert_eq!(balance.locked(), cny(3_000), "创建即冻结");
 
@@ -591,6 +604,7 @@ async fn transfer_prepare_create_accept_is_idempotent() {
     let payee_balance = stack
         .commerce
         .wallet_balance(&payee_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("payee balance");
     assert_eq!(payee_balance.total(), cny(3_000), "只入账一次");
 }
@@ -604,6 +618,7 @@ async fn transfer_accept_forbidden_for_non_payee() {
     stack
         .commerce
         .sandbox_credit(&sender_id, cny(100_000), "fund:t-sender2")
+        .await
         .expect("fund");
     let (status, prepared) = send(
         &stack.app,
@@ -686,6 +701,7 @@ async fn redpacket_requires_real_group_membership() {
     stack
         .commerce
         .sandbox_credit(&owner_id, cny(100_000), "fund:rp-owner")
+        .await
         .expect("fund owner");
     let group = create_group(&stack.app, &owner_tok, std::slice::from_ref(&member_id)).await;
 
@@ -753,6 +769,7 @@ async fn redpacket_create_forbidden_for_non_member() {
     stack
         .commerce
         .sandbox_credit(&outsider_id, cny(100_000), "fund:rp-outsider2")
+        .await
         .expect("fund outsider");
     let group = create_group(&stack.app, &owner_tok, &[member_id]).await;
 
@@ -794,6 +811,7 @@ async fn redpacket_direct_conversation_allows_both_parties_and_rejects_third_par
     stack
         .commerce
         .sandbox_credit(&alice_id, cny(100_000), "fund:rp-dm-alice")
+        .await
         .expect("fund alice");
 
     // 规范直聊 id：d-<小>~<大>（与 wxlike-types::conv::direct_conv_id 同算法，
@@ -963,6 +981,7 @@ async fn redpacket_cover_id_is_whitelisted_and_arbitrary_urls_are_rejected() {
     stack
         .commerce
         .sandbox_credit(&alice_id, cny(100_000), "fund:rp-cover-alice")
+        .await
         .expect("fund alice");
     let group = create_group(&stack.app, &alice_tok, std::slice::from_ref(&bob_id)).await;
 
@@ -1134,6 +1153,7 @@ async fn order_create_pay_fulfil_flow_and_idempotency() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:order-buyer")
+        .await
         .expect("fund buyer");
 
     let create_payload = json!({
@@ -1215,6 +1235,7 @@ async fn order_cancel_paid_is_illegal_transition() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:order-cancel-buyer")
+        .await
         .expect("fund");
     let (status, created) = send(
         &stack.app,
@@ -1275,6 +1296,7 @@ async fn file_backed_payment_posts_exactly_one_journal() {
     stack
         .commerce
         .sandbox_credit(&buyer_id, cny(100_000), "fund:file-buyer")
+        .await
         .expect("fund");
 
     // 创建意图并经签名回调入账（与 commerce_mount 同一内核）。
@@ -1292,6 +1314,7 @@ async fn file_backed_payment_posts_exactly_one_journal() {
     let intent = stack
         .commerce
         .payment_intent(&buyer_id, &intent_id)
+        .await
         .expect("intent");
     let provider_ref = intent.provider_ref.expect("provider ref");
 
@@ -1368,6 +1391,7 @@ async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
     stack
         .commerce
         .sandbox_credit(&sender_id, cny(100_000), "fund:idem-sender")
+        .await
         .expect("fund sender");
 
     let (status, prepared) = send(
@@ -1400,6 +1424,7 @@ async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
     let bal_after_first = stack
         .commerce
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("balance");
     assert_eq!(bal_after_first.locked(), cny(3_000), "首次创建冻结 3000");
     assert_eq!(
@@ -1423,6 +1448,7 @@ async fn transfer_create_same_idempotency_key_replays_and_freezes_once() {
     let bal_after_replay = stack
         .commerce
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("balance");
     assert_eq!(bal_after_replay.locked(), cny(3_000), "重放不得二次冻结");
     assert_eq!(
@@ -1466,6 +1492,7 @@ async fn transfer_create_insufficient_funds_does_not_freeze() {
     let bal = stack
         .commerce
         .wallet_balance(&sender_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("balance");
     assert_eq!(bal.total(), cny(0), "失败不得扣款");
     assert_eq!(bal.locked(), cny(0), "失败不得冻结");
@@ -1480,6 +1507,7 @@ async fn transfer_accept_by_non_payee_403_and_keeps_pending() {
     stack
         .commerce
         .sandbox_credit(&sender_id, cny(100_000), "fund:np-sender")
+        .await
         .expect("fund");
 
     let (status, prepared) = send(
@@ -1548,6 +1576,7 @@ async fn redpacket_claim_after_depleted_by_second_member_returns_409() {
     stack
         .commerce
         .sandbox_credit(&owner_id, cny(100_000), "fund:dep-owner")
+        .await
         .expect("fund owner");
     let group = create_group(
         &stack.app,

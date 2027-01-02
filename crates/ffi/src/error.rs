@@ -39,7 +39,7 @@ pub enum WxlikeError {
     Invalid { detail: String },
     /// 句柄已销毁。`dispose()` 之后任何调用都会拿到它。
     ///
-    /// 单独一类而不是塞进 `Unexpected`：Dart 侧要能明确区分"我在用一个
+    /// 单独一类而不是塞进 `Unexpected`：移动端壳要能明确区分"我在用一个
     /// 已经销毁的句柄"（那是生命周期 bug）和"这次调用失败了"。
     #[error("disposed: {detail}")]
     Disposed { detail: String },
@@ -103,7 +103,7 @@ impl WxlikeError {
     /// 句柄已销毁。
     pub fn disposed() -> Self {
         Self::Disposed {
-            detail: "CoreHandle 已销毁".to_string(),
+            detail: "客户端句柄已销毁".to_string(),
         }
     }
 

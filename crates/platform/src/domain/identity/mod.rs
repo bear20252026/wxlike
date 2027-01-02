@@ -1,9 +1,8 @@
 //! #684 Stage 3B-2：identity 平台侧持久化端口（devices / keys / recovery）。
 //!
 //! HTTP 编排已迁至 `server/src/identity_mount`（`legacy` 子模块），server 经
-//! `platform_call` / `Db::with_identity_exec` 调用本模块的 `impl Platform`
-//! 方法；本模块只保留业务规则、类型与仓储（SQLite/PG 双后端，PG 经
-//! `StorageSqlExec` / `with_identity_exec` 执行面）。
+//! `platform_call` 调用本模块的 `impl Platform` 方法；本模块只保留业务规则、
+//! 类型与仓储（SQLite/PG 双后端，执行面由 `StorageConnection` 直接实现）。
 //!
 //! `impl Platform` 方法放宽为 `pub` 供 server 组合根跨 crate 调用；仓储可见性
 //! 保持 `pub(in crate::domain)`。旧 `/api/qr/tickets/*` secret 流已按任务口径

@@ -77,7 +77,7 @@ async fn assert_article_visible(
     if a.state != "published" && a.author_id != viewer {
         return Err(ContentError::NotFound(format!("article {article_id}")));
     }
-    if !public_content_visible(viewer, &a.author_id, &*d.relations) {
+    if !public_content_visible(viewer, &a.author_id, &*d.relations).await {
         return Err(ContentError::NotFound(format!("article {article_id}")));
     }
     Ok(a)

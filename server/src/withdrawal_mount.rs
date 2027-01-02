@@ -54,15 +54,13 @@ fn withdrawal_json(w: &Withdrawal) -> serde_json::Value {
 
 /// `GET /api/withdrawals`：当前用户的提现申请列表（只读，按创建时间倒序，上限 100）。
 async fn list_withdrawals(State(state): State<WithdrawalState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
     let commerce = state.commerce.clone();
-    let ran = tokio::task::spawn_blocking(move || commerce.list_withdrawals(&actor, 100)).await;
-
-    match ran {
-        Ok(Ok(items)) => {
+    match commerce.list_withdrawals(&actor, 100).await {
+        Ok(items) => {
             let items: Vec<serde_json::Value> = items.iter().map(withdrawal_json).collect();
             (
                 StatusCode::OK,
@@ -70,7 +68,7 @@ async fn list_withdrawals(State(state): State<WithdrawalState>, headers: HeaderM
             )
                 .into_response()
         }
-        Ok(Err(_)) | Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 
@@ -80,17 +78,14 @@ async fn get_withdrawal(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
     let commerce = state.commerce.clone();
-    let ran = tokio::task::spawn_blocking(move || commerce.withdrawal(&actor, &id).ok()).await;
-
-    match ran {
-        Ok(Some(value)) => (StatusCode::OK, Json(withdrawal_json(&value))).into_response(),
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    match commerce.withdrawal(&actor, &id).await.ok() {
+        Some(value) => (StatusCode::OK, Json(withdrawal_json(&value))).into_response(),
+        None => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
     }
 }
 
@@ -100,26 +95,20 @@ async fn withdrawal_status(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
     let commerce = state.commerce.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        commerce.withdrawal(&actor, &id).ok().map(|w| {
-            serde_json::json!({
-                "id": w.id,
-                "status": w.status.as_str(),
-                "provider_ref": w.provider_ref,
-                "updated_at": w.updated_at
-            })
+    match commerce.withdrawal(&actor, &id).await.ok().map(|w| {
+        serde_json::json!({
+            "id": w.id,
+            "status": w.status.as_str(),
+            "provider_ref": w.provider_ref,
+            "updated_at": w.updated_at
         })
-    })
-    .await;
-
-    match ran {
-        Ok(Some(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(None) => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+    }) {
+        Some(value) => (StatusCode::OK, Json(value)).into_response(),
+        None => err_response(StatusCode::NOT_FOUND, "NOT_FOUND"),
     }
 }

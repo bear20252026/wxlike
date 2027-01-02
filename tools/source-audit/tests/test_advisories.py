@@ -263,22 +263,6 @@ class AdvisoriesTest(unittest.TestCase):
         self.assertEqual(rows[0]["kind"], "unmaintained")
         self.assertEqual(rows[0]["severity"], "low")
 
-    def test_archived_flutter_pubspec_is_parsed_under_mobile_surface(self) -> None:
-        """R5：Flutter 退役归档后，advisories 仍按实际归档路径解析 pubspec.lock，
-        并归到 mobile(Pub) 面，而不是硬编码已删除的 apps/mobile 路径。"""
-        lock = self.repo.root / "archive/flutter-mobile/pubspec.lock"
-        lock.parent.mkdir(parents=True, exist_ok=True)
-        lock.write_text(
-            "packages:\n"
-            "  args:\n"
-            "    dependency: transitive\n"
-            '    version: "2.5.0"\n',
-            encoding="utf-8",
-        )
-        inv = advisories._inventory(self.repo.root)
-        self.assertIn("args", inv)
-        self.assertIn("2.5.0", inv["args"])
-        self.assertIn("mobile", inv["args"]["2.5.0"])
 
 
 class VersionRangeTest(unittest.TestCase):

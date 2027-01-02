@@ -12,6 +12,7 @@
 //! `conversations` / `conversations_managed`。
 
 use super::*;
+use crate::{SyncDirective, DELTA_MAX};
 
 impl PgMessageStore {
     /// 作者本人撤回（对齐 SQLite `MessageStore::withdraw`，无时间窗 legacy 入口）。
@@ -354,6 +355,76 @@ impl PgMessageStore {
             changes.push(member_change_from_row(row)?);
         }
         Ok(changes)
+    }
+
+    /// 某条消息的作者（对齐 SQLite `MessageStore::sender_of`）：撤回鉴权用；
+    /// 消息不存在返回 `None`。
+    pub async fn sender_of(
+        &self,
+        owner: (OwnerType, &str),
+        msg_id: &str,
+    ) -> PgResult<Option<String>> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let sender = sqlx::query_scalar(
+            "SELECT sender FROM mailbox
+              WHERE owner_type = $1 AND owner_id = $2 AND msg_id = $3",
+        )
+        .bind(ot)
+        .bind(oid)
+        .bind(msg_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(sender)
+    }
+
+    /// 全量重建成员快照（对齐 SQLite `MessageStore::reset_member_snapshot`）：
+    /// 单事务内先清后插，`ON CONFLICT DO NOTHING` 对重复输入幂等。
+    pub async fn reset_member_snapshot(
+        &self,
+        owner: (OwnerType, &str),
+        members: &[String],
+    ) -> PgResult<()> {
+        let (ot, oid) = (owner.0.as_str(), owner.1);
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM member_snapshot WHERE owner_type = $1 AND owner_id = $2")
+            .bind(ot)
+            .bind(oid)
+            .execute(&mut *tx)
+            .await?;
+        for user in members {
+            sqlx::query(
+                "INSERT INTO member_snapshot(owner_type, owner_id, user_id)
+                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            )
+            .bind(ot)
+            .bind(oid)
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 五层成员同步决策（对齐 SQLite `MessageStore::sync_plan`）。
+    pub async fn sync_plan(
+        &self,
+        owner: (OwnerType, &str),
+        client_version: u64,
+    ) -> PgResult<SyncDirective> {
+        let head = self.member_head_version(owner).await?;
+        if client_version > head {
+            return Ok(SyncDirective::FullResync);
+        }
+        if client_version == head {
+            return Ok(SyncDirective::UpToDate);
+        }
+        if head - client_version > DELTA_MAX {
+            return Ok(SyncDirective::BatchCollapse);
+        }
+        Ok(SyncDirective::Delta {
+            since_version: client_version,
+        })
     }
 
     /// 清空本人在某会话的本地历史水位（对齐 SQLite `MessageStore::clear_local_history`）。

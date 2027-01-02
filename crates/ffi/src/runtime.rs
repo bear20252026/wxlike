@@ -6,7 +6,6 @@
 //! runtime。本模块用 [`OnceLock`] 持有进程级唯一的 multi-thread runtime：
 //!
 //! * [`handle`] 给需要 `tokio::spawn` / `Handle::enter` 的后台任务使用（实时长连接）；
-//! * [`block_on`] 给同步 FFI 方法在壳调用线程上阻塞驱动异步核心（`open` / `outbox_*`）；
 //! * runtime 随进程存活，**不随 `CoreHandle` / `WxlikeClient` / `RealtimeSession`
 //!   释放而关闭**；对象 Drop 只停止自己的任务（如 `RealtimeHandle::stop` abort）。
 //!
@@ -14,7 +13,6 @@
 //! 2..=4（移动端保守取值：旧 CoreHandle 固定 2、实时会话固定 1，合并后取并集量级，
 //! 避免在小核设备上过度开线程）。
 
-use std::future::Future;
 use std::sync::OnceLock;
 
 use tokio::runtime::{Handle, Runtime};
@@ -27,14 +25,6 @@ static SHARED_RUNTIME: OnceLock<Runtime> = OnceLock::new();
 /// 进程级共享 runtime 的句柄（克隆廉价，指向同一个 executor）。
 pub(crate) fn handle() -> Result<Handle, WxlikeError> {
     Ok(shared_runtime()?.handle().clone())
-}
-
-/// 在共享 runtime 上阻塞执行一个 future（同步 FFI 方法在壳调用线程上使用）。
-///
-/// 仅在共享 runtime 首次初始化失败时返回 [`WxlikeError`]；future 自身的输出
-/// 原样返回，由调用方按既有错误转换处理（与旧 `Runtime::block_on` 行为一致）。
-pub(crate) fn block_on<F: Future>(future: F) -> Result<F::Output, WxlikeError> {
-    Ok(shared_runtime()?.block_on(future))
 }
 
 /// 取进程级唯一 runtime；首次调用时惰性构建，并发首调竞争时只保留先放入的实例。
@@ -97,11 +87,5 @@ mod tests {
         let value =
             runtime_handle.block_on(async { rx.await.expect("spawned task 必须回传结果") });
         assert_eq!(value, 42);
-    }
-
-    #[test]
-    fn block_on_drives_future_on_shared_runtime() {
-        let value = block_on(async { 1 + 1 }).expect("block_on 应成功");
-        assert_eq!(value, 2);
     }
 }

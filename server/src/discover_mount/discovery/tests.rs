@@ -8,8 +8,8 @@ use wxlike_discovery::qr::{DeeplinkPolicy, QrCodec, QrScanner, QrTarget, ScanAct
 
 use super::qr::{encode_qr, group_qr_authorize, parse_qr_target, GroupQrDeny, QrTargetParse};
 
-#[test]
-fn parse_qr_target_distinguishes_unknown_and_invalid() {
+#[tokio::test]
+async fn parse_qr_target_distinguishes_unknown_and_invalid() {
     assert_eq!(parse_qr_target(None), Err(QrTargetParse::Unknown));
     assert_eq!(
         parse_qr_target(Some(&json!({}))),
@@ -45,8 +45,8 @@ fn parse_qr_target_distinguishes_unknown_and_invalid() {
     assert!(matches!(mini_app_canonical, QrTarget::MiniApp { .. }));
 }
 
-#[test]
-fn group_qr_authorize_enforces_existence_membership_and_private_manager() {
+#[tokio::test]
+async fn group_qr_authorize_enforces_existence_membership_and_private_manager() {
     assert_eq!(
         group_qr_authorize(false, false, None, None, None),
         Err(GroupQrDeny::NotFound)
@@ -80,8 +80,8 @@ fn group_qr_authorize_enforces_existence_membership_and_private_manager() {
     );
 }
 
-#[test]
-fn scan_returns_pending_external_and_confirm_enforces_whitelist() {
+#[tokio::test]
+async fn scan_returns_pending_external_and_confirm_enforces_whitelist() {
     let scanner = QrScanner::new(
         QrCodec::new(vec![1u8; 32]),
         vec![2u8; 32],
@@ -103,8 +103,8 @@ fn scan_returns_pending_external_and_confirm_enforces_whitelist() {
         .is_err());
 }
 
-#[test]
-fn encode_qr_emits_wire_and_optional_png() {
+#[tokio::test]
+async fn encode_qr_emits_wire_and_optional_png() {
     let codec = QrCodec::new(vec![9u8; 32]);
     let target = QrTarget::Friend {
         user_id: "u1".to_string(),

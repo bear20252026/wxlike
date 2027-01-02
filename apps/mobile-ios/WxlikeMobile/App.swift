@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct WxlikeMobileApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
 
     var body: some Scene {
@@ -12,19 +13,13 @@ struct WxlikeMobileApp: App {
     }
 }
 
-/// 应用级状态：启动两个 FFI 对象并持有连接状态。
+/// 应用级状态：只打开一个 FFI 对象（`WxlikeClient`）和它唯一的 SQLite 文件。
 ///
-/// 分层（见 contracts/mobile/ffi-binding.md §6 与 contracts/mobile/core-config.md §5）：
-/// - `CoreGateway`（CoreHandle）：JSON dispatch + EventSink 事件 + 生命周期。
-///   `CoreHandle.open` 只读 base_url/data_dir，**不接受 token**，当前也没有
-///   token 注入导出（ffi-binding.md §7 缺口 2）；它的 data_dir 是目录形态
-///   （client.db / client.lock / secrets.tsv），放 Application Support/wxlike-core。
-/// - `WxlikeClientGateway`（WxlikeClient）：短信/QR 登录、会话/消息、媒体、outbox、
-///   liveInfo。dbPath 是独立单文件，放 Application Support/wxlike-client/wxlike.db，
-///   **不得**与 CoreHandle 的 data_dir 指向同一文件/目录。
+/// 旧的 `CoreHandle`（`CoreGateway`）第二内核与 `Application Support/wxlike-core`
+/// 已删除：鉴权、消息、媒体、outbox、群管理与实时事件全部走同一个 `WxlikeClient`，
+/// 实时连接按 protocol v3 由 `startRealtime()` 启动并由 `EventSink` 推送。
 ///
-/// 启动失败（无 core、锁占用、目录不可写等）直接展示真实错误并允许重试，
-/// 不注入任何 mock 数据、不伪造登录态。
+/// 启动失败（锁占用、目录不可写等）直接展示真实错误并允许重试，不注入 mock 数据。
 @MainActor
 final class AppState: ObservableObject {
     enum BootstrapState: Equatable {
@@ -36,16 +31,16 @@ final class AppState: ObservableObject {
     @Published var bootstrap: BootstrapState = .loading
     @Published var isSignedIn: Bool = false
     @Published var baseURL: String
+    /// Keychain 会话读写失败的最后一条真实原因；nil 表示最近一次读写成功或未尝试。
+    @Published var sessionPersistenceError: String?
 
     let connection: ConnectionStore
 
-    private(set) var core: CoreGateway?
     private(set) var client: WxlikeClientGateway?
     private var probeTask: Task<Void, Never>?
 
     init() {
-        let stored = KeychainStore.shared.serverBaseURL
-        self.baseURL = stored
+        self.baseURL = AppPreferences.shared.serverBaseURL
         self.connection = ConnectionStore()
     }
 
@@ -60,28 +55,33 @@ final class AppState: ObservableObject {
                 appropriateFor: nil,
                 create: true
             )
-            let coreDir = appSupport.appendingPathComponent("wxlike-core", isDirectory: true)
             let clientDir = appSupport.appendingPathComponent("wxlike-client", isDirectory: true)
-            try fileManager.createDirectory(at: coreDir, withIntermediateDirectories: true)
             try fileManager.createDirectory(at: clientDir, withIntermediateDirectories: true)
 
-            // 1) CoreHandle：事件/JSON 通道（无 token）。
-            let core = try await CoreGateway.open(
-                config: CoreConfig(baseURL: baseURL, dataDir: coreDir.path)
-            )
-            try await core.startSubscribing()
-
-            // 2) WxlikeClient：鉴权与业务（独立 SQLite 文件）。
+            // 单核：全 App 只打开这一份 WxlikeClient / 唯一的 wxlike.db。
             let client = try await WxlikeClientGateway.open(
                 baseURL: baseURL,
                 dbPath: clientDir.appendingPathComponent("wxlike.db").path
             )
+            // 删除旧版 CoreHandle 第二内核遗留的 client.db/secrets.tsv（明文凭据），
+            // 遗留数据从未被业务 UI 使用，WxlikeClient 的 wxlike.db 是唯一数据源。
+            let legacyCoreDir = appSupport.appendingPathComponent("wxlike-core", isDirectory: true)
+            if fileManager.fileExists(atPath: legacyCoreDir.path) {
+                try? fileManager.removeItem(at: legacyCoreDir)
+            }
 
-            self.core = core
             self.client = client
-            connection.attach(core: core, client: client)
+            await connection.attach(client: client)
+            // 冷启动：经 Rust `Secrets` seam 从 Keychain 恢复完整会话（状态机自动校验/
+            // 删除坏条目/持久化刷新轮换）。失败如实显示，
+            // 拿不到有效凭证就停在未登录态，不伪造已登录。
+            await restoreSessionIfNeeded(client: client)
             isSignedIn = client.session().signedIn
             bootstrap = .ready
+            if isSignedIn {
+                PushCallManager.shared.attach(client: client)
+                await connection.startRealtime()
+            }
             connection.startPeriodicProbe()
         } catch {
             // 真实错误透传（WxlikeError 或文件系统错误），不吞错、不假装成功。
@@ -92,10 +92,48 @@ final class AppState: ObservableObject {
     func refreshSession() {
         guard let client else { return }
         isSignedIn = client.session().signedIn
+        if isSignedIn {
+            // 登录/扫码/短信验证成功后的统一收口：Rust 状态机已把凭证写入注入的
+            // Keychain `SecretStore`，这里读取其持久化结果并启动实时。
+            syncSessionPersistenceError(client: client)
+            PushCallManager.shared.attach(client: client)
+            Task { await connection.startRealtime() }
+        } else {
+            // Rust 状态机已在 clear_token / 登出 / 续期被拒时删除 OS 密钥条目，壳侧不另存。
+            PushCallManager.shared.detach()
+        }
     }
 
     func signOut() async {
+        PushCallManager.shared.detach()
+        await client?.stopRealtime()
         try? await client?.logout()
+        // 退出登录：Rust 在同一临界区内清内核内存 token、本地消息/队列并删除 OS 密钥条目。
+        sessionPersistenceError = nil
         isSignedIn = false
+        connection.markSignedOut()
+    }
+
+    /// 读取 Rust 侧最近一次 OS 密钥持久化结果；失败不静默，供连接页展示。
+    private func syncSessionPersistenceError(client: WxlikeClientGateway) {
+        if let err = client.sessionPersistenceError() {
+            sessionPersistenceError = "会话写入系统钥匙串失败：\(err)"
+        } else {
+            sessionPersistenceError = nil
+        }
+    }
+
+    /// 冷启动恢复：只走 Rust `Secrets` seam（KeychainSecretStore 回调）。
+    /// Rust 状态机校验/恢复完整会话；损坏或服务端不一致的条目已由 Rust 删除并抛错。
+    private func restoreSessionIfNeeded(client: WxlikeClientGateway) async {
+        guard !client.session().signedIn else { return }
+        do {
+            if try await client.restoreSessionFromSecrets() {
+                syncSessionPersistenceError(client: client)
+            }
+        } catch {
+            // Rust 已校验并删除损坏/服务端不一致条目；停在未登录态并展示真实原因。
+            sessionPersistenceError = "恢复本地会话失败：\(error.localizedDescription)"
+        }
     }
 }

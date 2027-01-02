@@ -168,6 +168,7 @@ async fn metrics_endpoints_and_presence_are_gated() {
     let balance = stack3
         .commerce
         .wallet_balance(&faucet_id, wxlike_commerce::Currency::CNY)
+        .await
         .expect("commerce wallet balance after faucet");
     assert_eq!(balance.total_minor, 5, "faucet must credit commerce ledger");
 

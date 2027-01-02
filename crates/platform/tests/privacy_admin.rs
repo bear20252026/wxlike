@@ -32,8 +32,9 @@ struct AdminExportAssets {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
+#[async_trait::async_trait]
 impl MediaAssetPort for AdminExportAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         _owner: &str,
         _object_id: &str,
@@ -41,21 +42,21 @@ impl MediaAssetPort for AdminExportAssets {
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn verify_avatar(
+    async fn verify_avatar(
         &self,
         _owner: &str,
         _object_id: &str,
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
         self.blobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key.to_string(), bytes.to_vec());
         Ok(bytes.len() as u64)
     }
-    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+    async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
         Ok(self
             .blobs
             .lock()
@@ -66,9 +67,9 @@ impl MediaAssetPort for AdminExportAssets {
 }
 
 /// 经 identity 域签发 Admin audience 会话（与生产 adminx 的信任模型一致）。
-fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
+async fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
     let now = wxlike_core::types::now_ms() as i64;
-    let c = st.db().lock().expect("db lock");
+    let c = st.db().acquire();
     let reg = wxlike_identity::device::Registration {
         platform: "desktop".to_string(),
         label: "运营后台".to_string(),
@@ -76,23 +77,22 @@ fn admin_session(st: &PlatformState, operator_user_id: &str) -> String {
         app_version: "1.0.0".to_string(),
         identity_key: "key-privacy-admin".to_string(),
     };
-    wxlike_identity::device::register_with(
-        &wxlike_identity::sqlport::SqliteExec(&c),
-        operator_user_id,
-        "device-admin01",
-        &reg,
-        now,
-    )
-    .unwrap();
-    session::open(
+    wxlike_identity::device::register_with(&c, operator_user_id, "device-admin01", &reg, now)
+        .await
+        .unwrap();
+    session::open_tx_with(
         &c,
-        operator_user_id,
-        "device-admin01",
-        Audience::Admin,
-        600_000,
-        "127.0.0.1",
-        now,
+        &session::SessionOpenInput {
+            user_id: operator_user_id,
+            device_id: "device-admin01",
+            audience: Audience::Admin,
+            ttl_ms: 600_000,
+            ip: "127.0.0.1",
+            now,
+            features: session::Features::empty(),
+        },
     )
+    .await
     .unwrap()
     .access_token
 }
@@ -104,11 +104,12 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     let app = app(st.clone());
     let (alice, alice_token) = signup(&app, "alice").await;
     let (ops, _) = signup(&app, "opsadmin").await;
-    let admin = admin_session(&st, &ops);
+    let admin = admin_session(&st, &ops).await;
 
     // 1) 发起：回执是域侧作业 handle，不是"已完成"。
     let view = st
         .admin_privacy_start_direct(&admin, &alice, "export", "ops-root", "本人申请导出", "t-1")
+        .await
         .expect("start export");
     assert_eq!(view["kind"], "export", "{view}");
     assert_eq!(view["status"], "queued", "{view}");
@@ -126,6 +127,7 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     let done = st
         .admin_privacy_job_direct(&admin, &alice, &job)
+        .await
         .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
     assert_eq!(done["download_ready"], true, "{done}");
@@ -148,12 +150,14 @@ async fn admin_export_produces_a_real_artifact_only_after_the_domain_finishes() 
     let (bob, _) = signup(&app, "bob").await;
     let err = st
         .admin_privacy_job_direct(&admin, &bob, &job)
+        .await
         .expect_err("other user's job must 404");
     assert_eq!(err.status, StatusCode::NOT_FOUND);
 
     // 6) 普通用户令牌进不来（受众分离）。
     let err = st
         .admin_privacy_job_direct(&alice_token, &alice, &job)
+        .await
         .expect_err("user token must be rejected");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED);
 }
@@ -166,11 +170,12 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     let app = app(st.clone());
     let (bob, bob_token) = signup(&app, "bobdel").await;
     let (ops, _) = signup(&app, "opsadmin2").await;
-    let admin = admin_session(&st, &ops);
+    let admin = admin_session(&st, &ops).await;
 
     // 发起注销：当场撤销全部会话。
     let view = st
         .admin_privacy_start_direct(&admin, &bob, "delete", "ops-root", "本人注销", "t-2")
+        .await
         .expect("start delete");
     assert_eq!(view["kind"], "delete", "{view}");
     assert!(view["revoked_sessions"].as_u64().unwrap() >= 1, "{view}");
@@ -191,6 +196,7 @@ async fn admin_delete_revokes_sessions_and_reports_purge_counts_only_when_done()
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     let done = st
         .admin_privacy_job_direct(&admin, &bob, &job)
+        .await
         .expect("privacy job view");
     assert_eq!(done["status"], "done", "{done}");
 
@@ -211,6 +217,7 @@ async fn admin_privacy_endpoints_refuse_a_non_admin_operator() {
     // 拿用户令牌冒充管理端令牌：受众不对，401。
     let err = st
         .admin_privacy_start_direct(&token, &carol, "export", "carol", "试试", "t-3")
+        .await
         .expect_err("user token must be rejected");
     assert_eq!(err.status, StatusCode::UNAUTHORIZED, "{err:?}");
     assert!(

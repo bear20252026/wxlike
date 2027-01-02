@@ -343,6 +343,7 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
     let grant = session::open(
         &conn,
@@ -353,6 +354,7 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
 
     // 受害者连上 hub（StaticAuth 下 token 即 user_id）。
@@ -362,6 +364,7 @@ async fn end_to_end_admin_suspend_closes_live_hub_connection() {
 
     let receipt = state
         .admin_suspend_direct(&grant.access_token, &victim, "spam", None, "ops", "")
+        .await
         .expect("embedded admin direct suspend");
     assert!(
         receipt["sessions_revoked"].as_u64().unwrap() >= 1,

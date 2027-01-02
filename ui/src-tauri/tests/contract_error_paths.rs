@@ -57,7 +57,10 @@ fn assert_error_envelope(reply: &Value, want_code: &str) -> Value {
         "错误码应为 {want_code}：{reply}"
     );
     let message = reply["error"]["message"].as_str().unwrap_or_default();
-    assert!(!message.trim().is_empty(), "错误必须带用户可见 message：{reply}");
+    assert!(
+        !message.trim().is_empty(),
+        "错误必须带用户可见 message：{reply}"
+    );
     reply["error"].clone()
 }
 
@@ -103,7 +106,11 @@ fn unavailable_mini_capability_is_explicit_not_implemented_with_reason() {
         message.contains("未接入") || message.contains("不可用"),
         "unavailable 错误必须带用户可见原因：{reply}"
     );
-    assert_eq!(err["retryable"], json!(false), "未实现能力不应标记可重试：{reply}");
+    assert_eq!(
+        err["retryable"],
+        json!(false),
+        "未实现能力不应标记可重试：{reply}"
+    );
 }
 
 #[test]
@@ -115,7 +122,10 @@ fn invalid_params_return_validation_before_any_work() {
     let reply = call(&handle, "mini.host.status", json!({}));
     let err = assert_error_envelope(&reply, "VALIDATION");
     assert!(
-        err["message"].as_str().unwrap_or_default().contains("app_id"),
+        err["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("app_id"),
         "参数非法要指名缺失字段：{reply}"
     );
 }
@@ -125,15 +135,13 @@ fn internal_error_is_typed_internal_instead_of_silent_success() {
     let (app, handle) = boot();
     app.manage(AppState::new("http://127.0.0.1:1"));
 
-    // messaging.retry 带非空 msg_id 通过参数闸后，本地 outbox 槽位为 None
-    // （AppState::new 不打开本地库）→ 显式 Other("本地库未打开") → INTERNAL。
+    // messaging.retry 带非空 msg_id 通过参数闸后，AppState::new 未打开共享
+    // client-core Session → require_client_core_session fail-closed → INTERNAL。
     let reply = call(&handle, "messaging.retry", json!({ "msg_id": "m-1" }));
     let err = assert_error_envelope(&reply, "INTERNAL");
+    let message = err["message"].as_str().unwrap_or_default();
     assert!(
-        err["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("本地库未打开"),
+        message.contains("client-core session 尚未就绪") && message.contains("fail-closed"),
         "内部错误要保留根因 message：{reply}"
     );
 }

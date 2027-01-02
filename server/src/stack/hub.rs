@@ -17,13 +17,16 @@ use crate::stack::StackOptions;
 pub(crate) async fn build_hub(
     opts: &StackOptions,
     router: wxlike_mq::MqRouter,
-    // 节点本地归档 Store：仅 SQLite 模式注入（delivery_outbox 与 legacy 归档写）。
+    // 节点本地归档 Store：仅 SQLite 模式注入（legacy 归档写 + 本地 delivery_outbox）。
     // PG 模式传 `None`——归档正文真相改由 `archive_writer`（M037 原生 PG 端口）承担，
-    // hub 不再把节点本地 SQLite 作为 PG 归档写入者。
+    // 投递任务改由 `delivery_outbox`（M040 原生 PG 端口）承担。
     storage: Option<Arc<wxlike_core::Store>>,
     // #684 3B-3a 写侧闭环：PG 模式注入与 history 读共用同一池的 PG 归档写端口；
     // SQLite 模式传 `None`，hub 回退 `storage` 的同步 Store 归档（零回归）。
     archive_writer: Option<Arc<dyn wxlike_net::ArchiveWritePort>>,
+    // PG 模式注入 M040 投递任务端口（与归档写共用共享池）；SQLite 传 `None`，
+    // hub 回退 `storage` 的本地 delivery_outbox。
+    delivery_outbox: Option<Arc<dyn wxlike_net::DeliveryOutboxPort>>,
     // W1d：hub 写路径只依赖后端中立端口。SQLite 默认由组合根把共享
     // `MessageStore` 包成 `Arc<dyn MessageStorePort>` 传入（与 history 读端口同源）；
     // PG 模式由组合根传 `PgMessageStore` 的原生端口，hub 无需按后端分支改动。
@@ -38,6 +41,7 @@ pub(crate) async fn build_hub(
         wxlike_net::MqHubOptions {
             storage,
             archive_writer,
+            delivery_outbox,
             // 信箱：读扩散的唯一真相。SQLite 下端口背后是与 platform/history 同源的
             // 共享 `MessageStore`（序列号分配 `UPDATE … RETURNING` 原子，WAL +
             // busy_timeout 下并发写安全）；PG 下为原生 async 端口实现。
@@ -57,10 +61,7 @@ pub(crate) async fn build_hub(
             cert_dir: Some(sidecar_dir(opts.db_path.as_deref(), "quic")),
             reclaim_idle_ms: Some(wxlike_net::DEFAULT_CLAIM_IDLE_MS),
             push_hook: Some(wxlike_push::AggregatingDispatchHook::spawn(
-                wxlike_push::DispatchHook::new(
-                    Arc::new(PlatformDevices(platform.clone())),
-                    wxlike_push::provider_from_env(),
-                ),
+                wxlike_push::DispatchHook::from_env(Arc::new(PlatformDevices(platform.clone()))),
                 Arc::new(PlatformRules(platform.clone())),
                 std::env::var("WXLIKE_PUSH_WINDOW_MS")
                     .ok()
@@ -123,9 +124,10 @@ struct PlatformDevices(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_push::DeviceDirectory for PlatformDevices {
     async fn devices_of(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
-        Ok(self
-            .0
-            .devices_of(user_id)?
+        // 设备目录查询是同步 Platform 调用：移到 blocking pool，避免占 MqHub 的
+        // Tokio worker（A3）。
+        let rows = self.0.devices_of(user_id).await?;
+        Ok(rows
             .into_iter()
             .map(|d| (d.platform, d.device_token))
             .collect())
@@ -136,23 +138,81 @@ impl wxlike_push::DeviceDirectory for PlatformDevices {
 /// 查询失败一律放行（fail-open）——拦截增强不得成为可用性单点。
 struct PlatformPolicy(PlatformState);
 
+/// P4 发送闸门同步主体：风控原子裁决 + 内容审核；在 blocking pool 上执行，
+/// 不占 MqHub 的 Tokio worker（A3）。失败语义保持 fail-open。
+async fn send_gate_blocking(
+    platform: &PlatformState,
+    from: &str,
+    conv: &str,
+    text: &str,
+) -> wxlike_net::SendGate {
+    let now = wxlike_core::types::now_ms();
+    // 原子「裁决 + 预留」：check 与放行落账在风控存储的同一临界区完成，
+    // 50 路并发突发下不会因 check→record 两次加锁的 TOCTOU 穿透限流。
+    match platform
+        .risk()
+        .check_and_record(wxlike_risk::Action::Send, from, now)
+    {
+        Ok(wxlike_risk::Verdict::Allow) => {}
+        Ok(wxlike_risk::Verdict::Throttle { retry_after_ms }) => {
+            return wxlike_net::SendGate::Throttle { retry_after_ms };
+        }
+        Ok(wxlike_risk::Verdict::Deny { reason }) => {
+            return wxlike_net::SendGate::Reject { reason };
+        }
+        Ok(wxlike_risk::Verdict::Challenge { .. }) => {
+            // 发送路径没有挑战交互，按限流处理
+            return wxlike_net::SendGate::Throttle {
+                retry_after_ms: 1_000,
+            };
+        }
+        Err(err) => {
+            // 风控存储故障 fail-open：放行到内容审核；best-effort 补一次记录。
+            tracing::warn!(from, "risk check_and_record failed (fail-open): {err}");
+            let record_result = platform.risk().record(wxlike_risk::Action::Send, from, now);
+            if let Err(record_err) = record_result {
+                tracing::warn!(from, "risk record failed after check error: {record_err}");
+            }
+        }
+    }
+    match platform.moderate_for_send(from, conv, text).await {
+        Ok(v) => match v.decision.outcome {
+            wxlike_moderation::Outcome::Publish | wxlike_moderation::Outcome::PublishFlagged => {
+                wxlike_net::SendGate::Allow
+            }
+            wxlike_moderation::Outcome::Hold => wxlike_net::SendGate::Reject {
+                reason: "held for review".into(),
+            },
+            wxlike_moderation::Outcome::Reject => wxlike_net::SendGate::Reject {
+                reason: "blocked by moderation".into(),
+            },
+        },
+        Err(err) => {
+            tracing::warn!(from, conv, "moderation failed (fail-open): {err}");
+            wxlike_net::SendGate::Allow
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     async fn blocked(&self, from: &str, to: &str) -> bool {
-        match self.0.is_blocked(from, to) {
+        // 策略查询是同步 Platform/SQLite 调用：整段投 blocking pool，避免在
+        // MqHub fanout/入站 async 任务里同步占 worker（A3）。
+        match self.0.is_blocked(from, to).await {
             Ok(v) => v,
             Err(err) => {
-                tracing::warn!(from, to, "policy blocked lookup failed (fail-open): {err}");
+                tracing::warn!(%from, %to, "policy blocked lookup failed (fail-open): {err}");
                 false
             }
         }
     }
 
     async fn muted(&self, group: &str, user: &str) -> bool {
-        match self.0.rel_is_muted(group, user) {
+        match self.0.rel_is_muted(group, user).await {
             Ok(v) => v,
             Err(err) => {
-                tracing::warn!(group, user, "policy mute lookup failed (fail-open): {err}");
+                tracing::warn!(%group, %user, "policy mute lookup failed (fail-open): {err}");
                 false
             }
         }
@@ -161,14 +221,11 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     /// AR-6（第四轮审计 #30）：秘密会话 TTL——hub 补发离线帧时丢弃已过期
     /// 消息，实时链路的服务端兜底与 HTTP 检索/搜索面同口径。
     async fn secret_ttl_ms(&self, conv_id: &str) -> Option<u64> {
-        match self.0.secret_state(conv_id) {
+        match self.0.secret_state(conv_id).await {
             Ok(state) if state.enabled => Some(state.ttl_ms),
             Ok(_) => None,
             Err(err) => {
-                tracing::warn!(
-                    conv = conv_id,
-                    "secret ttl lookup failed (fail-open): {err}"
-                );
+                tracing::warn!(%conv_id, "secret ttl lookup failed (fail-open): {err}");
                 None
             }
         }
@@ -179,61 +236,18 @@ impl wxlike_net::DeliveryPolicy for PlatformPolicy {
     /// 失败语义是 **fail-open**：风控/审核查询出错时放行并记日志——拦截
     /// 增强不能变成可用性单点（与 P3 投递策略同一约定）。
     async fn send_gate(&self, from: &str, conv: &str, text: &str) -> wxlike_net::SendGate {
-        let now = wxlike_core::types::now_ms();
-        // 原子「裁决 + 预留」：check 与放行落账在风控存储的同一临界区完成，
-        // 50 路并发突发下不会因 check→record 两次加锁的 TOCTOU 穿透限流。
-        match self
-            .0
-            .risk()
-            .check_and_record(wxlike_risk::Action::Send, from, now)
-        {
-            Ok(wxlike_risk::Verdict::Allow) => {}
-            Ok(wxlike_risk::Verdict::Throttle { retry_after_ms }) => {
-                return wxlike_net::SendGate::Throttle { retry_after_ms };
-            }
-            Ok(wxlike_risk::Verdict::Deny { reason }) => {
-                return wxlike_net::SendGate::Reject { reason };
-            }
-            Ok(wxlike_risk::Verdict::Challenge { .. }) => {
-                // 发送路径没有挑战交互，按限流处理
-                return wxlike_net::SendGate::Throttle {
-                    retry_after_ms: 1_000,
-                };
-            }
-            Err(err) => {
-                // 风控存储故障 fail-open：放行到内容审核；best-effort 补一次记录。
-                tracing::warn!(from, "risk check_and_record failed (fail-open): {err}");
-                let record_result = self.0.risk().record(wxlike_risk::Action::Send, from, now);
-                if let Err(record_err) = record_result {
-                    tracing::warn!(from, "risk record failed after check error: {record_err}");
-                }
-            }
-        }
-        match self.0.moderate_for_send(from, conv, text) {
-            Ok(v) => match v.decision.outcome {
-                wxlike_moderation::Outcome::Publish
-                | wxlike_moderation::Outcome::PublishFlagged => wxlike_net::SendGate::Allow,
-                wxlike_moderation::Outcome::Hold => wxlike_net::SendGate::Reject {
-                    reason: "held for review".into(),
-                },
-                wxlike_moderation::Outcome::Reject => wxlike_net::SendGate::Reject {
-                    reason: "blocked by moderation".into(),
-                },
-            },
-            Err(err) => {
-                tracing::warn!(from, conv, "moderation failed (fail-open): {err}");
-                wxlike_net::SendGate::Allow
-            }
-        }
+        send_gate_blocking(&self.0, from, conv, text).await
     }
 
     async fn direct_allowed(&self, from: &str, to: &str) -> bool {
-        let friends = self.0.are_friends(from, to).unwrap_or(false);
-        if friends {
+        if self.0.are_friends(from, to).await.unwrap_or(false) {
             return true;
         }
         // 不变式 9：非好友需对方接受过陌生人请求（接受→正常会话）
-        self.0.rel_stranger_accepted(from, to).unwrap_or(false)
+        self.0
+            .rel_stranger_accepted(from, to)
+            .await
+            .unwrap_or(false)
     }
 }
 
@@ -243,7 +257,14 @@ struct PlatformRules(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_push::MuteRuleDirectory for PlatformRules {
     async fn rule_of(&self, user: &str, conv: &str) -> Option<wxlike_push::MuteRule> {
-        let raw = self.0.notification_rule(user, conv).ok()??;
+        let raw = match self.0.notification_rule(user, conv).await {
+            Ok(Some(raw)) => raw,
+            Ok(None) => return None,
+            Err(err) => {
+                tracing::warn!(%user, %conv, "mute rule lookup failed (fail-open): {err}");
+                return None;
+            }
+        };
         let level = wxlike_push::MuteLevel::parse(&raw.level)?;
         Some(wxlike_push::MuteRule::new(level, &raw.keywords))
     }
@@ -256,6 +277,9 @@ struct PlatformMembership(PlatformState);
 #[async_trait::async_trait]
 impl wxlike_net::Membership for PlatformMembership {
     async fn members_of(&self, conv_id: &str) -> anyhow::Result<Option<Vec<String>>> {
-        Ok(self.0.cached_group_members(conv_id)?)
+        // 成员表是同步 Platform 查询；放到 blocking pool，避免 group fanout 的
+        // async 入站路径占 Tokio worker（A3）。
+        let members = self.0.cached_group_members(conv_id).await?;
+        Ok(members)
     }
 }

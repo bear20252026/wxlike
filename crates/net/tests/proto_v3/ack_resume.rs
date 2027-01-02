@@ -115,7 +115,7 @@ async fn stored_ack_is_what_retires_a_parked_frame_not_the_write() {
 }
 
 #[tokio::test]
-async fn a_v2_peer_keeps_the_legacy_ack_on_write() {
+async fn a_peer_without_stored_ack_keeps_ack_on_socket_write() {
     let offline = MemoryOffline::new(500);
     let hub = hub_with_store(Limits::default(), false, offline.clone()).await;
     let alice =
@@ -128,7 +128,7 @@ async fn a_v2_peer_keeps_the_legacy_ack_on_write() {
             "alice",
             vec!["bob".into()],
             3,
-            "legacy",
+            "no-stored-ack",
         ))
         .await
         .unwrap();
@@ -139,7 +139,7 @@ async fn a_v2_peer_keeps_the_legacy_ack_on_write() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let mut peer = Peer::attach(&hub);
-    hello_v2(&mut peer, "bob").await;
+    hello_v3(&mut peer, "bob", "dev-bob", &[]).await;
     let got = peer.next().await.expect("parked frame");
     assert!(matches!(got, WireFrame::Msg(_)), "{got:?}");
     for _ in 0..60 {

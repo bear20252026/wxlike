@@ -77,23 +77,25 @@ impl std::error::Error for AuthError {}
 /// 组合根（server / feature 装配）注入真实实现；测试与轻量组合根用
 /// [`FnResolver`]。实现必须是 `Send + Sync`，可经 `Arc<dyn SessionResolver>`
 /// 共享给多个 axum 提取器与 handler。
+#[async_trait::async_trait]
 pub trait SessionResolver: Send + Sync {
     /// 解析令牌。
     ///
     /// - `Ok(Some(info))`：令牌有效且受众匹配由提取器判定；
     /// - `Ok(None)`：无此会话/令牌无效（未认证）；
     /// - `Err(AuthError::Backend(_))`：会话后端故障（依赖不可用，非凭据问题）。
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError>;
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError>;
 }
 
 /// 用闭包实现 [`SessionResolver`]，测试与轻量组合根使用。
 pub struct FnResolver<F>(pub F);
 
+#[async_trait::async_trait]
 impl<F> SessionResolver for FnResolver<F>
 where
     F: Fn(&str) -> Result<Option<SessionInfo>, AuthError> + Send + Sync,
 {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
         (self.0)(token)
     }
 }
@@ -112,7 +114,11 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
 }
 
 /// 提取器共享核心：取 resolver → 解析令牌 → 判定受众，失败统一映射为 [`ApiError`]。
-fn resolve_session<S>(parts: &Parts, state: &S, required: Audience) -> Result<SessionInfo, ApiError>
+async fn resolve_session<S>(
+    parts: &Parts,
+    state: &S,
+    required: Audience,
+) -> Result<SessionInfo, ApiError>
 where
     S: Send + Sync,
     Arc<dyn SessionResolver>: FromRef<S>,
@@ -124,7 +130,7 @@ where
         return Err(ApiError::unauthorized("UNAUTHORIZED"));
     };
 
-    let info = match resolver.resolve(token) {
+    let info = match resolver.resolve(token).await {
         Ok(Some(info)) => info,
         // 令牌查无会话：未认证 → 401。
         Ok(None) => return Err(ApiError::unauthorized("UNAUTHORIZED")),
@@ -153,7 +159,7 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let info = resolve_session(parts, state, Audience::User)?;
+        let info = resolve_session(parts, state, Audience::User).await?;
         Ok(UserSession(info.user_id))
     }
 }
@@ -170,7 +176,7 @@ where
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
-        let info = resolve_session(parts, state, Audience::Admin)?;
+        let info = resolve_session(parts, state, Audience::Admin).await?;
         Ok(AdminSession(info.user_id))
     }
 }

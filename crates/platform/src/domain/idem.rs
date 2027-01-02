@@ -73,8 +73,8 @@ pub(crate) const IDEM_LEASE_MS: i64 = 30_000;
 /// 插入成功 → [`Claim::Fresh`]；冲突则读已有行按 `request_hash`/`state`/租约
 /// 分类。调用方在同一事务内完成业务写后必须调 [`idem_complete`] 把行置为
 /// `done`；事务回滚时占位行一并回滚，不会留下半提交状态。
-pub(crate) fn idem_claim(
-    port: &StorageConnection<'_>,
+pub(crate) async fn idem_claim(
+    port: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
@@ -82,12 +82,12 @@ pub(crate) fn idem_claim(
     now: i64,
 ) -> Result<Claim> {
     let lease_until = now + IDEM_LEASE_MS;
-    if claim_insert(port, table, user_id, key, request_hash, now, lease_until)? {
+    if claim_insert(port, table, user_id, key, request_hash, now, lease_until).await? {
         // 顺手清理过期 done 行（与占位同事务，失败一起回滚）。
-        idem_gc(port, table, now - IDEMPOTENCY_TTL_MS)?;
+        idem_gc(port, table, now - IDEMPOTENCY_TTL_MS).await?;
         return Ok(Claim::Fresh);
     }
-    let Some(row) = fetch(port, table, user_id, key)? else {
+    let Some(row) = fetch(port, table, user_id, key).await? else {
         // 插入冲突却读不到：并发删除/存储异常，保守让客户端稍后重试。
         return Ok(Claim::InFlight {
             retry_after_ms: 1_000,
@@ -97,7 +97,7 @@ pub(crate) fn idem_claim(
         ClaimDecision::Claim(claim) => Ok(claim),
         ClaimDecision::Takeover => {
             // 租约过期：条件 UPDATE 接管；输掉并发则退化为 InFlight。
-            if takeover(port, table, user_id, key, request_hash, now, lease_until)? {
+            if takeover(port, table, user_id, key, request_hash, now, lease_until).await? {
                 Ok(Claim::Fresh)
             } else {
                 Ok(Claim::InFlight {
@@ -115,8 +115,8 @@ pub(crate) fn idem_claim(
 /// * `Err(_)`：异参冲突或上一笔仍在进行，事务回滚、不执行业务写。
 ///
 /// #684 3B-2f：server 关系挂载建群幂等复用，提升为 `pub`。
-pub fn idem_guard(
-    port: &StorageConnection<'_>,
+pub async fn idem_guard(
+    port: &StorageConnection,
     table: &str,
     user_id: &str,
     ctx: Option<&IdemCtx<'_>>,
@@ -125,7 +125,7 @@ pub fn idem_guard(
     let Some(ctx) = ctx else {
         return Ok(None);
     };
-    match idem_claim(port, table, user_id, ctx.key, ctx.request_hash, now)? {
+    match idem_claim(port, table, user_id, ctx.key, ctx.request_hash, now).await? {
         Claim::Fresh => Ok(None),
         Claim::Replay(response) => {
             let value = serde_json::from_str(&response).unwrap_or_else(|_| serde_json::json!({}));
@@ -142,19 +142,19 @@ pub fn idem_guard(
 
 /// 业务成功后在**同一事务**内把占位行置为 `done` 并回写首次响应。
 /// #684 3B-2f：server 关系挂载复用，提升为 `pub`。
-pub fn idem_complete(
-    port: &StorageConnection<'_>,
+pub async fn idem_complete(
+    port: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
     response_json: &str,
 ) -> Result<()> {
-    repo_complete(port, table, user_id, key, response_json)
+    repo_complete(port, table, user_id, key, response_json).await
 }
 
 /// 过期 `done` 行清理（24h TTL）。`in_progress` 行不删，由租约接管处理。
-pub(crate) fn idem_gc(port: &StorageConnection<'_>, table: &str, cutoff: i64) -> Result<()> {
-    repo_gc(port, table, cutoff)
+pub(crate) async fn idem_gc(port: &StorageConnection, table: &str, cutoff: i64) -> Result<()> {
+    repo_gc(port, table, cutoff).await
 }
 
 /// 纯分类结果：直接给出 `Claim`，或提示调用方对租约过期的 `in_progress`
@@ -190,9 +190,10 @@ fn classify_claim(row: &IdemRow, request_hash: &str, now: i64) -> ClaimDecision 
 #[cfg(test)]
 mod idem_core_tests {
     use super::*;
+    use crate::params;
     use crate::Platform;
 
-    fn claim(
+    async fn claim(
         platform: &Platform,
         table: &str,
         user: &str,
@@ -202,79 +203,101 @@ mod idem_core_tests {
     ) -> Claim {
         platform
             .db()
-            .with_tx(|port| idem_claim(port, table, user, key, hash, now))
+            .with_tx(|port| async move { idem_claim(&port, table, user, key, hash, now).await })
+            .await
             .expect("claim tx")
     }
 
     /// 通用表与钱包表共用状态机：Fresh → InFlight → Conflict → 租约接管
     /// → done 后 Replay；`(user_id,key)` 维度隔离。
-    #[test]
-    fn generic_table_state_machine_and_user_isolation() {
+    #[tokio::test]
+    async fn generic_table_state_machine_and_user_isolation() {
         let p = Platform::in_memory().unwrap();
         let now = 1_000_000i64;
         let t = IDEM_TABLE_GENERIC;
 
-        assert!(matches!(claim(&p, t, "u", "k", "h", now), Claim::Fresh));
         assert!(matches!(
-            claim(&p, t, "u", "k", "h", now + 1_000),
+            claim(&p, t, "u", "k", "h", now).await,
+            Claim::Fresh
+        ));
+        assert!(matches!(
+            claim(&p, t, "u", "k", "h", now + 1_000).await,
             Claim::InFlight { .. }
         ));
         assert!(matches!(
-            claim(&p, t, "u", "k", "h2", now + 1_000),
+            claim(&p, t, "u", "k", "h2", now + 1_000).await,
             Claim::Conflict
         ));
         assert!(matches!(
-            claim(&p, t, "u", "k", "h", now + IDEM_LEASE_MS + 1),
+            claim(&p, t, "u", "k", "h", now + IDEM_LEASE_MS + 1).await,
             Claim::Fresh
         ));
         p.db()
-            .with_tx(|port| idem_complete(port, t, "u", "k", "{\"ok\":true}"))
+            .with_tx(|port| async move { idem_complete(&port, t, "u", "k", "{\"ok\":true}").await })
+            .await
             .unwrap();
         assert!(matches!(
-            claim(&p, t, "u", "k", "h", now + IDEM_LEASE_MS + 2),
+            claim(&p, t, "u", "k", "h", now + IDEM_LEASE_MS + 2).await,
             Claim::Replay(_)
         ));
         // 不同 user 维度的同 key 互不影响（S-04 跨用户碰撞回归的状态机层）。
-        assert!(matches!(claim(&p, t, "u2", "k", "h", now), Claim::Fresh));
+        assert!(matches!(
+            claim(&p, t, "u2", "k", "h", now).await,
+            Claim::Fresh
+        ));
     }
 
     /// TTL GC：过期 done 行被删，未过期 done 行与 in_progress 行保留。
-    #[test]
-    fn gc_deletes_only_expired_done_rows() {
+    #[tokio::test]
+    async fn gc_deletes_only_expired_done_rows() {
         let p = Platform::in_memory().unwrap();
         let t = IDEM_TABLE_GENERIC;
         // 用真实量级的毫秒时间戳，避免 24h TTL 把小整数 cutoff 压成负数。
         let now = 1_700_000_000_000i64;
         let expired = now - IDEMPOTENCY_TTL_MS - 1_000;
         p.db()
-            .with_tx(|port| {
+            .with_tx(|port| async move {
                 // 一条过期 done（created_at 早于 cutoff）。
-                claim_insert(port, t, "u", "old", "h", expired, expired + 1).unwrap();
-                idem_complete(port, t, "u", "old", "{}").unwrap();
+                claim_insert(&port, t, "u", "old", "h", expired, expired + 1)
+                    .await
+                    .unwrap();
+                idem_complete(&port, t, "u", "old", "{}").await.unwrap();
                 // 一条新鲜 done。
-                claim_insert(port, t, "u", "new", "h", now, now + 1).unwrap();
-                idem_complete(port, t, "u", "new", "{}").unwrap();
+                claim_insert(&port, t, "u", "new", "h", now, now + 1)
+                    .await
+                    .unwrap();
+                idem_complete(&port, t, "u", "new", "{}").await.unwrap();
                 // 一条 in_progress（租约未过），GC 不得删。
-                claim_insert(port, t, "u", "busy", "h", now, now + 60_000).unwrap();
+                claim_insert(&port, t, "u", "busy", "h", now, now + 60_000)
+                    .await
+                    .unwrap();
                 Ok(())
             })
+            .await
             .unwrap();
 
         p.db()
-            .with_tx(|port| idem_gc(port, t, now - IDEMPOTENCY_TTL_MS))
+            .with_tx(|port| async move { idem_gc(&port, t, now - IDEMPOTENCY_TTL_MS).await })
+            .await
             .unwrap();
 
-        let conn = p.db().lock().unwrap();
-        let count = |key: &str| -> i64 {
-            conn.query_row(
-                "SELECT COUNT(*) FROM idempotency WHERE user_id = 'u' AND key = ?1",
-                rusqlite::params![key],
-                |r| r.get(0),
-            )
-            .unwrap()
-        };
-        assert_eq!(count("old"), 0, "过期 done 行必须被 GC");
-        assert_eq!(count("new"), 1, "未过期 done 行保留");
-        assert_eq!(count("busy"), 1, "in_progress 行不被 GC（租约接管负责）");
+        async fn count(p: &Platform, key: &str) -> i64 {
+            p.db()
+                .acquire()
+                .query_row(
+                    "SELECT COUNT(*) FROM idempotency WHERE user_id = 'u' AND key = ?1",
+                    params![key],
+                    |r| r.get::<_, i64>(0),
+                )
+                .await
+                .unwrap()
+        }
+        assert_eq!(count(&p, "old").await, 0, "过期 done 行必须被 GC");
+        assert_eq!(count(&p, "new").await, 1, "未过期 done 行保留");
+        assert_eq!(
+            count(&p, "busy").await,
+            1,
+            "in_progress 行不被 GC（租约接管负责）"
+        );
     }
 }

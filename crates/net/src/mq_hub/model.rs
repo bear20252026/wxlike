@@ -35,10 +35,16 @@ pub struct MqHubOptions {
     ///
     /// `None`（默认）时 hub 归档写/撤回/重放/回执回退到 [`storage`](Self::storage)
     /// 的 legacy 同步 `Store` 路径（SQLite 零回归）；`Some` 时这些归档操作走该端口，
-    /// 不再写节点本地 `Store` 归档正文。注意 `storage` 仍承担 delivery_outbox
-    /// （ensure_deliveries/pending_deliveries/mark_delivered），PG 模式下 server
-    /// 可不注入 `storage`（`None`），outbox 优雅停用、持久投递由 `mailbox` 承担。
+    /// 不再写节点本地 `Store` 归档正文。`storage` 仍承担 SQLite 的 delivery_outbox；
+    /// PG 模式 server 注入 [`delivery_outbox`](Self::delivery_outbox) 端口且不注入
+    /// `storage`（`None`）。
     pub archive_writer: Option<Arc<dyn crate::mq_hub::ArchiveWritePort>>,
+    /// 投递任务端口（PG 原生实现由 server 组合根注入，M040 `hub_delivery_outbox`）。
+    ///
+    /// `None`（默认/SQLite）时回退 [`storage`](Self::storage) 的 legacy
+    /// `delivery_outbox` 同步路径；`Some` 时 `ensure_deliveries`/`pending_deliveries`/
+    /// `mark_delivered`/后台清理全部走该端口，PG 模式不再随 `storage=None` 停用 outbox。
+    pub delivery_outbox: Option<Arc<dyn crate::mq_hub::DeliveryOutboxPort>>,
     /// P3 读扩散信箱。内容帧落 `Store`（归档/扇出）之后同时镜像进它，
     /// 未读与多端同步才有统一真相。`None` = 不镜像。
     ///
@@ -92,6 +98,7 @@ impl Default for MqHubOptions {
             offline: MemoryOffline::new(500),
             storage: None,
             archive_writer: None,
+            delivery_outbox: None,
             mailbox: None,
             dedup_cap: DEFAULT_DEDUP_CAP,
             membership: None,

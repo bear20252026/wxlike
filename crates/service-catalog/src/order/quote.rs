@@ -19,7 +19,7 @@ impl OrderService {
         quantity: u32,
         params: Value,
     ) -> Result<Quote> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         if quantity == 0 || quantity > self.config.max_quantity {
             return Err(ServiceError::new(Code::InvalidArgument, "quantity"));
         }
@@ -59,7 +59,7 @@ impl OrderService {
     }
 
     pub async fn get_quote(&self, session: &str, quote_id: &str) -> Result<Quote> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         let quote = self.store.get_quote(quote_id).await?;
         if quote.actor != actor {
             return Err(ServiceError::new(Code::NotFound, "quote not found"));

@@ -12,7 +12,6 @@ use wxlike_api::client_ip::TrustedClientIp;
 use wxlike_core::e2ee::PreKeyBundle;
 use wxlike_identity::login_challenge::{self, DEFAULT_LIMITS};
 use wxlike_identity::sms_channel::{self, SmsPurpose, UnconfiguredSmsSender};
-use wxlike_platform::storage::StorageConnection;
 use wxlike_platform::{AccountSessions, PlatformError, PlatformState, SessionPair};
 use wxlike_security::device_keys;
 use wxlike_security::device_keys_pg;
@@ -22,8 +21,8 @@ use crate::mount_common::{actor_or_response, err_response, parse_json};
 
 use super::qr::json_ok;
 use super::support::{
-    db_value, id_error_response, identity_pepper, now_ms, platform_call, require_str,
-    sms_resend_allowed, valid_default_cc, IdentityState,
+    db_value, id_error_response, identity_pepper, now_ms, require_str, sms_resend_allowed,
+    valid_default_cc, IdentityState,
 };
 
 // ---------------------------------------------------------------------------
@@ -145,24 +144,28 @@ pub(super) async fn login_challenge(
     // 命中受信 CIDR 时取 XFF 最右段。请求体 ip 字段已在解析层丢弃。
     let ip = client_ip.map(|ip| ip.to_string()).unwrap_or_default();
     let pepper = identity_pepper(&s.pepper);
-    let result = db_value(&s.platform, move |exec| {
-        let issued = sms_channel::issue_and_deliver_with(
-            exec,
-            &UnconfiguredSmsSender,
-            &sms_channel::IssueAndDeliverInput {
-                phone_raw: &params.phone,
-                default_cc: &params.default_cc,
-                purpose: params.purpose,
-                device_id: &params.device_id,
-                ip: &ip,
-                pepper: &pepper,
-                limits: DEFAULT_LIMITS,
-                now: now_ms(),
-            },
-        );
-        match issued {
-            Ok(issued) => Ok(challenge_issue_response(&issued, &params.default_cc)),
-            Err(e) => Err(map_challenge_issue_error(e)),
+    let result = db_value(&s.platform, move |conn| async move {
+        let exec = &conn;
+        {
+            let issued = sms_channel::issue_and_deliver_with(
+                exec,
+                &UnconfiguredSmsSender,
+                &sms_channel::IssueAndDeliverInput {
+                    phone_raw: &params.phone,
+                    default_cc: &params.default_cc,
+                    purpose: params.purpose,
+                    device_id: &params.device_id,
+                    ip: &ip,
+                    pepper: &pepper,
+                    limits: DEFAULT_LIMITS,
+                    now: now_ms(),
+                },
+            )
+            .await;
+            match issued {
+                Ok(issued) => Ok(challenge_issue_response(&issued, &params.default_cc)),
+                Err(e) => Err(map_challenge_issue_error(e)),
+            }
         }
     })
     .await;
@@ -178,15 +181,12 @@ async fn verify_login_phone(
     code: String,
 ) -> Result<String, Response> {
     let pepper = identity_pepper(&s.pepper);
-    let verified = db_value(&s.platform, move |exec| match login_challenge::verify_with(
-        exec,
-        &challenge_id,
-        &code,
-        &pepper,
-        now_ms(),
-    ) {
-        Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
-        Err(e) => Err(id_error_response(&e)),
+    let verified = db_value(&s.platform, move |conn| async move {
+        let exec = &conn;
+        match login_challenge::verify_with(exec, &challenge_id, &code, &pepper, now_ms()).await {
+            Ok(verified) => Ok(json!({ "phone_e164": verified.phone_e164 })),
+            Err(e) => Err(id_error_response(&e)),
+        }
     })
     .await?;
     let phone = verified["phone_e164"]
@@ -239,12 +239,16 @@ pub(super) async fn login_verify(State(s): State<IdentityState>, body: Bytes) ->
     // #636 P1：不能把 E.164 手机号直接当 user_id——必须先解析到已注册账号；
     // 未注册/已注销手机号 fail-closed 回 401，不自动建号、不签发会话。
     let ttl_ms = s.platform.options().session_ttl_ms;
-    let pair = match platform_call(&s.platform, move |p| {
-        let user_id = p
-            .find_user_id_by_phone(&phone)?
+    let pair = match async {
+        let user_id = s
+            .platform
+            .find_user_id_by_phone(&phone)
+            .await?
             .ok_or(PlatformError::Unauthorized)?;
-        p.issue_session_pair(&user_id, "user", ttl_ms)
-    })
+        s.platform
+            .issue_session_pair(&user_id, "user", ttl_ms)
+            .await
+    }
     .await
     {
         Ok(pair) => pair,
@@ -292,13 +296,17 @@ pub(super) async fn login_resend(State(s): State<IdentityState>, body: Bytes) ->
     // 不写任何冷却行。
     let challenge_phone = match db_value(&s.platform, {
         let cid = challenge_id.clone();
-        move |exec| {
-            login_challenge::challenge_phone_with(exec, &cid)
-                .map_err(|e| id_error_response(&e))
-                .and_then(|opt| match opt {
-                    Some(phone) => Ok(json!(phone)),
-                    None => Err(err_response(StatusCode::NOT_FOUND, "CHALLENGE_NOT_FOUND")),
-                })
+        move |conn| async move {
+            let exec = &conn;
+            {
+                login_challenge::challenge_phone_with(exec, &cid)
+                    .await
+                    .map_err(|e| id_error_response(&e))
+                    .and_then(|opt| match opt {
+                        Some(phone) => Ok(json!(phone)),
+                        None => Err(err_response(StatusCode::NOT_FOUND, "CHALLENGE_NOT_FOUND")),
+                    })
+            }
         }
     })
     .await
@@ -377,17 +385,31 @@ fn map_rotate_error(e: &SecError) -> Response {
 
 /// SQLite 后端同步轮换段：在阻塞线程内取原生 rusqlite 连接调用既有域函数
 /// （[`device_keys::rotate`]）。不新增 runtime/block_on；PG 路径不走这里。
-fn rotate_sqlite_blocking(
+async fn rotate_sqlite_blocking(
     platform: &PlatformState,
     actor: &str,
     req: &RotateRequest,
     now: i64,
 ) -> Result<u64, SecError> {
-    let conn = platform.db().acquire();
-    let StorageConnection::Sqlite(guard) = conn else {
-        return Err(SecError::Forbidden("sqlite backend required"));
-    };
-    device_keys::rotate(&guard, actor, &req.device_id, &req.bundle, &req.reason, now)
+    let actor = actor.to_string();
+    let req = req.clone();
+    let outcome = platform
+        .db()
+        .blocking(move |conn| {
+            Ok::<_, PlatformError>(device_keys::rotate(
+                conn,
+                &actor,
+                &req.device_id,
+                &req.bundle,
+                &req.reason,
+                now,
+            ))
+        })
+        .await;
+    match outcome {
+        Ok(result) => result,
+        Err(_) => Err(SecError::Forbidden("sqlite blocking task failed")),
+    }
 }
 
 /// `POST /api/keys/rotate`（会话鉴权）：actor 只来自平台 sessions 表；解析
@@ -395,7 +417,8 @@ fn rotate_sqlite_blocking(
 ///
 /// * PG：原生 async [`device_keys_pg::rotate_pg`]（事务内 `FOR UPDATE` + epoch
 ///   CAS，写 `security_rotation` 审计），在 async handler 直接 await，不经过阻塞池；
-/// * SQLite：既有同步 [`device_keys::rotate`] 经 `spawn_blocking` + 连接守卫执行。
+/// * SQLite：既有同步 [`device_keys::rotate`] 经 `Db::blocking()` 阻塞池闭包执行，
+///   守卫在闭包内部取得并释放，不跨 await。
 ///
 /// 成功回 200 + 新 epoch；错误分类 400/404/409/500，不回显内部细节。
 pub(super) async fn keys_rotate(
@@ -403,7 +426,7 @@ pub(super) async fn keys_rotate(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let actor = match actor_or_response(&s.platform, &headers) {
+    let actor = match actor_or_response(&s.platform, &headers).await {
         Ok(actor) => actor,
         Err(response) => return *response,
     };
@@ -430,17 +453,7 @@ pub(super) async fn keys_rotate(
         )
         .await
     } else {
-        let platform = s.platform.clone();
-        let actor = actor.clone();
-        let req = req.clone();
-        let ran = tokio::task::spawn_blocking(move || {
-            rotate_sqlite_blocking(&platform, &actor, &req, now)
-        })
-        .await;
-        match ran {
-            Ok(result) => result,
-            Err(_) => Err(SecError::Forbidden("rotation blocking task failed")),
-        }
+        rotate_sqlite_blocking(&s.platform, &actor, &req, now).await
     };
 
     match result {
@@ -471,16 +484,16 @@ mod rotate_tests {
         })
     }
 
-    #[test]
-    fn parse_rotate_request_accepts_valid_bundle() {
+    #[tokio::test]
+    async fn parse_rotate_request_accepts_valid_bundle() {
         let req = parse_rotate_request(&valid_payload()).expect("valid request");
         assert_eq!(req.device_id, "dev-a");
         assert_eq!(req.reason, "reinstall");
         assert_eq!(req.bundle.user_id, "u1");
     }
 
-    #[test]
-    fn parse_rotate_request_rejects_missing_or_bad_fields() {
+    #[tokio::test]
+    async fn parse_rotate_request_rejects_missing_or_bad_fields() {
         // 缺 device_id / reason / bundle、bundle 非对象、bundle 缺必填字段。
         let bad_payloads = [
             json!({"reason": "r", "bundle": {}}),
@@ -496,8 +509,8 @@ mod rotate_tests {
         }
     }
 
-    #[test]
-    fn map_rotate_error_classifies_status_codes() {
+    #[tokio::test]
+    async fn map_rotate_error_classifies_status_codes() {
         assert_eq!(
             map_rotate_error(&SecError::BadInput("x")).status(),
             StatusCode::BAD_REQUEST
@@ -533,8 +546,8 @@ mod rotate_tests {
         );
     }
 
-    #[test]
-    fn forged_bundle_signature_maps_to_bad_input() {
+    #[tokio::test]
+    async fn forged_bundle_signature_maps_to_bad_input() {
         let mut bundle = Device::new().bundle("u1");
         bundle.signature = String::new();
         let crypto_err = bundle

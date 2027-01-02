@@ -84,7 +84,7 @@ pub async fn start_with_config(
     commerce: std::sync::Arc<wxlike_commerce::Commerce>,
 ) -> anyhow::Result<EmbeddedAdmin> {
     let requested = cfg.loopback_socket_addr()?;
-    let app = App::open_with_platform(&cfg, platform, commerce)?;
+    let app = App::open_with_platform(&cfg, platform, commerce).await?;
     let listener = tokio::net::TcpListener::bind(requested).await?;
     let addr = listener.local_addr()?;
     // 绑定 `:0` 时实际端口只有 bind 后才知道；回环属性不因绑定而改变，但再校验一次

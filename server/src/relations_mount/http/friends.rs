@@ -1,13 +1,12 @@
 //! **handler 层**（`friends`）：路由 + 提取器 + 响应组装。
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
-use crate::relations_mount::{offload, offload_api};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use wxlike_platform::auth::Authed;
-use wxlike_platform::error::ApiError;
+use wxlike_platform::error::{ApiError, PlatformError};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::validate;
 use wxlike_platform::{direct_conv_id, system_envelope};
@@ -95,12 +94,11 @@ async fn create_request(
     authed: Authed,
     ApiJson(body): ApiJson<RequestBody>,
 ) -> std::result::Result<(StatusCode, Json<RequestRow>), ApiError> {
-    // ADR-28 样板 ②「关系写」：已改造。
+    // ADR-28 样板 ②「关系写」：已改造为 async 端口。
     //
-    // 改之前：`platform.send_friend_request(..)?` 直接在 handler 的 await 上下文里
-    // 拿 `db().lock()` 跑完整事务，占住一个 tokio worker 直到 SQL 结束。
-    // 现在：整段（拉黑闸门 → 目标存在 → 复用/插入 → 双向 contact_log）作为一个
-    // 整体进 `spawn_blocking`——事务边界一点没动，动的只是它跑在哪根线程上。
+    // 域调用经平台 `with_tx` 拿 owned `StorageConnection` 执行整段事务
+    // （拉黑闸门 → 目标存在 → 复用/插入 → 双向 contact_log），handler 只 `await`，
+    // 不持有同步连接守卫跨 await。
     let message = body.message.clone().unwrap_or_default();
     let me = authed.user_id.clone();
     let note_text = message.clone();
@@ -109,7 +107,8 @@ async fn create_request(
     let to_phone = body.to_phone.clone();
     // 目标解析（user_id/handle/phone → user_id）与申请落库在同一个阻塞闭包里，
     // 解析失败经 map_target_error 变成带稳定 code 的 ApiError（400/404/429）。
-    let (req_id, to_uid, from_name) = offload_api(&state, move |p| {
+    let (req_id, to_uid, from_name) = {
+        let p = &state.service;
         let target = p
             .resolve_friend_target(
                 &me,
@@ -117,11 +116,11 @@ async fn create_request(
                 to_handle.as_deref(),
                 to_phone.as_deref(),
             )
+            .await
             .map_err(map_target_error)?;
-        let (req_id, to_uid) = p.send_friend_request(&me, &target, &note_text)?;
-        Ok((req_id, to_uid, display_name(p, &me)))
-    })
-    .await?;
+        let (req_id, to_uid) = p.send_friend_request(&me, &target, &note_text).await?;
+        Ok::<_, PlatformError>((req_id, to_uid, display_name(p, &me).await))
+    }?;
     let note = if message.is_empty() {
         format!("{from_name} 请求添加你为好友")
     } else {
@@ -134,7 +133,11 @@ async fn create_request(
         &note,
     );
     state.platform.emit(env).await;
-    let row = offload(&state, move |p| p.load_request(&req_id)).await?;
+    let row = {
+        let p = &state.service;
+        p.load_request(&req_id)
+    }
+    .await?;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
@@ -146,11 +149,11 @@ async fn accept(
     // ADR-28 样板 ②「关系写」：读请求 → 鉴权 → 好友双向行 + 两条 contact_log
     // 在同一个事务里提交，整段搬到阻塞线程池；handler 只 `await`。
     let me = authed.user_id.clone();
-    let (req, my_name) = offload(&state, move |p| {
-        let req = p.accept_request(&me, &req_id)?;
-        Ok((req, display_name(p, &me)))
-    })
-    .await?;
+    let (req, my_name) = {
+        let p = &state.service;
+        let req = p.accept_request(&me, &req_id).await?;
+        Ok::<_, PlatformError>((req, display_name(p, &me).await))
+    }?;
     let env = system_envelope(
         &direct_conv_id(&req.from_uid, &req.to_uid),
         &authed.user_id,
@@ -171,11 +174,11 @@ async fn decline(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     // ADR-28 样板 ②「关系写」：同 `accept`，decline 也是双向日志 + 状态位一个事务。
     let me = authed.user_id.clone();
-    let (req, my_name) = offload(&state, move |p| {
-        let req = p.decline_request(&me, &req_id)?;
-        Ok((req, display_name(p, &me)))
-    })
-    .await?;
+    let (req, my_name) = {
+        let p = &state.service;
+        let req = p.decline_request(&me, &req_id).await?;
+        Ok::<_, PlatformError>((req, display_name(p, &me).await))
+    }?;
     let env = system_envelope(
         &direct_conv_id(&req.from_uid, &req.to_uid),
         &authed.user_id,
@@ -191,7 +194,11 @@ async fn incoming(
     authed: Authed,
 ) -> std::result::Result<Json<Vec<RequestRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&state, move |p| p.incoming_requests(&me)).await?;
+    let rows = {
+        let p = &state.service;
+        p.incoming_requests(&me)
+    }
+    .await?;
     Ok(Json(rows))
 }
 
@@ -200,7 +207,11 @@ async fn outgoing(
     authed: Authed,
 ) -> std::result::Result<Json<Vec<RequestRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&state, move |p| p.outgoing_requests(&me)).await?;
+    let rows = {
+        let p = &state.service;
+        p.outgoing_requests(&me)
+    }
+    .await?;
     Ok(Json(rows))
 }
 
@@ -209,7 +220,11 @@ async fn list_friends(
     authed: Authed,
 ) -> std::result::Result<Json<Vec<FriendRow>>, ApiError> {
     let me = authed.user_id.clone();
-    let rows = offload(&state, move |p| p.friends(&me)).await?;
+    let rows = {
+        let p = &state.service;
+        p.friends(&me)
+    }
+    .await?;
     Ok(Json(rows))
 }
 
@@ -223,7 +238,11 @@ async fn set_remark(
     // 看它是不是在 await 上下文里占线程。
     let me = authed.user_id.clone();
     let remark = body.remark.clone();
-    offload(&state, move |p| p.set_remark(&me, &user_id, &remark)).await?;
+    {
+        let p = &state.service;
+        p.set_remark(&me, &user_id, &remark)
+    }
+    .await?;
     Ok(StatusCode::OK)
 }
 
@@ -237,12 +256,12 @@ async fn remove_friend(
     let other = validate::id(&user_id).map_err(ApiError::from)?.to_string();
     let me = authed.user_id.clone();
     let target = other.clone();
-    let (was_friend, my_name) = offload(&state, move |p| {
-        let was_friend = p.are_friends(&me, &target)?;
-        p.remove_friend(&me, &target)?;
-        Ok((was_friend, display_name(p, &me)))
-    })
-    .await?;
+    let (was_friend, my_name) = {
+        let p = &state.service;
+        let was_friend = p.are_friends(&me, &target).await?;
+        p.remove_friend(&me, &target).await?;
+        Ok::<_, PlatformError>((was_friend, display_name(p, &me).await))
+    }?;
     if was_friend {
         let env = system_envelope(
             &direct_conv_id(&authed.user_id, &other),
@@ -262,10 +281,13 @@ async fn changes(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let since = q.since.unwrap_or(0).max(0);
     let me = authed.user_id.clone();
-    let (rows, head) = offload(&state, move |p| {
-        Ok((p.changes(&me, since, 200)?, p.changes_head(&me)?))
-    })
-    .await?;
+    let (rows, head) = {
+        let p = &state.service;
+        Ok::<_, PlatformError>((
+            p.changes(&me, since, 200).await?,
+            p.changes_head(&me).await?,
+        ))
+    }?;
     Ok(Json(serde_json::json!({
         "changes": rows,
         "cursor": head,

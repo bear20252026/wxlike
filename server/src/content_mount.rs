@@ -28,6 +28,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -272,18 +273,15 @@ async fn content_action(
     }
 
     let content = Arc::clone(&state.content);
-    let action = action.clone();
-    let ran =
-        tokio::task::spawn_blocking(move || dispatch(&content, &action, &payload, &actor)).await;
+    let value = dispatch(&content, &action, &payload, &actor).await;
 
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match value {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(err) => {
             let status =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(err.body())).into_response()
         }
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 
@@ -354,8 +352,9 @@ struct PlatformReportAdapter {
     platform: PlatformState,
 }
 
+#[async_trait]
 impl ContentReportPort for PlatformReportAdapter {
-    fn create_report(
+    async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -373,6 +372,7 @@ impl ContentReportPort for PlatformReportAdapter {
             reason,
             detail,
         )
+        .await
         .map_err(|e| ContentError::Internal(format!("举报工单创建失败: {e}")))?;
         Ok(serde_json::json!({
             "ticket_id": ticket.id,
@@ -394,10 +394,11 @@ pub(crate) struct PlatformRelationGraph {
     pub(crate) platform: PlatformState,
 }
 
+#[async_trait]
 impl RelationGraph for PlatformRelationGraph {
-    fn is_friend(&self, a: &str, b: &str) -> bool {
+    async fn is_friend(&self, a: &str, b: &str) -> bool {
         // 好友专属内容：关系查询失败时保守隐藏（fail-closed），不把存储故障当成"是好友"。
-        match self.platform.are_friends(a, b) {
+        match self.platform.are_friends(a, b).await {
             Ok(is_friend) => is_friend,
             Err(err) => {
                 tracing::warn!("content relation is_friend 查询失败，按非好友隐藏: {err}");
@@ -406,10 +407,10 @@ impl RelationGraph for PlatformRelationGraph {
         }
     }
 
-    fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
+    async fn friend_group(&self, owner: &str, friend: &str) -> Option<String> {
         // 分组可见性：经关系事实端口取该好友的分组标签。查询失败或无分组均返回 None
         // （content 可见性里 None != 受众分组，天然保守隐藏）。
-        match self.platform.rel_friend_group(owner, friend) {
+        match self.platform.rel_friend_group(owner, friend).await {
             Ok(group) => group,
             Err(err) => {
                 tracing::warn!("content relation friend_group 查询失败，按无分组处理: {err}");
@@ -418,13 +419,12 @@ impl RelationGraph for PlatformRelationGraph {
         }
     }
 
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         // 双向拉黑是安全闸门：任一方向查询失败都按"已拉黑"拒绝可见性（fail-closed），
         // 不能像旧实现那样 .unwrap_or(false) 在存储故障时放行被拉黑者。
-        blocked_either_decision(
-            self.platform.is_blocked(a, b),
-            self.platform.is_blocked(b, a),
-        )
+        let forward = self.platform.is_blocked(a, b).await;
+        let reverse = self.platform.is_blocked(b, a).await;
+        blocked_either_decision(forward, reverse)
     }
 }
 
@@ -454,25 +454,29 @@ struct ContentMediaGate {
     media: Arc<MediaService>,
 }
 
+#[async_trait]
 impl MediaGate for ContentMediaGate {
-    fn owns_uploaded(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_uploaded(&self, user: &str, media_id: &str) -> bool {
         self.media
             .object(media_id)
+            .await
             .map(|o| o.owner == user)
             .unwrap_or(false)
     }
 
-    fn transcode_succeeded(&self, media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, media_id: &str) -> bool {
         // 视频发布门禁：媒体对象状态为 ready（上传/转码完成）才放行；未知/处理中 fail-closed。
         self.media
             .object(media_id)
+            .await
             .map(|o| o.status == "ready")
             .unwrap_or(false)
     }
 
-    fn image_owned(&self, user: &str, media_id: &str) -> bool {
+    async fn image_owned(&self, user: &str, media_id: &str) -> bool {
         self.media
             .object(media_id)
+            .await
             .map(|o| o.owner == user)
             .unwrap_or(false)
     }
@@ -482,15 +486,15 @@ impl MediaGate for ContentMediaGate {
 mod relation_graph_tests {
     use super::blocked_either_decision;
 
-    #[test]
-    fn blocked_either_allows_only_when_both_directions_ok_and_unblocked() {
+    #[tokio::test]
+    async fn blocked_either_allows_only_when_both_directions_ok_and_unblocked() {
         assert!(!blocked_either_decision::<&str>(Ok(false), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(true), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(false), Ok(true)));
     }
 
-    #[test]
-    fn blocked_either_fails_closed_on_any_query_error() {
+    #[tokio::test]
+    async fn blocked_either_fails_closed_on_any_query_error() {
         // 变异守卫：旧实现 .unwrap_or(false) 会在存储故障时放行；故障必须按拉黑拒绝。
         assert!(blocked_either_decision::<&str>(Err("db down"), Ok(false)));
         assert!(blocked_either_decision::<&str>(Ok(false), Err("db down")));
@@ -514,8 +518,8 @@ mod status_sweep_gate_tests {
         Arc::new(Platform::in_memory_with(opts).expect("in-memory platform"))
     }
 
-    #[test]
-    fn sweep_gate_is_closed_without_configured_admin_token() {
+    #[tokio::test]
+    async fn sweep_gate_is_closed_without_configured_admin_token() {
         let platform = platform_with_token(None);
         // 未配置 admin token：无 header 与任意 token 都必须 403（fail-closed）。
         let no_header = HeaderMap::new();
@@ -527,8 +531,8 @@ mod status_sweep_gate_tests {
         assert!(status_sweep_admin_gate(&platform, &guess).is_some());
     }
 
-    #[test]
-    fn sweep_gate_accepts_only_correct_admin_token() {
+    #[tokio::test]
+    async fn sweep_gate_accepts_only_correct_admin_token() {
         let platform = platform_with_token(Some("secret-token"));
 
         let mut wrong = HeaderMap::new();

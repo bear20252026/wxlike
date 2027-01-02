@@ -27,7 +27,7 @@ use crate::VideoState;
 ///
 /// **没有认证器时也拒绝**（fail closed）：装配层忘了装认证器是"控制面不可用"，
 /// 不是"谁都能用"。
-pub fn require_caller(policy: &VideoPolicy, headers: &HeaderMap) -> Result<String, ApiError> {
+pub async fn require_caller(policy: &VideoPolicy, headers: &HeaderMap) -> Result<String, ApiError> {
     let Some(auth) = policy.auth.as_ref() else {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
@@ -35,6 +35,7 @@ pub fn require_caller(policy: &VideoPolicy, headers: &HeaderMap) -> Result<Strin
         ));
     };
     auth.caller(headers)
+        .await
         .ok_or_else(|| ApiError::unauthorized("需要登录后才能上传或操作转码作业"))
 }
 
@@ -48,13 +49,14 @@ pub async fn guard(
     req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    require_caller(state.store.policy(), req.headers())?;
+    require_caller(state.store.policy(), req.headers()).await?;
     Ok(next.run(req).await)
 }
 
 /// 从请求头认出调用者。`None` = 没有有效凭据。
+#[async_trait::async_trait]
 pub trait VideoAuth: Send + Sync + 'static {
-    fn caller(&self, headers: &HeaderMap) -> Option<String>;
+    async fn caller(&self, headers: &HeaderMap) -> Option<String>;
 }
 
 /// 控制面（上传、建作业、查作业、重试）的准入与配额。
@@ -119,8 +121,9 @@ impl VideoPolicy {
 /// 把所有请求都算作同一个用户（见 [`VideoPolicy::trusted_local`]）。
 struct TrustedLocal(String);
 
+#[async_trait::async_trait]
 impl VideoAuth for TrustedLocal {
-    fn caller(&self, _headers: &HeaderMap) -> Option<String> {
+    async fn caller(&self, _headers: &HeaderMap) -> Option<String> {
         Some(self.0.clone())
     }
 }

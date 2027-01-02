@@ -299,12 +299,13 @@ impl OfflineStore for MemoryOffline {
 /// 投递用 `claim`（标记 `claimed_until`，不删）→ `ack`（删）/ `release`（立刻可见）。
 /// 以前是"事务里读全部 + 删全部再发"，发一半断连就把剩下的丢了（issue #10）。
 /// 未 ack 的条目在 [`LEASE_MS`] 后自动重新可见，所以进程被杀也不会吞消息。
+#[derive(Clone)]
 pub struct SqliteOffline {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     cap_per_user: usize,
     limits: OfflineLimits,
-    total_rows: AtomicUsize,
-    total_bytes: AtomicUsize,
+    total_rows: Arc<AtomicUsize>,
+    total_bytes: Arc<AtomicUsize>,
 }
 
 impl SqliteOffline {
@@ -334,11 +335,15 @@ impl SqliteOffline {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         Ok(Arc::new(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             cap_per_user: cap_per_user.max(1),
             limits,
-            total_rows: AtomicUsize::new(usize::try_from(rows).unwrap_or(usize::MAX)),
-            total_bytes: AtomicUsize::new(usize::try_from(bytes).unwrap_or(usize::MAX)),
+            total_rows: Arc::new(AtomicUsize::new(
+                usize::try_from(rows).unwrap_or(usize::MAX),
+            )),
+            total_bytes: Arc::new(AtomicUsize::new(
+                usize::try_from(bytes).unwrap_or(usize::MAX),
+            )),
         }))
     }
 
@@ -422,9 +427,8 @@ fn migrate_column(conn: &Connection, name: &str, sql: &str) -> anyhow::Result<()
     Ok(())
 }
 
-#[async_trait]
-impl OfflineStore for SqliteOffline {
-    async fn enqueue(
+impl SqliteOffline {
+    fn enqueue_blocking(
         &self,
         user: &str,
         device: Option<&str>,
@@ -470,7 +474,7 @@ impl OfflineStore for SqliteOffline {
         Ok(())
     }
 
-    async fn claim(
+    fn claim_blocking(
         &self,
         user: &str,
         device: Option<&str>,
@@ -510,7 +514,7 @@ impl OfflineStore for SqliteOffline {
         Ok(rows)
     }
 
-    async fn ack(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
+    fn ack_blocking(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
         let c = self.c();
         let removed: Option<i64> = c
             .query_row(
@@ -528,7 +532,7 @@ impl OfflineStore for SqliteOffline {
         Ok(())
     }
 
-    async fn release(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
+    fn release_blocking(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
         self.c().execute(
             "UPDATE offline_inbox SET claimed_until = 0, claim_token = '' \
              WHERE id = ?1 AND claim_token = ?2",
@@ -537,13 +541,77 @@ impl OfflineStore for SqliteOffline {
         Ok(())
     }
 
-    async fn depth(&self, user: &str) -> anyhow::Result<usize> {
+    fn depth_blocking(&self, user: &str) -> anyhow::Result<usize> {
         let n: i64 = self.c().query_row(
             "SELECT COUNT(*) FROM offline_inbox WHERE user = ?1",
             params![user],
             |r| r.get(0),
         )?;
         Ok(n.max(0) as usize)
+    }
+}
+
+/// 把同步 SQLite 离线队列调用卸到 blocking pool；MqHub 的 Tokio worker 上
+/// 不直接做 DB/文件操作（Phase A3）。
+async fn run_sqlite_offline_blocking<T, F>(store: SqliteOffline, op: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&SqliteOffline) -> anyhow::Result<T> + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || op(&store))
+        .await
+        .map_err(|err| anyhow::anyhow!("offline sqlite blocking task failed: {err}"))?
+}
+
+#[async_trait]
+impl OfflineStore for SqliteOffline {
+    async fn enqueue(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        frame: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let device = device.filter(|d| !d.is_empty()).map(str::to_owned);
+        run_sqlite_offline_blocking(store, move |store| {
+            store.enqueue_blocking(&user, device.as_deref(), frame)
+        })
+        .await
+    }
+
+    async fn claim(
+        &self,
+        user: &str,
+        device: Option<&str>,
+        limit: usize,
+    ) -> anyhow::Result<Vec<ClaimedFrame>> {
+        let store = self.clone();
+        let user = user.to_owned();
+        let device = device.filter(|d| !d.is_empty()).map(str::to_owned);
+        run_sqlite_offline_blocking(store, move |store| {
+            store.claim_blocking(&user, device.as_deref(), limit)
+        })
+        .await
+    }
+
+    async fn ack(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
+        let store = self.clone();
+        let claim_token = claim_token.to_owned();
+        run_sqlite_offline_blocking(store, move |store| store.ack_blocking(id, &claim_token)).await
+    }
+
+    async fn release(&self, id: i64, claim_token: &str) -> anyhow::Result<()> {
+        let store = self.clone();
+        let claim_token = claim_token.to_owned();
+        run_sqlite_offline_blocking(store, move |store| store.release_blocking(id, &claim_token))
+            .await
+    }
+
+    async fn depth(&self, user: &str) -> anyhow::Result<usize> {
+        let store = self.clone();
+        let user = user.to_owned();
+        run_sqlite_offline_blocking(store, move |store| store.depth_blocking(&user)).await
     }
 }
 

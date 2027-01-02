@@ -19,8 +19,8 @@
 >
 > 契约唯一真相：`integration-requests/G14/G14-0{1..5}.yaml`、`integration-requests/G14/176-admin-authn-order.yaml`、
 > `crates/admin/src/g14/mod.rs`（路由总装）、`crates/admin/tests/g14_0{1..5}_*.rs`（HTTP 契约测试）。
-> 快照状态：`docs/full-platform-delivery/progress-snapshot.json` cards[72..76] 五卡均为 `PARTIAL`
-> （PARTIAL 的剩余面主要是跨组上游端点与 G00/G16/G17 注册，不是 admin 侧缺代码，见 §6）。
+> 历史快照状态：旧 `progress-snapshot.json` 的 cards[72..76] 五卡均为 `PARTIAL`
+> （旧快照与交付目录已清理；PARTIAL 的剩余面主要是跨组上游端点与 G00/G16/G17 注册，不是 admin 侧缺代码，见 §6）。
 
 ---
 

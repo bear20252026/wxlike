@@ -21,8 +21,9 @@ use wxlike_video::{
 /// 测试用认证器：`x-test-user` 头就是身份。
 struct HeaderUser;
 
+#[async_trait::async_trait]
 impl VideoAuth for HeaderUser {
-    fn caller(&self, headers: &HeaderMap) -> Option<String> {
+    async fn caller(&self, headers: &HeaderMap) -> Option<String> {
         headers
             .get("x-test-user")?
             .to_str()
@@ -91,6 +92,7 @@ async fn anonymous_cannot_touch_jobs() {
     let store = store_with(auth_policy(), "anon");
     let job_id = store
         .submit_job(b"anon-source", "alice", None)
+        .await
         .unwrap()
         .job
         .job_id;
@@ -120,6 +122,7 @@ async fn a_cannot_operate_on_bs_job() {
     let store = store_with(auth_policy(), "owner");
     let job_id = store
         .submit_job(b"bobs-source", "bob", None)
+        .await
         .unwrap()
         .job
         .job_id;
@@ -166,10 +169,12 @@ async fn queue_quota_rejects_before_the_worker_runs() {
     for i in 0..2 {
         store
             .submit_job(format!("quota-{i}").as_bytes(), "alice", None)
+            .await
             .unwrap();
     }
     let err = store
         .submit_job(b"quota-overflow", "alice", None)
+        .await
         .expect_err("第 3 个作业必须被拒");
     let rejected = err
         .downcast_ref::<Rejected>()
@@ -177,7 +182,10 @@ async fn queue_quota_rejects_before_the_worker_runs() {
     assert_eq!(rejected.kind, RejectKind::Quota);
 
     // 另一个用户不受影响（配额是按人算的）
-    store.submit_job(b"quota-other-user", "bob", None).unwrap();
+    store
+        .submit_job(b"quota-other-user", "bob", None)
+        .await
+        .unwrap();
 }
 
 /// 磁盘预算：单用户排队字节到顶也拒绝。
@@ -186,9 +194,10 @@ async fn byte_budget_rejects_oversized_queue() {
     let mut policy = auth_policy();
     policy.max_user_bytes = 64;
     let store = store_with(policy, "bytes");
-    store.submit_job(&[7u8; 40], "alice", None).unwrap();
+    store.submit_job(&[7u8; 40], "alice", None).await.unwrap();
     let err = store
         .submit_job(&[9u8; 40], "alice", None)
+        .await
         .expect_err("超出个人字节额度必须被拒");
     assert_eq!(
         err.downcast_ref::<Rejected>().map(|r| r.kind),
@@ -202,6 +211,7 @@ async fn client_callback_url_is_refused_by_default() {
     let store = store_with(auth_policy(), "cb-default");
     let err = store
         .submit_job(b"cb-default-src", "alice", Some("https://example.com/hook"))
+        .await
         .expect_err("默认策略不接受客户端回调地址");
     assert_eq!(
         err.downcast_ref::<Rejected>().map(|r| r.kind),
@@ -221,6 +231,7 @@ async fn callback_allowlist_and_private_address_rules() {
     // 白名单内的公网域名：放行（不真的发，只看提交成功）
     let ok = store
         .submit_job(b"cb-ok", "alice", Some("https://hooks.example.com/x"))
+        .await
         .expect("白名单内的地址应当接受");
     assert_eq!(
         ok.job.callback_url.as_deref(),
@@ -230,6 +241,7 @@ async fn callback_allowlist_and_private_address_rules() {
     // 白名单外
     let err = store
         .submit_job(b"cb-evil", "alice", Some("https://evil.example.com/x"))
+        .await
         .expect_err("白名单外必须拒绝");
     assert_eq!(
         err.downcast_ref::<Rejected>().map(|r| r.kind),
@@ -239,6 +251,7 @@ async fn callback_allowlist_and_private_address_rules() {
     // 白名单内的 IP 字面量，但指向回环：默认仍拒绝
     let err = store
         .submit_job(b"cb-loop", "alice", Some("http://127.0.0.1:9000/x"))
+        .await
         .expect_err("回环地址即便在白名单里也要拒绝");
     assert_eq!(
         err.downcast_ref::<Rejected>().map(|r| r.kind),
@@ -254,6 +267,7 @@ async fn callback_allowlist_and_private_address_rules() {
     );
     store
         .submit_job(b"cb-loop-ok", "alice", Some("http://127.0.0.1:9000/x"))
+        .await
         .expect("显式允许私网时应当接受");
 }
 

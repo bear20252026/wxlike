@@ -6,13 +6,13 @@
     python3 scripts/tests/test_registry_unification.py
 
 覆盖：
-- registry.yaml 是唯一权威源：484 条、无重复 id；
-- 分面计数冻结：cmd=51（原 wxlike_cmd::CATALOG）、bridge=437（原桌面 bridge）、
-  重叠 4 条（media.upload.part/complete/cancel、video.stats），51 ∪ 437 = 484；
-- cmd 面 51 条与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 顺序一致，
-  且每条都有 cmd: 元数据块、order 为 0..50 连续；
+- registry.yaml 是唯一权威源：494 条、无重复 id；
+- 分面计数冻结：cmd=55（原 wxlike_cmd::CATALOG）、bridge=443（原桌面 bridge）、
+  重叠 4 条（media.upload.part/complete/cancel、video.stats），55 ∪ 443 - 4 = 494；
+- cmd 面 55 条与 crates/cmd/tests/contract_v1_baseline.rs 的 BASELINE_IDS 顺序一致，
+  且每条都有 cmd: 元数据块、order 为 0..54 连续；
 - gen-contract.bridge_entries() 只产出 bridge 面（437），cmd-only 不进桌面 dispatch；
-- 两个生成器 `--check` 零 diff，且 generated.rs 覆盖全部 51 个 cmd id。
+- 两个生成器 `--check` 零 diff，且 generated.rs 覆盖全部 55 个 cmd id。
 """
 
 from __future__ import annotations
@@ -32,9 +32,9 @@ GENERATED_RS = ROOT / "crates" / "cmd" / "src" / "catalog" / "generated.rs"
 BASELINE_RS = ROOT / "crates" / "cmd" / "tests" / "contract_v1_baseline.rs"
 
 # 合并前两套源的冻结规模（issue #685 验收：51 ∪ 437，交集 4）。
-EXPECTED_TOTAL = 484
-EXPECTED_CMD = 51
-EXPECTED_BRIDGE = 437
+EXPECTED_TOTAL = 494
+EXPECTED_CMD = 55
+EXPECTED_BRIDGE = 443
 EXPECTED_OVERLAP = {
     "media.upload.part",
     "media.upload.complete",
@@ -144,7 +144,7 @@ class RegistryUnificationTest(unittest.TestCase):
     def test_no_duplicate_ids_and_total_union(self):
         self.assertEqual(len(self.ids), EXPECTED_TOTAL)
         self.assertEqual(len(set(self.ids)), EXPECTED_TOTAL, "registry.yaml 存在重复 action id")
-        # 51 ∪ 437 - 4 交集 = 484。
+        # 51 ∪ 443 - 4 交集 = 490。
         self.assertEqual(
             EXPECTED_CMD + EXPECTED_BRIDGE - len(EXPECTED_OVERLAP), EXPECTED_TOTAL
         )
@@ -155,7 +155,7 @@ class RegistryUnificationTest(unittest.TestCase):
         self.assertEqual(len(cmd_set), EXPECTED_CMD)
         self.assertEqual(len(bridge_set), EXPECTED_BRIDGE)
         self.assertEqual(cmd_set & bridge_set, EXPECTED_OVERLAP)
-        # 47 条 cmd-only（原 CATALOG 独有），440 条无 surfaces 的旧 bridge 条目。
+        # 47 条 cmd-only（原 CATALOG 独有），446 条无 surfaces 的旧 bridge 条目。
         cmd_only = cmd_set - bridge_set
         self.assertEqual(len(cmd_only), EXPECTED_CMD - len(EXPECTED_OVERLAP))
         default_bridge = [e for e in self.entries if not e.get("surfaces")]
@@ -179,7 +179,7 @@ class RegistryUnificationTest(unittest.TestCase):
             self.assertIn("cmd", entry.get("surfaces", []))
 
     def test_cmd_ids_match_rust_baseline_order(self):
-        """原 wxlike_cmd::CATALOG 的 51 条 id 与顺序必须原样保留。"""
+        """原 wxlike_cmd::CATALOG 的 55 条 id 与顺序必须原样保留。"""
         text = BASELINE_RS.read_text(encoding="utf-8")
         block = re.search(
             r"const BASELINE_IDS:\s*\[&str;\s*BASELINE_COMMANDS\]\s*=\s*\[(.*?)\];",

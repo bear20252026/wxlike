@@ -12,7 +12,6 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::Result;
-use crate::model::RelationGraph;
 use crate::visibility::{moment_visible, public_content_visible, status_visible};
 use crate::Content;
 
@@ -22,15 +21,111 @@ impl Content {
     /// `kind` 取 `moment` / `article` / `video` / `status`；其它值一律 `false`。
     /// 存储错误向上传播（收藏适配器侧 `unwrap_or(false)`  fail-closed；
     /// 搜索 provider 侧映射为 Internal，不把 DB 故障伪装成"不可见"）。
-    pub fn object_visible(&self, viewer: &str, kind: &str, doc_id: &str) -> Result<bool> {
-        let conn = self.lock();
+    pub async fn object_visible(&self, viewer: &str, kind: &str, doc_id: &str) -> Result<bool> {
+        let now = self.now();
+        // 先在锁内取出行数据，释放 SQLite 守卫后再 await 关系端口，
+        // 避免在 Tokio worker 上长期持有 MutexGuard 跨等待。
+        let row = {
+            let conn = self.lock();
+            match kind {
+                "moment" => conn
+                    .query_row(
+                        "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
+                        params![doc_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .map(|(author, visibility, group, state)| Row::Moment {
+                        author,
+                        visibility,
+                        group,
+                        state,
+                    }),
+                "article" => conn
+                    .query_row(
+                        "SELECT author_id,state FROM articles WHERE id=?1",
+                        params![doc_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                    .map(|(author, state)| Row::Article { author, state }),
+                "video" => conn
+                    .query_row(
+                        "SELECT author_id,state FROM video_posts WHERE id=?1",
+                        params![doc_id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                    .map(|(author, state)| Row::Video { author, state }),
+                "status" => conn
+                    .query_row(
+                        "SELECT owner_id,audience,state,expires_at FROM statuses WHERE id=?1",
+                        params![doc_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, i64>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                    .map(|(owner, audience, state, expires_at)| Row::Status {
+                        owner,
+                        audience,
+                        state,
+                        expires_at,
+                    }),
+                _ => None,
+            }
+        };
+        let Some(row) = row else {
+            return Ok(false);
+        };
         let rel = &*self.relations;
-        match kind {
-            "moment" => moment_is_visible(&conn, rel, viewer, doc_id),
-            "article" => article_is_visible(&conn, rel, viewer, doc_id),
-            "video" => video_is_visible(&conn, rel, viewer, doc_id),
-            "status" => status_is_visible(&conn, rel, viewer, doc_id, self.now()),
-            _ => Ok(false),
+        match row {
+            Row::Moment {
+                author,
+                visibility,
+                group,
+                state,
+            } => {
+                if state != "active" {
+                    return Ok(false);
+                }
+                Ok(moment_visible(viewer, &author, &visibility, &group, rel).await)
+            }
+            Row::Article { author, state } => {
+                if state != "published" && author != viewer {
+                    return Ok(false);
+                }
+                Ok(public_content_visible(viewer, &author, rel).await)
+            }
+            Row::Video { author, state } => {
+                if state != "published" {
+                    return Ok(false);
+                }
+                Ok(public_content_visible(viewer, &author, rel).await)
+            }
+            Row::Status {
+                owner,
+                audience,
+                state,
+                expires_at,
+            } => {
+                if state != "active" || expires_at <= now {
+                    return Ok(false);
+                }
+                Ok(status_visible(viewer, &owner, &audience, rel).await)
+            }
         }
     }
 
@@ -197,111 +292,28 @@ impl Content {
     }
 }
 
-/// 朋友圈可见性：行不存在/非 active 一律 fail-closed，否则走读时可见性裁决。
-fn moment_is_visible(
-    conn: &Connection,
-    rel: &dyn RelationGraph,
-    viewer: &str,
-    doc_id: &str,
-) -> Result<bool> {
-    let row = conn
-        .query_row(
-            "SELECT author_id,visibility,audience_group,state FROM moments WHERE id=?1",
-            params![doc_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((author, visibility, group, state)) = row else {
-        return Ok(false);
-    };
-    if state != "active" {
-        return Ok(false);
-    }
-    Ok(moment_visible(viewer, &author, &visibility, &group, rel))
-}
-
-/// 文章可见性：草稿仅作者本人可见；已发布按公开内容裁决（拉黑失效）。
-fn article_is_visible(
-    conn: &Connection,
-    rel: &dyn RelationGraph,
-    viewer: &str,
-    doc_id: &str,
-) -> Result<bool> {
-    let row = conn
-        .query_row(
-            "SELECT author_id,state FROM articles WHERE id=?1",
-            params![doc_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((author, state)) = row else {
-        return Ok(false);
-    };
-    if state != "published" && author != viewer {
-        return Ok(false);
-    }
-    Ok(public_content_visible(viewer, &author, rel))
-}
-
-/// 视频可见性：仅已发布视频可按公开内容裁决（拉黑失效）。
-fn video_is_visible(
-    conn: &Connection,
-    rel: &dyn RelationGraph,
-    viewer: &str,
-    doc_id: &str,
-) -> Result<bool> {
-    let row = conn
-        .query_row(
-            "SELECT author_id,state FROM video_posts WHERE id=?1",
-            params![doc_id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()?;
-    let Some((author, state)) = row else {
-        return Ok(false);
-    };
-    if state != "published" {
-        return Ok(false);
-    }
-    Ok(public_content_visible(viewer, &author, rel))
-}
-
-/// 状态可见性：非 active 或已过期 fail-closed，否则走状态受众裁决。
-fn status_is_visible(
-    conn: &Connection,
-    rel: &dyn RelationGraph,
-    viewer: &str,
-    doc_id: &str,
-    now: i64,
-) -> Result<bool> {
-    let row = conn
-        .query_row(
-            "SELECT owner_id,audience,state,expires_at FROM statuses WHERE id=?1",
-            params![doc_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((owner, audience, state, expires_at)) = row else {
-        return Ok(false);
-    };
-    if state != "active" || expires_at <= now {
-        return Ok(false);
-    }
-    Ok(status_visible(viewer, &owner, &audience, rel))
+/// 锁内取出的可见性裁决行（不含连接守卫），释放守卫后再 await 关系端口。
+enum Row {
+    Moment {
+        author: String,
+        visibility: String,
+        group: String,
+        state: String,
+    },
+    Article {
+        author: String,
+        state: String,
+    },
+    Video {
+        author: String,
+        state: String,
+    },
+    Status {
+        owner: String,
+        audience: String,
+        state: String,
+        expires_at: i64,
+    },
 }
 
 /// 执行候选查询：`base_sql` 已含前导 WHERE 与时间窗/keyset 谓词，
@@ -382,14 +394,15 @@ mod tests {
         )
     }
 
-    #[test]
-    fn object_visibility_and_search_candidates_follow_read_time_rules() {
+    #[tokio::test]
+    async fn object_visibility_and_search_candidates_follow_read_time_rules() {
         let c = svc();
         let pub_id = c
             .moment_publish(
                 "alice",
                 &json!({"text":"rustlang alpha","visibility":"public"}),
             )
+            .await
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
@@ -399,17 +412,18 @@ mod tests {
                 "alice",
                 &json!({"text":"secretterm private","visibility":"private"}),
             )
+            .await
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
             .to_string();
 
         // 公开：陌生人可见；私密：陌生人不可见、作者可见；不存在/未知 kind fail-closed。
-        assert!(c.object_visible("bob", "moment", &pub_id).unwrap());
-        assert!(!c.object_visible("bob", "moment", &priv_id).unwrap());
-        assert!(c.object_visible("alice", "moment", &priv_id).unwrap());
-        assert!(!c.object_visible("bob", "moment", "missing").unwrap());
-        assert!(!c.object_visible("bob", "unknown", &pub_id).unwrap());
+        assert!(c.object_visible("bob", "moment", &pub_id).await.unwrap());
+        assert!(!c.object_visible("bob", "moment", &priv_id).await.unwrap());
+        assert!(c.object_visible("alice", "moment", &priv_id).await.unwrap());
+        assert!(!c.object_visible("bob", "moment", "missing").await.unwrap());
+        assert!(!c.object_visible("bob", "unknown", &pub_id).await.unwrap());
 
         // 候选只回 id+排序键；私密行也进候选（授权在 provider 层做），投影可取正文。
         let hits = c
@@ -424,16 +438,16 @@ mod tests {
 
         // 收藏权威适配器复用同一裁决；快照标签取正文。
         let auth = ContentObjectAuthority::new(Arc::clone(&c));
-        assert!(auth.visible("bob", "moment", &pub_id).unwrap());
-        assert!(!auth.visible("bob", "moment", &priv_id).unwrap());
+        assert!(auth.visible("bob", "moment", &pub_id).await.unwrap());
+        assert!(!auth.visible("bob", "moment", &priv_id).await.unwrap());
         assert_eq!(
-            auth.snapshot_label("moment", &pub_id).unwrap(),
+            auth.snapshot_label("moment", &pub_id).await.unwrap(),
             "rustlang alpha"
         );
     }
 
-    #[test]
-    fn open_with_ports_persists_to_disk() {
+    #[tokio::test]
+    async fn open_with_ports_persists_to_disk() {
         let dir = std::env::temp_dir().join(format!("wxlike-content-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("content.db");
@@ -449,6 +463,7 @@ mod tests {
                 "alice",
                 &json!({"text":"persisted moment","visibility":"public"}),
             )
+            .await
             .unwrap()["moment_id"]
                 .as_str()
                 .unwrap()
@@ -462,7 +477,7 @@ mod tests {
             Arc::new(NoopFavoriteRevoke),
         )
         .unwrap();
-        assert!(c2.object_visible("bob", "moment", &id).unwrap());
+        assert!(c2.object_visible("bob", "moment", &id).await.unwrap());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

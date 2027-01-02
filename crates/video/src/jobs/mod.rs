@@ -31,9 +31,9 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rusqlite::{params, Error as SqliteError, OptionalExtension as _, Row};
 use serde::{Deserialize, Serialize};
 use wxlike_api::{ApiError, ApiResult};
+use wxlike_sqlstore::{Error as SqlStoreError, Row};
 
 use crate::{Ingested, UploadTemp, VideoState, VideoStore};
 
@@ -296,10 +296,17 @@ impl std::fmt::Display for Rejected {
 
 impl std::error::Error for Rejected {}
 
-pub(super) fn row_to_job(row: &Row<'_>) -> Result<Job, SqliteError> {
+pub(super) fn row_to_job(row: &Row) -> Result<Job, SqlStoreError> {
     // 状态列是 TEXT：未知值说明库被别的版本写过，必须报错而不是当成 pending
-    let state = parse_state_column(row.get::<_, String>(1)?)?;
-    let callback_state = parse_callback_state_column(row.get::<_, String>(9)?)?;
+    let state = parse_state_column(row.get::<_, String>(1)?)
+        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
+    let callback_state = parse_callback_state_column(row.get::<_, String>(9)?)
+        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
+    let result = row
+        .get::<_, Option<String>>(8)?
+        .map(|text| serde_json::from_str(&text))
+        .transpose()
+        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
     Ok(Job {
         job_id: row.get(0)?,
         owner: row.get(OWNER_COLUMN)?,
@@ -310,13 +317,7 @@ pub(super) fn row_to_job(row: &Row<'_>) -> Result<Job, SqliteError> {
         updated_at: row.get(5)?,
         last_error: row.get(6)?,
         source_size: row.get::<_, i64>(7)?.max(0) as u64,
-        result: row
-            .get::<_, Option<String>>(8)?
-            .map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(|err| {
-                SqliteError::FromSqlConversionFailure(8, rusqlite::types::Type::Text, Box::new(err))
-            })?,
+        result,
         callback_state,
         callback_url: row.get(10)?,
         callback_attempts: row.get::<_, i64>(11)?.max(0) as u32,
@@ -325,17 +326,17 @@ pub(super) fn row_to_job(row: &Row<'_>) -> Result<Job, SqliteError> {
     })
 }
 
-pub(super) fn parse_state_column(text: String) -> Result<JobState, SqliteError> {
+pub(super) fn parse_state_column(text: String) -> anyhow::Result<JobState> {
     JobState::parse(&text).map_err(|err| {
         tracing::error!(column = "state", error = %err, "作业状态列不认识");
-        SqliteError::InvalidQuery
+        anyhow::anyhow!("unknown state column: {err}")
     })
 }
 
-pub(super) fn parse_callback_state_column(text: String) -> Result<CallbackState, SqliteError> {
+pub(super) fn parse_callback_state_column(text: String) -> anyhow::Result<CallbackState> {
     CallbackState::parse(&text).map_err(|err| {
         tracing::error!(column = "callback_state", error = %err, "回调状态列不认识");
-        SqliteError::InvalidQuery
+        anyhow::anyhow!("unknown callback_state column: {err}")
     })
 }
 

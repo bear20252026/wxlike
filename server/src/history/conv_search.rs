@@ -21,7 +21,7 @@ use serde::Deserialize;
 use wxlike_platform::GovernanceGate;
 
 use super::model::{message_json, secret_ttl_expired};
-use super::{authorize_conv, secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
+use super::{authorize_conv_async, secret_ttl_or_fail_closed, HistoryAuth, HistoryDeps};
 
 /// 查询串长度上限（字符数）。超长明确 400，不做静默截断——截断会让客户端
 /// 以为搜的是完整词，且不同语言下字符/字节长度不一致。
@@ -170,7 +170,7 @@ pub(crate) async fn search(
     Query(q): Query<ConvSearchQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     // 成员校验：与 /api/history 同口径，非成员 403，不泄露会话是否存在。
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
 
@@ -178,7 +178,7 @@ pub(crate) async fn search(
     let needle_lc = needle.to_lowercase();
     // #679：存储故障必须 fail-closed 上抛 500，不能像旧表达式
     // `.map(|s| s.ttl_ms).unwrap_or(0)` 那样把故障伪装成 ttl=0 而放行到期消息。
-    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id).await)?;
 
     let (items, cursor) =
         scan_conv_messages(&deps, &conv_id, &needle_lc, ttl_ms, limit, before).await?;
@@ -201,8 +201,8 @@ mod tests {
     /// 返回 `Err`，必须 fail-closed 上抛 500，绝不能像旧实现
     /// `secret_state(...).map(|s| s.ttl_ms).unwrap_or(0)` 那样折叠成 ttl=0
     /// 而把已到期的阅后即焚消息放进会话内搜索结果。
-    #[test]
-    fn conv_search_secret_ttl_storage_fault_fails_closed() {
+    #[tokio::test]
+    async fn conv_search_secret_ttl_storage_fault_fails_closed() {
         let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
         // 修复前的旧表达式：同一存储故障被伪装成 ttl=0（fail-open）。
         let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);

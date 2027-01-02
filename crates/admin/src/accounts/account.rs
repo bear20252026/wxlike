@@ -43,17 +43,20 @@ impl AccountStore {
         Ok(())
     }
 
-    pub fn add(&self, name: &str, password: &str, role: Role) -> Result<Account> {
+    pub async fn add(&self, name: &str, password: &str, role: Role) -> Result<Account> {
         Self::check_name(name)?;
         Self::check_password(password)?;
         let now = crate::read::now_ms();
         let id = wxlike_platform::random_hex(8);
         let hash = wxlike_platform::hash_argon2id(password)?;
-        let inserted = self.lock().execute(
-            "INSERT INTO admin_accounts(id, name, pw_hash, role, created_at, updated_at) \
-             VALUES(?1, ?2, ?3, ?4, ?5, ?5)",
-            params![id, name, hash, role.as_str(), now],
-        );
+        let inserted = self
+            .conn()
+            .execute(
+                "INSERT INTO admin_accounts(id, name, pw_hash, role, created_at, updated_at) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?5)",
+                params![id, name, hash, role.as_str(), now],
+            )
+            .await;
         if let Err(err) = inserted {
             if err.to_string().contains("UNIQUE constraint failed") {
                 return Err(AdminError::AccountExists);
@@ -73,18 +76,19 @@ impl AccountStore {
     }
 
     /// 一个账号都没有 = 写面全部不可用（CLI 与 `/health` 都要提示这件事）。
-    pub fn has_any_account(&self) -> Result<bool> {
+    pub async fn has_any_account(&self) -> Result<bool> {
         let n: i64 = self
-            .lock()
-            .query_row("SELECT COUNT(*) FROM admin_accounts", [], |r| r.get(0))?;
+            .conn()
+            .query_row("SELECT COUNT(*) FROM admin_accounts", [], |r| r.get(0))
+            .await?;
         Ok(n > 0)
     }
 
-    pub fn list(&self) -> Result<Vec<Account>> {
-        let c = self.lock();
+    pub async fn list(&self) -> Result<Vec<Account>> {
+        let c = self.conn();
         let sql = format!("SELECT {ACCOUNT_COLS} FROM admin_accounts ORDER BY name");
         let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map([], AccountRow::from_row)?;
+        let rows = stmt.query_map([], AccountRow::from_row).await?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?.public()?);
@@ -92,11 +96,11 @@ impl AccountStore {
         Ok(out)
     }
 
-    pub(super) fn row_by_name(&self, name: &str) -> Result<Option<AccountRow>> {
-        let c = self.lock();
+    pub(super) async fn row_by_name(&self, name: &str) -> Result<Option<AccountRow>> {
+        let c = self.conn();
         let sql = format!("SELECT {ACCOUNT_COLS} FROM admin_accounts WHERE name = ?1");
         let mut stmt = c.prepare(&sql)?;
-        let mut rows = stmt.query_map(params![name], AccountRow::from_row)?;
+        let mut rows = stmt.query_map(params![name], AccountRow::from_row).await?;
         // 只取第一行：name 上有 UNIQUE 索引，多行意味着库被手工改坏
         match rows.next() {
             None => Ok(None),
@@ -111,8 +115,8 @@ impl AccountStore {
             .transpose()
     }
 
-    pub fn account(&self, name: &str) -> Result<Option<Account>> {
-        Ok(match self.row_by_name(name)? {
+    pub async fn account(&self, name: &str) -> Result<Option<Account>> {
+        Ok(match self.row_by_name(name).await? {
             Some(r) => Some(r.public()?),
             None => None,
         })
@@ -120,47 +124,49 @@ impl AccountStore {
 
     /// 换口令同时吊销全部会话：否则旧令牌还能继续用——与平台的
     /// "重置密码即下线"是同一条要求。
-    pub fn set_password(&self, name: &str, password: &str) -> Result<Account> {
+    pub async fn set_password(&self, name: &str, password: &str) -> Result<Account> {
         Self::check_password(password)?;
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         let hash = wxlike_platform::hash_argon2id(password)?;
         let now = crate::read::now_ms();
-        {
-            let c = self.lock();
-            c.execute(
-                "UPDATE admin_accounts SET pw_hash = ?2, updated_at = ?3 WHERE id = ?1",
-                params![row.id, hash, now],
-            )?;
-            c.execute(
-                "DELETE FROM admin_sessions WHERE account_id = ?1",
-                params![row.id],
-            )?;
-        }
+        let c = self.conn();
+        c.execute(
+            "UPDATE admin_accounts SET pw_hash = ?2, updated_at = ?3 WHERE id = ?1",
+            params![row.id, hash, now],
+        )
+        .await?;
+        c.execute(
+            "DELETE FROM admin_sessions WHERE account_id = ?1",
+            params![row.id],
+        )
+        .await?;
         Ok(Account {
             updated_at: now,
             ..row.public()?
         })
     }
 
-    pub fn set_disabled(&self, name: &str, disabled: bool) -> Result<Account> {
+    pub async fn set_disabled(&self, name: &str, disabled: bool) -> Result<Account> {
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         let now = crate::read::now_ms();
-        {
-            let c = self.lock();
+        let c = self.conn();
+        c.execute(
+            "UPDATE admin_accounts SET disabled = ?2, updated_at = ?3 WHERE id = ?1",
+            params![row.id, disabled as i64, now],
+        )
+        .await?;
+        if disabled {
             c.execute(
-                "UPDATE admin_accounts SET disabled = ?2, updated_at = ?3 WHERE id = ?1",
-                params![row.id, disabled as i64, now],
-            )?;
-            if disabled {
-                c.execute(
-                    "DELETE FROM admin_sessions WHERE account_id = ?1",
-                    params![row.id],
-                )?;
-            }
+                "DELETE FROM admin_sessions WHERE account_id = ?1",
+                params![row.id],
+            )
+            .await?;
         }
         Ok(Account {
             disabled,
@@ -172,22 +178,24 @@ impl AccountStore {
     /// H-14：MFA 边界变化时，同一事务里撤销全部会话和 step-up。
     /// `g14_stepup` 是 G14 迁移建的表；AccountStore 单独打开时可能还没有它，
     /// 所以先看表是否存在，避免把“没有 step-up 表”误报成删除失败。
-    pub(super) fn revoke_mfa_bound_state(tx: &Connection, account_id: &str) -> Result<()> {
+    pub(super) async fn revoke_mfa_bound_state(tx: &Connection, account_id: &str) -> Result<()> {
         tx.execute(
             "DELETE FROM admin_sessions WHERE account_id = ?1",
             params![account_id],
-        )?;
+        )
+        .await?;
         let exists_sql = if tx.is_postgres() {
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'admin' AND table_name = 'g14_stepup'"
         } else {
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'g14_stepup'"
         };
-        let has_stepup: i64 = tx.query_row(exists_sql, [], |r| r.get(0))?;
+        let has_stepup: i64 = tx.query_row(exists_sql, [], |r| r.get(0)).await?;
         if has_stepup > 0 {
             tx.execute(
                 "DELETE FROM g14_stepup WHERE account_id = ?1",
                 params![account_id],
-            )?;
+            )
+            .await?;
         }
         Ok(())
     }

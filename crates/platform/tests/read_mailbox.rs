@@ -23,10 +23,12 @@ async fn channel_unread_ack_and_sync_over_http() {
 
     let cid = state
         .create_community(&alice, "team", 100)
+        .await
         .expect("community");
-    state.join_community(&cid, &bob).expect("join");
+    state.join_community(&cid, &bob).await.expect("join");
     let ch = state
         .create_channel(&cid, &alice, "general", "text")
+        .await
         .expect("channel");
 
     for i in 0..3 {
@@ -87,10 +89,10 @@ async fn owner_kind_is_recorded_or_derived() {
     let p = common::platform();
     let router = app(p.clone());
     let (alice, _) = signup(&router, "alice").await;
-    let g = p.create_group(&alice, "g", &[]).expect("group");
-    assert_eq!(p.owner_kind_of(&g).unwrap(), OwnerType::Group);
+    let g = p.create_group(&alice, "g", &[]).await.expect("group");
+    assert_eq!(p.owner_kind_of(&g).await.unwrap(), OwnerType::Group);
     assert_eq!(
-        p.owner_kind_of("d-alice~bob").unwrap(),
+        p.owner_kind_of("d-alice~bob").await.unwrap(),
         OwnerType::Direct,
         "直聊不需要落表，id 自带语义"
     );
@@ -168,7 +170,10 @@ async fn group_conv_mailbox_requires_membership() {
     let (bob, tb) = signup(&router, "bob").await;
     let (_eve, te) = signup(&router, "eve").await;
 
-    let g = state.create_group(&alice, "g", &[bob]).expect("group");
+    let g = state
+        .create_group(&alice, "g", &[bob])
+        .await
+        .expect("group");
 
     let (status, body) = common::call(
         &router,
@@ -196,10 +201,12 @@ async fn channel_conv_mailbox_requires_membership() {
 
     let cid = state
         .create_community(&alice, "team", 100)
+        .await
         .expect("community");
-    state.join_community(&cid, &bob).expect("join");
+    state.join_community(&cid, &bob).await.expect("join");
     let ch = state
         .create_channel(&cid, &alice, "general", "text")
+        .await
         .expect("channel");
 
     let (status, body) = common::call(

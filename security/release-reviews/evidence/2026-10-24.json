@@ -58,7 +58,7 @@
       "status": "blocked",
       "owner": "G00",
       "issue": "#80",
-      "evidence": "docs/full-platform-delivery/entry_seed.csv（331 条）",
+      "evidence": "composition/entry_seed.csv（331 条；2026-12-29 从旧交付目录迁入）",
       "notes": "有 346 条入口登记（G00-01），但没有逐条『已接线 + 有测试』的核对表；语法位置 ≠ 功能完成。G17 无法替 G00 判定"
     },
     {

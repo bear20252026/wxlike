@@ -13,6 +13,14 @@ use std::sync::Arc;
 use crate::common::PlatformRelExt;
 use wxlike_platform::{Platform, PlatformOptions, PlatformState};
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(f)
+}
+
 fn temp_db_path(tag: &str) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -38,67 +46,70 @@ fn open_node(path: &std::path::Path) -> PlatformState {
     .shared()
 }
 
-#[test]
-fn cross_node_membership_change_is_detected_via_db_version() {
+#[tokio::test]
+async fn cross_node_membership_change_is_detected_via_db_version() {
     let path = temp_db_path("cache");
     let node_a = open_node(&path);
     let node_b = open_node(&path);
 
-    let alice = node_a.register("alice", "pw").unwrap();
-    let bob = node_a.register("bob", "pw").unwrap();
-    let carol = node_a.register("carol", "pw").unwrap();
+    let alice = node_a.register("alice", "pw").await.unwrap();
+    let bob = node_a.register("bob", "pw").await.unwrap();
+    let carol = node_a.register("carol", "pw").await.unwrap();
 
     let gid = node_a
         .create_group(&alice, "g", std::slice::from_ref(&bob))
+        .await
         .unwrap();
 
     // B 节点首次读：回填本地缓存（建群时 owner+成员插入触发版本自增）。
-    let b_first = node_b.cached_members(&gid).unwrap().unwrap();
+    let b_first = node_b.cached_members(&gid).await.unwrap().unwrap();
     assert_eq!(b_first.len(), 2);
     assert_eq!(node_b.group_cache_len(), 1, "首次读回填一条缓存");
 
     // A 节点加人（触发器自增版本 + A 本地失效）；B 没有任何本地失效调用。
     let added = node_a
         .add_members(&gid, &alice, std::slice::from_ref(&carol))
+        .await
         .unwrap();
     assert_eq!(added, 1);
 
     // B 下一次读必须凭 DB 版本发现陈旧并回库，名单变为 3 人。
-    let b_after_add = node_b.cached_members(&gid).unwrap().unwrap();
+    let b_after_add = node_b.cached_members(&gid).await.unwrap().unwrap();
     assert_eq!(b_after_add.len(), 3, "B 节点应跨节点看到 A 的加人");
     assert!(b_after_add.contains(&carol));
     // 条目原地更新（map len 仍为 1），不是重复插入。
     assert_eq!(node_b.group_cache_len(), 1);
 
     // A 踢人（bob）；B 再次凭版本看到 2 人且不含 bob。
-    node_a.remove_member(&gid, &alice, &bob).unwrap();
-    let b_after_remove = node_b.cached_members(&gid).unwrap().unwrap();
+    node_a.remove_member(&gid, &alice, &bob).await.unwrap();
+    let b_after_remove = node_b.cached_members(&gid).await.unwrap().unwrap();
     assert_eq!(b_after_remove.len(), 2);
     assert!(!b_after_remove.contains(&bob));
     assert!(b_after_remove.contains(&carol));
 
     // 非群会话（DM id）在两个节点都保持 None 语义，不被版本查询误判成空群。
-    assert_eq!(node_b.cached_members("d-alice~bob").unwrap(), None);
+    assert_eq!(node_b.cached_members("d-alice~bob").await.unwrap(), None);
 
     drop(node_a);
     drop(node_b);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
-#[test]
-fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates() {
+#[tokio::test]
+async fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates() {
     let path = temp_db_path("conc");
     let node_a = Arc::new(open_node(&path));
     let node_b = Arc::new(open_node(&path));
 
-    let alice = node_a.register("alice", "pw").unwrap();
-    let bob = node_a.register("bob", "pw").unwrap();
-    let carol = node_a.register("carol", "pw").unwrap();
+    let alice = node_a.register("alice", "pw").await.unwrap();
+    let bob = node_a.register("bob", "pw").await.unwrap();
+    let carol = node_a.register("carol", "pw").await.unwrap();
     let gid = node_a
         .create_group(&alice, "g", std::slice::from_ref(&bob))
+        .await
         .unwrap();
     // 预热 B 缓存。
-    assert!(node_b.cached_members(&gid).unwrap().is_some());
+    assert!(node_b.cached_members(&gid).await.unwrap().is_some());
 
     std::thread::scope(|s| {
         // 读线程：B 上反复读，任何一次都不得 panic，且群始终至少有 owner。
@@ -106,11 +117,13 @@ fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates() {
             let b = Arc::clone(&node_b);
             let gid = gid.clone();
             s.spawn(move || {
-                for _ in 0..100 {
-                    if let Some(members) = b.cached_members(&gid).unwrap() {
-                        assert!(!members.is_empty());
+                block_on(async move {
+                    for _ in 0..100 {
+                        if let Some(members) = b.cached_members(&gid).await.unwrap() {
+                            assert!(!members.is_empty());
+                        }
                     }
-                }
+                })
             });
         }
 
@@ -119,19 +132,23 @@ fn concurrent_readers_on_second_node_stay_consistent_while_first_mutates() {
         let gid = gid.clone();
         let alice = alice.clone();
         s.spawn(move || {
-            for i in 0..30 {
-                if i % 2 == 0 {
-                    let _ = a.add_members(&gid, &alice, std::slice::from_ref(&carol));
-                } else {
-                    let _ = a.remove_member(&gid, &alice, &carol);
+            block_on(async move {
+                for i in 0..30 {
+                    if i % 2 == 0 {
+                        a.add_members(&gid, &alice, std::slice::from_ref(&carol))
+                            .await
+                            .unwrap();
+                    } else {
+                        a.remove_member(&gid, &alice, &carol).await.unwrap();
+                    }
                 }
-            }
+            });
         });
     });
 
     // 写线程结束后无并发写入：B 最终读到的名单必须与 A/DB 完全一致。
-    let final_b = node_b.cached_members(&gid).unwrap().unwrap();
-    let final_a = node_a.cached_members(&gid).unwrap().unwrap();
+    let final_b = node_b.cached_members(&gid).await.unwrap().unwrap();
+    let final_a = node_a.cached_members(&gid).await.unwrap().unwrap();
     assert_eq!(final_b, final_a, "B 最终必须与 A/DB 名单一致");
 
     drop(node_a);

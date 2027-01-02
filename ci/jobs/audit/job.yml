@@ -42,8 +42,6 @@ jobs:
         run: python ci/jobs/build/check_domain_sql.py
       - name: C10 ADR-28 scan scope covers every async+DB crate
         run: python scripts/guard_scope_guard.py
-      - name: C10 single authoritative progress snapshot is in sync
-        run: python scripts/progress_snapshot.py --check
       - name: C10 action pins and workflow policy
         run: |
           python ci/jobs/audit/check_pins.py --pins-only

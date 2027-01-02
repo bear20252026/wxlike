@@ -10,7 +10,7 @@
  *  2) CSS 源契约：紧凑媒体段不得再 display:none，Rail 固定窄栏宽度且内部可滚动；
  *     ≤559 不得把 .wx-body 改成 column 把 Rail 压成顶栏；macOS 共享样式有可见性锁。
  *  3) 溢出占位：jsdom 不做真实布局（scrollWidth/clientWidth 均为 0），这里仅断言
- *     不出现反向溢出；真实像素测量由 chromium 布局脚本证据（artifacts/agent-reports）补充，
+ *     不出现反向溢出；真实像素测量由 chromium 布局脚本证据补充，
  *     不在此伪造浏览器布局结果。
  */
 import { readFileSync } from "node:fs";

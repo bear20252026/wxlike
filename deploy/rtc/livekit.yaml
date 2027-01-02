@@ -1,0 +1,14 @@
+# LiveKit SFU sidecar（本地 / 生产可选 profile `rtc`）。
+# 凭据不进本文件：由 compose 的 LIVEKIT_KEYS 环境变量注入
+# （`WXLIKE_LIVEKIT_API_KEY` : `WXLIKE_LIVEKIT_API_SECRET`）。
+# 生产经公网/NAT 部署时把 use_external_ip 改为 true，并把 7881/tcp 与
+# 50000-50100/udp 映射到宿主机可达地址；客户端的 WXLIKE_LIVEKIT_URL
+# 必须指向它实际能访问的 ws(s):// 地址。
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50100
+  use_external_ip: false
+logging:
+  level: info

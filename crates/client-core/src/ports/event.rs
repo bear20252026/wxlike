@@ -27,7 +27,7 @@ pub fn event_kind_for<E: EnvelopeShape + ?Sized>(env: &E) -> EventKind {
         return EventKind::MessageRecalled;
     }
     match env.custom_kind() {
-        Some(kind) if kind.starts_with("call.") => EventKind::CallSignal,
+        Some(kind) if kind.starts_with("call.") || kind == "rtc-signal" => EventKind::CallSignal,
         Some("typing") => EventKind::Typing,
         Some("presence") => EventKind::Presence,
         Some("member.changed") => EventKind::MemberChanged,
@@ -59,4 +59,46 @@ macro_rules! impl_envelope_shape {
             }
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Shape {
+        receipt: bool,
+        recall: bool,
+        custom: Option<&'static str>,
+    }
+
+    impl EnvelopeShape for Shape {
+        fn is_read_receipt(&self) -> bool {
+            self.receipt
+        }
+        fn is_recall(&self) -> bool {
+            self.recall
+        }
+        fn custom_kind(&self) -> Option<&str> {
+            self.custom
+        }
+    }
+
+    fn custom(kind: &'static str) -> Shape {
+        Shape {
+            receipt: false,
+            recall: false,
+            custom: Some(kind),
+        }
+    }
+
+    #[test]
+    fn rtc_signal_custom_kind_maps_to_call_signal() {
+        assert_eq!(event_kind_for(&custom("rtc-signal")), EventKind::CallSignal);
+        assert_eq!(
+            event_kind_for(&custom("call.signal")),
+            EventKind::CallSignal
+        );
+        assert_eq!(event_kind_for(&custom("typing")), EventKind::Typing);
+        assert_eq!(event_kind_for(&custom("text")), EventKind::MessageNew);
+    }
 }

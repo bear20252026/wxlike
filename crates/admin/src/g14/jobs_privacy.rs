@@ -9,7 +9,6 @@ use axum::Json;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::jobs::{JobFilter, JobState, PrivacyKind};
-use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::helpers::{new_trace, qint, qstr, qusize, read_role, write_caller};
@@ -27,17 +26,14 @@ pub(super) async fn list_jobs(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let page = offload(move || {
-        read_role(&app, &incoming, Resource::Job, &t)?;
-        let filter = JobFilter {
-            kind: qstr(&q, "kind"),
-            state: qstr(&q, "state").and_then(|v| JobState::parse(&v)),
-            limit: qusize(&q, "limit"),
-            offset: qint(&q, "offset"),
-        };
-        app.g14().jobs.list(&filter)
-    })
-    .await?;
+    read_role(&app, &incoming, Resource::Job, &t).await?;
+    let filter = JobFilter {
+        kind: qstr(&q, "kind"),
+        state: qstr(&q, "state").and_then(|v| JobState::parse(&v)),
+        limit: qusize(&q, "limit"),
+        offset: qint(&q, "offset"),
+    };
+    let page = app.g14().jobs.list(&filter).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "page": page}),
     ))
@@ -50,13 +46,12 @@ pub(super) async fn retry_job(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let job = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Job, Action::Write, &t)?;
-        app.g14()
-            .jobs
-            .retry(&caller.session.actor, caller.session.role, &t, &id)
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Job, Action::Write, &t).await?;
+    let job = app
+        .g14()
+        .jobs
+        .retry(&caller.session.actor, caller.session.role, &t, &id)
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "job": job}),
     ))
@@ -69,13 +64,12 @@ pub(super) async fn cancel_job(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let job = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Job, Action::Write, &t)?;
-        app.g14()
-            .jobs
-            .cancel(&caller.session.actor, caller.session.role, &t, &id)
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Job, Action::Write, &t).await?;
+    let job = app
+        .g14()
+        .jobs
+        .cancel(&caller.session.actor, caller.session.role, &t, &id)
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "job": job}),
     ))
@@ -124,16 +118,17 @@ pub(super) async fn list_privacy(
     incoming: auth::AdminAuth,
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    // 分页参数在进 blocking 池前先校验：非法参数直接 400，不碰库、不写审计。
+    // 分页参数在进阻塞池前先校验：非法参数直接 400，不碰库、不写审计。
     let (limit, offset) = privacy_page_params(&q)?;
     let trace = new_trace();
     let t = trace.clone();
-    let page = offload(move || {
-        read_role(&app, &incoming, Resource::Privacy, &t)?;
-        let user = qstr(&q, "user_id");
-        app.g14().privacy.list_page(user.as_deref(), limit, offset)
-    })
-    .await?;
+    read_role(&app, &incoming, Resource::Privacy, &t).await?;
+    let user = qstr(&q, "user_id");
+    let page = app
+        .g14()
+        .privacy
+        .list_page(user.as_deref(), limit, offset)
+        .await?;
     // 兼容旧前端：旧版只认顶层 `requests`（当前页行）。新前端读 `page.rows/total`。
     // 两个字段同时返回，老调用方不破坏；`requests` 不是全量，只是本页 rows。
     let requests = page.rows.clone();
@@ -150,7 +145,7 @@ pub(super) async fn request_privacy(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t).await?;
     let kind = PrivacyKind::parse(&body.kind)
         .ok_or_else(|| AdminError::bad_input("kind 只能是 export 或 delete"))?;
     let action = match kind {
@@ -184,7 +179,7 @@ pub(super) async fn refresh_privacy(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    read_role(&app, &incoming, Resource::Privacy, &t)?;
+    read_role(&app, &incoming, Resource::Privacy, &t).await?;
     let request = app.g14().privacy.refresh(&id).await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
@@ -200,7 +195,7 @@ pub(super) async fn fulfill_privacy(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Privacy, Action::Write, &t).await?;
     let actor = caller.session.actor.clone();
     let role = caller.session.role;
     let request = app
@@ -226,7 +221,7 @@ pub(super) async fn download_privacy(
     let token = qstr(&q, "token")
         .ok_or_else(|| AdminError::bad_input("缺少 token：用申请时返回的 download_token"))?;
     let id_for_name = id.clone();
-    let (request, bytes) = offload(move || app.g14().privacy.claim(&id, &token)).await?;
+    let (request, bytes) = app.g14().privacy.claim(&id, &token).await?;
     let filename = format!("wxlike-privacy-{}-{id_for_name}.json", request.kind);
     Ok((
         [

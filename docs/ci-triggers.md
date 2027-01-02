@@ -462,7 +462,7 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
 
 - **audit 拆分（优化 5）**：单 `audit` 拆为 `audit-python`（`if: rust == 'true' || ci == 'true'`，
   纯 Python/静态守卫：quality-gate --diff、check_domain_sql、guard_scope_guard、
-  progress_snapshot、check_pins（--pins-only + 全量）、check_integration_requests、compose
+  check_pins（--pins-only + 全量）、check_integration_requests、compose
   --check --check-live、`ci/jobs/tests` + `scripts/tests`、check-native-shell）与
   `audit-rust`（`if: rust == 'true'`：typos、cargo deny、cargo metadata 根/desktop、
   dep_graph_guard、cargo audit 根/desktop）。`gate.needs` 与
@@ -475,7 +475,9 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
 - **test 分片（优化 4）**：`test` matrix 增加 `shard: [0, 1]`，显示名 `test (<os>, shard <n>)`；
   quick 档 changed-package 列表由 `ci/jobs/build/shard_packages.py` 轮转分片并行（并集=全部、
   交集为空；空分片显式成功，坏 JSON 非 0）；full 档仅 shard 0 跑一次
-  `cargo test --workspace --locked`，shard 1 为显式 no-op（不重复全量）。`gate` 仍按 job id
+  `cargo test --workspace --locked`，shard 1 为显式 no-op（不重复全量），且
+  `runs-on` 固定改到 `ubuntu-latest`，避免 no-op 腿占用 macOS/Windows runner
+  排队后被容量取消、连带拖红 gate。`gate` 仍按 job id
   `test` 聚合，job 结果取所有 matrix 腿汇总。
 - **pg-migration 迁移归并（优化 3）**：full 档 `pg-migration` 内联的 M010–M024 DDL + 断言步骤
   归并为调用 quick 档同款 `scripts/pg_apply_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源；

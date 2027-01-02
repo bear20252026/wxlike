@@ -75,24 +75,6 @@ impl DirectPrivacyPort {
             token: token.into(),
         }
     }
-
-    async fn run<T, F>(&self, f: F) -> Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(
-                &wxlike_platform::PlatformState,
-                &str,
-            ) -> std::result::Result<T, wxlike_platform::ApiError>
-            + Send
-            + 'static,
-    {
-        let platform = self.platform.clone();
-        let token = self.token.clone();
-        tokio::task::spawn_blocking(move || f(&platform, &token))
-            .await
-            .map_err(|err| AdminError::upstream(0, format!("隐私任务被终止: {err}")))?
-            .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
-    }
 }
 
 #[async_trait]
@@ -107,13 +89,12 @@ impl PrivacyPort for DirectPrivacyPort {
     ) -> Result<DomainPrivacyJob> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(target)?;
-        let (actor, reason, trace) = (actor.to_string(), reason.to_string(), trace.to_string());
-        let kind_str = kind.as_str().to_string();
+        let kind_str = kind.as_str();
         let body = self
-            .run(move |p, token| {
-                p.admin_privacy_start_direct(token, &target, &kind_str, &actor, &reason, &trace)
-            })
-            .await?;
+            .platform
+            .admin_privacy_start_direct(&self.token, &target, kind_str, actor, reason, trace)
+            .await
+            .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))?;
         job_from(body)
     }
 
@@ -122,8 +103,10 @@ impl PrivacyPort for DirectPrivacyPort {
         let target = crate::target::check_target(target)?;
         let job_id = crate::target::check_target(job_id)?;
         let body = self
-            .run(move |p, token| p.admin_privacy_job_direct(token, &target, &job_id))
-            .await?;
+            .platform
+            .admin_privacy_job_direct(&self.token, &target, &job_id)
+            .await
+            .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))?;
         job_from(body)
     }
 

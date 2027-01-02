@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use wxlike_ledger::Money;
 
 use crate::error::{CommerceError, Result};
@@ -43,17 +44,19 @@ impl Entropy for OsEntropy {
 }
 
 /// 群成员校验。G02 合并前用冻结 fixture 实现，生产必须注入真实端口。
+#[async_trait]
 pub trait GroupMembership: Send + Sync {
     /// `user` 是否是 `conversation` 的当前成员。
-    fn is_member(&self, conversation: &str, user: &str) -> Result<bool>;
+    async fn is_member(&self, conversation: &str, user: &str) -> Result<bool>;
 }
 
 /// 默认拒绝：没有注入真实成员端口时，红包创建/领取失败关闭。
 #[derive(Debug, Default)]
 pub struct DenyAllMembership;
 
+#[async_trait]
 impl GroupMembership for DenyAllMembership {
-    fn is_member(&self, _conversation: &str, _user: &str) -> Result<bool> {
+    async fn is_member(&self, _conversation: &str, _user: &str) -> Result<bool> {
         Ok(false)
     }
 }

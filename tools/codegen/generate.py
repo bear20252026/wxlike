@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""契约生成器：**一次生成，三端同源**。
+"""契约生成器：**一次生成，多端同源**（TS / Swift / Kotlin，Dart 已退役删除）。
 
     python tools/codegen/generate.py            # 生成到 tools/codegen/out/
     python tools/codegen/generate.py --check    # 干净 checkout 上必须无 diff
@@ -9,7 +9,6 @@
 
     out/manifest.json     schema 版本 + 源文件摘要（生成物的"出生证明"）
     out/ts/contract.ts    TypeScript 类型 + 解码器
-    out/dart/contract.dart Dart 类型 + 解码器
     out/swift/Contract.swift Swift 类型 + 解码器（iOS 原生壳消费，D5）
     out/kotlin/Contract.kt   Kotlin 类型 + 解码器（Android 原生壳消费，D5）
     out/actions.json      Action Catalog → CLI / MCP 描述
@@ -18,8 +17,8 @@
 
 1. **生成物不手改**。改了会在下一次 `--check` 里被冲掉，并且 CI 会红。
 2. **每个产物头部都带 schema 版本与摘要**。摘要对不上 = 产物比契约旧。
-3. **未知 action / 未知枚举必须能安全失败**：TS 返回 `null`、Dart 返回
-   `null`，调用方据此跳过——而不是抛异常把整条流打断。
+3. **未知 action / 未知枚举必须能安全失败**：TS 返回 `null`、Swift/Kotlin 返回
+   `nil`/`null`，调用方据此跳过——而不是抛异常把整条流打断。
 
 依赖：PyYAML（与 scripts/gen-contract.py 同一依赖；CI 契约作业已安装）。
 
@@ -291,7 +290,6 @@ def emit_rust_catalog(cmds: list[dict]) -> str:
 _PARAM_TS = {"Str": "string", "Int": "number", "NonNegativeInt": "number", "Bool": "boolean", "StrList": "string[]"}
 _PARAM_SWIFT = {"Str": "String", "Int": "Int", "NonNegativeInt": "Int", "Bool": "Bool", "StrList": "[String]"}
 _PARAM_KOTLIN = {"Str": "String", "Int": "Long", "NonNegativeInt": "Long", "Bool": "Boolean", "StrList": "List<String>"}
-_PARAM_DART = {"Str": "String", "Int": "int", "NonNegativeInt": "int", "Bool": "bool", "StrList": "List<String>"}
 
 
 def _str_lit(text: str, lang: str = "swift") -> str:
@@ -299,10 +297,9 @@ def _str_lit(text: str, lang: str = "swift") -> str:
 
     参数 note 含中文与标点（可能有引号/反斜杠/换行），统一转义，避免生成的
     源码被一个裸引号截断。此外按语言防**插值**（2026-11-16 审计）：
-    * Dart 双引号串里 ``$`` 触发插值（``$name`` / ``${expr}``）→ 转义成 ``\\$``；
     * Swift 双引号串里 ``\\(expr)`` 触发插值 → 反斜杠已先转义成 ``\\\\``，
       ``\\(`` 变成 ``\\\\(`` 即字面量，无需额外处理；
-    * Kotlin 双引号串里 ``$`` 也触发插值 → 同 Dart 转义 ``\\$``。
+    * Kotlin 双引号串里 ``$`` 触发插值 → 转义成 ``\\$``。
     """
     out = (
         text.replace("\\", "\\\\")
@@ -311,7 +308,7 @@ def _str_lit(text: str, lang: str = "swift") -> str:
         .replace("\r", "\\r")
         .replace("\t", "\\t")
     )
-    if lang in ("dart", "kotlin"):
+    if lang == "kotlin":
         out = out.replace("$", "\\$")
     return out
 
@@ -454,149 +451,8 @@ export function decodeCoreFrame(raw: unknown): CoreFrame | null {
     return "\n".join(parts) + "\n"
 
 
-def dart_type(schema: dict) -> str:
-    if "enum" in schema:
-        return "String"
-    kind = schema.get("type")
-    if kind == "string":
-        return "String"
-    if kind == "integer":
-        return "int"
-    if kind == "boolean":
-        return "bool"
-    if kind == "object":
-        return "Map<String, dynamic>"
-    return "dynamic"
-
-
-def dart_class(name: str, schema: dict) -> str:
-    required = set(schema.get("required", []))
-    fields = schema.get("properties", {})
-    lines = [f"class {name} {{"]
-    for field, spec in fields.items():
-        kind = dart_type(spec)
-        lines.append(f"  final {kind}{'?' if field not in required else ''} {field};")
-    lines.append("")
-    lines.append(f"  const {name}({{")
-    for field in fields:
-        lines.append(f"    this.{field},")
-    lines.append("  });")
-    lines.append("")
-    lines.append(f"  factory {name}.fromJson(Map<String, dynamic> json) {{")
-    lines.append(f"    return {name}(")
-    for field, spec in fields.items():
-        kind = dart_type(spec)
-        if kind == "int":
-            # JSON 里数字字段可能是 int；金额/序列号是字符串，单独处理
-            lines.append(f"      {field}: json['{field}'] as int?,")
-        elif kind == "Map<String, dynamic>":
-            lines.append(
-                f"      {field}: json['{field}'] as Map<String, dynamic>?,"
-            )
-        elif kind == "bool":
-            lines.append(f"      {field}: json['{field}'] as bool?,")
-        else:
-            lines.append(f"      {field}: json['{field}'] as String?,")
-    lines.append("    );")
-    lines.append("  }")
-    lines.append("")
-    lines.append("  Map<String, dynamic> toJson() => {")
-    for field in fields:
-        lines.append(f"    '{field}': {field},")
-    lines.append("  };")
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def emit_dart(schemas: dict[str, dict], digest: str, actions: list[dict]) -> str:
-    parts = [header("//", digest), "", "// ignore_for_file: unused_field", ""]
-    parts.append(f"const String schemaVersion = '{SCHEMA_VERSION}';")
-    parts.append(f"const String contractVersion = '{CONTRACT_VERSION}';")
-    parts.append(f"const String schemaDigest = '{digest}';")
-    parts.append("")
-    parts.append(dart_class("Money", schemas["money.schema.json"]))
-    parts.append("")
-    parts.append(dart_class("DomainError", schemas["error.schema.json"]))
-    parts.append("")
-    action_defs = schemas["action.schema.json"]["definitions"]
-    parts.append(dart_class("ActionRequest", action_defs["ActionRequest"]))
-    parts.append("")
-    parts.append(dart_class("ActionResult", action_defs["ActionResult"]))
-    parts.append("")
-    parts.append(dart_class("EventEnvelope", schemas["event.schema.json"]))
-    parts.append("")
-    parts.append("/// 已登记的命令（与 crates/cmd 的目录同源）。")
-    parts.append("const Map<String, String> actionCapabilities = {")
-    for action in actions:
-        parts.append(f"  '{action['id']}': '{action['capability']}',")
-    parts.append("};")
-    parts.append("")
-    parts.append("/// 一条命令参数的规格（与 crates/cmd 的 Param 声明同源）。")
-    parts.append("class ParamSpec {")
-    parts.append("  final String name;")
-    parts.append("  final String type;")
-    parts.append("  final bool required;")
-    parts.append("  final String note;")
-    parts.append("  const ParamSpec(this.name, this.type, this.required, this.note);")
-    parts.append("}")
-    parts.append("")
-    parts.append("/// 逐命令的参数规格。")
-    parts.append("const Map<String, List<ParamSpec>> actionParams = {")
-    for action in actions:
-        if not action["params"]:
-            parts.append(f"  '{action['id']}': [],")
-            continue
-        specs = ", ".join(
-            f'ParamSpec(\'{p["name"]}\', \'{_PARAM_DART[p["type"]]}\', {"true" if p["required"] else "false"}, "{_str_lit(p["note"], "dart")}")'
-            for p in action["params"]
-        )
-        parts.append(f"  '{action['id']}': [{specs}],")
-    parts.append("};")
-    parts.append("")
-    parts.append(
-        """/// 解码一条命令结果；未知 status 返回 null（跳过，不抛）。
-ActionResult? decodeActionResult(Object? raw) {
-  if (raw is! Map<String, dynamic>) return null;
-  final status = raw['status'];
-  if (status != 'ok' && status != 'empty' && status != 'failed') return null;
-  if (raw['action_id'] is! String) return null;
-  return ActionResult.fromJson(raw);
-}
-
-/// 金额：字符串 → BigInt（Dart web 上 int 是 double，必须走 BigInt）。
-BigInt moneyToMinor(Money money) => BigInt.parse(money.minor!);
-
-/// 这条命令认不认识。
-bool isKnownAction(String actionId) => actionCapabilities.containsKey(actionId);
-
-/// 解码一条 FFI 帧（S2）；未知 kind 返回 null（跳过，不抛）。
-/// result 帧把规范 ActionResult 整个 flatten，decodeActionResult 可直接解。
-/// 返回规范化 Map：result 帧含 kind/request_id + ActionResult 字段。
-Map<String, dynamic>? decodeCoreFrame(Object? raw) {
-  if (raw is! Map<String, dynamic>) return null;
-  final kind = raw['kind'];
-  if (kind == 'result') {
-    final result = decodeActionResult(raw);
-    if (result == null || raw['request_id'] is! String) return null;
-    return {'kind': 'result', 'request_id': raw['request_id'], ...result.toJson()};
-  }
-  if (kind == 'error') {
-    if (raw['request_id'] is! String || raw['error'] is! Map<String, dynamic>) return null;
-    return {'kind': 'error', 'request_id': raw['request_id'], 'error': raw['error'], 'retryable': raw['retryable'] == true};
-  }
-  if (kind == 'fatal') {
-    if (raw['message'] is! String) return null;
-    return {'kind': 'fatal', 'message': raw['message']};
-  }
-  return null;
-}
-"""
-    )
-    return "\n".join(parts) + "\n"
-
-
 def swift_type(schema: dict) -> str:
-    # 枚举在 JSON 上仍是字符串（与 TS/Dart 同口径），不另造 Swift enum：
+    # 枚举在 JSON 上仍是字符串（与 TS 同口径），不另造 Swift enum：
     # 服务端先上线新码、旧客户端后升级是常态，String 才能"解出来再跳过"。
     if "enum" in schema:
         return "String"
@@ -683,7 +539,7 @@ def emit_swift(schemas: dict[str, dict], digest: str, actions: list[dict]) -> st
         """/// 解码一条命令结果；未知 status 返回 nil（跳过，不抛）。
 ///
 /// 服务端先上线新状态、旧客户端后升级是常态：这时候应当"跳过并记一笔"，
-/// 不是抛异常把整条渲染链打断。与 TS/Dart 的 decodeActionResult 同语义。
+/// 不是抛异常把整条渲染链打断。与 TS 的 decodeActionResult 同语义。
 public func decodeActionResult(_ raw: Any?) -> ActionResult? {
     guard let value = raw as? [String: Any] else { return nil }
     guard let actionId = value["action_id"] as? String else { return nil }
@@ -810,7 +666,7 @@ def emit_kotlin(schemas: dict[str, dict], digest: str, actions: list[dict]) -> s
         """// 解码一条命令结果；未知 status 返回 null（跳过，不抛）。
 //
 // 服务端先上线新状态、旧客户端后升级是常态：这时候应当"跳过并记一笔"，
-// 不是抛异常把整条渲染链打断。与 TS/Dart 的 decodeActionResult 同语义。
+// 不是抛异常把整条渲染链打断。与 TS 的 decodeActionResult 同语义。
 fun decodeActionResult(raw: Any?): ActionResult? {
     val value = raw as? Map<*, *> ?: return null
     val actionId = value["action_id"] as? String ?: return null
@@ -892,7 +748,6 @@ def build_outputs() -> dict[pathlib.Path, str]:
     actions = parse_catalog()
     outputs = {
         OUT_DIR / "ts" / "contract.ts": emit_ts(schemas, digest, actions),
-        OUT_DIR / "dart" / "contract.dart": emit_dart(schemas, digest, actions),
         OUT_DIR / "swift" / "Contract.swift": emit_swift(schemas, digest, actions),
         OUT_DIR / "kotlin" / "Contract.kt": emit_kotlin(schemas, digest, actions),
         OUT_DIR / "actions.json": emit_actions(actions, digest),
@@ -900,7 +755,6 @@ def build_outputs() -> dict[pathlib.Path, str]:
             digest,
             [
                 "ts/contract.ts",
-                "dart/contract.dart",
                 "swift/Contract.swift",
                 "kotlin/Contract.kt",
                 "actions.json",

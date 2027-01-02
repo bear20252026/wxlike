@@ -9,6 +9,7 @@ async fn login_flow_and_totp_self_service() {
     let router = app.router();
     app.accounts()
         .add("ops-flow", PW, Role::Superadmin)
+        .await
         .unwrap();
 
     // 口令错：401，且不区分"账号不存在"
@@ -196,7 +197,7 @@ async fn login_flow_and_totp_self_service() {
 async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
     let (_dir, _p, app, _base) = live("d3-disable").await;
     let router = app.router();
-    let token = login_mfa(&app, "ops-doomed", Role::Superadmin);
+    let token = login_mfa(&app, "ops-doomed", Role::Superadmin).await;
     let (status, _) = call(
         &router,
         req(
@@ -208,7 +209,10 @@ async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    app.accounts().set_disabled("ops-doomed", true).unwrap();
+    app.accounts()
+        .set_disabled("ops-doomed", true)
+        .await
+        .unwrap();
     let (status, body) = call(
         &router,
         req(
@@ -238,11 +242,12 @@ async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
 async fn password_rotation_revokes_sessions() {
     let (_dir, _p, app, _base) = live("d3-rotate").await;
     let router = app.router();
-    let token = login(&app, "ops-rotate", Role::Moderator);
+    let token = login(&app, "ops-rotate", Role::Moderator).await;
     let (status, _) = call(&router, req("GET", "/api/stats", None, Some(&token))).await;
     assert_eq!(status, StatusCode::OK);
     app.accounts()
         .set_password("ops-rotate", "a-brand-new-long-pass")
+        .await
         .unwrap();
     let (status, _) = call(&router, req("GET", "/api/stats", None, Some(&token))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "换口令必须下线全部会话");
@@ -266,11 +271,15 @@ async fn account_name_rules_are_enforced_over_http_too() {
     let read = wxlike_admin::PlatformRead::open(&app.config().platform_db).unwrap();
     assert_eq!(read.open_mode(), "read_only");
     for bad in ["has space", "带中文", "ops\r\nX-Evil: 1"] {
-        let err = app.accounts().add(bad, PW, Role::Viewer).unwrap_err();
+        let err = app.accounts().add(bad, PW, Role::Viewer).await.unwrap_err();
         assert!(
             err.to_string().contains("ASCII") || err.to_string().contains("空白"),
             "{bad:?} 应该被拒: {err}"
         );
     }
-    assert!(app.accounts().add("legit-name_1", PW, Role::Viewer).is_ok());
+    assert!(app
+        .accounts()
+        .add("legit-name_1", PW, Role::Viewer)
+        .await
+        .is_ok());
 }

@@ -11,6 +11,8 @@ wxlike-core = { path = "../core" }
 wxlike-content = { path = "../features/content" }
 tantivy = "0.27"
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
+tokio = { workspace = true }

@@ -6,14 +6,17 @@ export function isTauri(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
-
-async function invokeCmd<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T | null> {
+/**
+ * 统一经 typed CoreClient 调 platform.* action；宿主不存在或 action 失败返回 null。
+ * 旧 raw-IPC `win_control` / `win_state` / `mac_*` 已全部退役，这里不再 invoke 裸命令。
+ */
+export async function callPlatformAction<T = unknown>(
+  action: ActionId,
+  params: Record<string, unknown>,
+): Promise<T | null> {
   if (!isTauri()) return null;
   try {
-    const mod = await import("@tauri-apps/api/core");
-    const invoke = mod.invoke as Invoke;
-    return (await invoke(cmd, args)) as T;
+    return await getWinCoreClient().call<T>(action, params);
   } catch {
     return null;
   }
@@ -31,16 +34,7 @@ export type WinAction =
   | "restore"
   | "state";
 
-/**
- * `win_control` 统一信封（Rust `CoreReply`，Q-21）：
- * 成功 `{ ok:true, data }`；锁定拒绝/参数错误 `{ ok:false, error:{ code,message } }`。
- */
-interface WinControlEnvelope<T = unknown> {
-  ok: boolean;
-  data?: T;
-  error?: { code?: string; message?: string; request_id?: string };
-}
-
+/** 窗口动作成功与否（对应后端 `platform.window.control` action 的 data）。 */
 export async function winControl(action: WinAction, on = true): Promise<boolean> {
   if (!isTauri()) {
     if (action === "fullscreen") {
@@ -50,12 +44,23 @@ export async function winControl(action: WinAction, on = true): Promise<boolean>
     }
     return false;
   }
-  const res = await invokeCmd<WinControlEnvelope>("win_control", { action, on });
-  return Boolean(res?.ok);
+  const data = await callPlatformAction<{ ok?: boolean }>("platform.window.control", { action, on });
+  return Boolean(data && data.ok !== false);
 }
 
-export async function winState(): Promise<{ pinned: boolean; maximized: boolean; fullscreen: boolean } | null> {
-  return invokeCmd("win_state");
+export async function winState(): Promise<{
+  pinned: boolean;
+  maximized: boolean;
+  fullscreen: boolean;
+  width?: number;
+  height?: number;
+} | null> {
+  if (!isTauri()) return null;
+  try {
+    return await getWinCoreClient().call("platform.window.control", { action: "state" });
+  } catch {
+    return null;
+  }
 }
 
 /** resize/show/restore 的回包（与 Rust win_size::apply_resize 对齐）。 */
@@ -73,49 +78,43 @@ export interface WinResizeResult {
   restored_from?: string | null;
 }
 
-/**
- * 解包 `win_control` 信封为调用方既有结果形状：
- * - IPC 失败（invoke 抛错/命令缺失）→ null（由调用方 `?? { ok:false }` 兜底）；
- * - 信封 `ok:false`（锁定 FORBIDDEN / 参数 VALIDATION / 窗口 INTERNAL）→ 归一为
- *   `{ ok:false, rejected:true, reason }`，不抛异常、不伪造成功；
- * - 信封 `ok:true` → 展开 `data`（resize 的 data 自带 `ok/rejected`，原样保留）。
- */
-function unwrapWinControl<T extends { ok?: boolean }>(
-  res: WinControlEnvelope<T> | null,
-): T | null {
-  if (!res) return null;
-  if (!res.ok) {
-    return {
-      ok: false,
-      rejected: true,
-      reason: res.error?.message ?? "win_control 被拒绝",
-    } as unknown as T;
-  }
-  return { ok: true, ...(res.data ?? {}) } as T;
+function winControlFailure(err: unknown): WinResizeResult {
+  return {
+    ok: false,
+    rejected: true,
+    reason: err instanceof Error ? err.message : "platform.window.control 被拒绝",
+  };
 }
 
 /** 逻辑尺寸 resize（非物理像素；Rust 侧按 scale_factor 换算）。 */
 export async function winResize(width: number, height: number): Promise<WinResizeResult | null> {
-  const res = await invokeCmd<WinControlEnvelope<WinResizeResult>>("win_control", {
-    action: "resize",
-    width,
-    height,
-  });
-  return unwrapWinControl(res);
+  if (!isTauri()) return null;
+  try {
+    return await getWinCoreClient().call<WinResizeResult>("platform.window.control", {
+      action: "resize",
+      width,
+      height,
+    });
+  } catch (err) {
+    return winControlFailure(err);
+  }
 }
 
 /** 显示主窗（幂等；调用方必须先完成 resize 再 show，避免先闪大窗）。 */
 export async function winShow(): Promise<boolean> {
-  const res = await invokeCmd<WinControlEnvelope>("win_control", { action: "show" });
-  return Boolean(res?.ok);
+  return winControl("show");
 }
 
 /** 已登录冷启动恢复：Rust 尊重上次主窗尺寸，紧凑存档回落默认主窗。 */
 export async function winRestoreStartup(): Promise<WinResizeResult | null> {
-  const res = await invokeCmd<WinControlEnvelope<WinResizeResult>>("win_control", {
-    action: "restore",
-  });
-  return unwrapWinControl(res);
+  if (!isTauri()) return null;
+  try {
+    return await getWinCoreClient().call<WinResizeResult>("platform.window.control", {
+      action: "restore",
+    });
+  } catch (err) {
+    return winControlFailure(err);
+  }
 }
 
 /**

@@ -136,7 +136,10 @@ jobs:
         # ci/jobs/build/shard_packages.py）；full 档仅 shard 0 跑一次 workspace
         # 测试，shard 1 腿由显式 no-op 步骤承接（见下方步骤 if），不重复全量。
         shard: [0, 1]
-    runs-on: ${{ matrix.os }}
+    # full 档的 shard 1 是纯 no-op，固定落到 ubuntu-latest，避免占用稀缺的
+    # macOS/Windows runner 排队后被 GitHub 容量取消，连带让 gate 变红。
+    # quick 档仍按 matrix.os 跑真实分片。
+    runs-on: ${{ needs.select.outputs.full_tier == 'true' && matrix.shard == 1 && 'ubuntu-latest' || matrix.os }}
     # 硬上限：热缓存基线 test 三平台约 13~21min（ubuntu 815s / windows 1263s /
     # macos 1281s），但冷缓存（新 main ref 无 rust-cache，如 workflow_dispatch 首次
     # 全矩阵）时 Windows 需 ~11min 编译 workspace + ~17min 测试 + ~2min rust-cache
@@ -145,8 +148,9 @@ jobs:
     # runtime 自死锁卡 ~126min 的异常态；超时必须快速失败，而不是占着 runner 数小时。
     timeout-minutes: 45
     steps:
-      # full 档仅 shard 0 跑实质步骤；shard 1 腿只执行末尾 no-op，避免重复装
-      # 工具链/恢复缓存。quick 档两片都跑（full_tier != 'true'）。
+      # full 档仅 shard 0 跑实质步骤；shard 1 腿只执行末尾 no-op（且 runs-on
+      # 改到 ubuntu-latest，不占 macOS/Windows runner），避免重复装工具链/恢复缓存。
+      # quick 档两片都跑（full_tier != 'true'）。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7
         if: needs.select.outputs.full_tier != 'true' || matrix.shard == 0
       - name: toolchain
@@ -217,6 +221,20 @@ jobs:
           add-rust-environment-hash-key: false
           key: ${{ runner.os }}-native-${{ env.RUSTUP_TOOLCHAIN }}
       - run: cargo build --workspace --all-targets --locked
+      - name: Prepare unlocked macOS keychain for OS keyring evidence
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/wxlike-os-keyring.keychain-db"
+          security create-keychain -p wxlike-ci "$KEYCHAIN"
+          security set-keychain-settings -lut 900 "$KEYCHAIN"
+          security unlock-keychain -p wxlike-ci "$KEYCHAIN"
+          security default-keychain -d user -s "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN"
+      - name: OS keyring real runner evidence (macOS Keychain / Windows Credential Manager)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: cargo test -p wxlike-client-native --lib --locked real_os_keyring_roundtrip -- --ignored --nocapture
 
   doc:
     name: doc

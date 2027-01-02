@@ -11,8 +11,8 @@ use axum::response::Response;
 use serde_json::Value;
 use wxlike_identity::qr_rate;
 use wxlike_identity::sms_cooldown::{self, SMS_COOLDOWN_SWEEP_LIMIT, SMS_RESEND_COOLDOWN_MS};
-use wxlike_identity::sqlport::SqlExec;
 use wxlike_identity::IdError;
+use wxlike_platform::storage::StorageConnection;
 use wxlike_platform::PlatformState;
 
 use crate::mount_common::err_response;
@@ -50,17 +50,10 @@ pub(super) fn spawn_qr_counter_sweeper(platform: PlatformState) {
             let Some(p) = weak.upgrade() else {
                 break;
             };
-            let ran = tokio::task::spawn_blocking(move || {
-                // 后端无关：SQLite 取互斥守卫、PG 取池连接；sweeper 只做幂等 DELETE。
-                p.db().with_identity_exec(|exec| {
-                    let _ =
-                        qr_rate::sweep_expired_with(exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT);
-                });
-            })
-            .await;
-            if let Err(join_err) = ran {
-                tracing::warn!(%join_err, "qr counter sweeper blocking task failed");
-            }
+            let conn = p.db().acquire();
+            let exec = &conn;
+            let _ =
+                qr_rate::sweep_expired_with(exec, now_ms(), qr_rate::QR_CREATE_SWEEP_LIMIT).await;
         }
     });
 }
@@ -91,107 +84,34 @@ pub(super) fn now_ms() -> i64 {
     wxlike_core::types::now_ms() as i64
 }
 
-/// 阻塞池内执行的同步 DB 段：经后端无关执行器跑 `f`，连接/适配器错误映射成 500。
-///
-/// 必须是**同步 `fn`**：ADR-28 静态守卫只扫描 `async fn` 函数体的文本形状，
-/// `db().acquire()`/`with_identity_exec` 即使写在 `spawn_blocking` 闭包里也会
-/// 被判违规；把连接获取下沉到同步辅助函数后，async 侧只负责 `spawn_blocking`
-/// 调度，与文件内其它阻塞段一致。SQLite 路径仍在同一把互斥锁内同步执行，
-/// 行为与错误 HTTP 语义（500 INTERNAL）逐字不变；PG 路径走池连接。
-pub(super) fn db_value_blocking<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
+/// 身份域 DB 段：经共享端口取 owned 连接，在 async 上下文直接把连接交给
+/// [`StorageConnection`] 执行；SQLite 单条语句由端口收进阻塞池，PG 原生 await。
+pub(super) async fn db_value<F, Fut>(platform: &PlatformState, f: F) -> Result<Value, Response>
 where
-    F: FnOnce(&dyn SqlExec) -> Result<Value, Response> + Send + 'static,
+    F: FnOnce(StorageConnection) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, Response>> + Send,
 {
-    platform.db().with_identity_exec(|exec| f(exec))
+    let conn = platform.db().acquire();
+    f(conn).await
 }
 
-/// 同步 DB 段进阻塞池；闭包返回 `Result<Value, Response>`，错误已映射成 HTTP 响应。
-pub(super) async fn db_value<F>(platform: &PlatformState, f: F) -> Result<Value, Response>
-where
-    F: FnOnce(&dyn SqlExec) -> Result<Value, Response> + Send + 'static,
-{
-    let p = platform.clone();
-    let ran = tokio::task::spawn_blocking(move || db_value_blocking(&p, f)).await;
-    match ran {
-        Ok(Ok(v)) => Ok(v),
-        Ok(Err(r)) => Err(r),
-        Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
-    }
-}
-
-/// 短信重发冷却判定（同步阻塞段）：经后端无关执行器在共享表上原子判定并记录。
-///
+/// 短信重发冷却判定：经共享端口取连接，在 async 上下文原子判定并记录。
 /// SQLite 与 PG 走同一份实现（`wxlike_identity::sms_cooldown`）：窗口内返回
 /// `Ok(false)`；放行 `Ok(true)`；DB 错误映射成 500（不回退内存表、不静默放行）。
-/// 仅在放行（已写本次冷却行）后顺带限量清理过期行；被 429 拒绝时不做 sweep，
-/// 避免高频重发在拒绝路径上放大写负载（#636 P1）。
-fn sms_resend_allowed_blocking(
-    platform: &PlatformState,
-    key: &str,
-    now: i64,
-) -> Result<bool, Response> {
-    platform.db().with_identity_exec(|exec| {
-        let allowed = sms_cooldown::check_and_record_with(exec, key, now, SMS_RESEND_COOLDOWN_MS)
-            .map_err(|e| id_error_response(&e))?;
-        if allowed {
-            let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT);
-        }
-        Ok(allowed)
-    })
-}
-
-/// 短信重发冷却判定进阻塞池（ADR-28）：async handler 不持连接锁跨 await。
 pub(super) async fn sms_resend_allowed(
     platform: &PlatformState,
     key: String,
     now: i64,
 ) -> Result<bool, Response> {
-    let p = platform.clone();
-    let ran = tokio::task::spawn_blocking(move || sms_resend_allowed_blocking(&p, &key, now)).await;
-    match ran {
-        Ok(v) => v,
-        Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
+    let conn = platform.db().acquire();
+    let exec = &conn;
+    let allowed = sms_cooldown::check_and_record_with(exec, &key, now, SMS_RESEND_COOLDOWN_MS)
+        .await
+        .map_err(|e| id_error_response(&e))?;
+    if allowed {
+        let _ = sms_cooldown::sweep_expired_with(exec, now, SMS_COOLDOWN_SWEEP_LIMIT).await;
     }
-}
-
-/// 同步平台门面调用（session pair 签发/旋转）进阻塞池（ADR-28）：
-/// 门面内部走平台存储端口与事务（SQLite/PG 双后端），async handler 不持连接锁跨 await。
-pub(super) async fn platform_call<T, F>(
-    platform: &PlatformState,
-    f: F,
-) -> Result<T, wxlike_platform::PlatformError>
-where
-    T: Send + 'static,
-    F: FnOnce(&wxlike_platform::Platform) -> Result<T, wxlike_platform::PlatformError>
-        + Send
-        + 'static,
-{
-    let p = platform.clone();
-    tokio::task::spawn_blocking(move || f(&p))
-        .await
-        .map_err(|join_err| {
-            wxlike_platform::PlatformError::Internal(format!("platform blocking task: {join_err}"))
-        })?
-}
-
-/// 同步平台门面调用进阻塞池，闭包返回 `Result<T, ApiError>`（ADR-28）：
-/// 与 platform 侧 `db::offload_api` 同语义，供迁入 `identity_mount` 的
-/// devices/keys/recovery handler 保留稳定错误码与 `?` 传播；async handler
-/// 不持连接锁跨 await，也不新增 block_on / 独立 runtime。
-pub(super) async fn platform_call_api<T, F>(
-    platform: &PlatformState,
-    f: F,
-) -> Result<T, wxlike_platform::ApiError>
-where
-    T: Send + 'static,
-    F: FnOnce(&wxlike_platform::Platform) -> Result<T, wxlike_platform::ApiError> + Send + 'static,
-{
-    let p = platform.clone();
-    tokio::task::spawn_blocking(move || f(&p))
-        .await
-        .map_err(|join_err| {
-            wxlike_platform::ApiError::internal(format!("platform blocking task: {join_err}"))
-        })?
+    Ok(allowed)
 }
 
 /// identity 域错误 → 稳定 HTTP 状态码 + 分类码。

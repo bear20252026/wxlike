@@ -3,7 +3,6 @@ use crate::audit::Draft;
 use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use crate::read::{page_limit, Paged};
 use crate::store::Store;
 
@@ -42,9 +41,9 @@ impl CommerceService {
     }
 
     /// 健康面计数：直接查询 commerce 域公开读面（admin 不再持有 g14_* 表）。
-    pub fn health_counts(&self) -> Result<(i64, i64)> {
-        let refunds = domain(self.domain.merchant_refunds())?.len() as i64;
-        let diffs = domain(self.domain.recon_exceptions_for_admin(None))?
+    pub async fn health_counts(&self) -> Result<(i64, i64)> {
+        let refunds = domain(self.domain.merchant_refunds().await)?.len() as i64;
+        let diffs = domain(self.domain.recon_exceptions_for_admin(None).await)?
             .into_iter()
             .filter(|e| e.status == "open")
             .count() as i64;

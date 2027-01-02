@@ -387,13 +387,13 @@ impl AuditLog {
         self.store.audit_write_failures()
     }
 
-    fn note_write_failure(
+    async fn note_write_failure(
         &self,
         conn: &wxlike_sqlstore::Connection,
         context: &str,
-        err: &wxlike_sqlstore::Error,
+        err: &AdminError,
     ) {
-        let seen = self.store.note_audit_write_failure(conn);
+        let seen = self.store.note_audit_write_failure(conn).await.unwrap_or(0);
         tracing::error!(failures = seen, %err, context, "审计留痕写入失败：这次动作将无法追责");
     }
 
@@ -402,14 +402,14 @@ impl AuditLog {
     ///
     /// 这里为什么不 `?`：调用点已经决定了要拒绝。如果"留痕写不上"反而把
     /// 403 变成 200，就等于用一个故障换掉一道闸门。
-    pub fn append_denied(&self, draft: Draft) {
-        if let Err(err) = self.append(draft) {
+    pub async fn append_denied(&self, draft: Draft) {
+        if let Err(err) = self.append(draft).await {
             tracing::warn!(%err, "越权尝试的留痕没能落库（已计入留痕失败总数）");
         }
     }
 
     /// 追加一条。`reason`/`trace` 缺失即拒——审计行没有理由就等于没有审计。
-    pub fn append(&self, draft: Draft) -> Result<Entry> {
+    pub async fn append(&self, draft: Draft) -> Result<Entry> {
         validate(&draft)?;
         let before = draft
             .before
@@ -425,50 +425,68 @@ impl AuditLog {
         let detail_text = serde_json::to_string(&detail)?;
         let at_ms = now_ms();
 
-        let conn = self.store.lock();
-        // 单写者：读尾巴 + 插入必须在同一把锁里，否则两条并发 append 会拿到同一个
+        // 单写者：读尾巴 + 插入必须在同一事务里，否则两条并发 append 会拿到同一个
         // prev_hash，链就分叉了。管理员操作频率低，这条串行不是瓶颈。
-        let prev: String = conn
-            .query_row(
-                "SELECT hash FROM g14_audit ORDER BY id DESC LIMIT 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or_else(|_| String::new());
-        let hash = entry_hash(&prev, at_ms, &draft, &before, &after, &detail_text);
-        let inserted_id: i64 = match conn.query_row(
-            INSERT_AUDIT,
-            params![
-                at_ms,
-                draft.actor,
-                draft.role,
-                draft.action,
-                draft.object_kind,
-                draft.object_id,
-                draft.reason,
-                before,
-                after,
-                draft.trace,
-                draft.outcome.as_str(),
-                detail_text,
-                prev,
-                hash
-            ],
-            |r| r.get(0),
-        ) {
-            Ok(id) => id,
+        let outcome = self
+            .store
+            .conn()
+            .with_tx(|tx| async move {
+                let prev: String = tx
+                    .query_row(
+                        "SELECT hash FROM g14_audit ORDER BY id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .await
+                    .unwrap_or_else(|_| String::new());
+                let hash = entry_hash(&prev, at_ms, &draft, &before, &after, &detail_text);
+                let inserted_id: i64 = tx
+                    .query_row(
+                        INSERT_AUDIT,
+                        params![
+                            at_ms,
+                            draft.actor,
+                            draft.role,
+                            draft.action,
+                            draft.object_kind,
+                            draft.object_id,
+                            draft.reason,
+                            before,
+                            after,
+                            draft.trace,
+                            draft.outcome.as_str(),
+                            detail_text,
+                            prev,
+                            hash
+                        ],
+                        |r| r.get(0),
+                    )
+                    .await?;
+                Ok::<_, AdminError>(draft.into_entry(
+                    inserted_id,
+                    at_ms,
+                    before,
+                    after,
+                    detail,
+                    (prev, hash),
+                ))
+            })
+            .await;
+        let entry = match outcome {
+            Ok(v) => v,
             Err(err) => {
-                self.note_write_failure(&conn, "audit.append", &err);
-                return Err(err.into());
+                self.note_write_failure(&self.store.conn(), "audit.append", &err)
+                    .await;
+                return Err(err);
             }
         };
-        Ok(draft.into_entry(inserted_id, at_ms, before, after, detail, (prev, hash)))
+        Ok(entry)
     }
 
-    pub fn query(&self, f: &Filter) -> Result<Paged<Entry>> {
+    pub async fn query(&self, f: &Filter) -> Result<Paged<Entry>> {
         let limit = page_limit(f.limit);
         let offset = f.offset.unwrap_or(0).max(0);
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         let mut clause = f.clause();
         Paged::query(
             &conn,
@@ -481,19 +499,21 @@ impl AuditLog {
             offset,
             row_to_entry,
         )
+        .await
     }
 
     /// 从头重算整条链。任何一行被改、被删、被插，都会在这里暴露。
-    pub fn verify(&self) -> Result<ChainReport> {
+    pub async fn verify(&self) -> Result<ChainReport> {
         // 先取计数再上锁：它是进程内的原子值，不该被一次链校验的排队时间影响。
         let append_failures = self.write_failures();
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         let mut stmt = conn.prepare(
             "SELECT id, at_ms, actor, role, action, object_kind, object_id, reason, before_digest, \
              after_digest, trace, outcome, detail, prev_hash, hash FROM g14_audit ORDER BY id ASC",
         )?;
         let rows = stmt
-            .query_map([], row_to_entry)?
+            .query_map([], row_to_entry)
+            .await?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut prev = String::new();
         let mut count = 0i64;
@@ -596,8 +616,8 @@ mod tests {
     use super::*;
     use crate::store::Store;
 
-    fn log() -> AuditLog {
-        AuditLog::new(Store::open_memory().unwrap())
+    async fn log() -> AuditLog {
+        AuditLog::new(Store::open_memory().await.unwrap())
     }
 
     fn draft(action: &str) -> Draft {
@@ -606,9 +626,9 @@ mod tests {
             .trace("trace-1")
     }
 
-    #[test]
-    fn sensitive_values_never_reach_storage() {
-        let log = log();
+    #[tokio::test]
+    async fn sensitive_values_never_reach_storage() {
+        let log = log().await;
         let entry = log
             .append(
                 draft("user.suspend")
@@ -622,6 +642,7 @@ mod tests {
                     .after(serde_json::json!({"status": "suspended"}))
                     .detail(serde_json::json!({"content": "整段正文", "object_id": "u1"})),
             )
+            .await
             .unwrap();
 
         let dumped = serde_json::to_string(&entry).unwrap();
@@ -659,34 +680,36 @@ mod tests {
         );
     }
 
-    #[test]
-    fn reason_and_trace_are_mandatory() {
-        let log = log();
+    #[tokio::test]
+    async fn reason_and_trace_are_mandatory() {
+        let log = log().await;
         let no_reason = Draft::new("ops", "moderator", "a", "user", "u1").trace("t");
         assert!(log
             .append(no_reason)
+            .await
             .unwrap_err()
             .to_string()
             .contains("理由"));
         let blank_reason = draft("a").reason("   ");
-        assert!(log.append(blank_reason).is_err());
+        assert!(log.append(blank_reason).await.is_err());
         let no_trace = Draft::new("ops", "moderator", "a", "user", "u1").reason("r");
         assert!(log
             .append(no_trace)
+            .await
             .unwrap_err()
             .to_string()
             .contains("trace"));
         let long = draft("a").reason("依".repeat(REASON_MAX_CHARS + 1));
-        assert!(log.append(long).is_err());
+        assert!(log.append(long).await.is_err());
     }
 
-    #[test]
-    fn chain_is_verifiable_and_tampering_is_detected() {
-        let log = log();
+    #[tokio::test]
+    async fn chain_is_verifiable_and_tampering_is_detected() {
+        let log = log().await;
         for i in 0..5 {
-            log.append(draft(&format!("op{i}"))).unwrap();
+            log.append(draft(&format!("op{i}"))).await.unwrap();
         }
-        let report = log.verify().unwrap();
+        let report = log.verify().await.unwrap();
         assert_eq!(report.entries, 5);
         assert!(report.broken_at.is_none(), "{report:?}");
         assert!(!report.head_hash.is_empty());
@@ -694,32 +717,34 @@ mod tests {
         // 绕过触发器直接改内容不可能；这里模拟"库被人用别的手段重建过"：
         // 把中间一行的 detail 换掉，链校验必须指到那一行。
         log.store
-            .lock()
+            .conn()
             .execute(
                 "INSERT INTO g14_audit (at_ms, actor, role, action, object_kind, object_id, reason, \
                  trace, outcome, prev_hash, hash) VALUES (1,'ops','viewer','forged','user','u1',\
                  'r','t','ok','deadbeef','deadbeef')",
                 [],
             )
+            .await
             .unwrap();
-        let broken = log.verify().unwrap();
+        let broken = log.verify().await.unwrap();
         assert_eq!(broken.broken_at, Some(6));
         assert!(broken.detail.contains("prev_hash"), "{broken:?}");
     }
 
-    #[test]
-    fn query_filters_and_pages() {
-        let log = log();
-        log.append(draft("user.suspend")).unwrap();
+    #[tokio::test]
+    async fn query_filters_and_pages() {
+        let log = log().await;
+        log.append(draft("user.suspend")).await.unwrap();
         log.append(
             Draft::new("other", "superadmin", "user.unsuspend", "user", "u2")
                 .reason("误封解除")
                 .trace("t2")
                 .outcome(Outcome::Failed),
         )
+        .await
         .unwrap();
 
-        let all = log.query(&Filter::default()).unwrap();
+        let all = log.query(&Filter::default()).await.unwrap();
         assert_eq!(all.total, 2);
         // 默认按 id 倒序：最新一条在前
         assert_eq!(all.rows[0].actor, "other");
@@ -729,6 +754,7 @@ mod tests {
                 actor: Some("ops".into()),
                 ..Default::default()
             })
+            .await
             .unwrap();
         assert_eq!(by_actor.total, 1);
         assert_eq!(by_actor.rows[0].action, "user.suspend");
@@ -738,6 +764,7 @@ mod tests {
                 outcome: Some(Outcome::Failed),
                 ..Default::default()
             })
+            .await
             .unwrap();
         assert_eq!(by_outcome.rows.len(), 1);
 
@@ -746,6 +773,7 @@ mod tests {
                 object_id: Some("nobody".into()),
                 ..Default::default()
             })
+            .await
             .unwrap();
         assert_eq!(empty.total, 0);
         assert!(empty.rows.is_empty());
@@ -765,42 +793,47 @@ mod tests {
     /// 计数挂在 store 上，所以六个子域各自的 `AuditLog` 实例看到同一个总数；
     /// `verify()` 把它一起报出来，否则"链自洽"会被读成"什么都记上了"——
     /// 写失败的那条根本不在链里，链自己不可能知道自己缺行。
-    #[test]
-    fn append_failure_is_counted_not_swallowed() {
-        let store = Store::open_memory().unwrap();
+    #[tokio::test]
+    async fn append_failure_is_counted_not_swallowed() {
+        let store = Store::open_memory().await.unwrap();
         let log = AuditLog::new(store.clone());
         assert_eq!(log.write_failures(), 0);
 
         // 正常写一条：不计数
-        log.append(draft("user.suspend")).unwrap();
+        log.append(draft("user.suspend")).await.unwrap();
         assert_eq!(log.write_failures(), 0);
 
-        store.rollback_all().unwrap(); // 模拟留痕落不下去（表没了 / 盘满了）
-        log.append_denied(draft("g14.denied").outcome(Outcome::Denied));
+        store.rollback_all().await.unwrap(); // 模拟留痕落不下去（表没了 / 盘满了）
+        log.append_denied(draft("g14.denied").outcome(Outcome::Denied))
+            .await;
         assert_eq!(log.write_failures(), 1);
         // 同一个 store 的另一个实例（另一个子域）也看得到
         assert_eq!(AuditLog::new(store.clone()).write_failures(), 1);
 
         // 普通 `append` 的失败同样计数，并且错误照原样抛给调用方
-        let err = log.append(draft("user.suspend")).unwrap_err();
+        let err = log.append(draft("user.suspend")).await.unwrap_err();
         assert!(err.to_string().contains("database"), "{err}");
         assert_eq!(log.write_failures(), 2);
 
         // 参数不合法不是"写失败"：那种情况根本没走到 INSERT
         let bad = Draft::new("ops", "viewer", "x", "user", "u1").trace("t");
-        assert!(log.append(bad).is_err());
+        assert!(log.append(bad).await.is_err());
         assert_eq!(log.write_failures(), 2, "校验阶段的拒绝不该进失败计数");
 
         // 恢复后：链自洽，但报告必须说出"这段时间掉过 2 条"
-        store.lock().execute_batch(crate::store::UP_SQL).unwrap();
-        let report = log.verify().unwrap();
+        store
+            .conn()
+            .execute_batch(crate::store::UP_SQL)
+            .await
+            .unwrap();
+        let report = log.verify().await.unwrap();
         assert_eq!(report.entries, 0, "重建的表是空的");
         assert_eq!(report.append_failures, 2);
         assert!(report.broken_at.is_none(), "{report:?}");
         assert!(report.detail.contains("空链"), "{}", report.detail);
 
-        log.append(draft("user.suspend")).unwrap();
-        let report = log.verify().unwrap();
+        log.append(draft("user.suspend")).await.unwrap();
+        let report = log.verify().await.unwrap();
         assert_eq!(report.append_failures, 2);
         assert!(
             report.detail.contains("2 次动作的留痕写入失败"),

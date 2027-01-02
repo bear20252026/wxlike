@@ -177,14 +177,15 @@ async fn from_ref_injection_path_uses_state_resolver() {
     let resolver = <Arc<dyn SessionResolver> as FromRef<TestState>>::from_ref(&state);
     let info = resolver
         .resolve("user-1")
+        .await
         .expect("resolver 不应返回 Err")
         .expect("user-1 应有会话");
     assert_eq!(info.user_id, "u1");
     assert_eq!(info.audience, Audience::User);
 }
 
-#[test]
-fn fn_resolver_forwards_token_and_result() {
+#[tokio::test]
+async fn fn_resolver_forwards_token_and_result() {
     let resolver = FnResolver(|token: &str| {
         assert_eq!(token, "tok-xyz");
         Ok(Some(SessionInfo {
@@ -194,6 +195,7 @@ fn fn_resolver_forwards_token_and_result() {
     });
     let info = resolver
         .resolve("tok-xyz")
+        .await
         .expect("闭包结果应透出")
         .expect("有会话");
     assert_eq!(info.user_id, "u9");
@@ -201,7 +203,7 @@ fn fn_resolver_forwards_token_and_result() {
     // Err 原样透出（不被适配器吞成 Ok(None)）。
     let failing = FnResolver(|_: &str| Err(AuthError::Backend("boom".to_owned())));
     assert!(matches!(
-        failing.resolve("t"),
+        failing.resolve("t").await,
         Err(AuthError::Backend(ref detail)) if detail == "boom"
     ));
 }

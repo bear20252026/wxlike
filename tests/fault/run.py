@@ -258,7 +258,7 @@ def suite_privileges(args) -> Suite:
         if probe.status not in {404, 401}:
             raise CaseFailure(f"unexpected TURN behaviour without credentials: {probe.status}")
         raise Blocked(
-            f"/api/turn/credentials -> {probe.status}; no TURN/SFU provider is attached, RTC-WEAK-NET (G09) is open"
+            f"/api/turn/credentials -> {probe.status}; no TURN/SFU provider is attached in this fault harness (RTC-WEAK-NET is closed by docs/ops/rtc-weaknet-drill.md)"
         )
 
     suite.case("community/channel privileges", community_channel_privilege)

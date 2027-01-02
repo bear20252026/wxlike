@@ -23,12 +23,14 @@ fn cmd(group_id: &str, action: GroupAction) -> GroupGovernCommand {
     }
 }
 
-#[test]
-fn freeze_blocks_member_writes_and_unfreeze_restores() {
+#[tokio::test]
+async fn freeze_blocks_member_writes_and_unfreeze_restores() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2", "u3"], group::Visibility::Public);
 
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
     assert!(!e.already);
     assert_eq!(e.before["state"], "active");
     assert_eq!(e.after["state"], "frozen");
@@ -44,7 +46,9 @@ fn freeze_blocks_member_writes_and_unfreeze_restores() {
     assert!(!group::may_invite(&conn, "u1", &id, "u9").unwrap());
 
     // 解冻恢复写权限。
-    let un = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_200).unwrap();
+    let un = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_200)
+        .await
+        .unwrap();
     assert!(!un.already);
     assert_eq!(un.after["state"], "active");
     let g = group::groups_of(&conn, "u1")
@@ -55,26 +59,34 @@ fn freeze_blocks_member_writes_and_unfreeze_restores() {
     assert!(group::member_acs(&conn, &id, "u2", &g).unwrap().is_writer());
 }
 
-#[test]
-fn freeze_and_unfreeze_are_idempotent() {
+#[tokio::test]
+async fn freeze_and_unfreeze_are_idempotent() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
-    let again = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200).unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
+    let again = governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_200)
+        .await
+        .unwrap();
     assert!(again.already);
-    governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).unwrap();
-    let again = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400).unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300)
+        .await
+        .unwrap();
+    let again = governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_400)
+        .await
+        .unwrap();
     assert!(again.already);
 }
 
-#[test]
-fn transfer_changes_owner_and_demotes_old() {
+#[tokio::test]
+async fn transfer_changes_owner_and_demotes_old() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2", "u3"], group::Visibility::Public);
     let mut c = cmd(&id, GroupAction::Transfer);
     c.new_owner = Some("u2".into());
 
-    let e = governance::govern(&conn, &c, 1_100).unwrap();
+    let e = governance::govern(&conn, &c, 1_100).await.unwrap();
     assert!(!e.already);
     assert_eq!(e.after["owner_uid"], "u2");
     assert_eq!(
@@ -92,21 +104,21 @@ fn transfer_changes_owner_and_demotes_old() {
             if old_owner == "u1" && new_owner == "u2"
     )));
     // 幂等：再转给同一群主 already。
-    assert!(governance::govern(&conn, &c, 1_200).unwrap().already);
+    assert!(governance::govern(&conn, &c, 1_200).await.unwrap().already);
 }
 
-#[test]
-fn transfer_requires_new_owner_and_existing_member() {
+#[tokio::test]
+async fn transfer_requires_new_owner_and_existing_member() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
     let mut c = cmd(&id, GroupAction::Transfer);
     assert!(matches!(
-        governance::govern(&conn, &c, 1_100),
+        governance::govern(&conn, &c, 1_100).await,
         Err(RelError::BadInput(_))
     ));
     c.new_owner = Some("u9".into()); // 非成员
     assert!(matches!(
-        governance::govern(&conn, &c, 1_100),
+        governance::govern(&conn, &c, 1_100).await,
         Err(RelError::NotFound(_))
     ));
     // 群主未变。
@@ -116,11 +128,13 @@ fn transfer_requires_new_owner_and_existing_member() {
     );
 }
 
-#[test]
-fn dissolve_is_terminal_and_notifies_members() {
+#[tokio::test]
+async fn dissolve_is_terminal_and_notifies_members() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2", "u3"], group::Visibility::Public);
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100).unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_100)
+        .await
+        .unwrap();
     assert!(!e.already);
     assert_eq!(e.after["state"], "dissolved");
     assert!(e.events.iter().any(|ev| matches!(
@@ -130,6 +144,7 @@ fn dissolve_is_terminal_and_notifies_members() {
     // 幂等。
     assert!(
         governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200)
+            .await
             .unwrap()
             .already
     );
@@ -142,7 +157,7 @@ fn dissolve_is_terminal_and_notifies_members() {
         let mut c = cmd(&id, action);
         c.new_owner = Some("u2".into());
         assert!(matches!(
-            governance::govern(&conn, &c, 1_300),
+            governance::govern(&conn, &c, 1_300).await,
             Err(RelError::Conflict(_))
         ));
     }
@@ -153,29 +168,35 @@ fn dissolve_is_terminal_and_notifies_members() {
     ));
 }
 
-#[test]
-fn frozen_group_can_be_dissolved_and_stays_dissolved() {
+#[tokio::test]
+async fn frozen_group_can_be_dissolved_and_stays_dissolved() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
-    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200).unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
+    let e = governance::govern(&conn, &cmd(&id, GroupAction::Dissolve), 1_200)
+        .await
+        .unwrap();
     assert_eq!(e.after["state"], "dissolved");
     // 解散后解冻被拒（终态优先）。
     assert!(matches!(
-        governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300),
+        governance::govern(&conn, &cmd(&id, GroupAction::Unfreeze), 1_300).await,
         Err(RelError::Conflict(_))
     ));
 }
 
-#[test]
-fn every_action_leaves_a_reviewable_reason() {
+#[tokio::test]
+async fn every_action_leaves_a_reviewable_reason() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
-    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100).unwrap();
+    governance::govern(&conn, &cmd(&id, GroupAction::Freeze), 1_100)
+        .await
+        .unwrap();
     let mut c = cmd(&id, GroupAction::Transfer);
     c.new_owner = Some("u2".into());
     c.reason = "原群主失联，移交运营".into();
-    governance::govern(&conn, &c, 1_200).unwrap();
+    governance::govern(&conn, &c, 1_200).await.unwrap();
 
     let rows: Vec<(String, String)> = {
         let mut stmt = conn
@@ -204,24 +225,24 @@ fn every_action_leaves_a_reviewable_reason() {
     assert_eq!(n, 2);
 }
 
-#[test]
-fn bad_target_and_empty_reason_are_rejected() {
+#[tokio::test]
+async fn bad_target_and_empty_reason_are_rejected() {
     let conn = db();
     let id = make_group(&conn, "u1", &["u2"], group::Visibility::Public);
     let mut c = cmd(&id, GroupAction::Freeze);
     c.reason = "  ".into();
     assert!(matches!(
-        governance::govern(&conn, &c, 1_100),
+        governance::govern(&conn, &c, 1_100).await,
         Err(RelError::BadInput(_))
     ));
     let mut traversal = cmd("../../etc/passwd", GroupAction::Freeze);
     traversal.reason = "x".into();
     assert!(matches!(
-        governance::govern(&conn, &traversal, 1_100),
+        governance::govern(&conn, &traversal, 1_100).await,
         Err(RelError::BadInput(_))
     ));
     assert!(matches!(
-        governance::govern(&conn, &cmd("missing", GroupAction::Freeze), 1_100),
+        governance::govern(&conn, &cmd("missing", GroupAction::Freeze), 1_100).await,
         Err(RelError::NotFound(_))
     ));
 }

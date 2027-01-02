@@ -6,7 +6,7 @@
 //! 的既有公开路径不变。
 
 use serde::Serialize;
-use wxlike_sqlstore::{Row, ToSql};
+use wxlike_sqlstore::{Row, Value};
 
 use crate::error::{AdminError, Result};
 
@@ -106,12 +106,15 @@ impl Clause {
         sql
     }
 
-    fn refs(&self) -> Vec<&dyn ToSql> {
+    /// Owned bound values for the async SQL port. Borrowed `&dyn ToSql`
+    /// handles are not `Send`/`Sync`, and must not live across `.await` inside
+    /// axum handler futures.
+    fn values(&self) -> Vec<Value> {
         self.binds
             .iter()
             .map(|b| match b {
-                Bind::Text(s) => s as &dyn ToSql,
-                Bind::Int(i) => i as &dyn ToSql,
+                Bind::Text(s) => Value::Text(s.clone()),
+                Bind::Int(i) => Value::Integer(*i),
             })
             .collect()
     }
@@ -126,7 +129,7 @@ pub struct Paged<T> {
 }
 
 impl<T> Paged<T> {
-    pub(crate) fn query<F>(
+    pub(crate) async fn query<F>(
         conn: &wxlike_sqlstore::Connection,
         clause: &mut Clause,
         table: &str,
@@ -137,21 +140,21 @@ impl<T> Paged<T> {
         row: F,
     ) -> Result<Self>
     where
-        F: FnMut(&Row) -> std::result::Result<T, wxlike_sqlstore::Error>,
+        F: FnMut(&Row) -> std::result::Result<T, wxlike_sqlstore::Error> + Send,
+        T: Send,
     {
         let total = {
             let sql = format!("SELECT count(*) FROM {table}{}", clause.sql);
-            let refs = clause.refs();
-            conn.query_row(&sql, refs.as_slice(), |r| r.get(0))?
+            conn.query_row(&sql, clause.values(), |r| r.get(0)).await?
         };
         let sql = format!(
             "SELECT {cols} FROM {table}{}",
             clause.finish(order, limit, offset)
         );
-        let refs = clause.refs();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(refs.as_slice(), row)?
+            .query_map(clause.values(), row)
+            .await?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(Self::new(total, limit, offset, rows))
     }
@@ -176,27 +179,29 @@ mod tests {
 
     /// 建一个**真的**平台库（跑平台自己的迁移），再只读打开。全程没有 mock。
     /// `hold` = 保留平台实例（WAL 的 `-shm` 还在），否则干净关闭后再读。
-    fn seeded_db(tag: &str, hold: bool) -> (TmpDir, PlatformRead, Option<Platform>) {
+    async fn seeded_db(tag: &str, hold: bool) -> (TmpDir, PlatformRead, Option<Platform>) {
         let dir = TmpDir::create(tag);
         let path = dir.join("wxlike.db");
         let p = Platform::open(Some(path.to_str().unwrap())).unwrap();
-        let alice = p.register("alice", "pw").unwrap();
-        let bob = p.register("bob_x", "pw").unwrap();
-        let bobby = p.register("bobby", "pw").unwrap();
+        let alice = p.register("alice", "pw").await.unwrap();
+        let bob = p.register("bob_x", "pw").await.unwrap();
+        let bobby = p.register("bobby", "pw").await.unwrap();
         assert_ne!(bob, bobby);
         p.audit(
             &alice,
             "cmd.group.create",
             "/api/groups",
             "status=200 method=POST",
-        );
-        p.audit(&alice, "user.login", &alice, "ok");
+        )
+        .await;
+        p.audit(&alice, "user.login", &alice, "ok").await;
         p.audit(
             &bob,
             "cmd.msg.send",
             "/api/conv/g-1/send",
             "status=200 method=POST",
-        );
+        )
+        .await;
         let read = PlatformRead::open(&path).unwrap();
         if hold {
             (dir, read, Some(p))
@@ -206,15 +211,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn fallback_path_also_blocks_writes() {
+    #[tokio::test]
+    async fn fallback_path_also_blocks_writes() {
         // 回退路径的等价性：读写标志 + query_only=ON 仍然写不进去。
         let dir = TmpDir::create("fallback-write");
         let path = dir.join("wxlike.db");
         drop(Platform::open(Some(path.to_str().unwrap())).unwrap());
         let conn = Connection::open_sqlite_read_write(&path).unwrap();
-        conn.pragma_update(None, "query_only", "ON").unwrap();
-        let err = conn.execute("DELETE FROM audit_log", []).unwrap_err();
+        conn.pragma_update(None, "query_only", "ON").await.unwrap();
+        let err = conn.execute("DELETE FROM audit_log", []).await.unwrap_err();
         assert!(
             err.to_string().to_lowercase().contains("readonly")
                 || err.to_string().to_lowercase().contains("read only"),
@@ -222,34 +227,34 @@ mod tests {
         );
     }
 
-    #[test]
-    fn missing_table_is_named_not_ignored() {
+    #[tokio::test]
+    async fn missing_table_is_named_not_ignored() {
         // 空库必须被点名：静默返回全 0 看板是本项目明令禁止的降级。
         let dir = TmpDir::create("empty-db");
         let path = dir.join("bare.db");
         {
             let c = Connection::open(&path).unwrap();
-            c.execute("CREATE TABLE users(id TEXT)", []).unwrap();
+            c.execute("CREATE TABLE users(id TEXT)", []).await.unwrap();
         }
         let read = PlatformRead::open(&path).unwrap();
-        let missing = read.missing_tables().unwrap();
+        let missing = read.missing_tables().await.unwrap();
         assert!(missing.contains(&"audit_log".to_string()), "{missing:?}");
         assert!(!missing.contains(&"users".to_string()));
-        assert!(read.stats().is_err(), "缺表时统计必须报错");
+        assert!(read.stats().await.is_err(), "缺表时统计必须报错");
     }
 
-    #[test]
-    fn nonexistent_db_file_does_not_create_one() {
+    #[tokio::test]
+    async fn nonexistent_db_file_does_not_create_one() {
         let dir = TmpDir::create("no-file");
         let path = dir.join("does-not-exist.db");
         assert!(PlatformRead::open(&path).is_err());
         assert!(!path.exists(), "只读打开不能顺手建库");
     }
 
-    #[test]
-    fn stats_come_from_the_same_db() {
-        let (_dir, read, _p) = seeded_db("stats", true);
-        let s = read.stats().unwrap();
+    #[tokio::test]
+    async fn stats_come_from_the_same_db() {
+        let (_dir, read, _p) = seeded_db("stats", true).await;
+        let s = read.stats().await.unwrap();
         assert_eq!(s.users_total, 3);
         // 3 次 register（平台自己落的）+ 3 次手工 audit()
         assert_eq!(s.audit_in_sample_24h, 6);
@@ -258,27 +263,32 @@ mod tests {
         assert_eq!(s.groups_total, 0);
     }
 
-    #[test]
-    fn like_underscore_is_escaped_but_prefix_search_still_works() {
-        let (_dir, read, _p) = seeded_db("like", true);
+    #[tokio::test]
+    async fn like_underscore_is_escaped_but_prefix_search_still_works() {
+        let (_dir, read, _p) = seeded_db("like", true).await;
         // "bob_" 里的 _ 是单字符通配：不转义就会同时命中 bobby
         let hit = read
             .users(&ListFilter::new(Some("bob_".into()), Some(10), Some(0)))
+            .await
             .unwrap();
         assert_eq!(hit.total, 1, "_ 不能当通配用: {:?}", hit.rows);
         assert_eq!(hit.rows[0].name, "bob_x");
         // 真正的前缀搜索仍然有效
         let prefix = read
             .users(&ListFilter::new(Some("bob".into()), Some(10), Some(0)))
+            .await
             .unwrap();
         assert_eq!(prefix.total, 2, "bob_x + bobby: {:?}", prefix.rows);
-        let all = read.users(&ListFilter::new(None, None, None)).unwrap();
+        let all = read
+            .users(&ListFilter::new(None, None, None))
+            .await
+            .unwrap();
         assert_eq!(all.total, 3);
     }
 
-    #[test]
-    fn audit_search_by_command_finds_agent_write_ops() {
-        let (_dir, read, _p) = seeded_db("audit-cmd", true);
+    #[tokio::test]
+    async fn audit_search_by_command_finds_agent_write_ops() {
+        let (_dir, read, _p) = seeded_db("audit-cmd", true).await;
         let hits = read
             .audit(
                 &AuditFilter::new(AuditQuery {
@@ -287,6 +297,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(hits.total, 1);
         assert_eq!(hits.rows[0].action, "cmd.group.create");
@@ -296,6 +307,7 @@ mod tests {
         // command + actor 组合：alice 没发过 msg.send
         let alice = read
             .users(&ListFilter::new(Some("alice".into()), None, None))
+            .await
             .unwrap();
         let uid = alice.rows[0].id.clone();
         let none = read
@@ -307,6 +319,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(none.total, 0);
         // alice 的三条：register（平台落的）+ cmd.group.create + user.login
@@ -318,6 +331,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(alice_rows.total, 3);
         let alice_cmds = read
@@ -329,6 +343,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(alice_cmds.total, 1);
         let by_target = read
@@ -339,13 +354,14 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(by_target.total, 1);
     }
 
-    #[test]
-    fn audit_window_is_inclusive_and_rejects_a_reversed_range() {
-        let (_dir, read, _p) = seeded_db("audit-window", true);
+    #[tokio::test]
+    async fn audit_window_is_inclusive_and_rejects_a_reversed_range() {
+        let (_dir, read, _p) = seeded_db("audit-window", true).await;
         let now = now_ms();
         let all = read
             .audit(
@@ -356,6 +372,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(all.total, 6);
         let future = read
@@ -366,6 +383,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(future.total, 0, "未来窗口就该是空");
         let reversed = AuditQuery {
@@ -379,9 +397,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn audit_rows_newest_first_and_paged() {
-        let (_dir, read, _p) = seeded_db("audit-page", true);
+    #[tokio::test]
+    async fn audit_rows_newest_first_and_paged() {
+        let (_dir, read, _p) = seeded_db("audit-page", true).await;
         let page = read
             .audit(
                 &AuditFilter::new(AuditQuery {
@@ -391,6 +409,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(page.total, 6);
         assert_eq!(page.rows.len(), 2);
@@ -404,6 +423,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(rest.rows.len(), 2);
         assert_eq!(rest.total, 6);
@@ -411,8 +431,8 @@ mod tests {
         assert!(rest.rows[1].id < page.rows[1].id);
     }
 
-    #[test]
-    fn unknown_ticket_state_in_query_is_rejected_with_the_menu() {
+    #[tokio::test]
+    async fn unknown_ticket_state_in_query_is_rejected_with_the_menu() {
         let err = ReportFilter::new(ReportQuery {
             state: Some("pending".into()),
             ..Default::default()
@@ -422,26 +442,29 @@ mod tests {
         assert!(msg.contains("open") && msg.contains("rejected"), "{msg}");
     }
 
-    #[test]
-    fn reports_read_through_the_real_state_machine_types() {
+    #[tokio::test]
+    async fn reports_read_through_the_real_state_machine_types() {
         // 用 wxlike-report 的 Ticket 类型读：状态、处置、历史必须原样还原，
         // 否则看板显示的状态在平台里根本不存在。
         let dir = TmpDir::create("reports");
         let path = dir.join("wxlike.db");
         let ticket_id = {
             let p = Platform::open(Some(path.to_str().unwrap())).unwrap();
-            let alice = p.register("alice", "pw").unwrap();
+            let alice = p.register("alice", "pw").await.unwrap();
             let t = p
                 .create_report(&alice, "user", "bob", Reason::Spam, "广告轰炸")
+                .await
                 .unwrap();
-            p.triage_report(&t.id, "ops", "先看").unwrap();
+            p.triage_report(&t.id, "ops", "先看").await.unwrap();
             p.act_on_report(&t.id, "ops", Action::Warn, "警告一次")
+                .await
                 .unwrap();
             t.id
         };
         let read = PlatformRead::open(&path).unwrap();
         let page = read
             .reports(&ReportFilter::new(ReportQuery::default()).unwrap())
+            .await
             .unwrap();
         assert_eq!(page.total, 1);
         let t = &page.rows[0].ticket;
@@ -453,9 +476,9 @@ mod tests {
         assert_eq!(t.detail, "广告轰炸");
         assert_eq!(t.handler.as_deref(), Some("ops"));
         // 单张读取 + 过滤
-        let one = read.report(&ticket_id).unwrap().expect("在库里");
+        let one = read.report(&ticket_id).await.unwrap().expect("在库里");
         assert_eq!(one.state, TicketState::Actioned);
-        assert!(read.report("deadbeef").unwrap().is_none());
+        assert!(read.report("deadbeef").await.unwrap().is_none());
         let closed = read
             .reports(
                 &ReportFilter::new(ReportQuery {
@@ -464,6 +487,7 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(closed.total, 0);
         let open_only = read
@@ -474,40 +498,46 @@ mod tests {
                 })
                 .unwrap(),
             )
+            .await
             .unwrap();
         assert_eq!(open_only.total, 1, "actioned 也是未终结");
     }
 
-    #[test]
-    fn corrupt_state_string_is_an_error_not_a_default() {
+    #[tokio::test]
+    async fn corrupt_state_string_is_an_error_not_a_default() {
         // 直接往库里塞一个状态机认不得的值（模拟版本漂移/手工改库）
         let dir = TmpDir::create("corrupt-report");
         let path = dir.join("wxlike.db");
         {
             let p = Platform::open(Some(path.to_str().unwrap())).unwrap();
-            let alice = p.register("alice", "pw").unwrap();
+            let alice = p.register("alice", "pw").await.unwrap();
             let t = p
                 .create_report(&alice, "user", "bob", Reason::Spam, "x")
+                .await
                 .unwrap();
             // 用平台自己的连接改坏（adminx 只读，改坏它也没用——这正是设计）
+            let report_id = t.id.clone();
             p.db()
-                .lock()
-                .expect("db lock")
-                .execute(
-                    "UPDATE reports SET state = 'under_review' WHERE id = ?1",
-                    rusqlite::params![t.id],
-                )
+                .blocking(move |conn| {
+                    conn.execute(
+                        "UPDATE reports SET state = 'under_review' WHERE id = ?1",
+                        rusqlite::params![report_id],
+                    )?;
+                    Ok(())
+                })
+                .await
                 .unwrap();
         }
         let read = PlatformRead::open(&path).unwrap();
         let err = read
             .reports(&ReportFilter::new(ReportQuery::default()).unwrap())
+            .await
             .unwrap_err();
         assert!(err.to_string().contains("state"), "{err}");
     }
 
-    #[test]
-    fn long_filter_values_are_refused() {
+    #[tokio::test]
+    async fn long_filter_values_are_refused() {
         let err = AuditFilter::new(AuditQuery {
             actor: Some("x".repeat(200)),
             ..Default::default()

@@ -59,7 +59,7 @@ impl PgBackend {
     ///
     /// 摘要、令牌、last4 与随机 id 的生成顺序与 SQLite 一致：token 在事务外
     /// 生成，卡 id 仅在真正插入时于事务内生成；幂等重放不消耗 id。
-    pub(crate) fn card_issue(
+    pub(crate) async fn card_issue(
         &self,
         input: &CardInput<'_>,
         ctx: CardIssueCtx<'_>,
@@ -75,105 +75,99 @@ impl PgBackend {
             provider,
             entropy,
         } = ctx;
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let card = match pg_load_card_by_key(&mut tx, scoped_key).await? {
-                None => {
-                    let id = store::new_id(entropy);
-                    sqlx::query(
-                        "INSERT INTO commerce_cards
+        let mut tx = self.pool.begin().await?;
+        let card = match pg_load_card_by_key(&mut tx, scoped_key).await? {
+            None => {
+                let id = store::new_id(entropy);
+                sqlx::query(
+                    "INSERT INTO commerce_cards
                             (id, business_key, owner_id, provider, provider_token, brand, last4,
                              exp_month, exp_year, status, request_digest, created_at, updated_at)
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'active', $10, $11, $11)",
-                    )
-                    .bind(&id)
-                    .bind(scoped_key)
-                    .bind(owner)
-                    .bind(provider)
-                    .bind(token)
-                    .bind(input.brand)
-                    .bind(last4)
-                    .bind(input.exp_month as i32)
-                    .bind(input.exp_year as i32)
-                    .bind(digest)
-                    .bind(now)
-                    .execute(&mut *tx)
-                    .await?;
-                    pg_load_card_by_id(&mut tx, &id)
-                        .await?
-                        .ok_or(CommerceError::NotFound)?
+                )
+                .bind(&id)
+                .bind(scoped_key)
+                .bind(owner)
+                .bind(provider)
+                .bind(token)
+                .bind(input.brand)
+                .bind(last4)
+                .bind(input.exp_month as i32)
+                .bind(input.exp_year as i32)
+                .bind(digest)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                pg_load_card_by_id(&mut tx, &id)
+                    .await?
+                    .ok_or(CommerceError::NotFound)?
+            }
+            Some((stored_digest, card)) => {
+                if stored_digest == digest || stored_digest == legacy_digest {
+                    // 新 HMAC 同参，或旧版无盐摘要（含 CVV）命中：幂等返回既有卡，
+                    // 不重写摘要、不新建行。
+                    card
+                } else {
+                    return Err(CommerceError::IdempotencyConflict);
                 }
-                Some((stored_digest, card)) => {
-                    if stored_digest == digest || stored_digest == legacy_digest {
-                        // 新 HMAC 同参，或旧版无盐摘要（含 CVV）命中：幂等返回既有卡，
-                        // 不重写摘要、不新建行。
-                        card
-                    } else {
-                        return Err(CommerceError::IdempotencyConflict);
-                    }
-                }
-            };
-            tx.commit().await?;
-            Ok(card)
-        })
+            }
+        };
+        tx.commit().await?;
+        Ok(card)
     }
 
     /// 当前用户名下的有效卡（对应 `Commerce::list_cards`）。
-    pub(crate) fn card_list(&self, owner: &str) -> Result<Vec<BoundCard>> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let rows = sqlx::query(
-                "SELECT id, owner_id, brand, last4, exp_month, exp_year, status, created_at
+    pub(crate) async fn card_list(&self, owner: &str) -> Result<Vec<BoundCard>> {
+        let mut conn = self.pool.acquire().await?;
+        let rows = sqlx::query(
+            "SELECT id, owner_id, brand, last4, exp_month, exp_year, status, created_at
                  FROM commerce_cards WHERE owner_id = $1 AND status = 'active'
                  ORDER BY created_at DESC, id DESC",
-            )
-            .bind(owner)
-            .fetch_all(&mut *conn)
-            .await?;
-            let mut cards = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let status: String = row.get(6);
-                cards.push(BoundCard {
-                    id: row.get(0),
-                    owner_id: row.get(1),
-                    brand: row.get(2),
-                    last4: row.get(3),
-                    exp_month: row.get::<i32, _>(4) as u32,
-                    exp_year: row.get::<i32, _>(5) as u32,
-                    status: crate::cards::parse_status(&status)?,
-                    created_at: row.get(7),
-                });
-            }
-            Ok(cards)
-        })
+        )
+        .bind(owner)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut cards = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let status: String = row.get(6);
+            cards.push(BoundCard {
+                id: row.get(0),
+                owner_id: row.get(1),
+                brand: row.get(2),
+                last4: row.get(3),
+                exp_month: row.get::<i32, _>(4) as u32,
+                exp_year: row.get::<i32, _>(5) as u32,
+                status: crate::cards::parse_status(&status)?,
+                created_at: row.get(7),
+            });
+        }
+        Ok(cards)
     }
 
     /// 解绑；重复解绑幂等（对应 `Commerce::unbind_card`）。
-    pub(crate) fn card_unbind(&self, owner: &str, card_id: &str, now: i64) -> Result<()> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let owner_of: Option<String> =
-                sqlx::query("SELECT owner_id FROM commerce_cards WHERE id = $1")
-                    .bind(card_id)
-                    .fetch_optional(&mut *tx)
-                    .await?
-                    .map(|row| row.get(0));
-            match owner_of {
-                Some(stored) if stored == owner => {}
-                Some(_) => return Err(CommerceError::Forbidden),
-                None => return Err(CommerceError::NotFound),
-            }
-            sqlx::query(
-                "UPDATE commerce_cards SET status = 'unbound', updated_at = $1
+    pub(crate) async fn card_unbind(&self, owner: &str, card_id: &str, now: i64) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let owner_of: Option<String> =
+            sqlx::query("SELECT owner_id FROM commerce_cards WHERE id = $1")
+                .bind(card_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .map(|row| row.get(0));
+        match owner_of {
+            Some(stored) if stored == owner => {}
+            Some(_) => return Err(CommerceError::Forbidden),
+            None => return Err(CommerceError::NotFound),
+        }
+        sqlx::query(
+            "UPDATE commerce_cards SET status = 'unbound', updated_at = $1
                  WHERE id = $2 AND status = 'active'",
-            )
-            .bind(now)
-            .bind(card_id)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(())
-        })
+        )
+        .bind(now)
+        .bind(card_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     // -----------------------------------------------------------------------
@@ -181,7 +175,7 @@ impl PgBackend {
     // -----------------------------------------------------------------------
 
     /// 发布一版规则（对应 `Commerce::publish_entitlement_rule`）。
-    pub(crate) fn entitlement_rule_publish(
+    pub(crate) async fn entitlement_rule_publish(
         &self,
         issuer: &str,
         kind: EntitlementKind,
@@ -189,45 +183,45 @@ impl PgBackend {
         now: i64,
     ) -> Result<EntitlementRule> {
         let rule_json = rule.to_string();
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let version: i64 = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_entitlement_rules
+        let mut tx = self.pool.begin().await?;
+        let version: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_entitlement_rules
                  WHERE issuer_id = $1 AND kind = $2",
-            )
-            .bind(issuer)
-            .bind(kind.as_str())
-            .fetch_one(&mut *tx)
-            .await?;
-            let digest =
-                store::digest_hex(&[issuer, kind.as_str(), &version.to_string(), &rule_json]);
-            sqlx::query(
-                "INSERT INTO commerce_entitlement_rules
+        )
+        .bind(issuer)
+        .bind(kind.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        let digest = store::digest_hex(&[issuer, kind.as_str(), &version.to_string(), &rule_json]);
+        sqlx::query(
+            "INSERT INTO commerce_entitlement_rules
                     (issuer_id, kind, version, rule_json, digest, created_at)
                  VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(issuer)
-            .bind(kind.as_str())
-            .bind(version)
-            .bind(&rule_json)
-            .bind(&digest)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(EntitlementRule {
-                issuer_id: issuer.to_string(),
-                kind,
-                version,
-                rule: rule.clone(),
-                digest,
-                created_at: now,
-            })
+        )
+        .bind(issuer)
+        .bind(kind.as_str())
+        .bind(version)
+        .bind(&rule_json)
+        .bind(&digest)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(EntitlementRule {
+            issuer_id: issuer.to_string(),
+            kind,
+            version,
+            rule: rule.clone(),
+            digest,
+            created_at: now,
         })
     }
 
     /// 发放权益（对应 `Commerce::issue_entitlement`）。
-    pub(crate) fn entitlement_issue(&self, ctx: EntitlementIssueCtx<'_>) -> Result<Entitlement> {
+    pub(crate) async fn entitlement_issue(
+        &self,
+        ctx: EntitlementIssueCtx<'_>,
+    ) -> Result<Entitlement> {
         let EntitlementIssueCtx {
             issuer,
             owner,
@@ -238,128 +232,122 @@ impl PgBackend {
             digest,
             entropy,
         } = ctx;
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            if let Some(existing) = store::replay(
-                pg_load_entitlement_by_key(&mut tx, business_key).await?,
-                digest,
-            )? {
-                return Ok(existing);
-            }
-            let (rule_version, rule) = pg_latest_rule(&mut tx, issuer, kind).await?;
-            let valid_to = now + validity_days(&rule)? * 24 * 60 * 60 * 1000;
-            let id = store::new_id(entropy);
-            sqlx::query(
-                "INSERT INTO commerce_entitlements
+        let mut tx = self.pool.begin().await?;
+        if let Some(existing) = store::replay(
+            pg_load_entitlement_by_key(&mut tx, business_key).await?,
+            digest,
+        )? {
+            return Ok(existing);
+        }
+        let (rule_version, rule) = pg_latest_rule(&mut tx, issuer, kind).await?;
+        let valid_to = now + validity_days(&rule)? * 24 * 60 * 60 * 1000;
+        let id = store::new_id(entropy);
+        sqlx::query(
+            "INSERT INTO commerce_entitlements
                     (id, business_key, issuer_id, owner_id, kind, rule_issuer, rule_kind,
                      rule_version, status, valid_from, valid_to, payload_json, issued_at)
                  VALUES ($1, $2, $3, $4, $5, $3, $5, $6, 'active', $7, $8, $9, $7)",
-            )
-            .bind(&id)
-            .bind(business_key)
-            .bind(issuer)
-            .bind(owner)
-            .bind(kind.as_str())
-            .bind(rule_version)
-            .bind(now)
-            .bind(valid_to)
-            .bind(payload_json)
-            .execute(&mut *tx)
-            .await?;
-            pg_emit(
-                &mut tx,
-                entropy,
-                "entitlement.issued",
-                &id,
-                &serde_json::json!({
-                    "entitlement_id": id,
-                    "kind": kind.as_str(),
-                    "issuer_id": issuer,
-                }),
-                now,
-            )
-            .await?;
-            let entitlement = pg_load_entitlement(&mut tx, &id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            tx.commit().await?;
-            Ok(entitlement)
-        })
+        )
+        .bind(&id)
+        .bind(business_key)
+        .bind(issuer)
+        .bind(owner)
+        .bind(kind.as_str())
+        .bind(rule_version)
+        .bind(now)
+        .bind(valid_to)
+        .bind(payload_json)
+        .execute(&mut *tx)
+        .await?;
+        pg_emit(
+            &mut tx,
+            entropy,
+            "entitlement.issued",
+            &id,
+            &serde_json::json!({
+                "entitlement_id": id,
+                "kind": kind.as_str(),
+                "issuer_id": issuer,
+            }),
+            now,
+        )
+        .await?;
+        let entitlement = pg_load_entitlement(&mut tx, &id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        tx.commit().await?;
+        Ok(entitlement)
     }
 
     /// 认领未分配属主的权益（对应 `Commerce::claim_entitlement`）。
-    pub(crate) fn entitlement_claim(
+    pub(crate) async fn entitlement_claim(
         &self,
         owner: &str,
         entitlement_id: &str,
         now: i64,
     ) -> Result<Entitlement> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let entitlement = pg_load_entitlement(&mut tx, entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if let Some(existing) = entitlement.owner_id.as_deref() {
-                if existing == owner {
-                    return Ok(entitlement);
-                }
-                return Err(CommerceError::Forbidden);
-            }
-            if now > entitlement.valid_to {
-                return Err(CommerceError::Expired);
-            }
-            let changed = sqlx::query(
-                "UPDATE commerce_entitlements SET owner_id = $1
-                 WHERE id = $2 AND owner_id IS NULL",
-            )
-            .bind(owner)
-            .bind(entitlement_id)
-            .execute(&mut *tx)
+        let mut tx = self.pool.begin().await?;
+        let entitlement = pg_load_entitlement(&mut tx, entitlement_id)
             .await?
-            .rows_affected();
-            let updated = pg_load_entitlement(&mut tx, entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if changed != 1 {
-                // READ COMMITTED 下并发认领的落败方 UPDATE 影响 0 行：
-                // 只有确认最终属主就是当前调用者才允许幂等成功，否则不得泄露权益。
-                return match updated.owner_id.as_deref() {
-                    Some(existing) if existing == owner => {
-                        tx.commit().await?;
-                        Ok(updated)
-                    }
-                    Some(_) => Err(CommerceError::Forbidden),
-                    None => Err(CommerceError::Conflict(
-                        "entitlement claim lost a concurrent race".to_string(),
-                    )),
-                };
+            .ok_or(CommerceError::NotFound)?;
+        if let Some(existing) = entitlement.owner_id.as_deref() {
+            if existing == owner {
+                return Ok(entitlement);
             }
-            tx.commit().await?;
-            Ok(updated)
-        })
+            return Err(CommerceError::Forbidden);
+        }
+        if now > entitlement.valid_to {
+            return Err(CommerceError::Expired);
+        }
+        let changed = sqlx::query(
+            "UPDATE commerce_entitlements SET owner_id = $1
+                 WHERE id = $2 AND owner_id IS NULL",
+        )
+        .bind(owner)
+        .bind(entitlement_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let updated = pg_load_entitlement(&mut tx, entitlement_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        if changed != 1 {
+            // READ COMMITTED 下并发认领的落败方 UPDATE 影响 0 行：
+            // 只有确认最终属主就是当前调用者才允许幂等成功，否则不得泄露权益。
+            return match updated.owner_id.as_deref() {
+                Some(existing) if existing == owner => {
+                    tx.commit().await?;
+                    Ok(updated)
+                }
+                Some(_) => Err(CommerceError::Forbidden),
+                None => Err(CommerceError::Conflict(
+                    "entitlement claim lost a concurrent race".to_string(),
+                )),
+            };
+        }
+        tx.commit().await?;
+        Ok(updated)
     }
 
     /// 读取权益（属主或发行方可见，对应 `Commerce::entitlement`）。
-    pub(crate) fn entitlement_get(
+    pub(crate) async fn entitlement_get(
         &self,
         viewer: &str,
         entitlement_id: &str,
     ) -> Result<Entitlement> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            let owner = entitlement.owner_id.as_deref();
-            if owner != Some(viewer) && entitlement.issuer_id != viewer {
-                return Err(CommerceError::Forbidden);
-            }
-            Ok(entitlement)
-        })
+        let mut conn = self.pool.acquire().await?;
+        let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        let owner = entitlement.owner_id.as_deref();
+        if owner != Some(viewer) && entitlement.issuer_id != viewer {
+            return Err(CommerceError::Forbidden);
+        }
+        Ok(entitlement)
     }
 
     /// 申请一次性核销令牌（对应 `Commerce::request_redemption_token`）。
-    pub(crate) fn redemption_token_request(
+    pub(crate) async fn redemption_token_request(
         &self,
         owner: &str,
         entitlement_id: &str,
@@ -368,45 +356,43 @@ impl PgBackend {
         expires_at: i64,
         now: i64,
     ) -> Result<RedemptionToken> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let entitlement = pg_load_entitlement(&mut tx, entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if entitlement.owner_id.as_deref() != Some(owner) {
-                return Err(CommerceError::Forbidden);
-            }
-            if entitlement.status != EntitlementStatus::Active {
-                return Err(CommerceError::Conflict(
-                    "entitlement already redeemed".into(),
-                ));
-            }
-            if now < entitlement.valid_from || now > entitlement.valid_to {
-                return Err(CommerceError::Expired);
-            }
-            let business_key = format!("token:{token_hash}");
-            sqlx::query(
-                "INSERT INTO commerce_redemption_tokens
+        let mut tx = self.pool.begin().await?;
+        let entitlement = pg_load_entitlement(&mut tx, entitlement_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        if entitlement.owner_id.as_deref() != Some(owner) {
+            return Err(CommerceError::Forbidden);
+        }
+        if entitlement.status != EntitlementStatus::Active {
+            return Err(CommerceError::Conflict(
+                "entitlement already redeemed".into(),
+            ));
+        }
+        if now < entitlement.valid_from || now > entitlement.valid_to {
+            return Err(CommerceError::Expired);
+        }
+        let business_key = format!("token:{token_hash}");
+        sqlx::query(
+            "INSERT INTO commerce_redemption_tokens
                     (token_hash, entitlement_id, business_key, expires_at, created_at)
                  VALUES ($1, $2, $3, $4, $5)",
-            )
-            .bind(token_hash)
-            .bind(entitlement_id)
-            .bind(&business_key)
-            .bind(expires_at)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            Ok(RedemptionToken {
-                token: token.to_string(),
-                expires_at,
-            })
+        )
+        .bind(token_hash)
+        .bind(entitlement_id)
+        .bind(&business_key)
+        .bind(expires_at)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(RedemptionToken {
+            token: token.to_string(),
+            expires_at,
         })
     }
 
     /// 在线核销（对应 `Commerce::redeem_entitlement`）。
-    pub(crate) fn redemption_redeem(
+    pub(crate) async fn redemption_redeem(
         &self,
         actor: &str,
         token_hash: &str,
@@ -414,77 +400,71 @@ impl PgBackend {
         now: i64,
         entropy: &dyn Entropy,
     ) -> Result<Redemption> {
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            if let Some(done) =
-                pg_replay_redemption(&mut tx, business_key, token_hash, actor).await?
-            {
-                return Ok(done);
-            }
-            let entitlement_id = pg_load_unused_token(&mut tx, token_hash, now).await?;
-            let entitlement = pg_load_entitlement(&mut tx, &entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            ensure_redeemable(&entitlement, actor, now)?;
-            let id = store::new_id(entropy);
-            sqlx::query(
-                "INSERT INTO commerce_redemptions
+        let mut tx = self.pool.begin().await?;
+        if let Some(done) = pg_replay_redemption(&mut tx, business_key, token_hash, actor).await? {
+            return Ok(done);
+        }
+        let entitlement_id = pg_load_unused_token(&mut tx, token_hash, now).await?;
+        let entitlement = pg_load_entitlement(&mut tx, &entitlement_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        ensure_redeemable(&entitlement, actor, now)?;
+        let id = store::new_id(entropy);
+        sqlx::query(
+            "INSERT INTO commerce_redemptions
                     (id, business_key, entitlement_id, actor_id, token_hash, redeemed_at)
                  VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(&id)
-            .bind(business_key)
-            .bind(&entitlement_id)
-            .bind(actor)
-            .bind(token_hash)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            pg_mark_token_used(&mut tx, token_hash, now).await?;
-            pg_mark_redeemed(&mut tx, entropy, &entitlement_id, now, &id).await?;
-            tx.commit().await?;
-            Ok(Redemption {
-                id,
-                entitlement_id,
-                actor_id: actor.to_string(),
-                redeemed_at: now,
-            })
+        )
+        .bind(&id)
+        .bind(business_key)
+        .bind(&entitlement_id)
+        .bind(actor)
+        .bind(token_hash)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        pg_mark_token_used(&mut tx, token_hash, now).await?;
+        pg_mark_redeemed(&mut tx, entropy, &entitlement_id, now, &id).await?;
+        tx.commit().await?;
+        Ok(Redemption {
+            id,
+            entitlement_id,
+            actor_id: actor.to_string(),
+            redeemed_at: now,
         })
     }
 
     /// 离线核销未实现（对应 `Commerce::redeem_offline`）：永远返回明确错误。
-    pub(crate) fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
+    pub(crate) async fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
         Err(CommerceError::BadInput(
             "offline redemption is not supported; connect to the server".into(),
         ))
     }
 
     /// 票证条码（对应 `Commerce::ticket_barcode`）。
-    pub(crate) fn ticket_barcode(
+    pub(crate) async fn ticket_barcode(
         &self,
         viewer: &str,
         entitlement_id: &str,
         confirmation_secret: &[u8],
     ) -> Result<Barcode> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            let owner = entitlement.owner_id.as_deref();
-            if owner != Some(viewer) && entitlement.issuer_id != viewer {
-                return Err(CommerceError::Forbidden);
-            }
-            if entitlement.kind != EntitlementKind::Ticket {
-                return Err(CommerceError::BadInput(
-                    "barcode is only available for tickets".into(),
-                ));
-            }
-            let signature = store::hmac_hex(confirmation_secret, &["barcode", &entitlement.id]);
-            Ok(Barcode {
-                format: "wxlike.ticket.v1".to_string(),
-                value: format!("wx1.{}.{}", entitlement.id, &signature[..16]),
-            })
+        let mut conn = self.pool.acquire().await?;
+        let entitlement = pg_load_entitlement(&mut conn, entitlement_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        let owner = entitlement.owner_id.as_deref();
+        if owner != Some(viewer) && entitlement.issuer_id != viewer {
+            return Err(CommerceError::Forbidden);
+        }
+        if entitlement.kind != EntitlementKind::Ticket {
+            return Err(CommerceError::BadInput(
+                "barcode is only available for tickets".into(),
+            ));
+        }
+        let signature = store::hmac_hex(confirmation_secret, &["barcode", &entitlement.id]);
+        Ok(Barcode {
+            format: "wxlike.ticket.v1".to_string(),
+            value: format!("wx1.{}.{}", entitlement.id, &signature[..16]),
         })
     }
 }

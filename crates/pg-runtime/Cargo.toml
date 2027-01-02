@@ -1,0 +1,9 @@
+[package]
+name = "wxlike-pg-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
+tokio = { workspace = true }

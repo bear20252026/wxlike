@@ -5,114 +5,80 @@
 //! （它要撤销会话/刷新链/step-up，属于后续批次）。
 
 use crate::error::Result;
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use wxlike_identity::preferences::{self, Job};
 
-pub(in crate::domain) fn request_export(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn request_export(
+    conn: &StorageConnection,
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_export_with(
-        &StorageSqlExec(conn),
-        user_id,
-        now,
-    )?)
+    Ok(preferences::request_export_with(conn, user_id, now).await?)
 }
 
-pub(in crate::domain) fn request_delete(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn request_delete(
+    conn: &StorageConnection,
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::request_delete_with(
-        &StorageSqlExec(conn),
-        user_id,
-        now,
-    )?)
+    Ok(preferences::request_delete_with(conn, user_id, now).await?)
 }
 
-pub(in crate::domain) fn job(conn: &StorageConnection<'_>, job_id: &str) -> Result<Option<Job>> {
-    Ok(preferences::job_with(&StorageSqlExec(conn), job_id)?)
+pub(in crate::domain) async fn job(conn: &StorageConnection, job_id: &str) -> Result<Option<Job>> {
+    Ok(preferences::job_with(conn, job_id).await?)
 }
 
-pub(in crate::domain) fn list(conn: &StorageConnection<'_>, user_id: &str) -> Result<Vec<Job>> {
-    Ok(preferences::list_with(&StorageSqlExec(conn), user_id)?)
+pub(in crate::domain) async fn list(conn: &StorageConnection, user_id: &str) -> Result<Vec<Job>> {
+    Ok(preferences::list_with(conn, user_id).await?)
 }
 
-pub(in crate::domain) fn cancel(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn cancel(
+    conn: &StorageConnection,
     job_id: &str,
     user_id: &str,
     now: i64,
 ) -> Result<Job> {
-    Ok(preferences::cancel_with(
-        &StorageSqlExec(conn),
-        job_id,
-        user_id,
-        now,
-    )?)
+    Ok(preferences::cancel_with(conn, job_id, user_id, now).await?)
 }
 
-pub(in crate::domain) fn claim(conn: &StorageConnection<'_>, now: i64) -> Result<Option<Job>> {
-    Ok(preferences::claim_with(&StorageSqlExec(conn), now)?)
+pub(in crate::domain) async fn claim(conn: &StorageConnection, now: i64) -> Result<Option<Job>> {
+    Ok(preferences::claim_with(conn, now).await?)
 }
 
-pub(in crate::domain) fn finish(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn finish(
+    conn: &StorageConnection,
     job_id: &str,
     artifact: &str,
     bytes: i64,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::finish_with(
-        &StorageSqlExec(conn),
-        job_id,
-        artifact,
-        bytes,
-        now,
-    )?)
+    Ok(preferences::finish_with(conn, job_id, artifact, bytes, now).await?)
 }
 
-pub(in crate::domain) fn fail(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn fail(
+    conn: &StorageConnection,
     job_id: &str,
     reason: &str,
     now: i64,
 ) -> Result<()> {
-    Ok(preferences::fail_with(
-        &StorageSqlExec(conn),
-        job_id,
-        reason,
-        now,
-    )?)
+    Ok(preferences::fail_with(conn, job_id, reason, now).await?)
 }
 
-pub(in crate::domain) fn redeem_link(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn redeem_link(
+    conn: &StorageConnection,
     raw: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::redeem_link_with(
-        &StorageSqlExec(conn),
-        raw,
-        now,
-    )?)
+    Ok(preferences::redeem_link_with(conn, raw, now).await?)
 }
 
-pub(in crate::domain) fn export_link(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn export_link(
+    conn: &StorageConnection,
     job_id: &str,
     user_id: &str,
     now: i64,
 ) -> Result<String> {
-    Ok(preferences::export_link_with(
-        &StorageSqlExec(conn),
-        job_id,
-        user_id,
-        now,
-    )?)
+    Ok(preferences::export_link_with(conn, job_id, user_id, now).await?)
 }
 
 #[cfg(test)]
@@ -122,8 +88,8 @@ mod pg_tests {
     use crate::Db;
     use wxlike_identity::preferences::JobStatus;
 
-    #[test]
-    fn postgres_account_export_job_is_created_listed_and_cancelled() {
+    #[tokio::test]
+    async fn postgres_account_export_job_is_created_listed_and_cancelled() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
@@ -131,23 +97,35 @@ mod pg_tests {
         let user = "pg-acct-jobs";
         let conn = db.acquire();
         conn.execute("DELETE FROM identity_job WHERE user_id = ?1", params![user])
+            .await
             .expect("clean jobs");
         drop(conn);
 
         let created = db
-            .with_tx(|c| request_export(c, user, 1_000))
+            .with_tx(|c| async move { request_export(&c, user, 1_000).await })
+            .await
             .expect("request export");
         assert_eq!(created.status, JobStatus::Queued);
-        let listed = db.with_tx(|c| list(c, user)).expect("list");
+        let listed = db
+            .with_tx(|c| async move { list(&c, user).await })
+            .await
+            .expect("list");
         assert_eq!(listed.len(), 1);
-        let found = db.with_tx(|c| job(c, &created.id)).expect("job");
+        let id_for_job = created.id.clone();
+        let found = db
+            .with_tx(|c| async move { job(&c, &id_for_job).await })
+            .await
+            .expect("job");
         assert_eq!(found.expect("row").id, created.id);
+        let id_for_cancel = created.id.clone();
         let cancelled = db
-            .with_tx(|c| cancel(c, &created.id, user, 1_100))
+            .with_tx(|c| async move { cancel(&c, &id_for_cancel, user, 1_100).await })
+            .await
             .expect("cancel");
         assert_eq!(cancelled.status, JobStatus::Cancelled);
         let delete_job = db
-            .with_tx(|c| request_delete(c, user, 1_200))
+            .with_tx(|c| async move { request_delete(&c, user, 1_200).await })
+            .await
             .expect("request delete");
         assert_ne!(delete_job.id, created.id);
         assert!(matches!(

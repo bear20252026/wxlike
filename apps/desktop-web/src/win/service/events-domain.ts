@@ -5,6 +5,7 @@
 import { ACTIONS, type EventEnvelope } from "../../shell/core-contract";
 import type { ServiceContext } from "./context";
 import { ResumeCoordinator, type ResumeGapContext } from "@service/cursor";
+import { emitCallSignal } from "./call-events";
 import { asNumber, asRecord, asString, mergeMessages, normalizeConversation, normalizeMessage, normalizePreferences } from "./normalize";
 
 export interface EventsDomainDeps {
@@ -72,6 +73,14 @@ export function createEventsDomain(ctx: ServiceContext, deps: EventsDomainDeps):
           break;
         case "conversation.upsert":
           applyConversationUpsert(event.payload);
+          break;
+        case "call.signal":
+          emitCallSignal({
+            convId: asString(payload.conv_id),
+            sender: asString(payload.sender),
+            kind: asString(payload.kind, "call.signal"),
+            call: payload.call,
+          });
           break;
         case "unread.updated":
           ctx.conversationStore.set((p) => ({ ...p, unreadTotal: asNumber(payload.total) }));

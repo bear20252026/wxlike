@@ -90,7 +90,7 @@ async fn user_refresh_replay_revokes_the_new_access_session() {
 
     // 最后一次宽限补发签发的 access 必须已失效。
     assert!(
-        state.lookup_token(&access2).unwrap().is_none(),
+        state.lookup_token(&access2).await.unwrap().is_none(),
         "重放吊销后宽限补发的 access 必须失效"
     );
     assert_eq!(me_status(&app, &access2).await, StatusCode::UNAUTHORIZED);

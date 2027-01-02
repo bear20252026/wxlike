@@ -20,20 +20,22 @@ use common::{call, cfg, platform, req, seed, TempDir, ADMIN_TOKEN, PW};
 
 /// 装配一个"平台会话句柄已挂、admin 会话归属用户已配"的 adminx。
 /// 返回 (临时目录, 平台状态, adminx App, 平台归属用户 id)。
-fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
+async fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let dir = TempDir::create(tag);
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    let seed = seed(&p);
+    let seed = seed(&p).await;
     let read = wxlike_admin::PlatformRead::open(&db).expect("只读打开平台库");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     let mut config = cfg(
         db.clone(),
         dir.join("adminx.db"),
         "http://127.0.0.1:1".into(),
     );
     config.platform_admin_user_id = Some(seed.alice.clone());
-    let app = App::assemble(read, accounts, config).unwrap();
+    let app = App::assemble(read, accounts, config).await.unwrap();
     app.attach_session_issuer(p.clone());
     (dir, p, app, seed.alice)
 }
@@ -53,9 +55,12 @@ async fn http_login(router: &axum::Router, username: &str, password: &str) -> (S
 
 #[tokio::test]
 async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
-    let (_dir, p, app, _alice) = setup("login-pair");
+    let (_dir, p, app, _alice) = setup("login-pair").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
 
     let (status, body) = http_login(&router, "ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -80,22 +85,26 @@ async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
     assert_eq!(me["session"]["actor"], json!("ops"));
 
     // 平台库 sessions / identity_refresh 都落 audience='admin'。
-    let conn = p.db().lock().unwrap();
-    let sess_aud: String = conn
-        .query_row(
-            "SELECT audience FROM sessions WHERE token = ?1",
-            [wxlike_platform::token_digest(&access)],
-            |r| r.get(0),
-        )
+    let access_digest = wxlike_platform::token_digest(&access);
+    let refresh_digest = wxlike_platform::token_digest(&refresh);
+    let (sess_aud, refresh_aud): (String, String) = p
+        .db()
+        .blocking(move |conn| {
+            let sess_aud: String = conn.query_row(
+                "SELECT audience FROM sessions WHERE token = ?1",
+                [access_digest],
+                |r| r.get(0),
+            )?;
+            let refresh_aud: String = conn.query_row(
+                "SELECT audience FROM identity_refresh WHERE token_hash = ?1",
+                [refresh_digest],
+                |r| r.get(0),
+            )?;
+            Ok((sess_aud, refresh_aud))
+        })
+        .await
         .unwrap();
     assert_eq!(sess_aud, "admin");
-    let refresh_aud: String = conn
-        .query_row(
-            "SELECT audience FROM identity_refresh WHERE token_hash = ?1",
-            [wxlike_platform::token_digest(&refresh)],
-            |r| r.get(0),
-        )
-        .unwrap();
     assert_eq!(refresh_aud, "admin");
 }
 
@@ -104,9 +113,12 @@ async fn login_without_platform_issuer_falls_back_to_local_session() {
     let dir = TempDir::create("login-local");
     let db = dir.join("wxlike.db");
     let _p = platform(&db); // 迁移出平台库；本用例不挂 issuer
-    let app = common::readonly_app(db.clone(), dir.join("adminx.db"));
+    let app = common::readonly_app(db.clone(), dir.join("adminx.db")).await;
     let router = app.router();
-    app.accounts().add("local-ops", PW, Role::Viewer).unwrap();
+    app.accounts()
+        .add("local-ops", PW, Role::Viewer)
+        .await
+        .unwrap();
 
     let (status, body) = http_login(&router, "local-ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -120,10 +132,10 @@ async fn login_without_platform_issuer_falls_back_to_local_session() {
 
 #[tokio::test]
 async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
-    let (_dir, p, app, alice) = setup("refresh-user");
+    let (_dir, p, app, alice) = setup("refresh-user").await;
     let router = app.router();
     // 直接经平台门面签发一枚 user 链 refresh。
-    let user_pair = p.issue_session_pair(&alice, "user", 60_000).unwrap();
+    let user_pair = p.issue_session_pair(&alice, "user", 60_000).await.unwrap();
 
     let (status, body) = call(
         &router,
@@ -139,7 +151,7 @@ async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
     assert_eq!(body["code"], json!("AUDIENCE_MISMATCH"));
 
     // 只读预读不消费：该 user refresh 仍可在平台 user 链正常旋转（adminx 不得误消费对方链）。
-    let user_rotate = p.rotate_session_refresh(&user_pair.refresh_token);
+    let user_rotate = p.rotate_session_refresh(&user_pair.refresh_token).await;
     assert!(
         user_rotate.is_ok(),
         "user 链 refresh 不应被 adminx 预读消费: {user_rotate:?}"
@@ -148,7 +160,7 @@ async fn refresh_user_chain_is_rejected_with_audience_mismatch() {
 
 #[tokio::test]
 async fn refresh_unknown_token_is_invalid() {
-    let (_dir, _p, app, _alice) = setup("refresh-unknown");
+    let (_dir, _p, app, _alice) = setup("refresh-unknown").await;
     let router = app.router();
     let (status, body) = call(
         &router,
@@ -179,9 +191,12 @@ async fn refresh_unknown_token_is_invalid() {
 
 #[tokio::test]
 async fn refresh_admin_rotation_issues_new_pair_same_sid() {
-    let (_dir, _p, app, _alice) = setup("refresh-rotate");
+    let (_dir, _p, app, _alice) = setup("refresh-rotate").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_access = login["access_token"].as_str().unwrap().to_string();
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
@@ -227,9 +242,12 @@ async fn refresh_admin_rotation_issues_new_pair_same_sid() {
 
 #[tokio::test]
 async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
-    let (dir, p, app, _alice) = setup("refresh-replay");
+    let (_dir, p, app, _alice) = setup("refresh-replay").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
     let first_access = login["access_token"].as_str().unwrap().to_string();
@@ -290,33 +308,35 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
     assert_eq!(me_first, StatusCode::UNAUTHORIZED);
 
     // 平台链 revoked_at 被置位（新 refresh 所在行也被整条吊销）。
-    let conn = p.db().lock().unwrap();
-    let revoked: Option<i64> = conn
-        .query_row(
-            "SELECT revoked_at FROM identity_refresh WHERE sid = ?1 AND token_hash = ?2",
-            rusqlite::params![sid, wxlike_platform::token_digest(&new_refresh)],
-            |r| r.get(0),
-        )
+    let new_refresh_digest = wxlike_platform::token_digest(&new_refresh);
+    let sid_for_query = sid.clone();
+    let revoked: Option<i64> = p
+        .db()
+        .blocking(move |conn| {
+            let revoked = conn.query_row(
+                "SELECT revoked_at FROM identity_refresh WHERE sid = ?1 AND token_hash = ?2",
+                rusqlite::params![sid_for_query, new_refresh_digest],
+                |r| r.get(0),
+            )?;
+            Ok(revoked)
+        })
+        .await
         .unwrap();
     assert!(revoked.is_some(), "重放后整条 sid refresh 链必须被吊销");
 
     // adminx 本地台账（adminx.db，与平台库不同文件）也记录了这次重放吊销。
-    let admin_conn = rusqlite::Connection::open(dir.join("adminx.db")).unwrap();
-    let ledger: i64 = admin_conn
-        .query_row(
-            "SELECT COUNT(*) FROM admin_revoked_sids WHERE sid = ?1",
-            rusqlite::params![sid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(ledger >= 1, "重放吊销应同步写入 adminx 本地台账");
+    let ledger = app.accounts().was_revoked_sid(&sid).await.unwrap();
+    assert!(ledger, "重放吊销应同步写入 adminx 本地台账");
 }
 
 #[tokio::test]
 async fn refresh_concurrent_only_one_succeeds() {
-    let (_dir, _p, app, _alice) = setup("refresh-concurrent");
+    let (_dir, _p, app, _alice) = setup("refresh-concurrent").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let refresh = login["refresh_token"].as_str().unwrap().to_string();
 
@@ -371,11 +391,20 @@ async fn refresh_concurrent_only_one_succeeds() {
 
 #[tokio::test]
 async fn revoke_explicit_idempotent_404_and_403() {
-    let (_dir, _p, app, _alice) = setup("revoke-authz");
+    let (_dir, _p, app, _alice) = setup("revoke-authz").await;
     let router = app.router();
-    app.accounts().add("boss", PW, Role::Superadmin).unwrap();
-    app.accounts().add("boss2", PW, Role::Superadmin).unwrap();
-    app.accounts().add("clerk", PW, Role::Moderator).unwrap();
+    app.accounts()
+        .add("boss", PW, Role::Superadmin)
+        .await
+        .unwrap();
+    app.accounts()
+        .add("boss2", PW, Role::Superadmin)
+        .await
+        .unwrap();
+    app.accounts()
+        .add("clerk", PW, Role::Moderator)
+        .await
+        .unwrap();
 
     let (_, boss) = http_login(&router, "boss", PW).await;
     let boss_sid = boss["sid"].as_str().unwrap().to_string();

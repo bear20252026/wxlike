@@ -106,7 +106,12 @@ impl Platform {
     /// 对外 body 形状保持 `{stream_key, token}`（无 channel 字段）：平台凭私有
     /// stream_key 从当前活跃会话反查公开 channel_id，再按 `channel|stream_key|exp`
     /// 验签；会话不存在或已停播一律 Forbidden，不绕过 live 状态检查。
-    pub(crate) fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()> {
+    pub(crate) async fn verify_ingest(
+        &self,
+        stream_key: &str,
+        token: &str,
+        now_ms: u64,
+    ) -> Result<()> {
         let (exp_s, sig) = token.split_once('.').ok_or(PlatformError::Forbidden)?;
         let exp: u64 = exp_s.parse().map_err(|_| PlatformError::Forbidden)?;
         if now_ms > exp {
@@ -114,7 +119,9 @@ impl Platform {
         }
         // 会话状态 + 公开 channel：停播后的凭据即使未过期也不能推流。
         let c = self.db().acquire();
-        let session = live_state_for_stream(&c, stream_key)?.ok_or(PlatformError::Forbidden)?;
+        let session = live_state_for_stream(&c, stream_key)
+            .await?
+            .ok_or(PlatformError::Forbidden)?;
         if session.state != "live" {
             return Err(PlatformError::Forbidden);
         }
@@ -126,7 +133,7 @@ impl Platform {
     }
 
     /// 开播：频道必须是 `live` 类型，且调用者是社群管理员/群主（合同 §3.4）。
-    pub(crate) fn start_live(
+    pub(crate) async fn start_live(
         &self,
         channel: &str,
         actor: &str,
@@ -134,23 +141,29 @@ impl Platform {
     ) -> Result<LiveSession> {
         let channel = validate::id(channel)?.to_string();
         let community = self
-            .channel_community(&channel)?
+            .channel_community(&channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_manager(&community, actor)?;
-        if self.channel_kind(&channel)?.as_deref() != Some("live") {
+        self.require_manager(&community, actor).await?;
+        if self.channel_kind(&channel).await?.as_deref() != Some("live") {
             return Err(PlatformError::BadInput("channel is not a live channel"));
         }
         let now = wxlike_core::types::now_ms() as i64;
-        let (id, stream_key) = self.db().with_tx(|port| -> Result<(String, String)> {
-            if active_session_exists(port, &channel)? {
-                return Err(PlatformError::Conflict("channel is already live".into()));
-            }
-            let id = crate::auth::random_hex(8);
-            let stream_key = crate::auth::random_hex(12);
-            insert_live_session(port, &id, &channel, actor, &stream_key, recording, now)?;
-            Ok((id, stream_key))
-        })?;
-        self.audit(actor, "live.start", &channel, &id);
+        let tx_channel = channel.clone();
+        let (id, stream_key) = self
+            .db()
+            .with_tx(move |port| async move {
+                if active_session_exists(&port, &tx_channel).await? {
+                    return Err(PlatformError::Conflict("channel is already live".into()));
+                }
+                let id = crate::auth::random_hex(8);
+                let stream_key = crate::auth::random_hex(12);
+                insert_live_session(&port, &id, &tx_channel, actor, &stream_key, recording, now)
+                    .await?;
+                Ok((id, stream_key))
+            })
+            .await?;
+        self.audit(actor, "live.start", &channel, &id).await;
         Ok(LiveSession {
             id,
             channel_id: channel,
@@ -166,39 +179,47 @@ impl Platform {
     }
 
     /// 停播：主播或社群管理员。幂等（已停播返回 `NotFound`）。
-    pub(crate) fn stop_live(&self, channel: &str, actor: &str) -> Result<()> {
+    pub(crate) async fn stop_live(&self, channel: &str, actor: &str) -> Result<()> {
         let channel = validate::id(channel)?.to_string();
         let community = self
-            .channel_community(&channel)?
+            .channel_community(&channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_member(&community, actor)?;
+        self.require_member(&community, actor).await?;
         // 先把权限结论算完再拿 DB 锁：require_manager 内部也要锁同一把
         // 非重入互斥锁，持锁调用会死锁（本模块第一次运行就被这条坑住）。
-        let is_manager = self.require_manager(&community, actor).is_ok();
+        let is_manager = self.require_manager(&community, actor).await.is_ok();
         let now = wxlike_core::types::now_ms() as i64;
-        let id = self.db().with_tx(|port| -> Result<String> {
-            let session = active_session_ref(port, &channel)?.ok_or(PlatformError::NotFound)?;
-            let (id, host) = (session.id, session.host);
-            // 主播本人，或社群管理员（主持人失联时的兜底）
-            if host != actor && !is_manager {
-                return Err(PlatformError::Forbidden);
-            }
-            end_live_session(port, &id, now)?;
-            Ok(id)
-        })?;
-        self.audit(actor, "live.stop", &channel, &id);
+        let tx_channel = channel.clone();
+        let id = self
+            .db()
+            .with_tx(move |port| async move {
+                let session = active_session_ref(&port, &tx_channel)
+                    .await?
+                    .ok_or(PlatformError::NotFound)?;
+                let (id, host) = (session.id, session.host);
+                // 主播本人，或社群管理员（主持人失联时的兜底）
+                if host != actor && !is_manager {
+                    return Err(PlatformError::Forbidden);
+                }
+                end_live_session(&port, &id, now).await?;
+                Ok(id)
+            })
+            .await?;
+        self.audit(actor, "live.stop", &channel, &id).await;
         Ok(())
     }
 
     /// 直播状态（成员可见）：是否在播、主播、观众数、播放地址。
-    pub(crate) fn live_state(&self, channel: &str, user: &str) -> Result<LiveState> {
+    pub(crate) async fn live_state(&self, channel: &str, user: &str) -> Result<LiveState> {
         let channel = validate::id(channel)?.to_string();
         let community = self
-            .channel_community(&channel)?
+            .channel_community(&channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_member(&community, user)?;
+        self.require_member(&community, user).await?;
         let c = self.db().acquire();
-        let row = active_live_snapshot(&c, &channel)?;
+        let row = active_live_snapshot(&c, &channel).await?;
         Ok(match row {
             Some(snapshot) => LiveState {
                 channel_id: channel.clone(),
@@ -223,38 +244,46 @@ impl Platform {
         })
     }
 
-    fn live_session_id(&self, channel: &str) -> Result<String> {
-        active_session_id(&self.db().acquire(), channel)?.ok_or(PlatformError::NotFound)
+    async fn live_session_id(&self, channel: &str) -> Result<String> {
+        active_session_id(&self.db().acquire(), channel)
+            .await?
+            .ok_or(PlatformError::NotFound)
     }
 
     /// 进房：观众计数 +1，峰值同步抬升。
-    pub(crate) fn join_live(&self, channel: &str, user: &str) -> Result<i64> {
+    pub(crate) async fn join_live(&self, channel: &str, user: &str) -> Result<i64> {
         let channel = validate::id(channel)?.to_string();
         let community = self
-            .channel_community(&channel)?
+            .channel_community(&channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_member(&community, user)?;
-        let session = self.live_session_id(&channel)?;
+        self.require_member(&community, user).await?;
+        let session = self.live_session_id(&channel).await?;
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|port| -> Result<i64> {
-            insert_viewer(port, &session, user, now)?;
-            refresh_viewer_counts(port, &session)
-        })
+        self.db()
+            .with_tx(move |port| async move {
+                insert_viewer(&port, &session, user, now).await?;
+                refresh_viewer_counts(&port, &session).await
+            })
+            .await
     }
 
-    pub(crate) fn leave_live(&self, channel: &str, user: &str) -> Result<i64> {
+    pub(crate) async fn leave_live(&self, channel: &str, user: &str) -> Result<i64> {
         let channel = validate::id(channel)?.to_string();
         // 与 join_live 对称：只有社群成员能退房/改观众计数，非成员不得借 leave
         // 触发 delete_viewer/计数刷新（#654 HIGH live）。
         let community = self
-            .channel_community(&channel)?
+            .channel_community(&channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_member(&community, user)?;
-        let session = self.live_session_id(&channel)?;
-        self.db().with_tx(|port| -> Result<i64> {
-            delete_viewer(port, &session, user)?;
-            refresh_viewer_counts(port, &session)
-        })
+        self.require_member(&community, user).await?;
+        let session = self.live_session_id(&channel).await?;
+        self.db()
+            .with_tx(move |port| async move {
+                delete_viewer(&port, &session, user).await?;
+                refresh_viewer_counts(&port, &session).await
+            })
+            .await
     }
 
     /// 弹幕：只发给当前在房观众，走 `high_priority`（不落库、不占序列号）。
@@ -303,10 +332,12 @@ impl Platform {
         let channel_for_task = channel.to_string();
         let user_for_task = user.to_string();
         self.db()
-            .offload_port(move |port| {
-                let community = repo_channel_community(port, &channel_for_task)?
+            .offload_port(move |port| async move {
+                let community = repo_channel_community(&port, &channel_for_task)
+                    .await?
                     .ok_or(PlatformError::NotFound)?;
-                repo_community_role(port, &community, &user_for_task)?
+                repo_community_role(&port, &community, &user_for_task)
+                    .await?
                     .ok_or(PlatformError::Forbidden)?;
                 Ok(())
             })
@@ -328,10 +359,10 @@ impl Platform {
         let body = text.to_string();
         let now = wxlike_core::types::now_ms() as i64;
         self.db()
-            .offload_port(move |port| {
+            .offload_port(move |port| async move {
                 let id = crate::auth::random_hex(8);
                 trust_repo::enqueue(
-                    port,
+                    &port,
                     &trust_repo::ModerationEnqueueInput {
                         id: &id,
                         conv_id: &conv,
@@ -342,6 +373,7 @@ impl Platform {
                         now,
                     },
                 )
+                .await
             })
             .await
     }
@@ -351,10 +383,11 @@ impl Platform {
         let channel_for_task = channel.to_string();
         let user_for_task = user.to_string();
         self.db()
-            .offload_port(move |port| {
-                let session =
-                    active_session_id(port, &channel_for_task)?.ok_or(PlatformError::NotFound)?;
-                let recipients = danmaku_recipients(port, &session, &user_for_task)?;
+            .offload_port(move |port| async move {
+                let session = active_session_id(&port, &channel_for_task)
+                    .await?
+                    .ok_or(PlatformError::NotFound)?;
+                let recipients = danmaku_recipients(&port, &session, &user_for_task).await?;
                 Ok((session, recipients))
             })
             .await
@@ -375,24 +408,25 @@ mod security_tests {
     use super::*;
 
     /// owner + 普通成员 + live 频道（与 tests/p5_live.rs 夹具同构，模块内真实路径）。
-    fn live_fixture() -> (Platform, String, String, String) {
+    async fn live_fixture() -> (Platform, String, String, String) {
         let p = Platform::in_memory().unwrap();
-        let owner = p.register("owner", "pw").unwrap();
-        let viewer = p.register("viewer", "pw").unwrap();
-        let community = p.create_community(&owner, "直播社", 100).unwrap();
-        p.join_community(&community, &viewer).unwrap();
+        let owner = p.register("owner", "pw").await.unwrap();
+        let viewer = p.register("viewer", "pw").await.unwrap();
+        let community = p.create_community(&owner, "直播社", 100).await.unwrap();
+        p.join_community(&community, &viewer).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "主舞台", "live")
+            .await
             .unwrap();
         (p, owner, viewer, channel)
     }
 
-    #[test]
-    fn live_state_hls_url_does_not_leak_stream_key() {
-        let (p, owner, viewer, channel) = live_fixture();
-        let session = p.start_live(&channel, &owner, false).unwrap();
+    #[tokio::test]
+    async fn live_state_hls_url_does_not_leak_stream_key() {
+        let (p, owner, viewer, channel) = live_fixture().await;
+        let session = p.start_live(&channel, &owner, false).await.unwrap();
 
-        let state = p.live_state(&channel, &viewer).unwrap();
+        let state = p.live_state(&channel, &viewer).await.unwrap();
         assert!(state.live);
         // 与 video 边缘 `wxlike_video::live_url(channel)` 逐字一致（跨 crate 无法
         // 直接依赖，各自单测断言同一字面量契约，见 issue #669 HIGH #4）。
@@ -407,21 +441,21 @@ mod security_tests {
         );
 
         // 非成员看不到直播状态（require_member 不回归）。
-        let outsider = p.register("outsider", "pw").unwrap();
-        assert!(p.live_state(&channel, &outsider).is_err());
+        let outsider = p.register("outsider", "pw").await.unwrap();
+        assert!(p.live_state(&channel, &outsider).await.is_err());
     }
 
-    #[test]
-    fn leave_live_rejects_non_member_and_allows_member() {
-        let (p, owner, viewer, channel) = live_fixture();
-        p.start_live(&channel, &owner, false).unwrap();
+    #[tokio::test]
+    async fn leave_live_rejects_non_member_and_allows_member() {
+        let (p, owner, viewer, channel) = live_fixture().await;
+        p.start_live(&channel, &owner, false).await.unwrap();
 
-        let outsider = p.register("outsider", "pw").unwrap();
+        let outsider = p.register("outsider", "pw").await.unwrap();
         // 非成员退房必须被拒，且不触碰观众计数。
-        assert!(p.leave_live(&channel, &outsider).is_err());
+        assert!(p.leave_live(&channel, &outsider).await.is_err());
 
         // 成员进房后可正常退房，计数回落到 0。
-        assert_eq!(p.join_live(&channel, &viewer).unwrap(), 1);
-        assert_eq!(p.leave_live(&channel, &viewer).unwrap(), 0);
+        assert_eq!(p.join_live(&channel, &viewer).await.unwrap(), 1);
+        assert_eq!(p.leave_live(&channel, &viewer).await.unwrap(), 0);
     }
 }

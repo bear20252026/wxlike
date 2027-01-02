@@ -8,13 +8,14 @@ use crate::Platform;
 /// 平台外真正的调用点是 `sfu` 的成员判定与集成测试（测试也是外部 crate）；
 /// HTTP 面自己走 `pub(crate)`，不需要这层。trait 存在的意义是让调用方
 /// 只说"我要开会/开播"，而不是认识 `Platform` 的其余方法。
+#[async_trait::async_trait]
 pub trait RealtimeCalls {
-    fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool>;
-    fn call_state(&self, conv: &str, user: &str) -> Result<Option<crate::CallView>>;
-    fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()>;
-    fn join_call(&self, conv: &str, user: &str) -> Result<()>;
-    fn leave_call(&self, conv: &str, user: &str) -> Result<()>;
-    fn mute_in_call(
+    async fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool>;
+    async fn call_state(&self, conv: &str, user: &str) -> Result<Option<crate::CallView>>;
+    async fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()>;
+    async fn join_call(&self, conv: &str, user: &str) -> Result<()>;
+    async fn leave_call(&self, conv: &str, user: &str) -> Result<()>;
+    async fn mute_in_call(
         &self,
         conv: &str,
         actor: &str,
@@ -22,63 +23,72 @@ pub trait RealtimeCalls {
         track: wxlike_rtc::room::Track,
         muted: bool,
     ) -> Result<()>;
-    fn mute_all_in_call(
+    async fn mute_all_in_call(
         &self,
         conv: &str,
         actor: &str,
         track: wxlike_rtc::room::Track,
         muted: bool,
     ) -> Result<usize>;
-    fn kick_from_call(&self, conv: &str, actor: &str, target: &str) -> Result<()>;
-    fn lock_call(&self, conv: &str, actor: &str, locked: bool) -> Result<()>;
-    fn record_call(&self, conv: &str, actor: &str, recording: bool) -> Result<()>;
-    fn hand_in_call(&self, conv: &str, user: &str, raised: bool) -> Result<()>;
-    fn transfer_call(&self, conv: &str, actor: &str, target: &str) -> Result<()>;
-    fn call_egress(
+    async fn kick_from_call(&self, conv: &str, actor: &str, target: &str) -> Result<()>;
+    async fn lock_call(&self, conv: &str, actor: &str, locked: bool) -> Result<()>;
+    async fn record_call(&self, conv: &str, actor: &str, recording: bool) -> Result<()>;
+    async fn hand_in_call(&self, conv: &str, user: &str, raised: bool) -> Result<()>;
+    async fn transfer_call(&self, conv: &str, actor: &str, target: &str) -> Result<()>;
+    async fn call_egress(
         &self,
         conv: &str,
         user: &str,
         estimate_bps: u64,
     ) -> Result<wxlike_rtc::room::EgressPlan>;
-    fn post_call_signal(
+    async fn post_call_signal(
         &self,
         conv: &str,
         actor: &str,
         signal: wxlike_rtc::signal::Signal,
     ) -> Result<usize>;
-    fn take_call_signals(&self, conv: &str, user: &str) -> Result<Vec<wxlike_rtc::signal::Signal>>;
-    fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String;
-    fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()>;
-    fn start_live(&self, channel: &str, actor: &str, recording: bool)
-        -> Result<crate::LiveSession>;
-    fn stop_live(&self, channel: &str, actor: &str) -> Result<()>;
-    fn live_state(&self, channel: &str, user: &str) -> Result<crate::LiveState>;
-    fn join_live(&self, channel: &str, user: &str) -> Result<i64>;
-    fn leave_live(&self, channel: &str, user: &str) -> Result<i64>;
+    async fn take_call_signals(
+        &self,
+        conv: &str,
+        user: &str,
+    ) -> Result<Vec<wxlike_rtc::signal::Signal>>;
+    async fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String;
+    async fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()>;
+    async fn start_live(
+        &self,
+        channel: &str,
+        actor: &str,
+        recording: bool,
+    ) -> Result<crate::LiveSession>;
+    async fn stop_live(&self, channel: &str, actor: &str) -> Result<()>;
+    async fn live_state(&self, channel: &str, user: &str) -> Result<crate::LiveState>;
+    async fn join_live(&self, channel: &str, user: &str) -> Result<i64>;
+    async fn leave_live(&self, channel: &str, user: &str) -> Result<i64>;
 }
 
+#[async_trait::async_trait]
 impl RealtimeCalls for Platform {
-    fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool> {
-        Platform::conv_member_allowed(self, conv, user)
+    async fn conv_member_allowed(&self, conv: &str, user: &str) -> Result<bool> {
+        Platform::conv_member_allowed(self, conv, user).await
     }
 
-    fn call_state(&self, conv: &str, user: &str) -> Result<Option<crate::CallView>> {
-        Platform::call_state(self, conv, user)
+    async fn call_state(&self, conv: &str, user: &str) -> Result<Option<crate::CallView>> {
+        Platform::call_state(self, conv, user).await
     }
 
-    fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()> {
-        Platform::start_call(self, conv, user, capacity)
+    async fn start_call(&self, conv: &str, user: &str, capacity: usize) -> Result<()> {
+        Platform::start_call(self, conv, user, capacity).await
     }
 
-    fn join_call(&self, conv: &str, user: &str) -> Result<()> {
-        Platform::join_call(self, conv, user)
+    async fn join_call(&self, conv: &str, user: &str) -> Result<()> {
+        Platform::join_call(self, conv, user).await
     }
 
-    fn leave_call(&self, conv: &str, user: &str) -> Result<()> {
+    async fn leave_call(&self, conv: &str, user: &str) -> Result<()> {
         Platform::leave_call(self, conv, user)
     }
 
-    fn mute_in_call(
+    async fn mute_in_call(
         &self,
         conv: &str,
         actor: &str,
@@ -89,7 +99,7 @@ impl RealtimeCalls for Platform {
         Platform::mute_in_call(self, conv, actor, target, track, muted)
     }
 
-    fn mute_all_in_call(
+    async fn mute_all_in_call(
         &self,
         conv: &str,
         actor: &str,
@@ -99,27 +109,27 @@ impl RealtimeCalls for Platform {
         Platform::mute_all_in_call(self, conv, actor, track, muted)
     }
 
-    fn kick_from_call(&self, conv: &str, actor: &str, target: &str) -> Result<()> {
+    async fn kick_from_call(&self, conv: &str, actor: &str, target: &str) -> Result<()> {
         Platform::kick_from_call(self, conv, actor, target)
     }
 
-    fn lock_call(&self, conv: &str, actor: &str, locked: bool) -> Result<()> {
+    async fn lock_call(&self, conv: &str, actor: &str, locked: bool) -> Result<()> {
         Platform::lock_call(self, conv, actor, locked)
     }
 
-    fn record_call(&self, conv: &str, actor: &str, recording: bool) -> Result<()> {
+    async fn record_call(&self, conv: &str, actor: &str, recording: bool) -> Result<()> {
         Platform::record_call(self, conv, actor, recording)
     }
 
-    fn hand_in_call(&self, conv: &str, user: &str, raised: bool) -> Result<()> {
+    async fn hand_in_call(&self, conv: &str, user: &str, raised: bool) -> Result<()> {
         Platform::hand_in_call(self, conv, user, raised)
     }
 
-    fn transfer_call(&self, conv: &str, actor: &str, target: &str) -> Result<()> {
+    async fn transfer_call(&self, conv: &str, actor: &str, target: &str) -> Result<()> {
         Platform::transfer_call(self, conv, actor, target)
     }
 
-    fn call_egress(
+    async fn call_egress(
         &self,
         conv: &str,
         user: &str,
@@ -128,7 +138,7 @@ impl RealtimeCalls for Platform {
         Platform::call_egress(self, conv, user, estimate_bps)
     }
 
-    fn post_call_signal(
+    async fn post_call_signal(
         &self,
         conv: &str,
         actor: &str,
@@ -137,41 +147,45 @@ impl RealtimeCalls for Platform {
         Platform::post_call_signal(self, conv, actor, signal)
     }
 
-    fn take_call_signals(&self, conv: &str, user: &str) -> Result<Vec<wxlike_rtc::signal::Signal>> {
+    async fn take_call_signals(
+        &self,
+        conv: &str,
+        user: &str,
+    ) -> Result<Vec<wxlike_rtc::signal::Signal>> {
         Platform::take_call_signals(self, conv, user)
     }
 
-    fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String {
+    async fn ingest_token(&self, channel: &str, stream_key: &str, ttl_ms: u64) -> String {
         Platform::ingest_token(self, channel, stream_key, ttl_ms)
     }
 
-    fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()> {
-        Platform::verify_ingest(self, stream_key, token, now_ms)
+    async fn verify_ingest(&self, stream_key: &str, token: &str, now_ms: u64) -> Result<()> {
+        Platform::verify_ingest(self, stream_key, token, now_ms).await
     }
 
-    fn start_live(
+    async fn start_live(
         &self,
         channel: &str,
         actor: &str,
         recording: bool,
     ) -> Result<crate::LiveSession> {
-        Platform::start_live(self, channel, actor, recording)
+        Platform::start_live(self, channel, actor, recording).await
     }
 
-    fn stop_live(&self, channel: &str, actor: &str) -> Result<()> {
-        Platform::stop_live(self, channel, actor)
+    async fn stop_live(&self, channel: &str, actor: &str) -> Result<()> {
+        Platform::stop_live(self, channel, actor).await
     }
 
-    fn live_state(&self, channel: &str, user: &str) -> Result<crate::LiveState> {
-        Platform::live_state(self, channel, user)
+    async fn live_state(&self, channel: &str, user: &str) -> Result<crate::LiveState> {
+        Platform::live_state(self, channel, user).await
     }
 
-    fn join_live(&self, channel: &str, user: &str) -> Result<i64> {
-        Platform::join_live(self, channel, user)
+    async fn join_live(&self, channel: &str, user: &str) -> Result<i64> {
+        Platform::join_live(self, channel, user).await
     }
 
-    fn leave_live(&self, channel: &str, user: &str) -> Result<i64> {
-        Platform::leave_live(self, channel, user)
+    async fn leave_live(&self, channel: &str, user: &str) -> Result<i64> {
+        Platform::leave_live(self, channel, user).await
     }
 }
 
@@ -179,11 +193,12 @@ impl RealtimeCalls for Platform {
 ///
 /// `async fn` 在 trait 里只服务于具体 `Platform`（不做 trait object），
 /// 因此不需要 `Send` 约束；加 `allow` 是为了把这条边界写清楚。
-#[allow(async_fn_in_trait)]
+#[async_trait::async_trait]
 pub trait LiveOps {
     async fn send_danmaku(&self, channel: &str, user: &str, text: &str) -> Result<usize>;
 }
 
+#[async_trait::async_trait]
 impl LiveOps for Platform {
     async fn send_danmaku(&self, channel: &str, user: &str, text: &str) -> Result<usize> {
         Platform::send_danmaku(self, channel, user, text).await
@@ -191,10 +206,12 @@ impl LiveOps for Platform {
 }
 
 /// 通话注册表的测试/运维检查口：只读快照，不允许改房间状态。
+#[async_trait::async_trait]
 pub trait CallInspector {
     fn calls(&self) -> &crate::CallRegistry;
 }
 
+#[async_trait::async_trait]
 impl CallInspector for Platform {
     fn calls(&self) -> &crate::CallRegistry {
         Platform::calls(self)

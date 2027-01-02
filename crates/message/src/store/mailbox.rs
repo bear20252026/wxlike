@@ -11,8 +11,7 @@ use super::tx::{
 };
 use super::MessageStore;
 use crate::model::{
-    channel_class_of, BodyKind, CardUpdate, ChannelClass, MailChange, MailError, MailMessage,
-    OwnerType, Result,
+    channel_class_of, BodyKind, ChannelClass, MailChange, MailError, MailMessage, OwnerType, Result,
 };
 
 /// 完整 normal 通道追加（G03 submit 事务）所需的全部字段。
@@ -133,47 +132,6 @@ impl MessageStore {
             )),
             None => Err(MailError::UnregisteredType(type_id.to_string())),
         }
-    }
-
-    /// **ephemeral 通道**：落库、不占序列号、不进时间线。`target_msg_id`
-    /// 指向被更新的卡片（红包领取 → 红包卡片）。返回该属主内单调的 rowid，
-    /// 客户端按 rowid 增量拉取。
-    pub fn append_ephemeral(
-        &self,
-        owner: (OwnerType, &str),
-        sender: &str,
-        type_id: &str,
-        msg_id: &str,
-        target_msg_id: &str,
-        payload: &str,
-    ) -> Result<i64> {
-        let (ot, oid) = self.owner_pair(owner)?;
-        match channel_class_of(type_id) {
-            Some(ChannelClass::Ephemeral) => {}
-            Some(other) => {
-                return Err(MailError::WrongChannel(
-                    type_id.to_string(),
-                    other.as_static(),
-                ))
-            }
-            None => return Err(MailError::UnregisteredType(type_id.to_string())),
-        }
-        let _ = sender; // ephemeral 事件记录在 payload 内；保留签名对称性
-        let c = self.c();
-        c.execute(
-            "INSERT INTO ephemeral(owner_type, owner_id, msg_id, target_msg_id, type_id, payload, sent_at_ms)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                ot,
-                oid,
-                msg_id,
-                target_msg_id,
-                type_id,
-                payload,
-                wxlike_core::types::now_ms() as i64
-            ],
-        )?;
-        Ok(c.last_insert_rowid())
     }
 
     /// 某条消息在属主内的序列号（不存在返回 `None`）。
@@ -462,55 +420,6 @@ impl MessageStore {
             return Ok((rows, None));
         }
         Ok((rows, next))
-    }
-
-    /// ephemeral 卡片更新增量拉取（rowid 游标）。
-    pub fn fetch_ephemeral(
-        &self,
-        owner: (OwnerType, &str),
-        after_rowid: i64,
-        limit: usize,
-    ) -> Result<(Vec<CardUpdate>, Option<i64>)> {
-        let (ot, oid) = self.owner_pair(owner)?;
-        let limit = limit.clamp(1, 1000) as i64;
-        let c = self.c();
-        let mut stmt = c.prepare(
-            "SELECT rowid_hint, type_id, payload, target_msg_id, sent_at_ms
-             FROM ephemeral WHERE owner_type = ?1 AND owner_id = ?2 AND rowid_hint > ?3
-             ORDER BY rowid_hint LIMIT ?4",
-        )?;
-        let rows = stmt
-            .query_map(params![ot, oid, after_rowid, limit], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let next = rows
-            .last()
-            .map(|r| r.0)
-            .filter(|_| rows.len() == limit as usize);
-        if rows.is_empty() {
-            return Ok((Vec::new(), None));
-        }
-        let updates = rows
-            .into_iter()
-            .map(
-                |(rowid, type_id, payload, target_msg_id, sent_at_ms)| CardUpdate {
-                    rowid,
-                    owner: (owner.0, oid.to_string()),
-                    type_id,
-                    payload,
-                    target_msg_id,
-                    sent_at_ms: sent_at_ms as u64,
-                },
-            )
-            .collect();
-        Ok((updates, next))
     }
 
     /// 个人状态（删除/置顶/标记未读）：只动自己的视图。

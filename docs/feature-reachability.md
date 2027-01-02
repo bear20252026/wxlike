@@ -5,6 +5,9 @@
 > `/api/v1/uploads` + `/api/v1/objects/{id}/access`（wxlike-media，M009）；头像公开读、
 > 账号导出产物、风控图片检查由 server 组合根注入的 `MediaAssetPort` 承接。下文为基线时点
 > 的历史勘察，保留原样。
+>
+> **旧目录说明（2026-12-29）**：`docs/full-platform-delivery/` 已清理，下文
+> 出现的该目录路径仅作历史引用，原文可在 Git 历史中追溯。
 
 > 2026-10-28，基线 `1bb72786`。
 >

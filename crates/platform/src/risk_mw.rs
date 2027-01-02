@@ -31,7 +31,7 @@ use axum::response::{IntoResponse as _, Response};
 
 use crate::auth::Authed;
 use crate::error::ApiError;
-use crate::PlatformState;
+use crate::{AccountSessionsAsync as _, PlatformState};
 
 /// (method, path) → 受控行为。`None` = 不归这层闸管（读接口、预密钥认领
 /// 等已有各自闸门的路径，以及直播推流回调）。
@@ -126,24 +126,25 @@ pub async fn gate(
     let Some(token) = bearer_of(request.headers()) else {
         return next.run(request).await;
     };
-    let action_for_task = action;
-    let token_for_task = token;
-    // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
-    // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
-    // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
-    match crate::db::offload(&platform, move |p| {
-        let Some(user_id) = p.lookup_token(&token_for_task)? else {
-            return Ok(None);
-        };
-        p.risk_gate_reserve(action_for_task, &user_id)?;
-        Ok(Some(()))
-    })
-    .await
-    {
-        Ok(Some(())) => {}
+    // 会话认证走 PostgreSQL 原生 async 查询；SQLite 仍由平台内部投到
+    // blocking pool。随后只把同步风控预占投进阻塞池，不再为查 token 再进一次。
+    let user_id = match platform.clone().lookup_token_async(&token).await {
+        Ok(Some(user_id)) => user_id,
         Ok(None) => return next.run(request).await,
         Err(err) => return ApiError::from(err).into_response(),
     };
+    // #654 HIGH 9：handler 前原子预占（check_and_record）。旧实现先只读
+    // `risk_gate`、handler 跑完再 `risk_record`，并发突发可在落账前全部通过
+    // check；现在裁决与落账在同一阻塞任务内原子完成，超限直接 429、不进 handler。
+    if let Err(err) = async {
+        let p = &platform;
+        p.risk_gate_reserve(action, &user_id).await?;
+        Ok::<(), crate::PlatformError>(())
+    }
+    .await
+    {
+        return ApiError::from(err).into_response();
+    }
     // 计数已在进入 handler 前落账，这里不再重复 record（避免双计）。
     next.run(request).await
 }
@@ -191,8 +192,8 @@ mod tests {
         assert_eq!(action_for(&method, path), None, "{method} {path}");
     }
 
-    #[test]
-    fn mapping_covers_the_documented_write_surfaces() {
+    #[tokio::test]
+    async fn mapping_covers_the_documented_write_surfaces() {
         assert_maps(
             Method::POST,
             "/api/friends/requests",
@@ -269,8 +270,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn read_and_callback_surfaces_stay_ungated() {
+    #[tokio::test]
+    async fn read_and_callback_surfaces_stay_ungated() {
         // 读接口与已有独立闸门的路径不重复计数
         // （旧 `/api/moments/feed` 已随 platform 旧模块删除，不再保留死断言）
         assert_ungated(Method::GET, "/api/keys/u1");
@@ -325,8 +326,8 @@ mod tests {
             .replace("{id}", "x1")
     }
 
-    #[test]
-    fn mapped_actions_table_matches_action_for() {
+    #[tokio::test]
+    async fn mapped_actions_table_matches_action_for() {
         for (method, path, action) in mapped_actions() {
             let m = Method::from_bytes(method.as_bytes()).unwrap();
             let got = action_for(&m, &concrete(path)).map(|a| a.as_str().to_string());
@@ -340,8 +341,8 @@ mod tests {
 
     /// 反向核对：表里声明的每条写路径都必须能落到一个真实 Action 上，
     /// 且字符串与 `as_str()` 一致——防止表与枚举各改一半。
-    #[test]
-    fn mapped_actions_table_uses_real_action_names() {
+    #[tokio::test]
+    async fn mapped_actions_table_uses_real_action_names() {
         for (method, path, action) in mapped_actions() {
             let m = Method::from_bytes(method.as_bytes()).unwrap();
             let mapped = action_for(&m, &concrete(path)).unwrap_or_else(|| {
@@ -366,8 +367,8 @@ mod tests {
         use tower::ServiceExt as _;
 
         let p = crate::Platform::in_memory().expect("in-memory platform");
-        let uid = p.register("alice", "pw").expect("register");
-        let token = p.create_session(&uid, 60_000).expect("session");
+        let uid = p.register("alice", "pw").await.expect("register");
+        let token = p.create_session(&uid, 60_000).await.expect("session");
         let state = p.shared();
 
         let calls = Arc::new(AtomicU64::new(0));

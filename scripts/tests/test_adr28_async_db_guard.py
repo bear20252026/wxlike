@@ -434,12 +434,14 @@ class Adr28BlindSpotRegressionTests(unittest.TestCase):
         write_file(self.root, rel, content)
         return guard.scan(self.root)
 
-    def test_db_acquire_flagged_in_async_fn(self):
+    def test_db_acquire_is_safe_with_async_port(self):
+        # 新 async 端口：db().acquire() 只克隆 owned Arc 句柄，不取同步锁、
+        # 不持守卫，跨 await 安全，不再判违规。
         findings = self.scan_file(
             "crates/platform/src/demo.rs",
             "async fn h() {\n    let c = self.db().acquire();\n}\n",
         )
-        self.assertTrue(any("db().acquire" in f for f in findings), findings)
+        self.assertEqual(findings, [], findings)
 
     def test_held_connection_with_tx_flagged(self):
         # 持有连接变量再 with_tx（非安全的 db().with_tx 一次性链）必须报。
@@ -613,11 +615,12 @@ class NonDbImplSkipTests(unittest.TestCase):
             self.REL,
             "impl UnregisteredPort {\n"
             "    async fn h(&self) {\n"
-            "        let c = self.db().acquire();\n"
+            "        let g = self.inner.lock();\n"
+            "        g.transaction();\n"
             "    }\n"
             "}\n",
         )
-        self.assertTrue(any("acquire" in f for f in findings), findings)
+        self.assertTrue(any("transaction" in f for f in findings), findings)
 
 
 class RealRepoBaselineTests(unittest.TestCase):

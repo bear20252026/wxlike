@@ -18,12 +18,6 @@ mutants.out*
 
 # 前端 / 移动端的依赖与产物
 ui/node_modules
-apps/mobile/build
-apps/mobile/.dart_tool
-apps/mobile/.flutter-plugins*
-apps/mobile/android/.gradle
-apps/mobile/android/app/src/main/jniLibs
-apps/mobile/lib/src/rust
 
 # UniFFI 生成物（Dockerfile 不构建 FFI，但别让它们进 context）
 crates/ffi/generated

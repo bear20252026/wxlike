@@ -19,7 +19,7 @@ pub(super) async fn shake_start(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -40,7 +40,7 @@ pub(super) async fn shake_join(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -59,7 +59,7 @@ pub(super) async fn shake_ticket(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -78,7 +78,7 @@ pub(super) async fn shake_cancel(
     headers: HeaderMap,
     Path(ticket_id): Path<String>,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -97,7 +97,7 @@ pub(super) async fn shake_confirm(
     headers: HeaderMap,
     Path(proposal_id): Path<String>,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };

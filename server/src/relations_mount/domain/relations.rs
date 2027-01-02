@@ -29,42 +29,42 @@ use wxlike_platform::validate;
 // ---------------------------------------------------------------------------
 
 impl crate::relations_mount::RelationsService {
-    pub(crate) fn block_user(&self, user: &str, target: &str) -> Result<()> {
+    pub(crate) async fn block_user(&self, user: &str, target: &str) -> Result<()> {
         let (user, target) = (validate::id(user)?, validate::id(target)?);
         if user == target {
             return Err(PlatformError::BadInput("cannot block yourself"));
         }
         let exists = {
             let c = self.db().acquire();
-            user_exists(&c, target)?
+            user_exists(&c, target).await?
         };
         if !exists {
             return Err(PlatformError::NotFound);
         }
         let c = self.db().acquire();
-        insert_block(&c, user, target, wxlike_core::types::now_ms() as i64)?;
+        insert_block(&c, user, target, wxlike_core::types::now_ms() as i64).await?;
         Ok(())
     }
 
-    pub(crate) fn unblock_user(&self, user: &str, target: &str) -> Result<()> {
+    pub(crate) async fn unblock_user(&self, user: &str, target: &str) -> Result<()> {
         let (user, target) = (validate::id(user)?, validate::id(target)?);
         let changed = {
             let c = self.db().acquire();
-            delete_block(&c, user, target)?
+            delete_block(&c, user, target).await?
         };
         wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 
-    pub(crate) fn blocked_list(&self, user: &str) -> Result<Vec<String>> {
+    pub(crate) async fn blocked_list(&self, user: &str) -> Result<Vec<String>> {
         let c = self.db().acquire();
-        blocked_ids(&c, user)
+        blocked_ids(&c, user).await
     }
 
     /// 拉黑判定（好友申请闸门 + 陌生人请求闸门 + P3-8 hub 收件过滤复用）。
-    pub(crate) fn is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+    pub(crate) async fn is_blocked(&self, user: &str, by: &str) -> Result<bool> {
         let c = self.db().acquire();
-        blocked(&c, user, by)
+        blocked(&c, user, by).await
     }
 }
 
@@ -90,7 +90,7 @@ const MAX_STRANGER_TEXT: usize = 500;
 impl crate::relations_mount::RelationsService {
     /// 陌生人首条消息：非好友、未拉黑、对方允许 → 请求箱。已好友直接放行
     /// （调用方返回 Accepted 语义）；重复 pending 请求幂等更新文本。
-    pub(crate) fn send_stranger_message(
+    pub(crate) async fn send_stranger_message(
         &self,
         from: &str,
         to: &str,
@@ -103,13 +103,13 @@ impl crate::relations_mount::RelationsService {
         if text.len() > MAX_STRANGER_TEXT {
             return Err(PlatformError::BadInput("text too long"));
         }
-        if self.are_friends(from, to)? {
+        if self.are_friends(from, to).await? {
             return Ok(StrangerState::AlreadyFriends);
         }
-        if self.is_blocked(from, to)? {
+        if self.is_blocked(from, to).await? {
             return Err(PlatformError::Forbidden);
         }
-        if !self.allow_strangers(to)? {
+        if !self.allow_strangers(to).await? {
             return Err(PlatformError::Forbidden);
         }
         let c = self.db().acquire();
@@ -121,61 +121,65 @@ impl crate::relations_mount::RelationsService {
             to,
             text,
             wxlike_core::types::now_ms() as i64,
-        )?;
+        )
+        .await?;
         Ok(StrangerState::Queued)
     }
 
-    pub(crate) fn stranger_requests_in(&self, user: &str) -> Result<Vec<StrangerRequest>> {
+    pub(crate) async fn stranger_requests_in(&self, user: &str) -> Result<Vec<StrangerRequest>> {
         let c = self.db().acquire();
-        requests_in(&c, user)
+        requests_in(&c, user).await
     }
 
-    pub(crate) fn stranger_requests_out(&self, user: &str) -> Result<Vec<StrangerRequest>> {
+    pub(crate) async fn stranger_requests_out(&self, user: &str) -> Result<Vec<StrangerRequest>> {
         let c = self.db().acquire();
-        requests_out(&c, user)
+        requests_out(&c, user).await
     }
 
     /// 接受：状态置 accepted，发送方从此可直发（会话许可，不是好友）。
-    pub(crate) fn accept_stranger_request(&self, user: &str, id: &str) -> Result<()> {
-        self.decide_stranger_request(user, id, "accepted")
+    pub(crate) async fn accept_stranger_request(&self, user: &str, id: &str) -> Result<()> {
+        self.decide_stranger_request(user, id, "accepted").await
     }
 
     /// 拒绝：状态置 declined（该请求关闭；不等于拉黑，可再申请新请求）。
-    pub(crate) fn decline_stranger_request(&self, user: &str, id: &str) -> Result<()> {
-        self.decide_stranger_request(user, id, "declined")
+    pub(crate) async fn decline_stranger_request(&self, user: &str, id: &str) -> Result<()> {
+        self.decide_stranger_request(user, id, "declined").await
     }
 
-    fn decide_stranger_request(&self, user: &str, id: &str, status: &str) -> Result<()> {
+    async fn decide_stranger_request(&self, user: &str, id: &str, status: &str) -> Result<()> {
         let id = validate::id(id)?;
         let changed = {
             let c = self.db().acquire();
-            decide_request(&c, user, id, status)?
+            decide_request(&c, user, id, status).await?
         };
         wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
 
     /// 直发许可：好友，或曾接受过来自 `from` 的请求（接受→正常会话语义）。
-    pub(crate) fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+    pub(crate) async fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
         let c = self.db().acquire();
-        accepted_request(&c, from, to)
+        accepted_request(&c, from, to).await
     }
 
     // ---- 用户设置（是否允许陌生人发起） ----
 
-    pub(crate) fn allow_strangers(&self, user: &str) -> Result<bool> {
+    pub(crate) async fn allow_strangers(&self, user: &str) -> Result<bool> {
         let c = self.db().acquire();
-        Ok(allow_strangers(&c, user)?.map(|v| v != 0).unwrap_or(true))
+        Ok(allow_strangers(&c, user)
+            .await?
+            .map(|v| v != 0)
+            .unwrap_or(true))
     }
 
-    pub(crate) fn set_allow_strangers(&self, user: &str, allow: bool) -> Result<()> {
+    pub(crate) async fn set_allow_strangers(&self, user: &str, allow: bool) -> Result<()> {
         let c = self.db().acquire();
-        set_allow_strangers(&c, user, allow)
+        set_allow_strangers(&c, user, allow).await
     }
 
     // ---- 星标 / 标签 / 分组（friends 表的成员私有元数据） ----
 
-    pub(crate) fn patch_friend_meta(
+    pub(crate) async fn patch_friend_meta(
         &self,
         user: &str,
         friend: &str,
@@ -199,7 +203,8 @@ impl crate::relations_mount::RelationsService {
             starred.map(|s| s as i64),
             tags_json,
             group,
-        )?;
+        )
+        .await?;
         wxlike_platform::db::ensure_updated(changed)?;
         Ok(())
     }
@@ -220,18 +225,18 @@ pub enum StrangerState {
 
 impl crate::relations_mount::RelationsService {
     /// 这条消息能不能发。`Blocked` 不告诉调用方是哪一侧拉黑的。
-    pub(crate) fn may_message(
+    pub(crate) async fn may_message(
         &self,
         from: &str,
         to: &str,
     ) -> Result<wxlike_relations::port::MessageGate> {
         let c = self.db().acquire();
-        message_gate(&c, from, to)
+        message_gate(&c, from, to).await
     }
 
     /// 两人共同的群 id（交集查询，非成员拿不到任何行）。
-    pub(crate) fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+    pub(crate) async fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
         let c = self.db().acquire();
-        shared_group_ids(&c, a, b)
+        shared_group_ids(&c, a, b).await
     }
 }

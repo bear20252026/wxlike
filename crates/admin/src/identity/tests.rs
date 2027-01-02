@@ -13,8 +13,8 @@ use crate::store::Store;
 use super::model::{fingerprint, fingerprint_with_state, project};
 use super::*;
 
-fn service() -> (IdentityService, Arc<FixturePort>, Store) {
-    let store = Store::open_memory().unwrap();
+async fn service() -> (IdentityService, Arc<FixturePort>, Store) {
+    let store = Store::open_memory().await.unwrap();
     let audit = AuditLog::new(store.clone());
     let port = Arc::new(FixturePort::new());
     let svc = IdentityService::new(
@@ -27,14 +27,15 @@ fn service() -> (IdentityService, Arc<FixturePort>, Store) {
 }
 
 /// 直接写库打开步进窗口：单元测试不该依赖真实 TOTP（那条路径由集成用例覆盖）。
-fn open_step_up(store: &Store, actor: &str) {
+async fn open_step_up(store: &Store, actor: &str) {
     store
-        .lock()
+        .conn()
         .execute(
             "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES (?1, ?2) \
                  ON CONFLICT(account_id) DO UPDATE SET verified_at_ms = excluded.verified_at_ms",
             params![actor, now_ms()],
         )
+        .await
         .unwrap();
 }
 
@@ -64,8 +65,8 @@ fn effect_of(d: Dangerous) -> Effect {
     }
 }
 
-#[test]
-fn case_machine_forbids_skipping_triage() {
+#[tokio::test]
+async fn case_machine_forbids_skipping_triage() {
     assert!(CaseState::Open.can_transition_to(CaseState::Triaged));
     assert!(!CaseState::Open.can_transition_to(CaseState::Actioned));
     assert!(!CaseState::Open.can_transition_to(CaseState::Closed));
@@ -77,8 +78,8 @@ fn case_machine_forbids_skipping_triage() {
     assert_eq!(CaseState::parse("Actioned"), None);
 }
 
-#[test]
-fn projection_drops_every_content_field() {
+#[tokio::test]
+async fn projection_drops_every_content_field() {
     let raw = serde_json::json!({
         "user_id": "u1",
         "state": "active",
@@ -98,7 +99,7 @@ fn projection_drops_every_content_field() {
 
 #[tokio::test]
 async fn danger_action_needs_role_then_step_up_then_confirmation() {
-    let (svc, port, store) = service();
+    let (svc, port, store) = service().await;
 
     // 1) 角色不够：直接拒，且不发命令
     let err = svc.suspend(req("ops", Role::Viewer)).await.unwrap_err();
@@ -114,7 +115,7 @@ async fn danger_action_needs_role_then_step_up_then_confirmation() {
     assert!(port.calls().is_empty());
 
     // 3) 步进验证后：第一次只发预览
-    open_step_up(&store, "ops");
+    open_step_up(&store, "ops").await;
     let preview = preview_of(svc.suspend(req("ops", Role::Moderator)).await.unwrap());
     assert_eq!(preview.action, "suspend");
     assert!(port.calls().is_empty(), "预览不能动域侧");
@@ -140,8 +141,8 @@ async fn danger_action_needs_role_then_step_up_then_confirmation() {
     assert_eq!(port.calls().len(), 1);
 }
 
-#[test]
-fn confirmation_is_bound_to_the_exact_request() {
+#[tokio::test]
+async fn confirmation_is_bound_to_the_exact_request() {
     let confirmer = Confirmer::new();
     let c = confirmer.prepare("suspend", "u1", "理由A", None);
     let same = fingerprint("suspend", "u1", "理由A", None);
@@ -158,8 +159,8 @@ fn confirmation_is_bound_to_the_exact_request() {
     assert!(confirmer.consume(&c.token, &other_reason).is_err());
 }
 
-#[test]
-fn confirmation_is_bound_to_the_server_state() {
+#[tokio::test]
+async fn confirmation_is_bound_to_the_server_state() {
     let confirmer = Confirmer::new();
     let active = serde_json::json!({"user_id": "u1", "state": "active"});
     let suspended = serde_json::json!({"user_id": "u1", "state": "suspended"});
@@ -175,8 +176,8 @@ fn confirmation_is_bound_to_the_server_state() {
 
 #[tokio::test]
 async fn a_state_change_between_preview_and_confirm_aborts_the_danger_action() {
-    let (svc, port, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, port, store) = service().await;
+    open_step_up(&store, "ops").await;
     port.set_current(
         "user",
         "u_1001",
@@ -198,8 +199,8 @@ async fn a_state_change_between_preview_and_confirm_aborts_the_danger_action() {
     assert!(port.calls().is_empty(), "状态变了不能真的发命令");
 }
 
-#[test]
-fn expired_confirmation_is_refused() {
+#[tokio::test]
+async fn expired_confirmation_is_refused() {
     let confirmer = Confirmer::with_ttl(1);
     let c = confirmer.prepare("suspend", "u1", "理由", None);
     std::thread::sleep(std::time::Duration::from_millis(5));
@@ -211,8 +212,8 @@ fn expired_confirmation_is_refused() {
 
 #[tokio::test]
 async fn upstream_failure_is_audited_as_failed() {
-    let (svc, port, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, port, store) = service().await;
+    open_step_up(&store, "ops").await;
     port.fail_next(AdminError::upstream(503, "identity down"));
     let preview = preview_of(svc.suspend(req("ops", Role::Moderator)).await.unwrap());
     let mut confirmed = req("ops", Role::Moderator);
@@ -222,7 +223,11 @@ async fn upstream_failure_is_audited_as_failed() {
         matches!(err, AdminError::Upstream { status: 503, .. }),
         "{err:?}"
     );
-    let log = svc.audit().query(&crate::audit::Filter::default()).unwrap();
+    let log = svc
+        .audit()
+        .query(&crate::audit::Filter::default())
+        .await
+        .unwrap();
     assert!(
         log.rows
             .iter()
@@ -233,8 +238,8 @@ async fn upstream_failure_is_audited_as_failed() {
 
 #[tokio::test]
 async fn ban_revokes_sessions_and_unban_is_reversible_with_trail() {
-    let (svc, port, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, port, store) = service().await;
+    open_step_up(&store, "ops").await;
     port.set_sessions_revoked(3);
 
     let preview = preview_of(svc.suspend(req("ops", Role::Moderator)).await.unwrap());
@@ -251,7 +256,11 @@ async fn ban_revokes_sessions_and_unban_is_reversible_with_trail() {
     confirmed.confirm = Some(preview.confirmation.token);
     assert!(svc.unsuspend(confirmed).await.is_ok());
 
-    let log = svc.audit().query(&crate::audit::Filter::default()).unwrap();
+    let log = svc
+        .audit()
+        .query(&crate::audit::Filter::default())
+        .await
+        .unwrap();
     let actions: Vec<_> = log.rows.iter().map(|e| e.action.as_str()).collect();
     assert!(
         actions.contains(&"suspend") && actions.contains(&"unsuspend"),
@@ -272,8 +281,8 @@ async fn ban_revokes_sessions_and_unban_is_reversible_with_trail() {
 
 #[tokio::test]
 async fn empty_reason_and_bad_target_are_rejected_before_the_port() {
-    let (svc, port, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, port, store) = service().await;
+    open_step_up(&store, "ops").await;
     let mut blank = req("ops", Role::Moderator);
     blank.reason = "   ".into();
     assert!(svc
@@ -289,9 +298,9 @@ async fn empty_reason_and_bad_target_are_rejected_before_the_port() {
     assert!(port.calls().is_empty());
 }
 
-#[test]
-fn case_lifecycle_requires_reason_at_every_step() {
-    let (svc, _port, _store) = service();
+#[tokio::test]
+async fn case_lifecycle_requires_reason_at_every_step() {
+    let (svc, _port, _store) = service().await;
     let case = svc
         .create_case(
             "ops",
@@ -306,6 +315,7 @@ fn case_lifecycle_requires_reason_at_every_step() {
                 appeal_of: None,
             },
         )
+        .await
         .unwrap();
     assert_eq!(case.state, "open");
 
@@ -319,6 +329,7 @@ fn case_lifecycle_requires_reason_at_every_step() {
             "  ",
             None
         )
+        .await
         .is_err());
     let err = svc
         .transition(
@@ -330,6 +341,7 @@ fn case_lifecycle_requires_reason_at_every_step() {
             "成立",
             None,
         )
+        .await
         .unwrap_err();
     assert!(err.to_string().contains("不能从 open"), "{err}");
     let triaged = svc
@@ -342,6 +354,7 @@ fn case_lifecycle_requires_reason_at_every_step() {
             "已认领",
             Some("ops"),
         )
+        .await
         .unwrap();
     assert_eq!(triaged.assignee, "ops");
     let err = svc
@@ -354,14 +367,15 @@ fn case_lifecycle_requires_reason_at_every_step() {
             "成立",
             None,
         )
+        .await
         .unwrap_err();
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
 }
 
-#[test]
-fn empty_case_list_is_not_an_error() {
-    let (svc, _p, _s) = service();
-    let page = svc.cases(&CaseFilter::default()).unwrap();
+#[tokio::test]
+async fn empty_case_list_is_not_an_error() {
+    let (svc, _p, _s) = service().await;
+    let page = svc.cases(&CaseFilter::default()).await.unwrap();
     assert_eq!(page.total, 0);
     assert!(page.rows.is_empty());
 }

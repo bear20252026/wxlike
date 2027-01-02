@@ -6,6 +6,7 @@
 //!
 //! 跨域计数（群数/举报数）经 [`UserMetadataPort`] 注入：identity 不直接读
 //! relations / 平台 reports 表。测试与未装配场景可用 [`NoCounts`]（计 0）。
+use async_trait::async_trait;
 
 use serde::Serialize;
 
@@ -49,29 +50,30 @@ pub struct AdminUserView {
 /// 未装配跨域计数时的占位实现（计 0）。生产装配由 G00 注入真实端口。
 pub struct NoCounts;
 
+#[async_trait]
 impl UserMetadataPort for NoCounts {
-    fn group_count(&self, _user_id: &str) -> Result<i64> {
+    async fn group_count(&self, _user_id: &str) -> Result<i64> {
         Ok(0)
     }
-    fn report_count(&self, _user_id: &str) -> Result<i64> {
+    async fn report_count(&self, _user_id: &str) -> Result<i64> {
         Ok(0)
     }
 }
 
 /// 端口版管理视图：鉴权、治理状态、平台 Profile、会话活跃、设备数、标签。
-pub fn user_view_with<E: SqlExec + ?Sized>(
+pub async fn user_view_with<E: SqlExec + ?Sized>(
     exec: &E,
     operator_token: &str,
     user_id: &str,
     counts: &dyn UserMetadataPort,
     now: i64,
 ) -> Result<AdminUserView> {
-    super::authenticate_operator_with(exec, operator_token, now)?;
+    super::authenticate_operator_with(exec, operator_token, now).await?;
     let target = check_target(user_id)?;
-    super::require_user_with(exec, &target)?;
+    super::require_user_with(exec, &target).await?;
 
-    let state = user_state_with(exec, &target, now)?;
-    let until_ms = read_until(exec, &target)?;
+    let state = user_state_with(exec, &target, now).await?;
+    let until_ms = read_until(exec, &target).await?;
     // 到期未结算：对外不展示一个已经失效的封禁期限。
     let until_ms = if state == super::UserState::Expired {
         None
@@ -79,10 +81,10 @@ pub fn user_view_with<E: SqlExec + ?Sized>(
         until_ms
     };
 
-    let (display_name, created_at) = profile_of_with(exec, &target)?;
-    let last_seen_ms = last_seen_with(exec, &target)?;
-    let device_count = crate::device::active_count_with(exec, &target)?;
-    let labels = labels_of_with(exec, &target)?;
+    let (display_name, created_at) = profile_of_with(exec, &target).await?;
+    let last_seen_ms = last_seen_with(exec, &target).await?;
+    let device_count = crate::device::active_count_with(exec, &target).await?;
+    let labels = labels_of_with(exec, &target).await?;
 
     Ok(AdminUserView {
         user_id: target.clone(),
@@ -91,8 +93,8 @@ pub fn user_view_with<E: SqlExec + ?Sized>(
         created_at,
         last_seen_ms,
         device_count,
-        group_count: counts.group_count(&target)?,
-        report_count: counts.report_count(&target)?,
+        group_count: counts.group_count(&target).await?,
+        report_count: counts.report_count(&target).await?,
         suspended_until_ms: until_ms,
         labels,
     })
@@ -100,15 +102,17 @@ pub fn user_view_with<E: SqlExec + ?Sized>(
 
 /// 设备当前状态视图。管理端危险操作预览与复读共用这一条路径：服务端重新
 /// 读库，客户端不能自带状态。鉴权与用户视图同口径（Admin audience）。
-pub fn device_view_with<E: SqlExec + ?Sized>(
+pub async fn device_view_with<E: SqlExec + ?Sized>(
     exec: &E,
     operator_token: &str,
     device_id: &str,
     now: i64,
 ) -> Result<AdminDeviceView> {
-    super::authenticate_operator_with(exec, operator_token, now)?;
+    super::authenticate_operator_with(exec, operator_token, now).await?;
     let target = check_target(device_id)?;
-    let row = crate::device::get_with(exec, &target)?.ok_or(crate::IdError::NotFound("device"))?;
+    let row = crate::device::get_with(exec, &target)
+        .await?
+        .ok_or(crate::IdError::NotFound("device"))?;
     Ok(AdminDeviceView {
         device_id: row.device_id,
         user_id: row.user_id,
@@ -123,12 +127,14 @@ pub fn device_view_with<E: SqlExec + ?Sized>(
     })
 }
 
-fn read_until<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Option<i64>> {
-    let Some(row) = exec.query(
-        "SELECT suspended_until_ms FROM identity_user_governance WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::OptInt],
-    )?
+async fn read_until<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Option<i64>> {
+    let Some(row) = exec
+        .query(
+            "SELECT suspended_until_ms FROM identity_user_governance WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::OptInt],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -139,12 +145,14 @@ fn read_until<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Option<i64
     }
 }
 
-fn last_seen_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
-    let Some(row) = exec.query(
-        "SELECT COALESCE(MAX(last_seen), 0) FROM sessions WHERE user_id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Int],
-    )?
+async fn last_seen_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
+    let Some(row) = exec
+        .query(
+            "SELECT COALESCE(MAX(last_seen), 0) FROM sessions WHERE user_id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Int],
+        )
+        .await?
     else {
         return Ok(0);
     };
@@ -155,15 +163,17 @@ fn last_seen_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<i64> {
 }
 
 /// 读平台 users 表的展示名与注册时间（只读；无表/无行回落空名/0）。
-fn profile_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<(String, i64)> {
-    if !exec.table_exists("users")? {
+async fn profile_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<(String, i64)> {
+    if !exec.table_exists("users").await? {
         return Ok((String::new(), 0));
     }
-    let Some(row) = exec.query(
-        "SELECT name, created_at FROM users WHERE id = ?1",
-        &[SqlParam::Text(user_id.to_string())],
-        &[ColKind::Text, ColKind::Int],
-    )?
+    let Some(row) = exec
+        .query(
+            "SELECT name, created_at FROM users WHERE id = ?1",
+            &[SqlParam::Text(user_id.to_string())],
+            &[ColKind::Text, ColKind::Int],
+        )
+        .await?
     else {
         return Ok((String::new(), 0));
     };
@@ -179,12 +189,12 @@ fn profile_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<(Stri
     Ok((name, created_at))
 }
 
-fn labels_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<String>> {
+async fn labels_of_with<E: SqlExec + ?Sized>(exec: &E, user_id: &str) -> Result<Vec<String>> {
     let rows = exec.query_many(
         "SELECT label FROM identity_governance_label WHERE user_id = ?1 ORDER BY created_at ASC",
         &[SqlParam::Text(user_id.to_string())],
         &[ColKind::Text],
-    )?;
+    ).await?;
     rows.into_iter()
         .map(|row| match row.into_iter().next() {
             Some(SqlValue::Text(v)) => Ok(v),
@@ -202,16 +212,17 @@ mod tests {
     use rusqlite::Connection;
 
     struct FixedCounts;
+    #[async_trait]
     impl UserMetadataPort for FixedCounts {
-        fn group_count(&self, _user_id: &str) -> Result<i64> {
+        async fn group_count(&self, _user_id: &str) -> Result<i64> {
             Ok(3)
         }
-        fn report_count(&self, _user_id: &str) -> Result<i64> {
+        async fn report_count(&self, _user_id: &str) -> Result<i64> {
             Ok(2)
         }
     }
 
-    fn admin_token(conn: &Connection) -> String {
+    async fn admin_token(conn: &Connection) -> String {
         let reg = Registration {
             platform: "desktop".into(),
             ..Default::default()
@@ -223,16 +234,18 @@ mod tests {
             &reg,
             1_000,
         )
+        .await
         .unwrap();
         crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
+            .await
             .unwrap()
             .access_token
     }
 
-    #[test]
-    fn view_serializes_exactly_the_whitelist() {
+    #[tokio::test]
+    async fn view_serializes_exactly_the_whitelist() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         let view = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
             &token,
@@ -240,6 +253,7 @@ mod tests {
             &FixedCounts,
             1_000,
         )
+        .await
         .unwrap();
         let value = serde_json::to_value(&view).unwrap();
         let obj = value.as_object().unwrap();
@@ -252,10 +266,10 @@ mod tests {
         assert_eq!(view.report_count, 2);
     }
 
-    #[test]
-    fn view_never_carries_message_content() {
+    #[tokio::test]
+    async fn view_never_carries_message_content() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         // 即便库里别处有正文，视图结构体也没有承载它的字段。
         let view = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -264,6 +278,7 @@ mod tests {
             &NoCounts,
             1_000,
         )
+        .await
         .unwrap();
         let text = serde_json::to_string(&view).unwrap();
         for field in ["message", "ciphertext", "session_key", "content", "body"] {
@@ -274,11 +289,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn device_view_never_carries_the_identity_key() {
+    #[tokio::test]
+    async fn device_view_never_carries_the_identity_key() {
         let conn = db();
-        let token = admin_token(&conn);
-        let view = device_view_with(&SqliteExec(&conn), &token, "dev-ops00001", 1_000).unwrap();
+        let token = admin_token(&conn).await;
+        let view = device_view_with(&SqliteExec(&conn), &token, "dev-ops00001", 1_000)
+            .await
+            .unwrap();
         assert_eq!(view.user_id, "ops");
         let text = serde_json::to_string(&view).unwrap();
         assert!(
@@ -287,8 +304,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn user_token_cannot_read_admin_view() {
+    #[tokio::test]
+    async fn user_token_cannot_read_admin_view() {
         let conn = db();
         let reg = Registration {
             platform: "android".into(),
@@ -301,9 +318,11 @@ mod tests {
             &reg,
             1_000,
         )
+        .await
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
+                .await
                 .unwrap();
         let err = user_view_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -312,6 +331,7 @@ mod tests {
             &NoCounts,
             1_100,
         )
+        .await
         .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
     }

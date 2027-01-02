@@ -1,6 +1,6 @@
 //! 订单：支付成功与交付成功是两个状态，不互相代签。
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use wxlike_ledger::{Currency, Money};
@@ -61,7 +61,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、金额超限、幂等键冲突或存储失败。
-    pub fn create_order(
+    pub async fn create_order(
         &self,
         actor: &str,
         payee: &str,
@@ -80,7 +80,9 @@ impl Commerce {
             ));
         }
         if let Some(pg) = &self.pg {
-            return pg.order_create(self, actor, payee, quote_ref, amount, business_key);
+            return pg
+                .order_create(self, actor, payee, quote_ref, amount, business_key)
+                .await;
         }
         let digest = store::digest_hex(&[
             actor,
@@ -91,28 +93,34 @@ impl Commerce {
         ]);
         let scoped_key = format!("order:{business_key}");
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
-            return Ok(existing);
-        }
-        let id = store::new_id(self.entropy());
-        insert_order(
-            &tx,
-            self,
-            &InsertOrderInput {
-                id: &id,
-                scoped_key: &scoped_key,
-                actor,
-                payee,
-                quote_ref,
-                amount,
-                now,
-            },
-        )?;
-        let order = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(order)
+        let actor = actor.to_string();
+        let payee = payee.to_string();
+        let quote_ref = quote_ref.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
+                return Ok(existing);
+            }
+            let id = store::new_id(ctx.entropy());
+            insert_order(
+                &tx,
+                &ctx,
+                &InsertOrderInput {
+                    id: &id,
+                    scoped_key: &scoped_key,
+                    actor: &actor,
+                    payee: &payee,
+                    quote_ref: &quote_ref,
+                    amount,
+                    now,
+                },
+            )?;
+            let order = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(order)
+        })
+        .await
     }
 
     /// 支付订单。支付成功只把订单推进到 `paid`，不代替交付。
@@ -127,19 +135,25 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权支付、订单已取消、并发取消竞争或供应商失败。
-    pub fn pay_order(&self, actor: &str, order_id: &str, business_key: &str) -> Result<Order> {
+    pub async fn pay_order(
+        &self,
+        actor: &str,
+        order_id: &str,
+        business_key: &str,
+    ) -> Result<Order> {
         store::validate_key(business_key)?;
         if let Some(pg) = &self.pg {
-            return pg.order_pay(self, actor, order_id, business_key);
+            return pg.order_pay(self, actor, order_id, business_key).await;
         }
         // 同进程并发 pay_order 串行化：后到者在锁释放后重读终态幂等返回，
         // 并把"释放预留"的竞争限制在单个持有者内。
         let order_lock = self.order_payment_lock(order_id);
-        let _serial = order_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let order = {
-            let conn = self.lock();
-            load(&conn, order_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let _serial = order_lock.lock().await;
+        let order_id = order_id.to_string();
+        let order_id_read = order_id.clone();
+        let order = self
+            .with_sqlite(move |conn| load(conn, &order_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         if order.actor_id != actor {
             return Err(CommerceError::Forbidden);
         }
@@ -156,42 +170,51 @@ impl Commerce {
         // 并发支付同一订单时，create_payment_intent 的 `intent:{key}` 幂等重放会
         // 收敛到同一意图，避免不同 business_key 各建一张重复支付单。
         let intent = match order.payment_intent_id.as_deref() {
-            Some(intent_id) => self.payment_intent(actor, intent_id)?,
+            Some(intent_id) => self.payment_intent(actor, intent_id).await?,
             None => {
-                let (intent, _) = self.create_payment_intent(
-                    IntentDirection::Order,
-                    actor,
-                    &order.payee_id,
-                    order.amount,
-                    &format!("order:{}:pay", order.id),
-                )?;
+                let (intent, _) = self
+                    .create_payment_intent(
+                        IntentDirection::Order,
+                        actor,
+                        &order.payee_id,
+                        order.amount,
+                        &format!("order:{}:pay", order.id),
+                    )
+                    .await?;
                 intent
             }
         };
         // 扣款前原子认领：若取消在此期间已提交，这里看到 cancelled 并直接报错，
         // 绝不调用 pay_payment_intent。
-        if let Some(settled) = self.claim_order_payment(order_id, &intent.id, self.now())? {
+        if let Some(settled) = self
+            .claim_order_payment(&order_id, &intent.id, self.now())
+            .await?
+        {
             return Ok(settled);
         }
-        let paid_intent = match self.pay_payment_intent(actor, &intent.id) {
+        let paid_intent = match self.pay_payment_intent(actor, &intent.id).await {
             Ok(paid) => paid,
             Err(err) => {
                 // 供应商失败/超时：释放预留回到可取消的 created，再原样上抛错误。
-                self.release_order_payment_claim(order_id, &intent.id, self.now())?;
+                self.release_order_payment_claim(&order_id, &intent.id, self.now())
+                    .await?;
                 return Err(err);
             }
         };
         if paid_intent.status != IntentStatus::Succeeded {
-            self.release_order_payment_claim(order_id, &intent.id, self.now())?;
-            let conn = self.lock();
-            return load(&conn, order_id)?.ok_or(CommerceError::NotFound);
+            self.release_order_payment_claim(&order_id, &intent.id, self.now())
+                .await?;
+            let order_id_read = order_id.clone();
+            return self
+                .with_sqlite(move |conn| load(conn, &order_id_read)?.ok_or(CommerceError::NotFound))
+                .await;
         }
         let now = self.now();
-        self.confirm_order_paid(order_id, &intent.id, now)
+        self.confirm_order_paid(&order_id, &intent.id, now).await
     }
 
     /// 订单级进程内支付互斥锁（弱引用缓存，不随订单数无限增长）。
-    pub(crate) fn order_payment_lock(&self, order_id: &str) -> Arc<Mutex<()>> {
+    pub(crate) fn order_payment_lock(&self, order_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .order_payment_locks
             .lock()
@@ -200,7 +223,7 @@ impl Commerce {
         if let Some(existing) = locks.get(order_id).and_then(|weak| weak.upgrade()) {
             return existing;
         }
-        let lock = Arc::new(Mutex::new(()));
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
         locks.insert(order_id.to_string(), Arc::downgrade(&lock));
         lock
     }
@@ -208,109 +231,126 @@ impl Commerce {
     /// 扣款前原子预留：把订单绑定到确定性支付意图（`payment_intent_id`），
     /// 使 `cancel_order` 的条件 UPDATE 失败。返回 `Some(order)` 表示订单已被
     /// 并发支付推进到 `paid`/`fulfilled`，本次无需再扣款。
-    fn claim_order_payment(
+    async fn claim_order_payment(
         &self,
         order_id: &str,
         intent_id: &str,
         now: i64,
     ) -> Result<Option<Order>> {
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let order = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        match order.status {
-            OrderStatus::Paid | OrderStatus::Fulfilled => {
-                tx.commit()?;
-                return Ok(Some(order));
+        let order_id = order_id.to_string();
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            match order.status {
+                OrderStatus::Paid | OrderStatus::Fulfilled => {
+                    tx.commit()?;
+                    return Ok(Some(order));
+                }
+                OrderStatus::Cancelled => {
+                    return Err(CommerceError::IllegalTransition(
+                        "order is cancelled".into(),
+                    ));
+                }
+                OrderStatus::Created => {}
             }
-            OrderStatus::Cancelled => {
-                return Err(CommerceError::IllegalTransition(
-                    "order is cancelled".into(),
-                ));
+            match order.payment_intent_id.as_deref() {
+                Some(existing) if existing == intent_id.as_str() => {
+                    tx.commit()?;
+                    return Ok(None);
+                }
+                Some(_) => {
+                    return Err(CommerceError::Conflict(
+                        "order already has another payment intent".into(),
+                    ));
+                }
+                None => {}
             }
-            OrderStatus::Created => {}
-        }
-        match order.payment_intent_id.as_deref() {
-            Some(existing) if existing == intent_id => {
-                tx.commit()?;
-                return Ok(None);
-            }
-            Some(_) => {
-                return Err(CommerceError::Conflict(
-                    "order already has another payment intent".into(),
-                ));
-            }
-            None => {}
-        }
-        let changed = tx.execute(
-            "UPDATE commerce_orders
+            let changed = tx.execute(
+                "UPDATE commerce_orders
              SET payment_intent_id = ?1, updated_at = ?2, version = version + 1
              WHERE id = ?3 AND status = 'created' AND payment_intent_id IS NULL",
-            params![intent_id, now, order_id],
-        )?;
-        if changed != 1 {
-            let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-            if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
-                tx.commit()?;
-                return Ok(Some(updated));
-            }
-            if updated.status == OrderStatus::Cancelled {
-                return Err(CommerceError::IllegalTransition(
-                    "order is cancelled".into(),
+                params![&intent_id, now, &order_id],
+            )?;
+            if changed != 1 {
+                let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+                if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
+                    tx.commit()?;
+                    return Ok(Some(updated));
+                }
+                if updated.status == OrderStatus::Cancelled {
+                    return Err(CommerceError::IllegalTransition(
+                        "order is cancelled".into(),
+                    ));
+                }
+                return Err(CommerceError::Conflict(
+                    "order payment claim raced with another writer".into(),
                 ));
             }
-            return Err(CommerceError::Conflict(
-                "order payment claim raced with another writer".into(),
-            ));
-        }
-        tx.commit()?;
-        Ok(None)
+            tx.commit()?;
+            Ok(None)
+        })
+        .await
     }
 
     /// 支付未成功时释放本次预留：仅清空仍为 `created` 且绑定同一意图的订单，
     /// 绝不覆盖并发赢家。
-    fn release_order_payment_claim(&self, order_id: &str, intent_id: &str, now: i64) -> Result<()> {
-        let conn = self.lock();
-        conn.execute(
-            "UPDATE commerce_orders
-             SET payment_intent_id = NULL, updated_at = ?1, version = version + 1
-             WHERE id = ?2 AND status = 'created' AND payment_intent_id = ?3",
-            params![now, order_id, intent_id],
-        )?;
-        Ok(())
+    async fn release_order_payment_claim(
+        &self,
+        order_id: &str,
+        intent_id: &str,
+        now: i64,
+    ) -> Result<()> {
+        let order_id = order_id.to_string();
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| {
+            conn.execute(
+                "UPDATE commerce_orders
+                 SET payment_intent_id = NULL, updated_at = ?1, version = version + 1
+                 WHERE id = ?2 AND status = 'created' AND payment_intent_id = ?3",
+                params![now, &order_id, &intent_id],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
     /// 支付成功后把订单 CAS 推进到 `paid`。并发已推进到 paid/fulfilled 时幂等
     /// 返回；订单已被取消等其它终态则显式冲突，不把取消单静默当已支付返回。
-    fn confirm_order_paid(&self, order_id: &str, intent_id: &str, now: i64) -> Result<Order> {
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE commerce_orders
-             SET status = 'paid', payment_intent_id = ?1, updated_at = ?2,
-                 version = version + 1
-             WHERE id = ?3 AND status = 'created'
-               AND (payment_intent_id IS NULL OR payment_intent_id = ?1)",
-            params![intent_id, now, order_id],
-        )?;
-        let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        if changed != 1 {
-            if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
-                tx.commit()?;
-                return Ok(updated);
+    async fn confirm_order_paid(&self, order_id: &str, intent_id: &str, now: i64) -> Result<Order> {
+        let order_id = order_id.to_string();
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE commerce_orders
+                 SET status = 'paid', payment_intent_id = ?1, updated_at = ?2,
+                     version = version + 1
+                 WHERE id = ?3 AND status = 'created'
+                   AND (payment_intent_id IS NULL OR payment_intent_id = ?1)",
+                params![&intent_id, now, &order_id],
+            )?;
+            let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            if changed != 1 {
+                if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
+                    tx.commit()?;
+                    return Ok(updated);
+                }
+                return Err(CommerceError::Conflict(
+                    "order state changed before payment confirmation".into(),
+                ));
             }
-            return Err(CommerceError::Conflict(
-                "order state changed before payment confirmation".into(),
-            ));
-        }
-        tx.commit()?;
-        Ok(updated)
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 
     /// 服务方确认交付完成。
     ///
     /// # Errors
     /// 无权操作、订单未支付、单号非法或状态不允许。
-    pub fn fulfil_order(
+    pub async fn fulfil_order(
         &self,
         operator: &str,
         order_id: &str,
@@ -319,45 +359,53 @@ impl Commerce {
         store::validate_id("operator", operator)?;
         store::validate_id("provider_ref", provider_order_ref)?;
         if let Some(pg) = &self.pg {
-            return pg.order_fulfil(self, operator, order_id, provider_order_ref);
+            return pg
+                .order_fulfil(self, operator, order_id, provider_order_ref)
+                .await;
         }
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let order = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        if order.payee_id != operator {
-            return Err(CommerceError::Forbidden);
-        }
-        match order.status {
-            OrderStatus::Fulfilled => {
-                if order.provider_order_ref.as_deref() == Some(provider_order_ref) {
-                    return Ok(order);
-                }
-                return Err(CommerceError::Conflict(
-                    "order already fulfilled with another reference".into(),
-                ));
+        let operator = operator.to_string();
+        let order_id = order_id.to_string();
+        let provider_order_ref = provider_order_ref.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            if order.payee_id != operator {
+                return Err(CommerceError::Forbidden);
             }
-            OrderStatus::Paid => {}
-            _ => return Err(CommerceError::IllegalTransition("order is not paid".into())),
-        }
-        tx.execute(
-            "UPDATE commerce_orders
-             SET status = 'fulfilled', provider_order_ref = ?1, updated_at = ?2,
-                 version = version + 1
-             WHERE id = ?3 AND status = 'paid'",
-            params![provider_order_ref, now, order_id],
-        )?;
-        store::emit(
-            &tx,
-            self.entropy(),
-            "order.fulfilled",
-            order_id,
-            &serde_json::json!({ "order_id": order_id }),
-            now,
-        )?;
-        let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(updated)
+            match order.status {
+                OrderStatus::Fulfilled => {
+                    if order.provider_order_ref.as_deref() == Some(provider_order_ref.as_str()) {
+                        return Ok(order);
+                    }
+                    return Err(CommerceError::Conflict(
+                        "order already fulfilled with another reference".into(),
+                    ));
+                }
+                OrderStatus::Paid => {}
+                _ => return Err(CommerceError::IllegalTransition("order is not paid".into())),
+            }
+            tx.execute(
+                "UPDATE commerce_orders
+                 SET status = 'fulfilled', provider_order_ref = ?1, updated_at = ?2,
+                     version = version + 1
+                 WHERE id = ?3 AND status = 'paid'",
+                params![&provider_order_ref, now, &order_id],
+            )?;
+            store::emit(
+                &tx,
+                ctx.entropy(),
+                "order.fulfilled",
+                &order_id,
+                &serde_json::json!({ "order_id": order_id }),
+                now,
+            )?;
+            let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 
     /// 取消未支付订单；已支付订单走退款流程。
@@ -371,74 +419,88 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权取消、订单已支付/已交付/支付进行中或状态竞争失败。
-    pub fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
+    pub async fn cancel_order(&self, actor: &str, order_id: &str) -> Result<Order> {
         if let Some(pg) = &self.pg {
-            return pg.order_cancel(self, actor, order_id);
+            return pg.order_cancel(self, actor, order_id).await;
         }
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let order = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        if order.actor_id != actor {
-            return Err(CommerceError::Forbidden);
-        }
-        let changed = tx.execute(
-            "UPDATE commerce_orders
-             SET status = 'cancelled', updated_at = ?1, version = version + 1
-             WHERE id = ?2 AND status = 'created' AND payment_intent_id IS NULL",
-            params![now, order_id],
-        )?;
-        let updated = load(&tx, order_id)?.ok_or(CommerceError::NotFound)?;
-        if changed == 1 {
-            tx.commit()?;
-            return Ok(updated);
-        }
-        match updated.status {
-            OrderStatus::Cancelled => {
-                // 并发取消已赢：幂等返回当前单。
-                tx.commit()?;
-                Ok(updated)
+        let actor = actor.to_string();
+        let order_id = order_id.to_string();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            if order.actor_id != actor {
+                return Err(CommerceError::Forbidden);
             }
-            OrderStatus::Paid | OrderStatus::Fulfilled => Err(CommerceError::IllegalTransition(
-                "paid or fulfilled orders must be refunded".into(),
-            )),
-            OrderStatus::Created if updated.payment_intent_id.is_some() => Err(
-                CommerceError::IllegalTransition("order payment is in progress".into()),
-            ),
-            OrderStatus::Created => Err(CommerceError::Conflict(
-                "order state changed before cancellation".into(),
-            )),
-        }
+            let changed = tx.execute(
+                "UPDATE commerce_orders
+                 SET status = 'cancelled', updated_at = ?1, version = version + 1
+                 WHERE id = ?2 AND status = 'created' AND payment_intent_id IS NULL",
+                params![now, &order_id],
+            )?;
+            let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            if changed == 1 {
+                tx.commit()?;
+                return Ok(updated);
+            }
+            match updated.status {
+                OrderStatus::Cancelled => {
+                    // 并发取消已赢：幂等返回当前单。
+                    tx.commit()?;
+                    Ok(updated)
+                }
+                OrderStatus::Paid | OrderStatus::Fulfilled => {
+                    Err(CommerceError::IllegalTransition(
+                        "paid or fulfilled orders must be refunded".into(),
+                    ))
+                }
+                OrderStatus::Created if updated.payment_intent_id.is_some() => Err(
+                    CommerceError::IllegalTransition("order payment is in progress".into()),
+                ),
+                OrderStatus::Created => Err(CommerceError::Conflict(
+                    "order state changed before cancellation".into(),
+                )),
+            }
+        })
+        .await
     }
 
     /// 查询订单（买卖双方可见）。
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn order(&self, viewer: &str, order_id: &str) -> Result<Order> {
+    pub async fn order(&self, viewer: &str, order_id: &str) -> Result<Order> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.order_get(viewer, order_id);
+            return pg.order_get(viewer, order_id).await;
         }
-        let conn = self.lock();
-        let order = load(&conn, order_id)?.ok_or(CommerceError::NotFound)?;
-        if order.actor_id != viewer && order.payee_id != viewer {
-            return Err(CommerceError::Forbidden);
-        }
-        Ok(order)
+        let viewer = viewer.to_string();
+        let order_id = order_id.to_string();
+        self.with_sqlite(move |conn| {
+            let order = load(conn, &order_id)?.ok_or(CommerceError::NotFound)?;
+            if order.actor_id != viewer && order.payee_id != viewer {
+                return Err(CommerceError::Forbidden);
+            }
+            Ok(order)
+        })
+        .await
     }
 
     /// 订单对应的支付意图（用于补偿/查账）。
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn order_payment(&self, viewer: &str, order_id: &str) -> Result<Option<PaymentIntent>> {
+    pub async fn order_payment(
+        &self,
+        viewer: &str,
+        order_id: &str,
+    ) -> Result<Option<PaymentIntent>> {
         if let Some(pg) = &self.pg {
-            return pg.order_payment_get(self, viewer, order_id);
+            return pg.order_payment_get(self, viewer, order_id).await;
         }
-        let order = self.order(viewer, order_id)?;
+        let order = self.order(viewer, order_id).await?;
         match order.payment_intent_id {
-            Some(intent_id) => self.payment_intent(viewer, &intent_id).map(Some),
+            Some(intent_id) => self.payment_intent(viewer, &intent_id).await.map(Some),
             None => Ok(None),
         }
     }
@@ -493,7 +555,7 @@ struct InsertOrderInput<'a> {
 
 fn insert_order(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     input: &InsertOrderInput<'_>,
 ) -> Result<()> {
     let InsertOrderInput {
@@ -523,7 +585,7 @@ fn insert_order(
     )?;
     store::emit(
         conn,
-        commerce.entropy(),
+        ctx.entropy(),
         "order.created",
         id,
         &serde_json::json!({ "order_id": id, "quote_ref": quote_ref }),
@@ -599,7 +661,7 @@ mod tests {
         Commerce::in_memory(CommerceConfig::sandbox(b"secret".to_vec()), ports).expect("commerce")
     }
 
-    fn create_test_order(c: &Commerce, key: &str) -> String {
+    async fn create_test_order(c: &Commerce, key: &str) -> String {
         c.create_order(
             "buyer",
             "seller",
@@ -607,86 +669,102 @@ mod tests {
             Money::from_minor(1_000, Currency::CNY),
             key,
         )
+        .await
         .expect("create order")
         .id
     }
 
     /// #669 #17：created -> cancelled 原子条件迁移成功，重复取消幂等。
-    #[test]
-    fn cancel_order_cas_transitions_created_and_is_idempotent() {
+    #[tokio::test]
+    async fn cancel_order_cas_transitions_created_and_is_idempotent() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-ok");
-        let cancelled = c.cancel_order("buyer", &id).expect("cancel created order");
+        let id = create_test_order(&c, "cancel-ok").await;
+        let cancelled = c
+            .cancel_order("buyer", &id)
+            .await
+            .expect("cancel created order");
         assert_eq!(cancelled.status, OrderStatus::Cancelled);
-        let again = c.cancel_order("buyer", &id).expect("idempotent cancel");
+        let again = c
+            .cancel_order("buyer", &id)
+            .await
+            .expect("idempotent cancel");
         assert_eq!(again.status, OrderStatus::Cancelled);
     }
 
     /// #669 #17 回归：并发支付赢家已把订单推进到 paid 时，取消的条件 UPDATE
     /// 影响 0 行，输者必须按终态报 IllegalTransition 且不得覆盖赢家状态。
     /// 旧实现不校验影响行数，会在回读时把 paid 单静默当取消成功返回。
-    #[test]
-    fn cancel_order_cas_loser_paid_order_is_rejected_and_unchanged() {
+    #[tokio::test]
+    async fn cancel_order_cas_loser_paid_order_is_rejected_and_unchanged() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-paid");
-        {
-            let conn = c.lock();
+        let id = create_test_order(&c, "cancel-paid").await;
+        let id_read = id.clone();
+        c.with_sqlite(move |conn| {
             conn.execute(
                 "UPDATE commerce_orders SET status = 'paid' WHERE id = ?1",
-                params![id],
-            )
-            .expect("simulate concurrent pay winner");
-        }
-        let err = c.cancel_order("buyer", &id).unwrap_err();
+                params![id_read],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("simulate concurrent pay winner");
+        let err = c.cancel_order("buyer", &id).await.unwrap_err();
         assert!(
             matches!(err, CommerceError::IllegalTransition(_)),
             "{err:?}"
         );
-        let stored = c.order("buyer", &id).expect("order");
+        let stored = c.order("buyer", &id).await.expect("order");
         assert_eq!(stored.status, OrderStatus::Paid, "输者不得覆盖赢家状态");
     }
 
     /// #669 #17：支付确认 CAS 的输者分类——已 paid 幂等返回；已 cancelled
     /// 报 Conflict，不得把取消单静默当已支付返回。
-    #[test]
-    fn confirm_order_paid_cas_loser_classifies_terminal_states() {
+    #[tokio::test]
+    async fn confirm_order_paid_cas_loser_classifies_terminal_states() {
         let c = commerce();
-        let id = create_test_order(&c, "pay-idem");
+        let id = create_test_order(&c, "pay-idem").await;
         let paid = c
             .confirm_order_paid(&id, "intent-1", 1_700_000_000_000)
+            .await
             .expect("first confirm");
         assert_eq!(paid.status, OrderStatus::Paid);
         let again = c
             .confirm_order_paid(&id, "intent-1", 1_700_000_000_000)
+            .await
             .expect("idempotent confirm");
         assert_eq!(again.status, OrderStatus::Paid);
 
-        let id2 = create_test_order(&c, "pay-cancel");
-        c.cancel_order("buyer", &id2).expect("cancel");
+        let id2 = create_test_order(&c, "pay-cancel").await;
+        c.cancel_order("buyer", &id2).await.expect("cancel");
         let err = c
             .confirm_order_paid(&id2, "intent-2", 1_700_000_000_000)
+            .await
             .unwrap_err();
         assert!(matches!(err, CommerceError::Conflict(_)), "{err:?}");
     }
 
     /// #679：订单已被支付意图认领（支付进行中）时，取消必须被拒且不能改动
     /// 订单的支付中态；否则取消会在扣款与确认之间插队，留下"已取消已扣款"。
-    #[test]
-    fn cancel_order_rejects_payment_in_progress_claim() {
+    #[tokio::test]
+    async fn cancel_order_rejects_payment_in_progress_claim() {
         let c = commerce();
-        let id = create_test_order(&c, "cancel-claim");
-        c.lock()
-            .execute(
+        let id = create_test_order(&c, "cancel-claim").await;
+        let id_read = id.clone();
+        c.with_sqlite(move |conn| {
+            conn.execute(
                 "UPDATE commerce_orders SET payment_intent_id = 'intent-live' WHERE id = ?1",
-                params![id],
-            )
-            .expect("simulate in-flight payment claim");
-        let err = c.cancel_order("buyer", &id).unwrap_err();
+                params![id_read],
+            )?;
+            Ok(())
+        })
+        .await
+        .expect("simulate in-flight payment claim");
+        let err = c.cancel_order("buyer", &id).await.unwrap_err();
         assert!(
             matches!(err, CommerceError::IllegalTransition(_)),
             "{err:?}"
         );
-        let stored = c.order("buyer", &id).expect("order");
+        let stored = c.order("buyer", &id).await.expect("order");
         assert_eq!(stored.status, OrderStatus::Created);
         assert_eq!(stored.payment_intent_id.as_deref(), Some("intent-live"));
     }

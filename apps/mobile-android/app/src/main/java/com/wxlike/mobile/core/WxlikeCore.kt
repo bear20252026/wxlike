@@ -1,6 +1,7 @@
 package com.wxlike.mobile.core
 
 import uniffi.wxlike_ffi.ChatMessage
+import uniffi.wxlike_ffi.EventSink
 import uniffi.wxlike_ffi.FavoriteMessageArgs
 import uniffi.wxlike_ffi.FfiCallIceInfo
 import uniffi.wxlike_ffi.FfiCallSession
@@ -10,6 +11,9 @@ import uniffi.wxlike_ffi.FfiForwardResult
 import uniffi.wxlike_ffi.FfiFriend
 import uniffi.wxlike_ffi.FfiFriendRequest
 import uniffi.wxlike_ffi.FfiFriendTarget
+import uniffi.wxlike_ffi.FfiGroupCreated
+import uniffi.wxlike_ffi.FfiGroupInfo
+import uniffi.wxlike_ffi.FfiLiveKitToken
 import uniffi.wxlike_ffi.FfiMediaBlob
 import uniffi.wxlike_ffi.FfiProfile
 import uniffi.wxlike_ffi.FfiRedPacket
@@ -38,16 +42,28 @@ import uniffi.wxlike_ffi.MessagePage
 import uniffi.wxlike_ffi.OutboxSummary
 import uniffi.wxlike_ffi.SendOutcome
 import uniffi.wxlike_ffi.SessionInfo
+import uniffi.wxlike_ffi.SecretStore
 import uniffi.wxlike_ffi.SessionRefreshResult
+import uniffi.wxlike_ffi.newWxlikeClientWithSecrets
 import uniffi.wxlike_ffi.ConversationList
 import uniffi.wxlike_ffi.UnreadState
 import uniffi.wxlike_ffi.WxlikeClient
 import uniffi.wxlike_ffi.WxlikeException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /**
  * WxlikeClient 的 Kotlin 封装（**类型化 MVP 动作层**，契约 ffi-binding.md §2.3/§6）。
@@ -58,13 +74,85 @@ import kotlinx.coroutines.withContext
  *
  * 存储：`WxlikeClient(base, dbPath)` 的 dbPath 是 Android 壳唯一的 **SQLite 文件**
  * （消息/会话/outbox/缓存同库不同表）；issue #528 Batch C 单核收敛后不再启动第二内核，
- * 也不存在第二份 client.db。token 不落该库（由 AndroidKeyStore 加密保存）。
+ * 也不存在第二份 client.db。token 不落该库，凭证经 Rust `Secrets` seam 由
+ * [AndroidKeystoreSecretStore] 用 AndroidKeyStore 加密保存。
  */
 class WxlikeCore private constructor(private val client: WxlikeClient) : AutoCloseable {
 
     private val _liveState = MutableStateFlow<LiveState?>(null)
-    /** 最近一次 liveInfo/connect 读到的权威连接态；null 表示尚未刷新。 */
+    /** 最近一次 liveInfo/connect 或实时事件派生的权威连接态；null 表示尚未刷新。 */
     val liveState: StateFlow<LiveState?> = _liveState.asStateFlow()
+
+    private val _realtimeEvents = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    /** WxlikeClient 实时事件 JSON（kind = realtime.connected/message/disconnected/reconnecting/rejected）。 */
+    val realtimeEvents: SharedFlow<String> = _realtimeEvents.asSharedFlow()
+
+    private val realtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** EventSink 回调只做非阻塞入队；解析/状态更新在 realtimeScope 收集器完成。 */
+    private val rawRealtime = Channel<String>(
+        capacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val realtimeSink = object : EventSink {
+        override fun onEvent(eventJson: String) {
+            rawRealtime.trySend(eventJson)
+        }
+    }
+
+    init {
+        try {
+            client.subscribeEvents(realtimeSink)
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+        realtimeScope.launch {
+            for (raw in rawRealtime) {
+                handleRealtimeEvent(raw)
+            }
+        }
+    }
+
+    private fun handleRealtimeEvent(raw: String) {
+        _realtimeEvents.tryEmit(raw)
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        when (json.optString("kind")) {
+            "realtime.connected" -> _liveState.value = LiveState.ONLINE
+            "realtime.disconnected" -> _liveState.value = LiveState.OFFLINE
+            "realtime.rejected" -> {
+                val reason = json.optString("reason").lowercase()
+                _liveState.value = if (reason.contains("unauth")) {
+                    LiveState.SIGNED_OUT
+                } else {
+                    LiveState.OFFLINE
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    /** 启动实时长连接（protocol v3 WS）；未登录时静默跳过。失败抛 CoreFailure。 */
+    fun startRealtimeSync() {
+        if (client.sessionToken().isNullOrBlank()) return
+        try {
+            client.startRealtime()
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /** 登录/恢复凭证后 best-effort 起实时连接；失败以 realtime.error 事件暴露，不回滚登录。 */
+    private fun startRealtimeQuietly() {
+        try {
+            startRealtimeSync()
+        } catch (e: CoreFailure) {
+            rawRealtime.trySend(
+                JSONObject()
+                    .put("kind", "realtime.error")
+                    .put("reason", e.message ?: e.javaClass.simpleName)
+                    .toString(),
+            )
+        }
+    }
 
     private suspend fun <T> run(block: () -> T): T = withContext(Dispatchers.IO) {
         try {
@@ -107,11 +195,9 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun refreshSession(): SessionRefreshResult = run { client.refreshSession() }
 
     /**
-     * 同步注入内存 access token（供 [com.wxlike.mobile.core.session.SessionTokenInjector]
-     * 适配器在协程内调用）。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
-     * 可在调用线程直接执行；失败抛 [CoreFailure]。issue #514 P0-1：这是 CoreRepository
-     * 全部业务请求实际携带 `Authorization: Bearer` 的主通道（旧实现只注入 Kotlin gateway，
-     * 业务请求走 WxlikeClient，导致 token 断链）。
+     * 同步注入内存 access token。FFI `set_token` 仅写进程内内存槽、无网络/磁盘 IO，
+     * 可在调用线程直接执行；失败抛 [CoreFailure]。这是 CoreRepository
+     * 全部业务请求实际携带 `Authorization: Bearer` 的主通道。
      */
     fun setTokenSync(token: String) {
         try {
@@ -119,13 +205,14 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         } catch (e: WxlikeException) {
             throw CoreFailure.from(e)
         }
+        startRealtimeQuietly()
     }
 
     /**
-     * 冷启动从 AndroidKeyStore 解密恢复**完整凭证**（access + refresh + expires）。
+     * 冷启动恢复**完整凭证**（access + refresh + expires）到 FFI 内存槽。
      * FFI `set_session_credentials` 经统一会话状态机一次写齐三内存槽（不置在线、不动 my_id），
      * 使冷启动 access 过期时 [refreshSession] 真正持有 refresh_token。
-     * 仅写进程内存、不落 SQLite；[refreshToken]/[expiresAtMs] 可为 null（旧密文缺字段）。
+     * 仅写进程内存、不落 SQLite；[refreshToken]/[expiresAtMs] 可为 null。
      */
     fun setSessionCredentialsSync(
         accessToken: String,
@@ -137,6 +224,27 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         } catch (e: WxlikeException) {
             throw CoreFailure.from(e)
         }
+        startRealtimeQuietly()
+    }
+
+    /**
+     * 冷启动从注入的 OS 密钥端口（Android Keystore 回调）恢复完整会话。
+     * 返回 true 表示已校验并写入内存/本地身份 meta；false 表示没有保存的会话；
+     * 损坏条目会抛 [CoreFailure]（Rust 已删除坏条目）。
+     */
+    fun restoreSessionFromSecretsSync(): Boolean {
+        try {
+            return client.restoreSession()
+        } catch (e: WxlikeException) {
+            throw CoreFailure.from(e)
+        }
+    }
+
+    /** 最近一次 OS 密钥写入/删除失败原因（成功后清空）；无失败返回 null。 */
+    fun sessionPersistenceError(): String? = try {
+        client.sessionPersistenceError()
+    } catch (e: WxlikeException) {
+        throw CoreFailure.from(e)
     }
 
     /** 同步清除内存 access token（退出登录 / 续期被拒降级）；FFI 侧不落盘。 */
@@ -149,12 +257,16 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     }
 
     suspend fun login(name: String, password: String): SessionInfo =
-        run { client.login(name, password) }
+        run { client.login(name, password) }.also { startRealtimeQuietly() }
 
     suspend fun register(name: String, password: String): SessionInfo =
-        run { client.register(name, password) }
+        run { client.register(name, password) }.also { startRealtimeQuietly() }
 
-    suspend fun logout() = run { client.logout() }
+    suspend fun logout() {
+        runCatching { client.stopRealtime() }
+        run { client.logout() }
+        _liveState.value = LiveState.SIGNED_OUT
+    }
 
     suspend fun registerPushToken(platform: String, token: String) =
         run { client.registerPushToken(platform, token) }
@@ -190,6 +302,19 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
      */
     suspend fun friendRequestCreate(toUserId: String, message: String): FfiFriendRequest =
         run { client.friendRequestCreate(FfiFriendTarget.UserId(toUserId), message) }
+
+    // ------------------------------------------------------------ 群管理
+
+    suspend fun groupCreate(
+        name: String,
+        memberIds: List<String>,
+        idempotencyKey: String,
+    ): FfiGroupCreated = run { client.groupCreate(name, memberIds, idempotencyKey) }
+
+    suspend fun groupRename(groupId: String, name: String): FfiGroupInfo =
+        run { client.groupRename(groupId, name) }
+
+    suspend fun groupInfo(groupId: String): FfiGroupInfo = run { client.groupInfo(groupId) }
 
     suspend fun friendRequestAccept(reqId: String) = run { client.friendRequestAccept(reqId) }
 
@@ -331,6 +456,10 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     /** ICE/TURN 探测：GET /api/call/ice（幂等读）。 */
     suspend fun callIce(): FfiCallIceInfo = run { client.callIce() }
 
+    /** LiveKit 入房凭证：POST /api/call/{conv}/livekit-token；token 不落盘。 */
+    suspend fun callLivekitToken(convId: String, deviceId: String): FfiLiveKitToken =
+        run { client.callLivekitToken(convId, deviceId) }
+
     /** 收藏列表：POST /api/v1/favorites/actions/favorite.list。 */
     suspend fun favoriteList(limit: Long): List<FfiFavoriteRecord> =
         run { client.favoriteList(limit) }
@@ -394,7 +523,7 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         challengeId: String, code: String, consentsJson: String, idempotencyKey: String,
     ): SessionInfo = run {
         client.identityLoginVerify(challengeId, code, consentsJson, idempotencyKey)
-    }
+    }.also { startRealtimeQuietly() }
 
     suspend fun identityLoginResend(
         challengeId: String, phone: String, purpose: String, deviceId: String, defaultCc: String,
@@ -427,7 +556,7 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
         qrId: String, verifier: String, deviceId: String, platform: String, userAgent: String,
     ): FfiQrExchangeResult = run {
         client.qrLoginExchange(qrId, verifier, deviceId, platform, userAgent)
-    }
+    }.also { startRealtimeQuietly() }
 
     // ------------------------------------------------------------ 资金（commerce actions）
     // 金额一律字符串最小单位（分）；错误统一为 CoreFailure.Commerce（code 可分支）。
@@ -466,13 +595,28 @@ class WxlikeCore private constructor(private val client: WxlikeClient) : AutoClo
     suspend fun redPacketClaim(id: String): FfiRedPacketClaim = run { client.redPacketClaim(id) }
 
     override fun close() {
+        runCatching { client.stopRealtime() }
+        realtimeScope.cancel()
         runCatching { client.close() }
     }
 
     companion object {
-        /** 打开 WxlikeClient；dbPath 是 Android 壳唯一的 SQLite 文件路径。 */
-        fun open(baseUrl: String, dbPath: String): WxlikeCore = try {
-            WxlikeClient(baseUrl, dbPath).let { WxlikeCore(it) }
+        /** 打开 WxlikeClient；dbPath 是 Android 壳唯一的 SQLite 文件路径。
+         * 传入 [secretStore] 时由 Rust 会话状态机经 `Secrets` 端口自动持久化/恢复凭证。
+         */
+        fun open(
+            baseUrl: String,
+            dbPath: String,
+            secretStore: SecretStore? = null,
+        ): WxlikeCore = try {
+            val client = if (secretStore != null) {
+                newWxlikeClientWithSecrets(baseUrl, dbPath, secretStore)
+            } else {
+                WxlikeClient(baseUrl, dbPath)
+            }
+            WxlikeCore(client)
+        } catch (e: CoreFailure) {
+            throw e
         } catch (e: WxlikeException) {
             throw CoreFailure.from(e)
         }

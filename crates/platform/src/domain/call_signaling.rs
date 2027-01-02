@@ -145,7 +145,7 @@ fn row_to_view(row: repo::CallSessionRow) -> CallSessionView {
 
 impl Platform {
     /// 主叫发起一通 1v1 通话。`conv_id` 缺省时按 `d-<min>~<max>` 规范生成。
-    pub(crate) fn call_invite(
+    pub(crate) async fn call_invite(
         &self,
         caller: &str,
         callee: &str,
@@ -169,7 +169,7 @@ impl Platform {
 
         let now = wxlike_core::types::now_ms() as i64;
         let conn = self.db().acquire();
-        if !repo::user_exists(&conn, &caller)? || !repo::user_exists(&conn, &callee)? {
+        if !repo::user_exists(&conn, &caller).await? || !repo::user_exists(&conn, &callee).await? {
             // 被叫不存在统一 404，不区分主叫/被叫缺失，避免账号枚举。
             return Err(PlatformError::NotFound);
         }
@@ -186,69 +186,85 @@ impl Platform {
                 created_at: now,
                 ended_at: 0,
             },
-        )?;
+        )
+        .await?;
         // 必须先释放 acquire() 拿到的互斥锁：call_session_get 会再次 acquire，
         // SQLite 连接锁是非重入 Mutex，持锁重入会自死锁。
         drop(conn);
-        self.call_session_get(&caller, &id)
+        self.call_session_get(&caller, &id).await
     }
 
     /// 读取会话详情。**非参与者一律 404**（不泄漏会话是否存在）。
-    pub(crate) fn call_session_get(&self, actor: &str, id: &str) -> Result<CallSessionView> {
+    pub(crate) async fn call_session_get(&self, actor: &str, id: &str) -> Result<CallSessionView> {
         let conn = self.db().acquire();
-        let row = repo::get_session(&conn, id)?.ok_or(PlatformError::NotFound)?;
+        let row = repo::get_session(&conn, id)
+            .await?
+            .ok_or(PlatformError::NotFound)?;
         if row.caller_id != actor && row.callee_id != actor {
             return Err(PlatformError::NotFound);
         }
         Ok(row_to_view(row))
     }
 
-    pub(crate) fn call_accept(&self, actor: &str, id: &str) -> Result<CallSessionView> {
-        self.call_advance(actor, id, CallAction::Accept)
+    pub(crate) async fn call_accept(&self, actor: &str, id: &str) -> Result<CallSessionView> {
+        self.call_advance(actor, id, CallAction::Accept).await
     }
 
-    pub(crate) fn call_decline(&self, actor: &str, id: &str) -> Result<CallSessionView> {
-        self.call_advance(actor, id, CallAction::Decline)
+    pub(crate) async fn call_decline(&self, actor: &str, id: &str) -> Result<CallSessionView> {
+        self.call_advance(actor, id, CallAction::Decline).await
     }
 
-    pub(crate) fn call_hangup(&self, actor: &str, id: &str) -> Result<CallSessionView> {
-        self.call_advance(actor, id, CallAction::Hangup)
+    pub(crate) async fn call_hangup(&self, actor: &str, id: &str) -> Result<CallSessionView> {
+        self.call_advance(actor, id, CallAction::Hangup).await
     }
 
     /// 事务内：加载 → 参与者/角色校验 → 纯状态机 → 条件 UPDATE → 回读。
-    fn call_advance(&self, actor: &str, id: &str, action: CallAction) -> Result<CallSessionView> {
+    async fn call_advance(
+        &self,
+        actor: &str,
+        id: &str,
+        action: CallAction,
+    ) -> Result<CallSessionView> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| {
-            let row = repo::get_session(conn, id)?.ok_or(PlatformError::NotFound)?;
-            if row.caller_id != actor && row.callee_id != actor {
-                // 第三方操作返回 404 而非 403：不暴露资源存在性。
-                return Err(PlatformError::NotFound);
-            }
-            let is_caller = row.caller_id == actor;
-            // 角色约束：接听/拒绝仅被叫；取消仅主叫；挂断双方均可。
-            match action {
-                CallAction::Accept | CallAction::Decline if is_caller => {
-                    return Err(PlatformError::Blocked(ILLEGAL_TRANSITION_MARKER));
+        self.db()
+            .with_tx(move |conn| async move {
+                let row = repo::get_session(&conn, id)
+                    .await?
+                    .ok_or(PlatformError::NotFound)?;
+                if row.caller_id != actor && row.callee_id != actor {
+                    // 第三方操作返回 404 而非 403：不暴露资源存在性。
+                    return Err(PlatformError::NotFound);
                 }
-                CallAction::Cancel if !is_caller => {
-                    return Err(PlatformError::Blocked(ILLEGAL_TRANSITION_MARKER));
+                let is_caller = row.caller_id == actor;
+                // 角色约束：接听/拒绝仅被叫；取消仅主叫；挂断双方均可。
+                match action {
+                    CallAction::Accept | CallAction::Decline if is_caller => {
+                        return Err(PlatformError::Blocked(ILLEGAL_TRANSITION_MARKER));
+                    }
+                    CallAction::Cancel if !is_caller => {
+                        return Err(PlatformError::Blocked(ILLEGAL_TRANSITION_MARKER));
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
 
-            let state = CallState::parse(&row.state)
-                .ok_or_else(|| PlatformError::Internal("stored call state is invalid".into()))?;
-            let next = transition(state, action, is_caller)?;
-            let ended_at = if next.is_terminal() { now } else { 0 };
-            let changed = repo::advance_state(conn, id, state.as_str(), next.as_str(), ended_at)?;
-            if changed != 1 {
-                // 并发下状态已被别人推进：条件更新未命中。
-                return Err(PlatformError::Conflict(
-                    "call session state changed concurrently".into(),
-                ));
-            }
-            let updated = repo::get_session(conn, id)?.ok_or(PlatformError::NotFound)?;
-            Ok(row_to_view(updated))
-        })
+                let state = CallState::parse(&row.state).ok_or_else(|| {
+                    PlatformError::Internal("stored call state is invalid".into())
+                })?;
+                let next = transition(state, action, is_caller)?;
+                let ended_at = if next.is_terminal() { now } else { 0 };
+                let changed =
+                    repo::advance_state(&conn, id, state.as_str(), next.as_str(), ended_at).await?;
+                if changed != 1 {
+                    // 并发下状态已被别人推进：条件更新未命中。
+                    return Err(PlatformError::Conflict(
+                        "call session state changed concurrently".into(),
+                    ));
+                }
+                let updated = repo::get_session(&conn, id)
+                    .await?
+                    .ok_or(PlatformError::NotFound)?;
+                Ok(row_to_view(updated))
+            })
+            .await
     }
 }

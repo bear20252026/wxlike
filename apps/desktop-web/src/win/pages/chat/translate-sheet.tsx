@@ -10,7 +10,7 @@
  *   **绝不使用样例译文或空串冒充成功**。
  * - 纯浏览器预览（非 Tauri 宿主）优雅降级为“仅桌面客户端可用”，不伪造结果。
  *
- * 挂载方式（ChatScreen 消息操作区“翻译”动作）见 artifacts/agent-reports/translate-direct-report.md
+ * 挂载方式：ChatScreen 消息操作区“翻译”动作。
  * 末尾“待挂载一行 diff”；本轮按任务书不修改 composer.tsx / ChatScreen。
  */
 import { useCallback, useEffect, useState, type CSSProperties } from "react";

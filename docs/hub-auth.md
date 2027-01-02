@@ -2,6 +2,10 @@
 
 > 2026-10-21 · 对应 issue #3（P0 / 审计编号 A01）· 影响 `crates/net`、`server`、
 > `ui`（桌面 + 网页）、以及所有连 hub 的客户端。
+>
+> **现状更新（2026-12-25）**：v2 `Hello` 直连已退役，唯一握手是 v3
+> `ClientHello{device_id, protocol:3}` → `Hello{token}` → `HelloAck` + `Auth`；
+> 下文“二、新协议”保留 issue #3 修复时的历史形态。
 
 ## 一、修的是什么
 
@@ -95,11 +99,11 @@ impl HubAuthenticator for SessionAuth {
 
 ## 四、三个载体都要改
 
-| 载体 | 改了什么 |
+| 载体 | 现状 |
 |---|---|
-| QUIC（桌面/移动） | `Client::connect_verified(addr, name, **token**, pins)`；内部先收 `HelloAck` 再返回，`Client::user_id` 来自服务端 |
-| WebSocket（浏览器） | `ui/src/web/wire.ts` 的 bincode 变体序号 **0/1/2/3/4**；`hub.ts` 的 `connect(url, token)`，`HelloAck` 记身份、`HelloReject` 停止重连 |
-| FFI（Flutter） | 不受影响：移动端走 HTTP，不连 QUIC hub |
+| QUIC（桌面/`transport-client`） | `Client::connect_verified(addr, name, token, device_id, pins)`：先发 v3 `ClientHello`+`Hello`，收齐 `HelloAck`+`Auth` 再返回；桌面 `device_id="desktop-tauri"` |
+| WebSocket（浏览器） | `crates/client-web/src/ws.rs`：`ClientHello{protocol:3, caps:Resume}`+`Hello`，收 `HelloAck`+`Auth` 后发 `Subscribe`，断线按会话 `Resume` |
+| FFI（Android/iOS `WxlikeClient`） | 经 `transport-client::spawn_realtime` 走同一 v3 握手，登录后已自动 `startRealtime` |
 
 `ui/src-tauri` 的 `connect_hub` 与 `net_diag` 都改成从 `AppState::auth_token()`
 取凭据（新增的访问器）。

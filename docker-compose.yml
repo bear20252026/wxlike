@@ -27,6 +27,18 @@ services:
       WXLIKE_MQ: redis
       WXLIKE_REDIS_URL: redis://redis:6379
       WXLIKE_DB: /data/wxlike.db
+      # 存储后端：默认 sqlite（零回归）；显式 postgres 时配合下方 postgres 服务
+      # 与 WXLIKE_PG_URL 使用。当前 PG 仍受 pg_stack_blockers() 守卫，需同时设
+      # WXLIKE_PG_PARTIAL_OPT_IN=1；生产不得依赖该部分 opt-in。
+      WXLIKE_STORAGE: "${WXLIKE_STORAGE:-sqlite}"
+      WXLIKE_PG_URL: "${WXLIKE_PG_URL:-}"
+      WXLIKE_PG_PARTIAL_OPT_IN: "${WXLIKE_PG_PARTIAL_OPT_IN:-0}"
+      # RTC 引擎：默认 str0m 兼容画像；设 WXLIKE_RTC_ENGINE=livekit 时必须同时
+      # 提供 LIVEKIT_URL/API_KEY/API_SECRET，否则 server 启动失败。
+      WXLIKE_RTC_ENGINE: "${WXLIKE_RTC_ENGINE:-str0m}"
+      WXLIKE_LIVEKIT_URL: "${WXLIKE_LIVEKIT_URL:-}"
+      WXLIKE_LIVEKIT_API_KEY: "${WXLIKE_LIVEKIT_API_KEY:-}"
+      WXLIKE_LIVEKIT_API_SECRET: "${WXLIKE_LIVEKIT_API_SECRET:-}"
       WXLIKE_MEDIA_DIR: /data/media
       WXLIKE_HTTP: 0.0.0.0:8099
       WXLIKE_QUIC: 0.0.0.0:9443
@@ -54,12 +66,57 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/health"]
+      # 就绪探针会真实探测数据库（SQLite SELECT 1 / PG 共享池）；数据库不可用时
+      # 容器被标为 unhealthy，而不是只证明进程还活着。
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/ready"]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 20s
 
+
+  # 通话媒体面：LiveKit SFU + coturn（可选 profile `rtc`）。
+  # 默认 `docker compose up` 不启动；启用：
+  #   WXLIKE_RTC_ENGINE=livekit   #   WXLIKE_LIVEKIT_URL=ws://livekit:7880   #   WXLIKE_LIVEKIT_API_KEY=devkey   #   WXLIKE_LIVEKIT_API_SECRET=devsecret_devsecret_devsecret_32bytes   #   WXLIKE_TURN_URL=turn:127.0.0.1:3478   #   WXLIKE_TURN_SECRET=devturnsecret   #   docker compose --profile rtc up -d
+  # 服务端配对：WXLIKE_RTC_ENGINE 未设默认 str0m；设为 livekit 时上列三件套必填，
+  # 缺失会在 Platform 构造阶段 fail-closed。真实弱网/TURN 证据仍需在带许可的
+  # TURN/SFU 环境采集（见 docs/architecture/current-state.md）。
+  livekit:
+    image: livekit/livekit-server:v1.9.0
+    profiles: ["rtc"]
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${WXLIKE_LIVEKIT_API_KEY:-devkey}: ${WXLIKE_LIVEKIT_API_SECRET:-devsecret_devsecret_devsecret_32bytes}"
+    ports:
+      - "7880:7880"
+      - "7881:7881"
+      - "50000-50100:50000-50100/udp"
+    volumes:
+      - ./deploy/rtc/livekit.yaml:/etc/livekit.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:7880/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+  coturn:
+    image: coturn/coturn:4.6.3
+    profiles: ["rtc"]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        exec turnserver --no-cli --log-file=stdout --fingerprint --lt-cred-mech
+        --realm=wxlike.internal --static-auth-secret="$${WXLIKE_TURN_SECRET}"
+        --min-port=49160 --max-port=49200 --listening-ip=0.0.0.0
+        --external-ip="$${WXLIKE_TURN_EXTERNAL_IP:-127.0.0.1}"
+    environment:
+      WXLIKE_TURN_SECRET: "${WXLIKE_TURN_SECRET:-devturnsecret}"
+      WXLIKE_TURN_EXTERNAL_IP: "${WXLIKE_TURN_EXTERNAL_IP:-}"
+    ports:
+      - "3478:3478/tcp"
+      - "3478:3478/udp"
+      - "49160-49200:49160-49200/udp"
 
   # #683：运营后台 admin 已嵌入上面的 server 服务（进程内独立回环监听器
   # 127.0.0.1:8090，复用同一 PlatformState，不并入公网 router）。不再有独立

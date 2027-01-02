@@ -6,13 +6,13 @@ impl AccountStore {
     // 操作留痕
     // -----------------------------------------------------------------------
 
-    pub fn log_op(&self, rec: &OpRecord) -> Result<()> {
+    pub async fn log_op(&self, rec: &OpRecord) -> Result<()> {
         if rec.detail.chars().count() > DETAIL_MAX_CHARS {
             return Err(AdminError::bad_input(format!(
                 "留痕内容超过 {DETAIL_MAX_CHARS} 字符"
             )));
         }
-        self.lock().execute(
+        self.conn().execute(
             "INSERT INTO admin_oplog(at_ms, account_id, actor, op, capability, target, upstream, status, detail, mfa) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
@@ -27,11 +27,12 @@ impl AccountStore {
                 rec.detail,
                 rec.mfa as i64
             ],
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
-    pub fn ops(&self, q: &OpLogQuery) -> Result<crate::read::Paged<OpLogRow>> {
+    pub async fn ops(&self, q: &OpLogQuery) -> Result<crate::read::Paged<OpLogRow>> {
         let limit = q
             .limit
             .unwrap_or(crate::read::DEFAULT_PAGE)
@@ -50,7 +51,7 @@ impl AccountStore {
         if let Some(from) = q.from.filter(|v| *v >= 0) {
             clause.add(" at_ms >= ?", crate::read::Bind::Int(from));
         }
-        let c = self.lock();
+        let c = self.conn();
         crate::read::Paged::query(
             &c,
             &mut clause,
@@ -73,6 +74,7 @@ impl AccountStore {
                 })
             },
         )
+        .await
     }
 }
 

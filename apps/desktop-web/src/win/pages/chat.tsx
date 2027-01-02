@@ -1,15 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon } from "../icons";
 import { IconButton, useToast } from "../ui";
 import { GROUP_INFO, MESSAGES, SELF_MSGS, type Msg } from "../data";
 import { go, useRoute } from "../router";
 import { useBreakpoint } from "../theme";
 import { isDemoMode } from "../demo";
-import { useConversation } from "../service";
+import { getSecretClient, useConversation } from "../service";
 import { useConversationDraftLifecycle } from "../shell/conversation-draft";
 import { Composer } from "./chat/composer";
 import { MembersPanel } from "./chat/members";
 import { GroupSettingsModal } from "./chat/group-settings";
+import { SecretChatModal } from "./chat/secret-chat-modal";
+import { CallPanelModal } from "./chat/call-panel-modal";
+import { HistoryModal } from "./chat/history-modal";
 import { ImagePreviewLayer } from "./chat/image-preview";
 import { MessageList, Watermark } from "./chat/messages";
 import "./chat/chat.css";
@@ -46,9 +49,35 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
   const toast = useToast();
   const [extra, setExtra] = useState<Msg[]>([]);
   const [localSettings, setLocalSettings] = useState(false);
+  const [secretOpen, setSecretOpen] = useState(false);
+  const [secretEnabled, setSecretEnabled] = useState(false);
+  const [callOpen, setCallOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const demo = isDemoMode();
   // 真实态会话对象：标题与群判定的唯一来源；演示态不读它（保留 fixture 基线）。
   const convState = useConversation();
+  const secretConv = chatId ? convState.items.find((row) => row.conv_id === chatId) : undefined;
+  const canSecret = !demo && Boolean(chatId) && Boolean(secretConv) && secretConv?.kind !== "group";
+
+  // 进入单聊时读取秘密会话真实状态（服务端优先，离线回退本地最近确认值）。
+  useEffect(() => {
+    let cancelled = false;
+    if (!canSecret || !chatId) {
+      setSecretEnabled(false);
+      return;
+    }
+    getSecretClient()
+      .status(chatId)
+      .then((s) => {
+        if (!cancelled) setSecretEnabled(s.enabled);
+      })
+      .catch(() => {
+        if (!cancelled) setSecretEnabled(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canSecret, chatId]);
 
   // 草稿生命周期：进入会话 getDraft，离开/切会话 saveDraft（失败 toast 且不清空输入）。
   useConversationDraftLifecycle(chatId);
@@ -144,6 +173,23 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
       <div className="wx-c2-main">
         <div className="wx-header">
           <span className="wx-header__title">{title}</span>
+          {!demo && secretEnabled && (
+            <span
+              title="秘密聊天已启用（端到端加密文本）"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 3,
+                fontSize: 11,
+                color: "var(--wx-brand)",
+                border: "1px solid var(--wx-border-divider)",
+                borderRadius: 4,
+                padding: "1px 5px",
+              }}
+            >
+              <Icon name="lock" size={11} /> 秘密
+            </span>
+          )}
           {isGroup && <Icon name="qr" size={15} className="wx-c2-header-qr" />}
           {demo && !isGroup && chatId === "c1" && <span className="wx-c2-header__ai">AI</span>}
           <div className="wx-header__spacer" />
@@ -155,14 +201,16 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
                   label="聊天信息"
                   onClick={toggleMembers}
                 />
-                {/* 语音通话：win/service 未暴露 call.* 动作（与通讯录详情页一致，
-                    见 contacts-real.tsx「音视频通话」），真实态禁用并明示未接入；
-                    演示态保留原 toast 行为。 */}
+                {!demo && (
+                  <IconButton icon="search" label="聊天记录" title="搜索聊天记录 / 本地历史" onClick={() => setHistoryOpen(true)} />
+                )}
+                {/* 群聊语音通话服务端未接入（call.livekit_token 仅支持单聊），
+                    真实态保持禁用并提示；演示态保留原 toast 行为。 */}
                 <IconButton
                   icon="phoneCall"
                   label="语音通话"
-                  disabled={!demo}
                   title={demo ? "语音通话" : "当前版本未接入"}
+                  disabled={!demo}
                   onClick={() => {
                     if (demo) toast("语音通话（演示态）");
                   }}
@@ -176,15 +224,42 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
                 )}
               </>
             ) : (
-              <IconButton
-                icon="gear"
-                label="聊天设置"
-                onClick={() => {
-                  // 真实态打开会话设置弹窗（置顶/免打扰走真实 service）；演示态保留 toast。
-                  if (demo) toast("聊天设置（演示态）");
-                  else setLocalSettings(true);
-                }}
-              />
+              <>
+                {!demo && (
+                  <IconButton
+                    icon="search"
+                    label="聊天记录"
+                    title="搜索聊天记录 / 本地历史"
+                    onClick={() => setHistoryOpen(true)}
+                  />
+                )}
+                {!demo && (
+                  <IconButton
+                    icon="videoCall"
+                    label="音视频通话"
+                    title="语音 / 视频通话"
+                    onClick={() => setCallOpen(true)}
+                  />
+                )}
+                {!demo && (
+                  <IconButton
+                    icon="lock"
+                    label="秘密聊天"
+                    active={secretEnabled}
+                    title={secretEnabled ? "秘密聊天（已启用）" : "秘密聊天"}
+                    onClick={() => setSecretOpen(true)}
+                  />
+                )}
+                <IconButton
+                  icon="gear"
+                  label="聊天设置"
+                  onClick={() => {
+                    // 真实态打开会话设置弹窗（置顶/免打扰走真实 service）；演示态保留 toast。
+                    if (demo) toast("聊天设置（演示态）");
+                    else setLocalSettings(true);
+                  }}
+                />
+              </>
             )}
           </div>
         </div>
@@ -227,6 +302,29 @@ export function ChatContent({ chatId, panel }: { chatId?: string; panel?: string
         chatId={chatId}
         onOpenMembers={openMembersFromSettings}
       />
+      {canSecret && (
+        <SecretChatModal
+          open={secretOpen}
+          onClose={() => setSecretOpen(false)}
+          chatId={chatId}
+          enabled={secretEnabled}
+          onChanged={setSecretEnabled}
+        />
+      )}
+      {chatId && (
+        <CallPanelModal
+          open={callOpen}
+          onClose={() => setCallOpen(false)}
+          chatId={chatId}
+        />
+      )}
+      {!demo && chatId && (
+        <HistoryModal
+          open={historyOpen}
+          onClose={() => setHistoryOpen(false)}
+          chatId={chatId}
+        />
+      )}
       <ImagePreviewLayer open={previewOpen} onClose={closePreview} />
     </div>
   );

@@ -1,74 +1,79 @@
 //! Zone E 的持久层：与对象目录同级的 `video.db`。
 //!
-//! 为什么用 SQLite：`wxlike-core` 已经带着 rusqlite（`outbox`/`Store` 都在用），
-//! 加进本 crate 不会引入新的依赖版本；而播放统计要按人聚合、作业队列要按
-//! "最早该重试"筛选，JSON 文件两者都做不好（前者要全量重读，后者要自己造索引）。
+//! 连接形状走统一 async 存储端口 [`wxlike_sqlstore::Connection`]：owned、Clone、
+//! Send + Sync，所有语句都是真 async（PG 直连 sqlx，SQLite 经阻塞池 + async 闸门）。
+//! 本模块不再持有同步互斥锁包裹的连接，也不向外泄漏连接守卫。
 //!
-//! 连接形状照搬 `crates/client-core/src/outbox_kernel.rs`：单连接 + `Mutex` +
-//! `PoisonError::into_inner`（一次 panic 不该把存储永久锁死）、
-//! WAL + `busy_timeout(5s)`。video-service 与平台库各开各的连接，
-//! 同一进程内并发写靠这两条 pragma 兜住。
+//! 直播（E2）不落库——播放窗口是文件系统的既有真相（`live/{key}/` 目录），
+//! 再抄一份进数据库只会多一个会不同步的地方。
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use anyhow::Context as _;
-use rusqlite::Connection;
+use wxlike_sqlstore::Connection;
 
-/// 一个文件库里的两张表：播放事件（E1）与转码作业（E3）。
-///
-/// 直播（E2）不落库——播放窗口是文件系统的既有真相（`live/{key}/` 目录），
-/// 再抄一份进数据库只会多一个会不同步的地方。
+/// 一个文件库里的三张表：播放事件（E1）、转码作业（E3）与归属（同步上传）。
+#[derive(Clone)]
 pub struct VideoDb {
-    conn: Mutex<Connection>,
+    conn: Connection,
 }
 
 impl VideoDb {
-    /// 打开（或创建）文件库并建表。
-    pub fn open(path: &Path) -> anyhow::Result<Self> {
+    /// 打开（或创建）文件库并建表。构造本身同步（开文件），schema / pragma /
+    /// 老库补列全部走 async 端口。
+    pub async fn open(path: &Path) -> anyhow::Result<Self> {
         let conn =
             Connection::open(path).with_context(|| format!("open video db {}", path.display()))?;
-        Self::init(conn)
+        Self::init(conn).await
     }
 
-    fn init(conn: Connection) -> anyhow::Result<Self> {
-        conn.busy_timeout(std::time::Duration::from_secs(5))
+    async fn init(conn: Connection) -> anyhow::Result<Self> {
+        conn.pragma_update(None, "busy_timeout", 5_000_i64)
+            .await
             .context("set busy_timeout")?;
         conn.execute_batch(SCHEMA)
-            .context("video-service schema (jobs + watch_events)")?;
+            .await
+            .context("video-service schema (jobs + watch_events + owners)")?;
         // 老库迁移：`owner` 是 issue #7 加的列，已经在跑的部署里没有它。
         // 用 `pragma_table_info` 判断而不是 `ALTER ... IF NOT EXISTS`（SQLite
         // 没有后者），失败时宁可报错也不要静默跳过。
-        ensure_column(&conn, "video_jobs", "owner", "TEXT NOT NULL DEFAULT ''")?;
+        ensure_column(&conn, "video_jobs", "owner", "TEXT NOT NULL DEFAULT ''").await?;
         // M-13：客户端重试带上 event_id 时，同一条心跳只能落一行。
         // 建在补列之后：老库的 `watch_events` 此时才刚有 `event_id`。
-        ensure_column(&conn, "watch_events", "event_id", "TEXT")?;
+        ensure_column(&conn, "watch_events", "event_id", "TEXT").await?;
         conn.execute_batch(
             "CREATE UNIQUE INDEX IF NOT EXISTS watch_events_idempotent
                  ON watch_events(video_id, viewer, event_id)
                  WHERE event_id IS NOT NULL AND event_id <> '';",
         )
+        .await
         .context("create watch_events idempotency index")?;
-        Ok(Self {
-            conn: Mutex::new(conn),
-        })
+        Ok(Self { conn })
     }
 
-    pub(crate) fn c(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    /// 借一份底层 async 连接句柄（owned clone，无守卫跨 await）。
+    pub(crate) fn conn(&self) -> Connection {
+        self.conn.clone()
     }
 }
 
 /// 给已有的表补一列（幂等）。老库没有这一列时补上，新库直接跳过。
-fn ensure_column(conn: &Connection, table: &str, column: &str, decl: &str) -> anyhow::Result<()> {
+async fn ensure_column(
+    conn: &Connection,
+    table: &str,
+    column: &str,
+    decl: &str,
+) -> anyhow::Result<()> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let existing: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(1))?
-        .collect::<Result<_, _>>()?;
+        .query_map([], |row| row.get::<_, String>(1))
+        .await?
+        .collect::<std::result::Result<_, _>>()?;
     if existing.iter().any(|c| c == column) {
         return Ok(());
     }
     conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl}"))
+        .await
         .with_context(|| format!("add column {table}.{column}"))?;
     Ok(())
 }

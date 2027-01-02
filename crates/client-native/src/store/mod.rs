@@ -14,10 +14,12 @@
 //! 会阻塞 executor 线程，表现是"发消息时整个界面卡一下"。所有数据库操作
 //! 都搬到阻塞线程池，核心只等 future。
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde_json::Value;
 use wxlike_client_core::ports::{
     check_cursor_advance, cursor_should_advance, decode_event_cursor, event_cursor_floor,
     event_cursor_for, LocalStore, OutboxRecord, StoreError,
@@ -27,6 +29,76 @@ use wxlike_types::{ActionId, ConvId, Cursor, CursorKind, EventEnvelope, Idempote
 mod migrate;
 mod schema;
 
+/// 一条本地消息镜像行（与桌面历史/会话列表组装的形状一致）。
+#[derive(Debug, Clone)]
+pub struct LocalMessageRow {
+    /// 会话内单调序号。
+    pub seq: i64,
+    /// 会话 id。
+    pub conv_id: String,
+    /// 发送者 id。
+    pub sender: String,
+    /// 消息类型（text/voice/file/sticker/...）。
+    pub kind: String,
+    /// 文本正文。
+    pub text: Option<String>,
+    /// 媒体 id。
+    pub media_id: Option<String>,
+    /// 富消息原始载荷。
+    pub payload: Option<Value>,
+    /// 客户端消息 id。
+    pub msg_id: Option<String>,
+    /// 引用消息 id。
+    pub quote_of: Option<String>,
+    /// 发送时间（毫秒）。
+    pub sent_at_ms: i64,
+}
+
+impl LocalMessageRow {
+    /// 渲染成前端合并用的 JSON 事件载荷。
+    pub fn to_json(&self) -> Value {
+        let mut v = serde_json::json!({
+            "conv_id": self.conv_id,
+            "seq": self.seq,
+            "sender": self.sender,
+            "kind": self.kind,
+            "sent_at_ms": self.sent_at_ms,
+        });
+        if let Some(t) = &self.text {
+            v["text"] = t.as_str().into();
+        }
+        if let Some(m) = &self.media_id {
+            v["media_id"] = m.as_str().into();
+        }
+        if let Some(p) = &self.payload {
+            v["payload"] = p.clone();
+        }
+        if let Some(id) = &self.msg_id {
+            v["msg_id"] = id.as_str().into();
+        }
+        if let Some(q) = &self.quote_of {
+            v["quote_of"] = q.as_str().into();
+        }
+        v
+    }
+}
+
+fn row_to_local_message(row: &Row<'_>) -> rusqlite::Result<LocalMessageRow> {
+    let payload_text: Option<String> = row.get(6)?;
+    Ok(LocalMessageRow {
+        seq: row.get(0)?,
+        conv_id: row.get(1)?,
+        sender: row.get(2)?,
+        kind: row.get(3)?,
+        text: row.get(4)?,
+        media_id: row.get(5)?,
+        payload: payload_text.and_then(|t| serde_json::from_str(&t).ok()),
+        msg_id: row.get(7)?,
+        quote_of: row.get(8)?,
+        sent_at_ms: row.get(9)?,
+    })
+}
+
 /// SQLite 本地库（统一版本化 schema 的唯一原生所有者）。
 ///
 /// 表结构与 `PRAGMA user_version` 迁移见 `migrate` 与 `schema` 模块；
@@ -34,6 +106,8 @@ mod schema;
 /// 但不得另建第二套 schema 或迁移。
 pub struct SqliteStore {
     conn: Arc<Mutex<Connection>>,
+    /// 库文件路径（备份/导入整文件快照用）；内存库为 `None`。
+    path: Option<PathBuf>,
 }
 
 impl SqliteStore {
@@ -47,6 +121,7 @@ impl SqliteStore {
         migrate::initialize(&mut conn, Some(path))?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            path: Some(path.to_path_buf()),
         })
     }
 
@@ -59,7 +134,13 @@ impl SqliteStore {
         migrate::initialize(&mut conn, None)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            path: None,
         })
+    }
+
+    /// 库文件路径（备份/整文件快照用）；内存库返回 `None`。
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// 取得同步连接锁，供 UI/FFI 薄适配层在**同一连接、同一 schema** 上执行 DML。
@@ -70,6 +151,572 @@ impl SqliteStore {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 共享核心 outbox 里仍待发的记录数（备份/导入前的角标与闸门用）。
+    pub fn outbox_pending_count(&self) -> Result<usize, StoreError> {
+        let conn = self.lock_connection();
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM outbox_records", [], |r| r.get(0))
+            .map_err(map_sqlite)?;
+        Ok(n as usize)
+    }
+
+    // ---- 桌面历史 / 本地回显 / 秘密聊天 TTL / core kv（旧桌面 LocalStore 的 DML） ----
+
+    /// 追加一条本地消息镜像。`typing`/`receipt` 瞬时信号不落库；空会话忽略。
+    pub fn local_messages_append(&self, payload: &Value) -> Result<(), StoreError> {
+        let kind = payload["kind"].as_str().unwrap_or_default().to_string();
+        if kind == "typing" || kind == "receipt" {
+            return Ok(());
+        }
+        let conv_id = payload["conv_id"].as_str().unwrap_or_default().to_string();
+        if conv_id.is_empty() {
+            return Ok(());
+        }
+        let seq = payload["seq"].as_i64().unwrap_or(0);
+        let msg_id = payload["msg_id"].as_str().unwrap_or_default().to_string();
+        let sender = payload["sender"].as_str().unwrap_or_default().to_string();
+        let text = payload["text"].as_str().map(str::to_string);
+        let media_id = payload["media_id"].as_str().map(str::to_string);
+        let quote_of = payload["quote_of"].as_str().map(str::to_string);
+        let payload_json = payload.get("payload").map(|p| p.to_string());
+        let sent_at_ms = payload["sent_at_ms"].as_i64().unwrap_or(0);
+        let conn = self.lock_connection();
+        // 去重权威是部分唯一索引 idx_local_messages_conv_msg_uniq
+        // (conv_id, msg_id) WHERE msg_id <> ''；直接 ON CONFLICT DO NOTHING，
+        // 保留先到的那一行（本地回显），空 msg_id 行被部分索引豁免。
+        conn.execute(
+            "INSERT INTO local_messages
+             (conv_id, seq, msg_id, sender, kind, text, media_id, payload, quote_of, sent_at_ms)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT DO NOTHING",
+            params![
+                conv_id,
+                seq,
+                msg_id,
+                sender,
+                kind,
+                text,
+                media_id,
+                payload_json,
+                quote_of,
+                sent_at_ms
+            ],
+        )
+        .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// 每个会话本地已见的最大 seq（只返回 seq > 0 的会话）。
+    pub fn conversation_cursors(&self) -> Result<Vec<(String, u64)>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare("SELECT conv_id, MAX(seq) FROM local_messages WHERE seq > 0 GROUP BY conv_id")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (conv, seq) = row.map_err(map_sqlite)?;
+            if seq > 0 {
+                out.push((conv, seq as u64));
+            }
+        }
+        Ok(out)
+    }
+
+    /// 有本地消息的会话清单：`(conv_id, MAX(seq), MAX(sent_at_ms))`。
+    pub fn local_messages_conversations(&self) -> Result<Vec<(String, i64, i64)>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare(
+                "SELECT conv_id, MAX(seq), MAX(sent_at_ms)
+                 FROM local_messages GROUP BY conv_id",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_sqlite)?);
+        }
+        Ok(out)
+    }
+
+    /// Newest-first page（`before_seq = 0` = 最新），返回升序，供调用方直接前插。
+    pub fn local_messages_page(
+        &self,
+        conv_id: &str,
+        before_seq: i64,
+        limit: usize,
+    ) -> Result<Vec<LocalMessageRow>, StoreError> {
+        let limit = limit.clamp(1, 500) as i64;
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, conv_id, sender, kind, text, media_id, payload, msg_id, quote_of, sent_at_ms
+                 FROM local_messages
+                 WHERE conv_id = ?1 AND (?2 = 0 OR seq < ?2)
+                 ORDER BY seq DESC LIMIT ?3",
+            )
+            .map_err(map_sqlite)?;
+        let mut rows = stmt
+            .query_map(params![conv_id, before_seq, limit], row_to_local_message)
+            .map_err(map_sqlite)?;
+        let mut out: Vec<LocalMessageRow> = rows
+            .by_ref()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_sqlite)?;
+        out.reverse();
+        Ok(out)
+    }
+
+    /// 记住会话的消失消息设置；服务端仍是唯一真相，这里只负责重启后清理。
+    pub fn set_secret_ttl(
+        &self,
+        conv_id: &str,
+        enabled: bool,
+        ttl_ms: u64,
+    ) -> Result<(), StoreError> {
+        let ttl_i64 = i64::try_from(ttl_ms).unwrap_or(i64::MAX);
+        self.lock_connection()
+            .execute(
+                "INSERT INTO secret_ttls(conv_id, enabled, ttl_ms) VALUES(?1, ?2, ?3)
+                 ON CONFLICT(conv_id) DO UPDATE SET
+                   enabled = excluded.enabled,
+                   ttl_ms  = excluded.ttl_ms",
+                params![conv_id, enabled as i64, ttl_i64],
+            )
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// 读回生效的秘密会话 TTL（`enabled != 0`）。
+    pub fn load_secret_ttls(&self) -> Result<HashMap<String, u64>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare("SELECT conv_id, ttl_ms FROM secret_ttls WHERE enabled != 0")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(map_sqlite)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (conv, ttl) = row.map_err(map_sqlite)?;
+            out.insert(conv, ttl.max(0) as u64);
+        }
+        Ok(out)
+    }
+
+    /// 读回全部秘密会话设置（含 `enabled=0`），用于重启恢复开关与 TTL 缓存。
+    pub fn load_secret_settings(&self) -> Result<HashMap<String, (bool, u64)>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare("SELECT conv_id, enabled, ttl_ms FROM secret_ttls")
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(map_sqlite)?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (conv, enabled, ttl) = row.map_err(map_sqlite)?;
+            out.insert(conv, (enabled, ttl.max(0) as u64));
+        }
+        Ok(out)
+    }
+
+    /// 删除所有 `sent_at + ttl <= now` 的本地行；超大 TTL 视为"远未来"跳过（fail-closed）。
+    pub fn purge_expired(&self, ttls: &[(String, u64)], now_ms: u64) -> Result<usize, StoreError> {
+        let mut conn = self.lock_connection();
+        let tx = conn.transaction().map_err(map_sqlite)?;
+        let mut removed = 0usize;
+        for (conv, ttl) in ttls.iter().filter(|(_, ttl)| *ttl > 0) {
+            if *ttl > i64::MAX as u64 {
+                continue;
+            }
+            let cutoff_ms = match i64::try_from(now_ms.saturating_sub(*ttl)) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+            removed += tx
+                .execute(
+                    "DELETE FROM local_messages
+                     WHERE conv_id = ?1 AND sent_at_ms > 0 AND sent_at_ms <= ?2",
+                    params![conv, cutoff_ms],
+                )
+                .map_err(map_sqlite)?;
+        }
+        tx.commit().map_err(map_sqlite)?;
+        Ok(removed)
+    }
+
+    /// 读 core kv（敏感键删除后应配合 WAL 截断）。
+    pub fn kv_get(&self, key: &str) -> Option<String> {
+        self.lock_connection()
+            .query_row(
+                "SELECT value FROM core_kv WHERE key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+    }
+
+    /// 写 core kv（upsert）。
+    pub fn kv_put(&self, key: &str, value: &str) -> Result<(), StoreError> {
+        self.lock_connection()
+            .execute(
+                "INSERT INTO core_kv(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, value],
+            )
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// 删 core kv 敏感行，并 checkpoint(TRUNCATE)+VACUUM 抹掉空闲页明文。
+    pub fn kv_delete(&self, key: &str) -> Result<(), StoreError> {
+        let conn = self.lock_connection();
+        conn.execute("DELETE FROM core_kv WHERE key = ?1", params![key])
+            .map_err(map_sqlite)?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(map_sqlite)?;
+        conn.execute_batch("VACUUM;").map_err(map_sqlite)?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    // ---- core 桥事件流 journal / 游标水位（core_event_journal / core_cursor_watermark） ----
+
+    /// 追加一条已 emit 的信封，并把该 (scope,stream) 水位单调抬到 seq。重复 seq 忽略。
+    pub fn core_event_append(
+        &self,
+        scope: &str,
+        stream_id: &str,
+        seq: u64,
+        event_id: &str,
+        envelope_json: &str,
+        now_ms: i64,
+        epoch: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock_connection();
+        conn.execute(
+            "INSERT OR IGNORE INTO core_event_journal \
+             (scope, stream_id, seq, event_id, envelope, created_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                scope,
+                stream_id,
+                seq as i64,
+                event_id,
+                envelope_json,
+                now_ms
+            ],
+        )
+        .map_err(map_sqlite)?;
+        conn.execute(
+            "INSERT INTO core_cursor_watermark (scope, stream_id, epoch, seq, updated_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(scope, stream_id) DO UPDATE SET \
+               seq = MAX(core_cursor_watermark.seq, excluded.seq), \
+               epoch = excluded.epoch, updated_at_ms = excluded.updated_at_ms",
+            params![scope, stream_id, epoch, seq as i64, now_ms],
+        )
+        .map_err(map_sqlite)?;
+        Ok(())
+    }
+
+    /// 取 seq > after_seq 的信封（按 seq 升序），返回 `(seq, envelope_json)`。
+    pub fn core_events_since(
+        &self,
+        scope: &str,
+        stream_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<(u64, String)>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, envelope FROM core_event_journal \
+                 WHERE scope = ?1 AND stream_id = ?2 AND seq > ?3 \
+                 ORDER BY seq ASC LIMIT ?4",
+            )
+            .map_err(map_sqlite)?;
+        let rows = stmt
+            .query_map(
+                params![scope, stream_id, after_seq as i64, limit as i64],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?)),
+            )
+            .map_err(map_sqlite)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(map_sqlite)?);
+        }
+        Ok(out)
+    }
+
+    /// 读某 (scope,stream) 的持久水位 `(epoch, seq)`；无行返回 None。
+    pub fn core_watermark_get(
+        &self,
+        scope: &str,
+        stream_id: &str,
+    ) -> Result<Option<(String, u64)>, StoreError> {
+        let conn = self.lock_connection();
+        let mut stmt = conn
+            .prepare(
+                "SELECT epoch, seq FROM core_cursor_watermark WHERE scope = ?1 AND stream_id = ?2",
+            )
+            .map_err(map_sqlite)?;
+        let mut rows = stmt
+            .query_map(params![scope, stream_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64))
+            })
+            .map_err(map_sqlite)?;
+        rows.next().transpose().map_err(map_sqlite)
+    }
+
+    /// 全部 scope 里的最高水位 seq。
+    pub fn core_watermark_max_seq(&self) -> Result<u64, StoreError> {
+        let max: Option<i64> = self
+            .lock_connection()
+            .query_row("SELECT MAX(seq) FROM core_cursor_watermark", [], |r| {
+                r.get(0)
+            })
+            .map_err(map_sqlite)?;
+        Ok(max.unwrap_or(0) as u64)
+    }
+
+    /// 某 (scope,stream) 现存最旧事件 seq；无事件返回 None。
+    pub fn core_journal_oldest_seq(
+        &self,
+        scope: &str,
+        stream_id: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        let min: Option<i64> = self
+            .lock_connection()
+            .query_row(
+                "SELECT MIN(seq) FROM core_event_journal WHERE scope = ?1 AND stream_id = ?2",
+                params![scope, stream_id],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+        Ok(min.map(|v| v as u64))
+    }
+
+    /// 保留策略清理：先按时间窗口删旧行，再按条数上限删最旧行；水位保留。返回删除条数。
+    pub fn core_purge_retention(
+        &self,
+        scope: &str,
+        stream_id: &str,
+        keep_count: usize,
+        max_age_ms: i64,
+        now_ms: i64,
+    ) -> Result<usize, StoreError> {
+        let conn = self.lock_connection();
+        let by_age = conn
+            .execute(
+                "DELETE FROM core_event_journal \
+                 WHERE scope = ?1 AND stream_id = ?2 AND created_at_ms < ?3",
+                params![scope, stream_id, now_ms - max_age_ms],
+            )
+            .map_err(map_sqlite)?;
+        let by_count = conn
+            .execute(
+                "DELETE FROM core_event_journal \
+                 WHERE scope = ?1 AND stream_id = ?2 AND seq NOT IN (\
+                   SELECT seq FROM core_event_journal \
+                   WHERE scope = ?1 AND stream_id = ?2 ORDER BY seq DESC LIMIT ?3)",
+                params![scope, stream_id, keep_count as i64],
+            )
+            .map_err(map_sqlite)?;
+        Ok(by_age + by_count)
+    }
+
+    /// 清掉该 scope 的事件与水位。返回 `(水位条数, 事件行数)`。
+    pub fn core_scope_clear(&self, scope: &str) -> Result<(usize, usize), StoreError> {
+        let conn = self.lock_connection();
+        let events = conn
+            .execute(
+                "DELETE FROM core_event_journal WHERE scope = ?1",
+                params![scope],
+            )
+            .map_err(map_sqlite)?;
+        let watermarks = conn
+            .execute(
+                "DELETE FROM core_cursor_watermark WHERE scope = ?1",
+                params![scope],
+            )
+            .map_err(map_sqlite)?;
+        Ok((watermarks, events))
+    }
+
+    /// 清掉全部 scope 的事件与水位。返回 `(水位条数, 事件行数, scope 数)`。
+    pub fn core_all_scopes_clear(&self) -> Result<(usize, usize, usize), StoreError> {
+        let conn = self.lock_connection();
+        let scopes: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM ( \
+                   SELECT scope FROM core_cursor_watermark \
+                   UNION SELECT scope FROM core_event_journal \
+                 )",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+        let events = conn
+            .execute("DELETE FROM core_event_journal", [])
+            .map_err(map_sqlite)?;
+        let watermarks = conn
+            .execute("DELETE FROM core_cursor_watermark", [])
+            .map_err(map_sqlite)?;
+        Ok((watermarks, events, scopes as usize))
+    }
+
+    /// 按账号列删该账号在所有服务器上的 scope。账号列 = 首个换行之后的字符。
+    pub fn core_account_scopes_clear(
+        &self,
+        account: &str,
+    ) -> Result<(usize, usize, usize), StoreError> {
+        let account_col = "substr(scope, instr(scope, char(10)) + 1)";
+        let conn = self.lock_connection();
+        let scopes: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM ( \
+                       SELECT scope FROM core_cursor_watermark WHERE {account_col} = ?1 \
+                       UNION SELECT scope FROM core_event_journal WHERE {account_col} = ?1 \
+                     )"
+                ),
+                params![account],
+                |r| r.get(0),
+            )
+            .map_err(map_sqlite)?;
+        let events = conn
+            .execute(
+                &format!("DELETE FROM core_event_journal WHERE {account_col} = ?1"),
+                params![account],
+            )
+            .map_err(map_sqlite)?;
+        let watermarks = conn
+            .execute(
+                &format!("DELETE FROM core_cursor_watermark WHERE {account_col} = ?1"),
+                params![account],
+            )
+            .map_err(map_sqlite)?;
+        Ok((watermarks, events, scopes as usize))
+    }
+
+    /// 清掉无换行+账号段的旧匿名 scope 行（幂等）。返回 `(水位条数, 事件行数)`。
+    pub fn core_legacy_scope_cleanup(&self) -> Result<(usize, usize), StoreError> {
+        let legacy = "instr(scope, char(10)) = 0";
+        let conn = self.lock_connection();
+        let events = conn
+            .execute(
+                &format!("DELETE FROM core_event_journal WHERE {legacy}"),
+                [],
+            )
+            .map_err(map_sqlite)?;
+        let watermarks = conn
+            .execute(
+                &format!("DELETE FROM core_cursor_watermark WHERE {legacy}"),
+                [],
+            )
+            .map_err(map_sqlite)?;
+        Ok((watermarks, events))
+    }
+
+    /// 把旧匿名 scope 的 journal 与水位合并进登录 scope（幂等）。
+    /// 入参为已解析好的 scope key；返回 `(移动的 journal 行数, 移动的水位行数)`。
+    pub fn core_migrate_anonymous_scope(
+        &self,
+        old_scope: &str,
+        new_scope: &str,
+    ) -> Result<(usize, usize), StoreError> {
+        let mut conn = self.lock_connection();
+        let tx = conn.transaction().map_err(map_sqlite)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO core_event_journal \
+             (scope, stream_id, seq, event_id, envelope, created_at_ms) \
+             SELECT ?1, stream_id, seq, event_id, envelope, created_at_ms \
+             FROM core_event_journal WHERE scope = ?2",
+            params![new_scope, old_scope],
+        )
+        .map_err(map_sqlite)?;
+        let moved_events = tx
+            .execute(
+                "DELETE FROM core_event_journal WHERE scope = ?1",
+                params![old_scope],
+            )
+            .map_err(map_sqlite)?;
+
+        let mut stmt = tx
+            .prepare(
+                "SELECT stream_id, epoch, seq, updated_at_ms \
+                 FROM core_cursor_watermark WHERE scope = ?1",
+            )
+            .map_err(map_sqlite)?;
+        let old_rows: Vec<(String, String, i64, i64)> = stmt
+            .query_map(params![old_scope], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .map_err(map_sqlite)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(map_sqlite)?;
+        drop(stmt);
+
+        for (stream_id, old_epoch, old_seq, old_updated) in old_rows {
+            let existing: Option<(String, i64, i64)> = tx
+                .query_row(
+                    "SELECT epoch, seq, updated_at_ms FROM core_cursor_watermark \
+                     WHERE scope = ?1 AND stream_id = ?2",
+                    params![new_scope, stream_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
+            match existing {
+                None => {
+                    tx.execute(
+                        "INSERT INTO core_cursor_watermark \
+                         (scope, stream_id, epoch, seq, updated_at_ms) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![new_scope, stream_id, old_epoch, old_seq, old_updated],
+                    )
+                    .map_err(map_sqlite)?;
+                }
+                Some((_e, new_seq, _u)) if old_seq > new_seq => {
+                    tx.execute(
+                        "UPDATE core_cursor_watermark SET epoch = ?3, seq = ?4, updated_at_ms = ?5 \
+                         WHERE scope = ?1 AND stream_id = ?2",
+                        params![new_scope, stream_id, old_epoch, old_seq, old_updated],
+                    )
+                    .map_err(map_sqlite)?;
+                }
+                Some(_) => {}
+            }
+        }
+        let moved_watermarks = tx
+            .execute(
+                "DELETE FROM core_cursor_watermark WHERE scope = ?1",
+                params![old_scope],
+            )
+            .map_err(map_sqlite)?;
+        tx.commit().map_err(map_sqlite)?;
+        Ok((moved_events, moved_watermarks))
     }
 
     /// 把一次数据库操作搬到阻塞线程池。

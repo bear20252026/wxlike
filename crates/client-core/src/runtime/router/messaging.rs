@@ -43,7 +43,20 @@ pub(super) const MESSAGING_ROUTES: &[Route] = &[
         // 命令面叫 reply_to，HTTP 面叫 quote_of（服务端 SendBody）。
         // kind/media_id 透传图片消息（kind:"image" + media_id）；缺 media_id
         // 的图片在 route() 里被前置拒绝（MEDIA_ID_REQUIRED），不会静默退化成文本。
-        body: &["text", "quote_of", "idempotency_key", "kind", "media_id"],
+        body: &[
+            "text",
+            "quote_of",
+            "idempotency_key",
+            "kind",
+            "media_id",
+            "duration_ms",
+            "waveform",
+            "name",
+            "size",
+            "sha256",
+            "pack",
+            "sticker",
+        ],
     },
     Route {
         id: "msg.forward",
@@ -56,5 +69,35 @@ pub(super) const MESSAGING_ROUTES: &[Route] = &[
         method: HttpMethod::Post,
         path: "/api/conv/{conv}/recall",
         body: &["msg_id"],
+    },
+    Route {
+        id: "msg.secret.send",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/secret/send",
+        body: &[
+            "peer",
+            "sender_device",
+            "pre_key",
+            "body",
+            "idempotency_key",
+        ],
+    },
+    Route {
+        id: "msg.typing",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/typing",
+        body: &[],
+    },
+    Route {
+        id: "msg.receipt.read",
+        method: HttpMethod::Post,
+        path: "/api/conv/{conv}/receipt/read",
+        body: &["msg_id"],
+    },
+    Route {
+        id: "msg.forward.merge",
+        method: HttpMethod::Post,
+        path: "/api/conv/{to_conv}/forward/merge",
+        body: &["to_conv", "msg_ids", "idempotency_key"],
     },
 ];

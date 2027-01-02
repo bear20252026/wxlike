@@ -26,12 +26,13 @@ impl FakeFundsGate {
     }
 }
 
+#[async_trait::async_trait]
 impl AccountFundsGate for FakeFundsGate {
-    fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+    async fn available_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
         Ok(*self.available.lock().unwrap())
     }
 
-    fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
+    async fn locked_minor(&self, _user_id: &str) -> wxlike_platform::Result<i64> {
         Ok(*self.locked.lock().unwrap())
     }
 }
@@ -101,7 +102,8 @@ async fn delete_refuses_without_confirm_or_step_up_and_changes_nothing() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1 AND kind = 'delete'",
             &uid
-        ),
+        )
+        .await,
         0
     );
     assert_eq!(
@@ -109,7 +111,8 @@ async fn delete_refuses_without_confirm_or_step_up_and_changes_nothing() {
             &st,
             "SELECT COUNT(*) FROM users WHERE id = ?1 AND deleted_at IS NULL",
             &uid
-        ),
+        )
+        .await,
         1
     );
     assert_eq!(
@@ -129,7 +132,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
         &st,
         "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
         &alice,
-    );
+    )
+    .await;
     assert!(before >= 3, "登录两台设备后应有多条会话: {before}");
 
     let (status, body) = request_delete(&app, &at).await;
@@ -145,7 +149,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
             &st,
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         0,
         "注销必须真的把会话行删掉"
     );
@@ -154,7 +159,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
             &st,
             "SELECT COUNT(*) FROM identity_refresh WHERE user_id = ?1 AND revoked_at IS NULL",
             &alice
-        ),
+        )
+        .await,
         0,
         "刷新链必须一并作废"
     );
@@ -199,7 +205,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
             &st,
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         0
     );
     assert_eq!(
@@ -207,7 +214,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
             &st,
             "SELECT COUNT(*) FROM users WHERE id = ?1 AND deleted_at IS NOT NULL",
             &alice
-        ),
+        )
+        .await,
         1
     );
 
@@ -223,7 +231,7 @@ async fn delete_revokes_sessions_and_closes_the_account() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let err = st.schedule_deletion(&alice).unwrap_err();
+    let err = st.schedule_deletion(&alice).await.unwrap_err();
     assert!(
         err.to_string().contains("already scheduled"),
         "重复注销必须明确拒绝而不是静默重做: {err}"
@@ -233,7 +241,8 @@ async fn delete_revokes_sessions_and_closes_the_account() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1 AND kind = 'delete'",
             &alice
-        ),
+        )
+        .await,
         1,
         "重复申请不能排出第二条清理作业"
     );
@@ -241,13 +250,12 @@ async fn delete_revokes_sessions_and_closes_the_account() {
     // 第二道防线：即使别的实例留下了一条会话行，它也不能认证
     let stale = "cafe00000000000000000000000000000000000000000000000000000000beef";
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES(?1, ?2, 1, 999999999999)",
             params![wxlike_platform::token_digest(stale), alice],
         )
-        .unwrap();
+        .await.unwrap();
     assert_eq!(
         call(&app, req("GET", "/api/me", None, Some(stale))).await.0,
         StatusCode::UNAUTHORIZED,
@@ -273,17 +281,16 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
     // moments/content_index（account.rs PURGE_DELETES），故这里用 harness 直接 SQL
     // 播种一条 alice 的朋友圈及其检索索引，等价旧路由写入的两行；断言不弱化。
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO moments (id, author, text, media, visibility, deleted, created_at) \
              VALUES ('m-judy-1', ?1, '周末去爬山', '[]', 'friends', 0, 1700000000000)",
             params![alice],
         )
+        .await
         .expect("seed moment");
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO content_index \
              (doc_id, kind, owner, audience, group_name, title, body, created_at, updated_at) \
@@ -291,6 +298,7 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
                       1700000000000, 1700000000000)",
             params![alice],
         )
+        .await
         .expect("seed content_index");
 
     // 前提成立：alice 名下确有一条未删朋友圈 + 一条检索索引（后面才谈得上清掉）。
@@ -299,7 +307,7 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             &st,
             "SELECT COUNT(*) FROM moments WHERE author = ?1 AND deleted = 0 AND text = '周末去爬山'",
             &alice
-        ),
+        ).await,
         1,
         "播种前提没成立：alice 的朋友圈行缺失"
     );
@@ -308,7 +316,8 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             &st,
             "SELECT COUNT(*) FROM content_index WHERE owner = ?1",
             &alice
-        ),
+        )
+        .await,
         1,
         "内容得有检索索引，后面才谈得上清掉"
     );
@@ -319,7 +328,7 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
 
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "done"
     );
 
@@ -330,7 +339,8 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             &st,
             "SELECT COUNT(*) FROM moments WHERE author = ?1 AND text = '周末去爬山'",
             &alice
-        ),
+        )
+        .await,
         0,
         "清理后 alice 的朋友圈行仍在"
     );
@@ -339,7 +349,8 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             &st,
             "SELECT COUNT(*) FROM content_index WHERE owner = ?1",
             &alice
-        ),
+        )
+        .await,
         0,
         "清理后检索索引仍在"
     );
@@ -359,7 +370,8 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             &st,
             "SELECT COUNT(*) FROM sessions WHERE user_id = ?1",
             &bob
-        ),
+        )
+        .await,
         2,
         "bob 的两条会话（注册 + 登录）都该还在"
     );
@@ -392,20 +404,24 @@ async fn delete_purge_makes_the_data_unreachable_for_everyone() {
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
         ),
     ] {
-        assert_eq!(count(&st, sql, &alice), 0, "{label} 域还有残留: {sql}");
+        assert_eq!(
+            count(&st, sql, &alice).await,
+            0,
+            "{label} 域还有残留: {sql}"
+        );
     }
 
     // 用户行本身被匿名化，口令材料一个字节都不留
     assert_eq!(
-        text(&st, "SELECT name FROM users WHERE id = ?1", &alice),
+        text(&st, "SELECT name FROM users WHERE id = ?1", &alice).await,
         format!("deleted-{alice}")
     );
     assert_eq!(
-        text(&st, "SELECT pw_hash FROM users WHERE id = ?1", &alice),
+        text(&st, "SELECT pw_hash FROM users WHERE id = ?1", &alice).await,
         ""
     );
     // 作业摘要按域记了清掉的行数，八个契约域都在
-    let artifact = text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job);
+    let artifact = text(&st, "SELECT artifact FROM identity_job WHERE id = ?1", &job).await;
     for domain in wxlike_identity::preferences::PURGE_DOMAINS {
         assert!(
             artifact.contains(domain),
@@ -427,20 +443,21 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
     // #682 PR2.4 B3：旧 `/api/moments` 路由已删，直接 SQL 播种一条朋友圈（不能是空播种），
     // 并在注销前断言它确实存在；下方“失败回滚保留 1 行 / 重试成功清零”的强断言保持不变。
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO moments (id, author, text, media, visibility, deleted, created_at) \
              VALUES ('m-liam-1', ?1, '还有钱没花', '[]', 'friends', 0, 1700000000000)",
             params![alice],
         )
+        .await
         .expect("seed moment");
     assert_eq!(
         count(
             &st,
             "SELECT COUNT(*) FROM moments WHERE author = ?1 AND text = '还有钱没花'",
             &alice
-        ),
+        )
+        .await,
         1,
         "注销前播种的朋友圈必须真实存在"
     );
@@ -456,11 +473,13 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
         "应当被余额拦下: {err}"
     );
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed"
     );
     assert!(
-        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("wallet"),
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job)
+            .await
+            .contains("wallet"),
         "用户得能看到为什么没清: {job}"
     );
 
@@ -470,7 +489,8 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
             &st,
             "SELECT COUNT(*) FROM moments WHERE author = ?1",
             &alice
-        ),
+        )
+        .await,
         1,
         "失败的清理不该留下半截状态"
     );
@@ -479,13 +499,14 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         1
     );
 
     // 资金结清（可用/锁定均归零）→ 重试通道排出一条**新**作业（旧的已经 failed，不会被再领走）
     gate.set(0, 0);
-    let (retry, revoked) = st.schedule_deletion(&alice).unwrap();
+    let (retry, revoked) = st.schedule_deletion(&alice).await.unwrap();
     assert_ne!(retry.id, job, "重试要排一条新作业");
     assert_eq!(revoked, 0, "重试不该再撤一遍会话");
     assert_eq!(st.run_account_jobs().await.unwrap(), 1);
@@ -495,7 +516,8 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
             &st,
             "SELECT COUNT(*) FROM moments WHERE author = ?1",
             &alice
-        ),
+        )
+        .await,
         0,
         "重试之后才真的清干净"
     );
@@ -504,7 +526,8 @@ async fn delete_purge_refuses_a_non_empty_wallet_and_rolls_back() {
             &st,
             "SELECT COUNT(*) FROM identity_job WHERE user_id = ?1 AND kind = 'delete'",
             &alice
-        ),
+        )
+        .await,
         2,
         "一条失败 + 一条成功"
     );

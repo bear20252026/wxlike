@@ -21,8 +21,8 @@ INSERT INTO identity_session_token(
 ) VALUES ('sid-legacy', 'user-legacy', 'root', 'V', 7, 100, 200);
 ";
 
-#[test]
-fn m017_backfills_legacy_sidecar_rows() {
+#[tokio::test]
+async fn m017_backfills_legacy_sidecar_rows() {
     let conn = Connection::open_in_memory().expect("memory db");
     conn.execute_batch(LEGACY_SQL).expect("legacy schema");
 

@@ -128,24 +128,33 @@ pub fn role_perms(role: i64) -> &'static [Perm] {
 
 impl Platform {
     /// 我在这个社区的有效权限（未加入返回空集，而不是报错——UI 要能显示灰按钮）。
-    pub(crate) fn effective_perms(&self, community: &str, user: &str) -> Result<Vec<&'static str>> {
-        let Ok(role) = self.require_member(community, user) else {
+    pub(crate) async fn effective_perms(
+        &self,
+        community: &str,
+        user: &str,
+    ) -> Result<Vec<&'static str>> {
+        let Ok(role) = self.require_member(community, user).await else {
             return Ok(Vec::new());
         };
         Ok(role_perms(role).iter().map(|p| p.as_str()).collect())
     }
 
     /// 我是否持有某个权限点。
-    pub fn can(&self, community: &str, user: &str, perm: Perm) -> Result<bool> {
-        match self.require_member(community, user) {
+    pub async fn can(&self, community: &str, user: &str, perm: Perm) -> Result<bool> {
+        match self.require_member(community, user).await {
             Ok(role) => Ok(role_perms(role).contains(&perm)),
             Err(PlatformError::Forbidden) => Ok(false),
             Err(e) => Err(e),
         }
     }
 
-    pub(crate) fn require_perm(&self, community: &str, user: &str, perm: Perm) -> Result<i64> {
-        let role = self.require_member(community, user)?;
+    pub(crate) async fn require_perm(
+        &self,
+        community: &str,
+        user: &str,
+        perm: Perm,
+    ) -> Result<i64> {
+        let role = self.require_member(community, user).await?;
         if role_perms(role).contains(&perm) {
             Ok(role)
         } else {
@@ -154,23 +163,24 @@ impl Platform {
     }
 
     /// 频道级权限判定：先由频道找到社区，再按社区角色判。
-    pub(crate) fn require_channel_perm(
+    pub(crate) async fn require_channel_perm(
         &self,
         channel: &str,
         user: &str,
         perm: Perm,
     ) -> Result<String> {
         let community = self
-            .channel_community(channel)?
+            .channel_community(channel)
+            .await?
             .ok_or(PlatformError::NotFound)?;
-        self.require_perm(&community, user, perm)?;
+        self.require_perm(&community, user, perm).await?;
         Ok(community)
     }
 
     // ---- 管理动作（端点直接调这些） ----
 
     /// 改频道名/类型。`kind` 只接受 `CHANNEL_KINDS` 里的值。
-    pub fn update_channel(
+    pub async fn update_channel(
         &self,
         channel: &str,
         actor: &str,
@@ -178,7 +188,9 @@ impl Platform {
         kind: Option<&str>,
     ) -> Result<()> {
         let channel = validate::id(channel)?.to_string();
-        let community = self.require_channel_perm(&channel, actor, Perm::ManageChannel)?;
+        let community = self
+            .require_channel_perm(&channel, actor, Perm::ManageChannel)
+            .await?;
         let name = match name {
             Some(n) => Some(validate::name(n)?.to_string()),
             None => None,
@@ -191,32 +203,58 @@ impl Platform {
         {
             let c = self.db().acquire();
             if let Some(n) = name {
-                rename_channel(&c, &channel, &n)?;
+                rename_channel(&c, &channel, &n).await?;
             }
             if let Some(k) = kind {
-                set_channel_kind(&c, &channel, k)?;
+                set_channel_kind(&c, &channel, k).await?;
             }
         }
-        self.audit(actor, "channel.update", &channel, "");
+        self.audit(actor, "channel.update", &channel, "").await;
         let _ = community;
         Ok(())
     }
 
     /// 删频道（频道消息随外键级联删除，见 schema）。
-    pub fn delete_channel(&self, channel: &str, actor: &str) -> Result<()> {
-        let channel = validate::id(channel)?.to_string();
-        let community = self.require_channel_perm(&channel, actor, Perm::ManageChannel)?;
-        {
-            let c = self.db().acquire();
-            delete_channel_row(&c, &channel)?;
+    ///
+    /// 频道删除后信箱 `member_snapshot` 也重置为空，避免已删除频道继续保留
+    /// 旧成员名单；同步入口与 HTTP async 入口共用 `delete_channel_without_snapshot`。
+    pub async fn delete_channel(&self, channel: &str, actor: &str) -> Result<()> {
+        if let Some(snapshot) = self.delete_channel_without_snapshot(channel, actor).await? {
+            snapshot.apply().await?;
         }
-        self.audit(actor, "channel.delete", &channel, "");
-        let _ = community;
         Ok(())
     }
 
+    /// 删频道并收集信箱快照清理任务；同步调用方在阻塞池里拿到任务，async HTTP
+    /// 路径回到 async 上下文后直接 `.await` [`PendingMemberSnapshot::apply`]。
+    pub(crate) async fn delete_channel_without_snapshot(
+        &self,
+        channel: &str,
+        actor: &str,
+    ) -> Result<Option<super::read::PendingMemberSnapshot>> {
+        let channel = validate::id(channel)?.to_string();
+        let community = self
+            .require_channel_perm(&channel, actor, Perm::ManageChannel)
+            .await?;
+        {
+            let c = self.db().acquire();
+            delete_channel_row(&c, &channel).await?;
+        }
+        self.audit(actor, "channel.delete", &channel, "").await;
+        let _ = community;
+        let Some(store) = self.message_port().cloned() else {
+            return Ok(None);
+        };
+        Ok(Some(super::read::PendingMemberSnapshot::new(
+            store,
+            wxlike_message::OwnerType::Channel,
+            &channel,
+            Vec::new(),
+        )))
+    }
+
     /// 改成员角色：`admin` / `member`。只有群主能授予或撤销管理员。
-    pub fn set_member_role(
+    pub async fn set_member_role(
         &self,
         community: &str,
         actor: &str,
@@ -232,32 +270,56 @@ impl Platform {
         };
         if new_role == ROLE_ADMIN {
             // 提权：必须群主本人，且不能把群主降级（要走转让流程，另行实现）
-            self.require_perm(&community, actor, Perm::ManageRoles)?;
+            self.require_perm(&community, actor, Perm::ManageRoles)
+                .await?;
         } else {
-            self.require_perm(&community, actor, Perm::ManageMembers)?;
+            self.require_perm(&community, actor, Perm::ManageMembers)
+                .await?;
         }
-        let current = self.require_member(&community, &target)?;
+        let current = self.require_member(&community, &target).await?;
         if current == ROLE_OWNER {
             return Err(PlatformError::Forbidden);
         }
         if current == ROLE_ADMIN && new_role == ROLE_MEMBER {
             // 管理员之间互相降级同样要群主，否则会变成内斗
-            self.require_perm(&community, actor, Perm::ManageRoles)?;
+            self.require_perm(&community, actor, Perm::ManageRoles)
+                .await?;
         }
         {
             let c = self.db().acquire();
-            set_member_role_row(&c, &community, &target, new_role)?;
+            set_member_role_row(&c, &community, &target, new_role).await?;
         }
-        self.audit(actor, "community.set_role", &target, role);
+        self.audit(actor, "community.set_role", &target, role).await;
         Ok(())
     }
 
     /// 踢出社区：不能踢群主；管理员之间不能互踢（要群主）。
-    pub fn kick_member(&self, community: &str, actor: &str, target: &str) -> Result<()> {
+    pub async fn kick_member(&self, community: &str, actor: &str, target: &str) -> Result<()> {
+        let (community, target) = self
+            .kick_member_without_snapshot(community, actor, target)
+            .await?;
+        // 频道信箱成员快照在事务外重建（sync 另开连接/锁，不能在 tx 闭包内重入
+        // 同一把 std Mutex），把被踢者从该社区每个频道的扇出名单里移除。
+        self.sync_community_channels(&community).await?;
+        self.audit(actor, "community.kick", &target, "").await;
+        Ok(())
+    }
+
+    /// 踢出社区但暂不刷新频道快照/写审计：async HTTP 路径在阻塞池里调用，
+    /// 回到 async 上下文后按原顺序 `await` 快照再写审计。
+    /// 返回已校验的 `(community, target)` 供后续步骤使用。
+    pub(crate) async fn kick_member_without_snapshot(
+        &self,
+        community: &str,
+        actor: &str,
+        target: &str,
+    ) -> Result<(String, String)> {
         let community = validate::id(community)?.to_string();
         let target = validate::id(target)?.to_string();
-        let actor_role = self.require_perm(&community, actor, Perm::ManageMembers)?;
-        let target_role = self.require_member(&community, &target)?;
+        let actor_role = self
+            .require_perm(&community, actor, Perm::ManageMembers)
+            .await?;
+        let target_role = self.require_member(&community, &target).await?;
         if target_role == ROLE_OWNER {
             return Err(PlatformError::Forbidden);
         }
@@ -268,17 +330,17 @@ impl Platform {
         // channel_role 覆盖行仍能保有频道版主权限（#654 CRITICAL 1）：
         // 1) community_members 成员行；2) 该用户在本社区所有频道的频道角色覆盖；
         // 3) 该用户在本社区所有话题的订阅行。任一步失败整体回滚，不做半删除。
-        self.db().with_tx(|c| {
-            remove_member(c, &community, &target)?;
-            delete_channel_roles_for_member(c, &community, &target)?;
-            delete_thread_subs_for_member(c, &community, &target)?;
-            Ok(())
-        })?;
-        // 频道信箱成员快照在事务外重建（sync 另开连接/锁，不能在 tx 闭包内重入
-        // 同一把 std Mutex），把被踢者从该社区每个频道的扇出名单里移除。
-        self.sync_community_channels(&community)?;
-        self.audit(actor, "community.kick", &target, "");
-        Ok(())
+        let tx_community = community.clone();
+        let tx_target = target.clone();
+        self.db()
+            .with_tx(move |c| async move {
+                remove_member(&c, &tx_community, &tx_target).await?;
+                delete_channel_roles_for_member(&c, &tx_community, &tx_target).await?;
+                delete_thread_subs_for_member(&c, &tx_community, &tx_target).await?;
+                Ok(())
+            })
+            .await?;
+        Ok((community, target))
     }
 }
 
@@ -300,8 +362,8 @@ mod tests {
     /// `parse_perm` 是 `pub` 且经 handler 层原路径转发（`wxlike_platform::perms::parse_perm`），
     /// 此前一个测试都没有。权限点名是管理后台/审计回放的契约，名对不上会静默放行或拒绝，
     /// 所以每个变体都往返一遍。
-    #[test]
-    fn parse_perm_round_trips_every_variant() {
+    #[tokio::test]
+    async fn parse_perm_round_trips_every_variant() {
         for p in [
             Perm::PostMessage,
             Perm::PostInAnnounce,

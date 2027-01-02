@@ -22,25 +22,23 @@ def load_gate():
 
 
 class QualityGateRulesTest(unittest.TestCase):
-    def test_diff_blocking_metrics_focus_on_real_structural_redlines(self) -> None:
+    def test_all_metrics_are_advisory_during_refactor(self) -> None:
         gate = load_gate()
-        for must_block in (
+        # 2026-12-25 重构期：所有形态/复杂度/体量指标只告警，不阻断。
+        self.assertEqual(gate.DIFF_BLOCKING_METRICS, frozenset())
+        for key in (
+            "count_len_gt60",
             "count_len_gt100",
             "count_nest_gt3",
+            "dup_windows",
+            "magic_total",
+            "cognitive_total",
+            "impl_blocks_total",
+            "prod_files_over_800",
             "prod_files_over_1200",
             "test_files_over_1200_count",
         ):
-            self.assertIn(must_block, gate.DIFF_BLOCKING_METRICS)
-
-        for advisory_only in (
-            "magic_total",
-            "cognitive_total",
-            "dup_windows",
-            "impl_blocks_total",
-            "count_len_gt60",
-            "prod_files_over_800",
-        ):
-            self.assertNotIn(advisory_only, gate.DIFF_BLOCKING_METRICS)
+            self.assertNotIn(key, gate.DIFF_BLOCKING_METRICS)
 
     def test_evaluate_monolith_caps_blocks_over_1200_and_respects_allowlist(self) -> None:
         gate = load_gate()

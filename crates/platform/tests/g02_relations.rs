@@ -217,7 +217,7 @@ async fn may_message_gate_covers_stranger_friend_and_blocked() {
 
     // 陌生人：进请求箱，不直接放行
     assert_eq!(
-        state.may_message(&alice, &bob).unwrap(),
+        state.may_message(&alice, &bob).await.unwrap(),
         MessageGate::StrangerRequest
     );
 
@@ -245,7 +245,7 @@ async fn may_message_gate_covers_stranger_friend_and_blocked() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        state.may_message(&alice, &bob).unwrap(),
+        state.may_message(&alice, &bob).await.unwrap(),
         MessageGate::Allowed
     );
 
@@ -257,11 +257,11 @@ async fn may_message_gate_covers_stranger_friend_and_blocked() {
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "拉黑接口应成功");
     assert_eq!(
-        state.may_message(&alice, &bob).unwrap(),
+        state.may_message(&alice, &bob).await.unwrap(),
         MessageGate::Blocked
     );
     assert_eq!(
-        state.may_message(&bob, &alice).unwrap(),
+        state.may_message(&bob, &alice).await.unwrap(),
         MessageGate::Blocked
     );
 }
@@ -275,8 +275,12 @@ async fn shared_groups_exclude_outsiders() {
     let (carol, _carol_tok) = signup(&app, "carol").await;
 
     let gid = create_group(&app, &alice_tok, "共同群", std::slice::from_ref(&bob)).await;
-    let shared = state.shared_group_ids(&alice, &bob).unwrap();
+    let shared = state.shared_group_ids(&alice, &bob).await.unwrap();
     assert_eq!(shared, vec![gid.clone()]);
     // 非成员与谁都没有共同群
-    assert!(state.shared_group_ids(&alice, &carol).unwrap().is_empty());
+    assert!(state
+        .shared_group_ids(&alice, &carol)
+        .await
+        .unwrap()
+        .is_empty());
 }

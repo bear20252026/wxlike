@@ -39,6 +39,23 @@ pub(crate) fn recipients_of(conv_id: &str, me: &str) -> Vec<String> {
     }
 }
 
+/// 规整发送幂等键：请求级 `idempotency_key` 优先；为空时用 `conv_id + client_msg_id`
+/// 派生稳定键（同一条逻辑消息重试仍落到同一键）；两者都为空返回 `None`，调用方必须拒绝。
+pub fn messaging_effective_key(
+    conv_id: &str,
+    client_msg_id: &str,
+    idempotency_key: Option<&str>,
+) -> Option<String> {
+    if let Some(key) = messaging_request_idempotency_key(idempotency_key) {
+        return Some(key);
+    }
+    let client = client_msg_id.trim();
+    if client.is_empty() {
+        return None;
+    }
+    Some(format!("messaging.send:{conv_id}:{client}"))
+}
+
 pub(crate) fn message_send<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -46,15 +63,10 @@ pub(crate) fn message_send<R: tauri::Runtime>(
     params: &Value,
     conv_id: &str,
     client_msg_id: &str,
-    idempotency_key: Option<&str>,
+    idempotency_key: &str,
 ) -> Result<Value, BridgeError> {
-    // 去重 key 组合：有 idempotency_key 用 conv_id + idempotency_key；
-    // 没有就用 conv_id + client_msg_id；两者都没有则不进缓存（保持原行为，不凭空造 key）。
-    let dedupe_token = idempotency_key.map(str::to_string).or_else(|| {
-        let c = client_msg_id.trim();
-        (!c.is_empty()).then(|| c.to_string())
-    });
-    let dedupe_key = dedupe_token.map(|token| (conv_id.to_string(), token));
+    // 去重 key 组合：conv_id + 规整后的幂等键。
+    let dedupe_key = Some((conv_id.to_string(), idempotency_key.to_string()));
     // 缓存命中直接返回首次 Value（不二次发送、不二次 emit message.created）；
     // 并发同 key 由 CoreState 的进行中占位合并，错误不缓存。
     core.send_dedupe(dedupe_key.as_ref(), || {
@@ -74,7 +86,7 @@ pub(crate) fn message_send_once<R: tauri::Runtime>(
     params: &Value,
     conv_id: &str,
     client_msg_id: &str,
-    idempotency_key: Option<&str>,
+    idempotency_key: &str,
 ) -> Result<Value, BridgeError> {
     let body = params.get("body").cloned().unwrap_or(Value::Null);
     if conv_id.is_empty() || !body.is_object() {
@@ -121,6 +133,50 @@ pub fn messaging_send_wire_body(
 }
 
 /// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
+/// 富消息（voice/file/sticker）的 `POST /api/conv/{conv}/send` JSON body。
+/// 字段与服务端 `SendBody` 对齐；键同样只放在 body 里，空白键不写入。
+pub fn messaging_send_rich_wire_body(kind: &str, body: &Value, key: Option<&str>) -> Option<Value> {
+    let mut wire = serde_json::Map::new();
+    wire.insert("kind".to_string(), json!(kind));
+    match kind {
+        "voice" => {
+            for field in ["media_id", "duration_ms", "waveform"] {
+                if let Some(value) = body.get(field) {
+                    wire.insert(field.to_string(), value.clone());
+                }
+            }
+        }
+        "file" => {
+            for field in ["media_id", "name", "size", "sha256"] {
+                if let Some(value) = body.get(field) {
+                    wire.insert(field.to_string(), value.clone());
+                }
+            }
+        }
+        "sticker" => {
+            if let Some(media_id) = body.get("media_id") {
+                wire.insert("media_id".to_string(), media_id.clone());
+            }
+            wire.insert(
+                "pack".to_string(),
+                body.get("pack")
+                    .cloned()
+                    .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    .unwrap_or_else(|| json!("default")),
+            );
+            if let Some(sticker) = body.get("sticker") {
+                wire.insert("sticker".to_string(), sticker.clone());
+            }
+        }
+        _ => return None,
+    }
+    if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
+        wire.insert("idempotency_key".to_string(), json!(key));
+    }
+    Some(Value::Object(wire))
+}
+
+/// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
 pub fn messaging_request_idempotency_key(idempotency_key: Option<&str>) -> Option<String> {
     idempotency_key
         .map(str::trim)
@@ -128,231 +184,60 @@ pub fn messaging_request_idempotency_key(idempotency_key: Option<&str>) -> Optio
         .map(str::to_string)
 }
 
-/// HTTP 失败回退 QUIC 时，用**同一字面幂等键**派生稳定的 QUIC 帧 `msg_id`。
+/// 按 body.kind 分派到共享核心 `msg.send`。
 ///
-/// 派生算法与服务端 `server/src/history/model/core.rs::idempotent_msg_id` 完全一致
-/// （`SHA-256(key || user || conv)` 前 16 字节），使 HTTP 尝试与 QUIC 回退共享同一
-/// 逻辑消息身份；QUIC hub 入站按 `env.msg_id` 做 replay 去重
-/// （`crates/net/src/mq_hub/guards.rs::check_replay`）。同一 key 重试/重启重发都得到
-/// 同一 `msg_id`，不会因回退通道不同而 mint 出新身份。
-pub fn messaging_quic_fallback_msg_id(key: &str, user_id: &str, conv_id: &str) -> [u8; 16] {
-    use sha2::Digest as _;
-    let mut hasher = sha2::Sha256::new();
-    for part in [key, user_id, conv_id] {
-        hasher.update(part.as_bytes());
-    }
-    let digest = hasher.finalize();
-    let mut id = [0u8; 16];
-    id.copy_from_slice(&digest[..16]);
-    id
-}
-
-/// HTTP 传输歧义（首次 `Ok(None)`，响应可能已到服务端但丢失）后，同键幂等重放的裁决。
-///
-/// - 重放成功 `Ok(Some)`：服务端已确认（首条已落库则返回原消息，否则重放创建），不再回退；
-/// - 重放被明确拒绝 `Err`：服务端有响应但拒绝（如同键异参 409），直接报错，**不回退 QUIC**；
-/// - 重放仍传输失败 `Ok(None)`：服务端不可达，才回退 QUIC 并复用同一 key 派生身份。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HttpIdemReplayDecision {
-    /// 服务端已接受（含同键重放），无需 QUIC 回退。
-    Accepted,
-    /// 服务端明确拒绝，不得回退。
-    Rejected,
-    /// 仍不可达，回退 QUIC。
-    QuicFallback,
-}
-
-/// 依据同键重放结果给出回退裁决（纯函数，便于单测钉死分支）。
-pub fn decide_http_idem_replay(
-    replay_transport_ok: bool,
-    replay_rejected: bool,
-) -> HttpIdemReplayDecision {
-    if replay_transport_ok {
-        HttpIdemReplayDecision::Accepted
-    } else if replay_rejected {
-        HttpIdemReplayDecision::Rejected
-    } else {
-        HttpIdemReplayDecision::QuicFallback
-    }
-}
-
-/// 秘密会话只收密文：明文 text/image 走 QUIC 回退前必须与
-/// `AppState::send_body_with_echo_status` 保持同一拦截，不能因回退路径绕过加密承诺。
-pub(crate) fn ensure_plaintext_allowed(state: &AppState, conv_id: &str) -> Result<(), String> {
-    if state.conv_is_secret(conv_id)? {
-        return Err("这是秘密聊天会话：只能发送加密消息，明文已取消发送".into());
-    }
-    Ok(())
-}
-
-impl AppState {
-    /// HTTP 传输失败回退 QUIC 的文本发送：用同一 key 派生稳定 `msg_id`，
-    /// 发送失败仍走既有 outbox 持久化（task_id=msg_id，重启后泵重发同一条 envelope）。
-    /// 返回 `accepted`：true=QUIC 直连成功并已回显；false=已落 outbox 排队。
-    pub(crate) fn send_text_status_idem(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        text: &str,
-        key: &str,
-    ) -> Result<bool, String> {
-        ensure_plaintext_allowed(self, conv_id)?;
-        let me = self.user_id()?;
-        let mut env = wxlike_core::Envelope::with_body(
-            conv_id,
-            me.clone(),
-            to,
-            self.next_seq(),
-            wxlike_core::MsgBody::Text(text.to_string()),
-        );
-        env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
-        match crate::wait(self.client()?.send(&env)) {
-            Ok(()) => {
-                self.append_own_echo(&env, None);
-                Ok(true)
-            }
-            Err(err) => self.queue_for_retry(&env, &err, None).map(|_| false),
-        }
-    }
-
-    /// 图片版 [`AppState::send_text_status_idem`]：QUIC 帧携带同一 key 派生的 msg_id。
-    pub(crate) fn send_image_status_idem(
-        &self,
-        conv_id: &str,
-        to: Vec<String>,
-        media_id: &str,
-        key: &str,
-    ) -> Result<bool, String> {
-        ensure_plaintext_allowed(self, conv_id)?;
-        let me = self.user_id()?;
-        let mut env = wxlike_core::Envelope::with_body(
-            conv_id,
-            me.clone(),
-            to,
-            self.next_seq(),
-            wxlike_core::MsgBody::Bytes(media_id.as_bytes().to_vec()),
-        );
-        env.msg_id = messaging_quic_fallback_msg_id(key, &me, conv_id);
-        match crate::wait(self.client()?.send(&env)) {
-            Ok(()) => {
-                self.append_own_echo(&env, None);
-                Ok(true)
-            }
-            Err(err) => self.queue_for_retry(&env, &err, None).map(|_| false),
-        }
-    }
-}
-
-/// 带键文本发送：HTTP 幂等优先；首次传输歧义（响应丢失）时用**同一 key 重放**做
-/// 「先查后发」确认，仍不可达才以同一 key 派生身份回退 QUIC。服务端明确拒绝则上抛，
-/// 绝不回退 QUIC 绕过服务端幂等。
-pub(crate) fn send_text_idem_fallback(
-    state: &AppState,
-    conv_id: &str,
-    to: Vec<String>,
-    text: &str,
-    key: &str,
-) -> Result<bool, BridgeError> {
-    let wire = messaging_send_wire_body("text", text, "", Some(key))
-        .ok_or_else(|| BridgeError::Other("构造文本发送体失败".into()))?;
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => return Ok(true),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    // 首次响应丢失/传输失败：同键幂等重放即服务端确认（首条已落库则返回原消息）。
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => Ok(true),
-        Err(e) => Err(BridgeError::Other(e)),
-        Ok(None) => Ok(state.send_text_status_idem(conv_id, to, text, key)?),
-    }
-}
-
-/// 图片版 [`send_text_idem_fallback`]：HTTP 幂等 + 同键 QUIC 回退。
-pub(crate) fn send_image_idem_fallback(
-    state: &AppState,
-    conv_id: &str,
-    to: Vec<String>,
-    media_id: &str,
-    key: &str,
-) -> Result<bool, BridgeError> {
-    let wire = messaging_send_wire_body("image", "", media_id, Some(key))
-        .ok_or_else(|| BridgeError::Other("构造图片发送体失败".into()))?;
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => return Ok(true),
-        Err(e) => return Err(BridgeError::Other(e)),
-        Ok(None) => {}
-    }
-    match state.send_message_http(conv_id, to.clone(), &wire) {
-        Ok(Some(_)) => Ok(true),
-        Err(e) => Err(BridgeError::Other(e)),
-        Ok(None) => Ok(state.send_image_status_idem(conv_id, to, media_id, key)?),
-    }
-}
-
-/// 按 body.kind 分派到对应的 AppState 发送方法。
-///
-/// text/image 在带请求级 `idempotency_key` 时优先走服务端 HTTP 幂等发送
-/// （`AppState::send_message_http`）：服务端按 `(user, conv, key)` 去重，同键重放
-/// 返回同一 `msg_id`。传输层失败（`Ok(None)`）先同键重放确认，再回退 QUIC 保投递；
-/// 服务端明确拒绝（`Err`，含同键异参 409）直接报错，不回退以免绕过服务端幂等。
-/// 无键或其它 kind 保持既有 QUIC 行为不变。
+/// 所有明文 kind（text/image/voice/file/sticker）一律经
+/// [`AppState::send_message_via_client_core`] 交给 `client_core::Session`；
+/// Session 未就绪或发送被拒绝时直接上抛错误，不再回退旧 HTTP/QUIC 路径。
 pub(crate) fn send_body_by_kind(
     state: &AppState,
     conv_id: &str,
     me: &str,
     body: &Value,
-    idempotency_key: Option<&str>,
+    key: &str,
 ) -> Result<bool, BridgeError> {
     let to = recipients_of(conv_id, me);
     let kind = body["kind"].as_str().unwrap_or_default();
-    let key = messaging_request_idempotency_key(idempotency_key);
-    match kind {
+    // 秘密会话只走加密发送：在 Session 文本路径之前拦截，绝不让明文
+    // 误走 `/api/conv/{conv}/send`；密钥协商失败时 fail-closed 取消发送。
+    if state.conv_is_secret(conv_id).map_err(BridgeError::Other)? {
+        return match kind {
+            "text" => {
+                let text = body["text"].as_str().unwrap_or_default();
+                if text.trim().is_empty() {
+                    return Err(BridgeError::Validation("不能发送空消息".into()));
+                }
+                state
+                    .send_secret_text_status(conv_id, to, text, Some(key))
+                    .map_err(BridgeError::Other)
+            }
+            _ => Err(BridgeError::Validation(
+                "这是秘密聊天会话：当前仅支持端到端加密文本消息，未发送明文".into(),
+            )),
+        };
+    }
+    let wire = match kind {
         "text" => {
             let text = body["text"].as_str().unwrap_or_default();
             if text.trim().is_empty() {
                 return Err(BridgeError::Validation("不能发送空消息".into()));
             }
-            match key.as_deref() {
-                Some(key) => send_text_idem_fallback(state, conv_id, to, text, key),
-                None => Ok(state.send_text_status(conv_id, to, text)?),
-            }
+            messaging_send_wire_body("text", text, "", Some(key))
         }
         "image" => {
             let media_id = body["media_id"].as_str().unwrap_or_default();
             if media_id.is_empty() {
                 return Err(BridgeError::Validation("图片尚未上传".into()));
             }
-            match key.as_deref() {
-                Some(key) => send_image_idem_fallback(state, conv_id, to, media_id, key),
-                None => Ok(state.send_image_status(conv_id, to, media_id)?),
-            }
+            messaging_send_wire_body("image", "", media_id, Some(key))
         }
-        "file" => Ok(state.send_file_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            body["name"].as_str().unwrap_or_default(),
-            body["size"].as_u64().unwrap_or(0),
-            body["sha256"].as_str().unwrap_or(""),
-        )?),
-        "voice" => Ok(state.send_voice_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            body["duration_ms"].as_u64().unwrap_or(0) as u32,
-            Vec::new(),
-        )?),
-        "sticker" => Ok(state.send_sticker_status(
-            conv_id,
-            to,
-            body["media_id"].as_str().unwrap_or_default(),
-            "default",
-            body["sticker"].as_str().unwrap_or_default(),
-        )?),
-        other => {
-            return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息")));
-        }
+        "file" | "voice" | "sticker" => messaging_send_rich_wire_body(kind, body, Some(key)),
+        other => return Err(BridgeError::NotImpl(format!("暂不支持发送 {other} 消息"))),
+    }
+    .ok_or_else(|| BridgeError::Other(format!("构造 {kind} 发送体失败")))?;
+    match state.send_message_via_client_core(conv_id, to, &wire, key)? {
+        crate::app_state::ClientCoreSendOutcome::Accepted(_) => Ok(true),
+        crate::app_state::ClientCoreSendOutcome::Queued => Ok(false),
     }
 }
 
@@ -365,7 +250,7 @@ pub(crate) fn notify_sent_message<R: tauri::Runtime>(
     client_msg_id: &str,
 ) -> Result<Value, BridgeError> {
     let last = with_local(state, |s| {
-        Ok(s.page(conv_id, 0, 1)
+        Ok(s.local_messages_page(conv_id, 0, 1)
             .map(|mut rows| rows.pop())
             .unwrap_or(None))
     })?;
@@ -425,7 +310,7 @@ pub(crate) fn notify_sent_message<R: tauri::Runtime>(
 //
 // 诚实口径：
 //   * 本碎片当前**不依赖** wxlike-features-messaging（R1 未登记），因此会话本地
-//     状态用既有 `core_kv` 持久化（真实落盘、幂等），历史分页走既有 LocalStore；
+//     状态用既有 `core_kv` 持久化（真实落盘、幂等），历史分页走共享本地库；
 //     域 crate `crates/message` + `crates/features/messaging` 提供权威实现与测试。
 //   * 秘密聊天**没有真实 E2EE 协商通道**：`secret.session.agree/enable` 显式
 //     `BridgeError::NotImpl`，绝不返回伪造密钥或 enabled=true。阅后即焚计时器只在
@@ -561,8 +446,8 @@ pub(crate) fn act_messaging_history_page<R: tauri::Runtime>(
     let limit = field_i64(params, "limit")
         .unwrap_or(HISTORY_PAGE_DEFAULT_LIMIT)
         .clamp(1, 500) as usize;
-    // 多取一条判断 has_more；LocalStore.page 内部按 DESC 取后反转为升序。
-    let rows = with_local(state, |s| s.page(&conv_id, before_seq as i64, limit + 1))?;
+    // 多取一条判断 has_more；共享库分页内部按 DESC 取后反转为升序。
+    let rows = with_local(state, |s| s.local_messages_page(&conv_id, before_seq as i64, limit + 1))?;
     let has_more = rows.len() > limit;
     let items: Vec<Value> = rows.iter().take(limit).map(|r| r.to_json()).collect();
     let next_before_seq = if has_more {
@@ -593,14 +478,22 @@ pub(crate) fn act_messaging_history_search<R: tauri::Runtime>(
     let limit = field_i64(params, "limit")
         .unwrap_or(HISTORY_PAGE_DEFAULT_LIMIT)
         .clamp(1, 200);
-    // 在线搜索走既有服务端路由 GET /api/search/messages（server/src/history/mod.rs）。
+    // 带 conv_id = 会话内搜索：必须走 `/api/conv/{conv}/search`（成员校验 +
+    // keyset 分页）。全局 `/api/search/messages` 不识别 conv_id 参数，拿它
+    // 冒充会话内搜索会把别会话命中泄漏进当前会话结果。
+    let path = if conv_id.trim().is_empty() {
+        format!(
+            "/api/search/messages?q={}&limit={limit}",
+            chat_url_encode(&query)
+        )
+    } else {
+        let before_seq = field_i64(params, "before_seq").unwrap_or(0).max(0);
+        format!(
+            "/api/conv/{}/search?q={}&limit={limit}&before_seq={before_seq}",
+            chat_url_encode(conv_id.trim()),
+            chat_url_encode(&query)
+        )
+    };
     // 离线时 authed_json 传输层失败如实折成 OFFLINE，不返回假结果。
-    let mut path = format!(
-        "/api/search/messages?q={}&limit={limit}",
-        chat_url_encode(&query)
-    );
-    if !conv_id.trim().is_empty() {
-        path.push_str(&format!("&conv_id={}", chat_url_encode(&conv_id)));
-    }
     authed_json(state, "GET", &path, None, None)
 }

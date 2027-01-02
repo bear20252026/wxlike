@@ -23,7 +23,11 @@ use wxlike_types::{ActionRequest, ActionResult, DomainError};
 use crate::clock::SystemClock;
 use crate::notify::ChannelNotifications;
 use crate::platform::FileLockPlatform;
-use crate::secrets::{CacheCipher, FileSecrets};
+use crate::secrets::CacheCipher;
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+use crate::secrets::FileSecrets;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use crate::secrets::OsSecrets;
 use crate::store::SqliteStore;
 use crate::transport::HttpTransport;
 
@@ -54,6 +58,7 @@ impl NativeConfig {
         self.data_dir.join("client.lock")
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     fn secrets_path(&self) -> PathBuf {
         self.data_dir.join("secrets.tsv")
     }
@@ -105,7 +110,13 @@ impl NativeCore {
     /// # Errors
     /// 见 [`NativeError`]。
     pub async fn open(config: NativeConfig) -> Result<Self, NativeError> {
-        let secrets = Arc::new(
+        // 桌面三平台：OS keyring 优先，AEAD 加密文件兜底（`secrets-file.json`），
+        // 不再默认写十六进制明文 `secrets.tsv`。移动端原生壳尚未接入 Rust
+        // `Secrets` 端口（会话凭据由 Kotlin/Swift 壳自行保存）；wasm 不编译本 crate。
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+        let secrets: Arc<dyn Secrets> = Arc::new(OsSecrets::new("wxlike", Some(&config.data_dir)));
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+        let secrets: Arc<dyn Secrets> = Arc::new(
             FileSecrets::open(config.secrets_path())
                 .map_err(|err| NativeError::Secrets(err.to_string()))?,
         );
@@ -114,7 +125,7 @@ impl NativeCore {
 
     /// 打开，但由宿主注入密钥后端（D4 平台端口）。
     ///
-    /// 桌面默认走 [`FileSecrets`]（见 [`NativeCore::open`]）；移动端必须把
+    /// 桌面默认走 OS keyring + AEAD 加密文件兜底 [`OsSecrets`]（见 [`NativeCore::open`]）；移动端必须把
     /// 密钥放进系统安全存储——iOS Keychain / Android Keystore——而不是明文
     /// 落盘。`Secrets` 在 `Ports`/`Session` 层本就是 `Arc<dyn Secrets>` 注入
     /// （已有 `MemSecrets`/`WebSecrets` 两个替代实现为证），这里把同样的缝隙

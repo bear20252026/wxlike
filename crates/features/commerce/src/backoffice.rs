@@ -108,64 +108,78 @@ struct OrderRow {
 
 impl Commerce {
     /// 注册/读取商户目录（幂等 upsert）。
-    pub fn open_merchant(&self, id: &str, name: &str, payout_masked: &str) -> Result<Merchant> {
+    pub async fn open_merchant(
+        &self,
+        id: &str,
+        name: &str,
+        payout_masked: &str,
+    ) -> Result<Merchant> {
         store::validate_id("merchant", id)?;
         if name.trim().is_empty() {
             return Err(CommerceError::BadInput("商户名不能为空".into()));
         }
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 sqlx::query("INSERT INTO commerce_merchants (id,name,state,payout_masked,created_at) VALUES($1,$2,'active',$3,$4) ON CONFLICT(id) DO UPDATE SET name=excluded.name,payout_masked=excluded.payout_masked")
                     .bind(id).bind(name.trim()).bind(payout_masked).bind(now).execute(&pg.pool).await?;
-                load_merchant_pg(&pg.pool, id).await?.ok_or(CommerceError::NotFound)
-            });
+                load_merchant_pg(&pg.pool, id)
+                    .await?
+                    .ok_or(CommerceError::NotFound)
+            };
         }
-        let conn = self.lock();
-        conn.execute(
-            "INSERT INTO commerce_merchants (id,name,state,payout_masked,created_at) VALUES(?1,?2,'active',?3,?4) ON CONFLICT(id) DO UPDATE SET name=excluded.name,payout_masked=excluded.payout_masked",
-            params![id, name.trim(), payout_masked, now],
-        )?;
-        Ok(Merchant {
-            id: id.to_string(),
-            name: name.trim().to_string(),
-            state: "active".into(),
-            payout_masked: payout_masked.to_string(),
-            created_at: now,
+        let id = id.to_string();
+        let name = name.trim().to_string();
+        let payout_masked = payout_masked.to_string();
+        self.with_sqlite(move |conn| {
+            conn.execute(
+                "INSERT INTO commerce_merchants (id,name,state,payout_masked,created_at) VALUES(?1,?2,'active',?3,?4) ON CONFLICT(id) DO UPDATE SET name=excluded.name,payout_masked=excluded.payout_masked",
+                params![&id, &name, &payout_masked, now],
+            )?;
+            Ok(Merchant {
+                id,
+                name,
+                state: "active".into(),
+                payout_masked,
+                created_at: now,
+            })
         })
+        .await
     }
 
     /// 商户列表（按创建时间）。
-    pub fn merchants(&self) -> Result<Vec<Merchant>> {
+    pub async fn merchants(&self) -> Result<Vec<Merchant>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let rows = sqlx::query("SELECT id,name,state,payout_masked,created_at FROM commerce_merchants ORDER BY created_at,id")
                     .fetch_all(&pg.pool).await?;
                 rows.iter().map(merchant_from_pg).collect()
-            });
+            };
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT id,name,state,payout_masked,created_at FROM commerce_merchants ORDER BY created_at,id")?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(Merchant {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    state: r.get(2)?,
-                    payout_masked: r.get(3)?,
-                    created_at: r.get(4)?,
-                })
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.with_sqlite(|conn| {
+            let mut stmt = conn.prepare("SELECT id,name,state,payout_masked,created_at FROM commerce_merchants ORDER BY created_at,id")?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok(Merchant {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        state: r.get(2)?,
+                        payout_masked: r.get(3)?,
+                        created_at: r.get(4)?,
+                    })
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// 后台订单分页（真实读 `commerce_orders`；商户隔离在 SQL 层）。
-    pub fn merchant_orders(&self, query: &OrderQuery) -> Result<OrderPage> {
+    pub async fn merchant_orders(&self, query: &OrderQuery) -> Result<OrderPage> {
         let limit = query.limit.clamp(1, 200);
         let offset = query.offset.max(0);
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let total: i64 = sqlx::query_scalar(
                     "SELECT COUNT(*) FROM commerce_orders WHERE ($1::text IS NULL OR payee_id=$1) AND ($2::text IS NULL OR payee_id=$2) AND ($3::text IS NULL OR status=$3)",
                 ).bind(query.scope_merchant.as_deref()).bind(query.merchant_id.as_deref()).bind(query.state.as_deref()).fetch_one(&pg.pool).await?;
@@ -173,82 +187,95 @@ impl Commerce {
                     "SELECT id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,created_at FROM commerce_orders WHERE ($1::text IS NULL OR payee_id=$1) AND ($2::text IS NULL OR payee_id=$2) AND ($3::text IS NULL OR status=$3) ORDER BY created_at DESC,id DESC LIMIT $4 OFFSET $5",
                 ).bind(query.scope_merchant.as_deref()).bind(query.merchant_id.as_deref()).bind(query.state.as_deref()).bind(limit as i64).bind(offset).fetch_all(&pg.pool).await?;
                 let rows = rows.iter().map(order_from_pg).collect::<Result<Vec<_>>>()?;
-                Ok(OrderPage { total: total as usize, limit, offset, rows })
-            });
+                Ok(OrderPage {
+                    total: total as usize,
+                    limit,
+                    offset,
+                    rows,
+                })
+            };
         }
-        let conn = self.lock();
-        let bind_scope = query.scope_merchant.as_deref();
-        let bind_filter = query.merchant_id.as_deref();
-        let bind_state = query.state.as_deref();
-        let total: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM commerce_orders WHERE (?1 IS NULL OR payee_id=?1) AND (?2 IS NULL OR payee_id=?2) AND (?3 IS NULL OR status=?3)",
-            params![bind_scope, bind_filter, bind_state], |r| r.get(0),
-        )?;
-        let mut stmt = conn.prepare(
-            "SELECT id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,created_at FROM commerce_orders WHERE (?1 IS NULL OR payee_id=?1) AND (?2 IS NULL OR payee_id=?2) AND (?3 IS NULL OR status=?3) ORDER BY created_at DESC,id DESC LIMIT ?4 OFFSET ?5",
-        )?;
-        let rows = stmt
-            .query_map(
-                params![bind_scope, bind_filter, bind_state, limit as i64, offset],
-                |r| {
-                    Ok(MerchantOrder {
-                        id: r.get(0)?,
-                        merchant_id: r.get(1)?,
-                        internal_no: r.get::<_, String>(0)?,
-                        external_no: r.get::<_, String>(3).unwrap_or_default(),
-                        amount_cents: r.get(4)?,
-                        currency: r.get(5)?,
-                        state: r.get(6)?,
-                        created_at: r.get(7)?,
-                    })
-                },
-            )?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(OrderPage {
-            total: total as usize,
-            limit,
-            offset,
-            rows,
+        let bind_scope = query.scope_merchant.clone();
+        let bind_filter = query.merchant_id.clone();
+        let bind_state = query.state.clone();
+        self.with_sqlite(move |conn| {
+            let scope = bind_scope.as_deref();
+            let filter = bind_filter.as_deref();
+            let state = bind_state.as_deref();
+            let total: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM commerce_orders WHERE (?1 IS NULL OR payee_id=?1) AND (?2 IS NULL OR payee_id=?2) AND (?3 IS NULL OR status=?3)",
+                params![scope, filter, state], |r| r.get(0),
+            )?;
+            let mut stmt = conn.prepare(
+                "SELECT id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,created_at FROM commerce_orders WHERE (?1 IS NULL OR payee_id=?1) AND (?2 IS NULL OR payee_id=?2) AND (?3 IS NULL OR status=?3) ORDER BY created_at DESC,id DESC LIMIT ?4 OFFSET ?5",
+            )?;
+            let rows = stmt
+                .query_map(
+                    params![scope, filter, state, limit as i64, offset],
+                    |r| {
+                        Ok(MerchantOrder {
+                            id: r.get(0)?,
+                            merchant_id: r.get(1)?,
+                            internal_no: r.get::<_, String>(0)?,
+                            external_no: r.get::<_, String>(3).unwrap_or_default(),
+                            amount_cents: r.get(4)?,
+                            currency: r.get(5)?,
+                            state: r.get(6)?,
+                            created_at: r.get(7)?,
+                        })
+                    },
+                )?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(OrderPage {
+                total: total as usize,
+                limit,
+                offset,
+                rows,
+            })
         })
+        .await
     }
 
     /// 单笔后台订单（scope 越权返回 None；不调用方泄露存在性）。
-    pub fn merchant_order(
+    pub async fn merchant_order(
         &self,
         scope_merchant: Option<&str>,
         id: &str,
     ) -> Result<Option<MerchantOrder>> {
-        let row = self.load_merchant_order(id)?;
+        let row = self.load_merchant_order(id).await?;
         Ok(row
             .map(|r| r.order)
             .filter(|o| scope_merchant.is_none_or(|m| o.merchant_id == m)))
     }
 
-    fn load_merchant_order(&self, id: &str) -> Result<Option<OrderRow>> {
+    async fn load_merchant_order(&self, id: &str) -> Result<Option<OrderRow>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let row = sqlx::query("SELECT id,actor_id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,payment_intent_id,created_at FROM commerce_orders WHERE id=$1")
                     .bind(id).fetch_optional(&pg.pool).await?;
                 row.as_ref().map(order_row_from_pg).transpose()
-            });
+            };
         }
-        let conn = self.lock();
-        let row = conn.query_row(
-            "SELECT id,actor_id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,payment_intent_id,created_at FROM commerce_orders WHERE id=?1",
-            [id], |r| Ok(OrderRow {
-                order: MerchantOrder {
-                    id: r.get(0)?, merchant_id: r.get(2)?, internal_no: r.get::<_,String>(0)?,
-                    external_no: r.get::<_,String>(4).unwrap_or_default(),
-                    amount_cents: r.get(5)?, currency: r.get(6)?, state: r.get(7)?, created_at: r.get(9)?,
-                },
-                actor_id: r.get(1)?, payment_intent_id: r.get(8)?,
-            }),
-        ).optional()?;
-        Ok(row)
+        let id = id.to_string();
+        self.with_sqlite(move |conn| {
+            let row = conn.query_row(
+                "SELECT id,actor_id,payee_id,provider_order_ref,quote_ref,amount_minor,currency,status,payment_intent_id,created_at FROM commerce_orders WHERE id=?1",
+                [id], |r| Ok(OrderRow {
+                    order: MerchantOrder {
+                        id: r.get(0)?, merchant_id: r.get(2)?, internal_no: r.get::<_,String>(0)?,
+                        external_no: r.get::<_,String>(4).unwrap_or_default(),
+                        amount_cents: r.get(5)?, currency: r.get(6)?, state: r.get(7)?, created_at: r.get(9)?,
+                    },
+                    actor_id: r.get(1)?, payment_intent_id: r.get(8)?,
+                }),
+            ).optional()?;
+            Ok(row)
+        })
+        .await
     }
 
     /// 发行商户卡券（复用 entitlements 规则+发放；不走 admin 表）。
-    pub fn issue_merchant_card(
+    pub async fn issue_merchant_card(
         &self,
         merchant_id: &str,
         title: &str,
@@ -259,19 +286,21 @@ impl Commerce {
                 "卡券面额必须为正（单位：分）".into(),
             ));
         }
-        if self.merchants()?.iter().all(|m| m.id != merchant_id) {
+        if self.merchants().await?.iter().all(|m| m.id != merchant_id) {
             return Err(CommerceError::NotFound);
         }
         let _ = self.publish_entitlement_rule(
             merchant_id,
             EntitlementKind::Coupon,
             &serde_json::json!({"validity_days": 3650, "title": title.trim(), "face_value_cents": face_value_cents}),
-        )?;
+        )
+        .await?;
         let payload =
             serde_json::json!({"title": title.trim(), "face_value_cents": face_value_cents});
         let key = format!("merchant-card:{}", store::random_hex(self.entropy(), 8));
-        let ent =
-            self.issue_entitlement(merchant_id, None, EntitlementKind::Coupon, &payload, &key)?;
+        let ent = self
+            .issue_entitlement(merchant_id, None, EntitlementKind::Coupon, &payload, &key)
+            .await?;
         Ok(MerchantCard {
             id: ent.id,
             merchant_id: ent.issuer_id,
@@ -283,48 +312,55 @@ impl Commerce {
     }
 
     /// 商户卡券列表。
-    pub fn merchant_cards(&self, merchant_id: Option<&str>) -> Result<Vec<MerchantCard>> {
+    pub async fn merchant_cards(&self, merchant_id: Option<&str>) -> Result<Vec<MerchantCard>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let rows = sqlx::query("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE kind='coupon' AND ($1::text IS NULL OR issuer_id=$1) ORDER BY issued_at DESC,id DESC")
                     .bind(merchant_id).fetch_all(&pg.pool).await?;
                 Ok(rows.iter().map(card_from_pg).collect::<Vec<_>>())
-            });
+            };
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE kind='coupon' AND (?1 IS NULL OR issuer_id=?1) ORDER BY issued_at DESC,id DESC")?;
-        let rows = stmt
-            .query_map([merchant_id], |r| {
-                Ok(card_from_parts(
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        let merchant_id = merchant_id.map(str::to_string);
+        self.with_sqlite(move |conn| {
+            let mut stmt = conn.prepare("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE kind='coupon' AND (?1 IS NULL OR issuer_id=?1) ORDER BY issued_at DESC,id DESC")?;
+            let rows = stmt
+                .query_map([merchant_id.as_deref()], |r| {
+                    Ok(card_from_parts(
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// 按卡券 ID 读出商户归属/面额/状态（供核销）。
-    fn load_merchant_card(&self, card_id: &str) -> Result<Option<MerchantCard>> {
+    async fn load_merchant_card(&self, card_id: &str) -> Result<Option<MerchantCard>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let row = sqlx::query("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE id=$1 AND kind='coupon'")
                     .bind(card_id).fetch_optional(&pg.pool).await?;
                 Ok(row.as_ref().map(card_from_pg))
-            });
+            };
         }
-        let conn = self.lock();
-        let row = conn.query_row("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE id=?1 AND kind='coupon'", [card_id], |r| Ok(card_from_parts(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
-        Ok(row)
+        let card_id = card_id.to_string();
+        self.with_sqlite(move |conn| {
+            let row = conn.query_row("SELECT id,issuer_id,payload_json,status,issued_at FROM commerce_entitlements WHERE id=?1 AND kind='coupon'", [card_id], |r| Ok(card_from_parts(r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).optional()?;
+            Ok(row)
+        })
+        .await
     }
 
     /// 核销卡券到订单：必须同商户；复用一次性核销令牌与 `commerce_redemptions`。
-    pub fn redeem_merchant_card(&self, card_id: &str, order_id: &str) -> Result<Redemption> {
+    pub async fn redeem_merchant_card(&self, card_id: &str, order_id: &str) -> Result<Redemption> {
         let card = self
-            .load_merchant_card(card_id)?
+            .load_merchant_card(card_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         if card.state != "active" {
             return Err(CommerceError::BadInput(format!(
@@ -333,7 +369,8 @@ impl Commerce {
             )));
         }
         let order = self
-            .load_merchant_order(order_id)?
+            .load_merchant_order(order_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         if order.order.merchant_id != card.merchant_id {
             return Err(CommerceError::BadInput(
@@ -341,17 +378,20 @@ impl Commerce {
             ));
         }
         // 券先发给买家再由买家核销，保持 entitlements 的所有权/令牌约束。
-        let _ = self.claim_entitlement(&order.actor_id, card_id)?;
-        let token = self.request_redemption_token(&order.actor_id, card_id)?;
+        let _ = self.claim_entitlement(&order.actor_id, card_id).await?;
+        let token = self
+            .request_redemption_token(&order.actor_id, card_id)
+            .await?;
         self.redeem_entitlement(
             &order.actor_id,
             &token.token,
             &format!("merchant-card:{card_id}:{order_id}"),
         )
+        .await
     }
 
     /// 创建后台退款审批请求（幂等 idem，受订单金额累计上限约束）。
-    pub fn request_merchant_refund(
+    pub async fn request_merchant_refund(
         &self,
         actor: &str,
         order_id: &str,
@@ -366,7 +406,8 @@ impl Commerce {
             return Err(CommerceError::BadInput("退款申请必须有幂等键 idem".into()));
         }
         let order = self
-            .load_merchant_order(order_id)?
+            .load_merchant_order(order_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         if amount_cents <= 0 || amount_cents > order.order.amount_cents {
             return Err(CommerceError::BadInput(format!(
@@ -385,42 +426,12 @@ impl Commerce {
             now,
         };
         if self.pg.is_some() {
-            return self.request_merchant_refund_pg(&req);
+            return self.request_merchant_refund_pg(&req).await;
         }
-        self.request_merchant_refund_sqlite(&req)
+        self.request_merchant_refund_sqlite(&req).await
     }
 
-    fn request_merchant_refund_pg(&self, req: &RefundRequestParams<'_>) -> Result<RefundRequest> {
-        let RefundRequestParams {
-            actor,
-            order_id,
-            amount_cents,
-            reason,
-            idem,
-            order_amount,
-            now,
-        } = *req;
-        let pg = self.pg.as_ref().ok_or(CommerceError::NotFound)?;
-        pg.block_on(async {
-            let mut tx = pg.pool.begin().await?;
-            if let Some(existing) = load_refund_by_idem_pg(&mut *tx, idem).await? {
-                tx.commit().await?;
-                return Ok(existing);
-            }
-            let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::bigint FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
-            if sum.saturating_add(amount_cents) > order_amount {
-                return Err(commerce_over_cap(sum, amount_cents, order_amount));
-            }
-            let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
-            sqlx::query("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$7)")
-                .bind(&id).bind(order_id).bind(amount_cents).bind(reason.trim()).bind(actor).bind(idem).bind(now).execute(&mut *tx).await?;
-            let out = load_refund_pg(&mut *tx, &id).await?.ok_or(CommerceError::NotFound)?;
-            tx.commit().await?;
-            Ok(out)
-        })
-    }
-
-    fn request_merchant_refund_sqlite(
+    async fn request_merchant_refund_pg(
         &self,
         req: &RefundRequestParams<'_>,
     ) -> Result<RefundRequest> {
@@ -433,53 +444,98 @@ impl Commerce {
             order_amount,
             now,
         } = *req;
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_refund_by_idem_sqlite(&tx, idem)? {
+        let pg = self.pg.as_ref().ok_or(CommerceError::NotFound)?;
+        {
+            let mut tx = pg.pool.begin().await?;
+            if let Some(existing) = load_refund_by_idem_pg(&mut *tx, idem).await? {
+                tx.commit().await?;
+                return Ok(existing);
+            }
+            let sum: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(amount_cents),0)::bigint FROM commerce_refund_requests WHERE order_id=$1 AND state IN ('pending','partially_approved','processing','approved')").bind(order_id).fetch_one(&mut *tx).await?;
+            if sum.saturating_add(amount_cents) > order_amount {
+                return Err(commerce_over_cap(sum, amount_cents, order_amount));
+            }
+            let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
+            sqlx::query("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES($1,$2,$3,'pending',$4,$5,$6,$7,$7)")
+                .bind(&id).bind(order_id).bind(amount_cents).bind(reason.trim()).bind(actor).bind(idem).bind(now).execute(&mut *tx).await?;
+            let out = load_refund_pg(&mut *tx, &id)
+                .await?
+                .ok_or(CommerceError::NotFound)?;
+            tx.commit().await?;
+            Ok(out)
+        }
+    }
+
+    async fn request_merchant_refund_sqlite(
+        &self,
+        req: &RefundRequestParams<'_>,
+    ) -> Result<RefundRequest> {
+        let RefundRequestParams {
+            actor,
+            order_id,
+            amount_cents,
+            reason,
+            idem,
+            order_amount,
+            now,
+        } = *req;
+        let actor = actor.to_string();
+        let order_id = order_id.to_string();
+        let reason = reason.trim().to_string();
+        let idem = idem.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = load_refund_by_idem_sqlite(&tx, &idem)? {
+                tx.commit()?;
+                return Ok(existing);
+            }
+            let sum: i64 = tx.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=?1 AND state IN ('pending','partially_approved','processing','approved')", [&order_id], |r| r.get(0))?;
+            if sum.saturating_add(amount_cents) > order_amount {
+                return Err(commerce_over_cap(sum, amount_cents, order_amount));
+            }
+            let id = format!("rf_{}", store::random_hex(ctx.entropy(), 8));
+            tx.execute("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?7)",
+                params![id, &order_id, amount_cents, &reason, &actor, &idem, now])?;
+            let out = load_refund_sqlite(&tx, &id)?.ok_or(CommerceError::NotFound)?;
             tx.commit()?;
-            return Ok(existing);
-        }
-        let sum: i64 = tx.query_row("SELECT COALESCE(SUM(amount_cents),0) FROM commerce_refund_requests WHERE order_id=?1 AND state IN ('pending','partially_approved','processing','approved')", [order_id], |r| r.get(0))?;
-        if sum.saturating_add(amount_cents) > order_amount {
-            return Err(commerce_over_cap(sum, amount_cents, order_amount));
-        }
-        let id = format!("rf_{}", store::random_hex(self.entropy(), 8));
-        tx.execute("INSERT INTO commerce_refund_requests (id,order_id,amount_cents,state,reason,requested_by,idem,created_at,updated_at) VALUES(?1,?2,?3,'pending',?4,?5,?6,?7,?7)",
-            params![id, order_id, amount_cents, reason.trim(), actor, idem, now])?;
-        let out = load_refund_sqlite(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(out)
+            Ok(out)
+        })
+        .await
     }
 
     /// 读取单条退款审批请求。
-    pub fn merchant_refund(&self, id: &str) -> Result<Option<RefundRequest>> {
+    pub async fn merchant_refund(&self, id: &str) -> Result<Option<RefundRequest>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async { load_refund_pg(&pg.pool, id).await });
+            return load_refund_pg(&pg.pool, id).await;
         }
-        let conn = self.lock();
-        load_refund_sqlite(&conn, id)
+        let id = id.to_string();
+        self.with_sqlite(move |conn| load_refund_sqlite(conn, &id))
+            .await
     }
 
     /// 列出退款审批请求。
-    pub fn merchant_refunds(&self) -> Result<Vec<RefundRequest>> {
+    pub async fn merchant_refunds(&self) -> Result<Vec<RefundRequest>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let rows = sqlx::query("SELECT id,order_id,amount_cents,state,reason,requested_by,approved_by,second_approver,idem,apply_ref,created_at,updated_at FROM commerce_refund_requests ORDER BY created_at DESC,id DESC").fetch_all(&pg.pool).await?;
                 rows.iter().map(refund_from_pg).collect()
-            });
+            };
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT id,order_id,amount_cents,state,reason,requested_by,approved_by,second_approver,idem,apply_ref,created_at,updated_at FROM commerce_refund_requests ORDER BY created_at DESC,id DESC")?;
-        let rows = stmt
-            .query_map([], refund_from_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        self.with_sqlite(|conn| {
+            let mut stmt = conn.prepare("SELECT id,order_id,amount_cents,state,reason,requested_by,approved_by,second_approver,idem,apply_ref,created_at,updated_at FROM commerce_refund_requests ORDER BY created_at DESC,id DESC")?;
+            let rows = stmt
+                .query_map([], refund_from_sqlite)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// 审批退款请求；超过阈值需两个不同审批人。达到出账条件时调用真实
     /// `request_refund`（provider + commerce_refunds + ledger 冻结/入账），
     /// 不伪造回执。已完成再批幂等返回。
-    pub fn approve_merchant_refund(
+    pub async fn approve_merchant_refund(
         &self,
         actor: &str,
         refund_id: &str,
@@ -489,7 +545,8 @@ impl Commerce {
             return Err(CommerceError::BadInput("审批必须写意见".into()));
         }
         let current = self
-            .merchant_refund(refund_id)?
+            .merchant_refund(refund_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         let requires_two = current.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
         if current.state == "approved" {
@@ -513,16 +570,18 @@ impl Commerce {
             next_state,
             first.as_deref(),
             second.as_deref(),
-        )?;
+        )
+        .await?;
         if !apply {
-            return self.pending_approval(refund_id);
+            return self.pending_approval(refund_id).await;
         }
-        self.apply_refund_payout(refund_id, &current)
+        self.apply_refund_payout(refund_id, &current).await
     }
 
-    fn pending_approval(&self, refund_id: &str) -> Result<RefundApproval> {
+    async fn pending_approval(&self, refund_id: &str) -> Result<RefundApproval> {
         let request = self
-            .merchant_refund(refund_id)?
+            .merchant_refund(refund_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         let dual_required = request.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
         Ok(RefundApproval {
@@ -532,7 +591,7 @@ impl Commerce {
         })
     }
 
-    fn cas_approval(
+    async fn cas_approval(
         &self,
         refund_id: &str,
         current: &RefundRequest,
@@ -542,17 +601,27 @@ impl Commerce {
     ) -> Result<()> {
         let now = self.now();
         let ok = match &self.pg {
-            Some(pg) => pg.block_on(async {
+            Some(pg) => {
                 let changed = sqlx::query("UPDATE commerce_refund_requests SET state=$1,approved_by=$2,second_approver=$3,updated_at=$4 WHERE id=$5 AND state=$6 AND COALESCE(approved_by,'')=$7 AND COALESCE(second_approver,'')=$8")
                     .bind(next_state).bind(first).bind(second).bind(now).bind(refund_id)
                     .bind(&current.state).bind(current.approved_by.as_deref().unwrap_or("")).bind(current.second_approver.as_deref().unwrap_or(""))
                     .execute(&pg.pool).await?.rows_affected() == 1;
                 Ok::<bool, CommerceError>(changed)
-            })?,
+            }?,
             None => {
-                let changed = self.lock().execute("UPDATE commerce_refund_requests SET state=?1,approved_by=?2,second_approver=?3,updated_at=?4 WHERE id=?5 AND state=?6 AND COALESCE(approved_by,'')=?7 AND COALESCE(second_approver,'')=?8",
-                    params![next_state, first, second, now, refund_id, current.state, current.approved_by.clone().unwrap_or_default(), current.second_approver.clone().unwrap_or_default()])?;
-                changed == 1
+                let refund_id = refund_id.to_string();
+                let next_state = next_state.to_string();
+                let first = first.map(str::to_string);
+                let second = second.map(str::to_string);
+                let current_state = current.state.clone();
+                let approved_by = current.approved_by.clone().unwrap_or_default();
+                let second_approver = current.second_approver.clone().unwrap_or_default();
+                self.with_sqlite(move |conn| {
+                    let changed = conn.execute("UPDATE commerce_refund_requests SET state=?1,approved_by=?2,second_approver=?3,updated_at=?4 WHERE id=?5 AND state=?6 AND COALESCE(approved_by,'')=?7 AND COALESCE(second_approver,'')=?8",
+                        params![next_state, first, second, now, refund_id, current_state, approved_by, second_approver])?;
+                    Ok(changed == 1)
+                })
+                .await?
             }
         };
         if ok {
@@ -564,29 +633,34 @@ impl Commerce {
         }
     }
 
-    fn apply_refund_payout(
+    async fn apply_refund_payout(
         &self,
         refund_id: &str,
         current: &RefundRequest,
     ) -> Result<RefundApproval> {
         let order = self
-            .load_merchant_order(&current.order_id)?
+            .load_merchant_order(&current.order_id)
+            .await?
             .ok_or(CommerceError::NotFound)?;
         let intent_id = order
             .payment_intent_id
             .ok_or_else(|| CommerceError::BadInput("订单未支付，无法通过 commerce 退款".into()))?;
         let currency = Currency::parse(&order.order.currency)?;
         let amount = Money::from_minor(current.amount_cents, currency);
-        match self.request_refund(
-            &order.order.merchant_id,
-            &intent_id,
-            amount,
-            &format!("merchant-refund:{}", current.id),
-        ) {
+        match self
+            .request_refund(
+                &order.order.merchant_id,
+                &intent_id,
+                amount,
+                &format!("merchant-refund:{}", current.id),
+            )
+            .await
+        {
             Ok(refund) => {
-                self.mark_approved(refund_id, &refund.id)?;
+                self.mark_approved(refund_id, &refund.id).await?;
                 let request = self
-                    .merchant_refund(refund_id)?
+                    .merchant_refund(refund_id)
+                    .await?
                     .ok_or(CommerceError::NotFound)?;
                 let dual_required = request.amount_cents >= DUAL_APPROVAL_THRESHOLD_CENTS;
                 Ok(RefundApproval {
@@ -596,67 +670,81 @@ impl Commerce {
                 })
             }
             Err(err) => {
-                self.mark_apply_failed(refund_id);
+                self.mark_apply_failed(refund_id).await;
                 Err(err)
             }
         }
     }
 
-    fn mark_approved(&self, refund_id: &str, reference: &str) -> Result<()> {
+    async fn mark_approved(&self, refund_id: &str, reference: &str) -> Result<()> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            pg.block_on(async {
+            {
                 sqlx::query("UPDATE commerce_refund_requests SET state='approved',apply_ref=$1,updated_at=$2 WHERE id=$3")
                     .bind(reference).bind(now).bind(refund_id).execute(&pg.pool).await?;
                 Ok::<(), CommerceError>(())
-            })?;
+            }?;
             return Ok(());
         }
-        self.lock().execute(
-            "UPDATE commerce_refund_requests SET state='approved',apply_ref=?1,updated_at=?2 WHERE id=?3",
-            params![reference, now, refund_id],
-        )?;
-        Ok(())
+        let reference = reference.to_string();
+        let refund_id = refund_id.to_string();
+        self.with_sqlite(move |conn| {
+            conn.execute(
+                "UPDATE commerce_refund_requests SET state='approved',apply_ref=?1,updated_at=?2 WHERE id=?3",
+                params![reference, now, refund_id],
+            )?;
+            Ok(())
+        })
+        .await
     }
 
-    fn mark_apply_failed(&self, refund_id: &str) {
+    async fn mark_apply_failed(&self, refund_id: &str) {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            let _ = pg.block_on(async {
-                sqlx::query("UPDATE commerce_refund_requests SET state='apply_failed',updated_at=$1 WHERE id=$2 AND state='processing'")
-                    .bind(now).bind(refund_id).execute(&pg.pool).await?;
-                Ok::<(), CommerceError>(())
-            });
+            let _ = sqlx::query("UPDATE commerce_refund_requests SET state='apply_failed',updated_at=$1 WHERE id=$2 AND state='processing'")
+                .bind(now)
+                .bind(refund_id)
+                .execute(&pg.pool)
+                .await;
             return;
         }
-        let _ = self.lock().execute(
-            "UPDATE commerce_refund_requests SET state='apply_failed',updated_at=?1 WHERE id=?2 AND state='processing'",
-            params![now, refund_id],
-        );
+        let refund_id = refund_id.to_string();
+        let _ = self
+            .with_sqlite(move |conn| {
+                conn.execute(
+                    "UPDATE commerce_refund_requests SET state='apply_failed',updated_at=?1 WHERE id=?2 AND state='processing'",
+                    params![now, refund_id],
+                )?;
+                Ok::<_, CommerceError>(())
+            })
+            .await;
     }
 
     /// 列出真实对账差异（按 run/batch 过滤）。admin 仅做视图映射。
-    pub fn recon_exceptions_for_admin(
+    pub async fn recon_exceptions_for_admin(
         &self,
         run_id: Option<&str>,
     ) -> Result<Vec<ReconciliationException>> {
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 let rows = sqlx::query("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE ($1::text IS NULL OR run_id=$1) ORDER BY run_id,provider_ref,id")
                     .bind(run_id).fetch_all(&pg.pool).await?;
                 rows.iter().map(recon_from_pg).collect()
-            });
+            };
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE (?1 IS NULL OR run_id=?1) ORDER BY run_id,provider_ref,id")?;
-        let rows = stmt
-            .query_map([run_id], recon_from_sqlite)?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        Ok(rows)
+        let run_id = run_id.map(str::to_string);
+        self.with_sqlite(move |conn| {
+            let mut stmt = conn.prepare("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE (?1 IS NULL OR run_id=?1) ORDER BY run_id,provider_ref,id")?;
+            let rows = stmt
+                .query_map([run_id.as_deref()], recon_from_sqlite)?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// 处理差异：adjusted 走真实 `resolve_exception`（落平账分录）；ignored/matched 只更新差异状态。
-    pub fn resolve_recon_for_admin(
+    pub async fn resolve_recon_for_admin(
         &self,
         actor: &str,
         diff_id: &str,
@@ -674,7 +762,8 @@ impl Commerce {
             ));
         }
         let current = self
-            .recon_exceptions_for_admin(None)?
+            .recon_exceptions_for_admin(None)
+            .await?
             .into_iter()
             .find(|e| e.id == diff_id)
             .ok_or(CommerceError::NotFound)?;
@@ -685,28 +774,36 @@ impl Commerce {
             )));
         }
         if decision == "adjusted" {
-            return self.resolve_exception(
-                actor,
-                diff_id,
-                &format!("admin:adjusted:{actor}"),
-                &format!("admin-recon:{diff_id}"),
-            );
+            return self
+                .resolve_exception(
+                    actor,
+                    diff_id,
+                    &format!("admin:adjusted:{actor}"),
+                    &format!("admin-recon:{diff_id}"),
+                )
+                .await;
         }
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.block_on(async {
+            return {
                 sqlx::query("UPDATE commerce_reconciliation_exceptions SET status=$1,resolved_by=$2,approval_ref=$3 WHERE id=$4 AND status='open'")
                     .bind(decision).bind(actor).bind(format!("admin:{decision}:{now}")).bind(diff_id).execute(&pg.pool).await?;
                 let row = sqlx::query("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE id=$1").bind(diff_id).fetch_optional(&pg.pool).await?.ok_or(CommerceError::NotFound)?;
                 recon_from_pg(&row)
-            });
+            };
         }
-        let conn = self.lock();
-        let changed = conn.execute("UPDATE commerce_reconciliation_exceptions SET status=?1,resolved_by=?2,approval_ref=?3 WHERE id=?4 AND status='open'", params![decision, actor, format!("admin:{decision}:{now}"), diff_id])?;
-        if changed != 1 {
-            return Err(CommerceError::BadInput("差异不能重复处理".into()));
-        }
-        conn.query_row("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE id=?1", [diff_id], recon_from_sqlite).map_err(Into::into)
+        let actor = actor.to_string();
+        let diff_id = diff_id.to_string();
+        let decision = decision.to_string();
+        let approval_ref = format!("admin:{decision}:{now}");
+        self.with_sqlite(move |conn| {
+            let changed = conn.execute("UPDATE commerce_reconciliation_exceptions SET status=?1,resolved_by=?2,approval_ref=?3 WHERE id=?4 AND status='open'", params![&decision, &actor, approval_ref, &diff_id])?;
+            if changed != 1 {
+                return Err(CommerceError::BadInput("差异不能重复处理".into()));
+            }
+            conn.query_row("SELECT id,run_id,provider_ref,local_kind,local_id,amount_minor,currency,reason,status,resolved_by,approval_ref,journal_key,created_at FROM commerce_reconciliation_exceptions WHERE id=?1", [&diff_id], recon_from_sqlite).map_err(Into::into)
+        })
+        .await
     }
 }
 

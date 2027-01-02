@@ -23,8 +23,8 @@ pub(in crate::domain) struct IdemRow {
 /// `(user_id, key)` 已存在，调用方必须走 [`fetch`] 分类（重放/冲突/
 /// 进行中/租约接管）。`ON CONFLICT DO NOTHING` 让并发同键的第二个事务在
 /// 唯一约束上串行后落到冲突分支，而不是报唯一键错误。
-pub(in crate::domain) fn claim_insert(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn claim_insert(
+    conn: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
@@ -40,12 +40,12 @@ pub(in crate::domain) fn claim_insert(
     let inserted = conn.execute(
         &sql,
         params![user_id, key, request_hash, lease_until_ms, now],
-    )?;
+    ).await?;
     Ok(inserted == 1)
 }
 
-pub(in crate::domain) fn fetch(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn fetch(
+    conn: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
@@ -63,7 +63,7 @@ pub(in crate::domain) fn fetch(
                 lease_until_ms: r.get(3)?,
             })
         })
-        .optional()?;
+        .await.optional()?;
     Ok(row)
 }
 
@@ -72,8 +72,8 @@ pub(in crate::domain) fn fetch(
 /// 返回 `true` 表示接管成功（调用方继续执行业务）；`false` 表示被并发
 /// 事务抢先接管（条件 UPDATE 影响 0 行），调用方应退化为 InFlight 让客户端
 /// 稍后重试，而不是覆盖别人的占位。
-pub(in crate::domain) fn takeover(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn takeover(
+    conn: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
@@ -89,14 +89,14 @@ pub(in crate::domain) fn takeover(
     let updated = conn.execute(
         &sql,
         params![user_id, key, request_hash, lease_until_ms, now],
-    )?;
+    ).await?;
     Ok(updated == 1)
 }
 
 /// 业务成功后在**同一事务**内把占位行置为 `done` 并回写首次响应。
 /// 与业务写同提交：事务回滚时占位行一起消失，不会留下"已完成"假象。
-pub(in crate::domain) fn complete(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn complete(
+    conn: &StorageConnection,
     table: &str,
     user_id: &str,
     key: &str,
@@ -106,14 +106,14 @@ pub(in crate::domain) fn complete(
         "UPDATE {table} SET state = 'done', response = ?3, lease_until_ms = 0
          WHERE user_id = ?1 AND key = ?2"
     );
-    conn.execute(&sql, params![user_id, key, response_json])?;
+    conn.execute(&sql, params![user_id, key, response_json]).await?;
     Ok(())
 }
 
 /// 清理过期的 `done` 行（24h TTL）。`in_progress` 行**不删**：它们由租约
 /// 接管逻辑处理，直接删除会让崩溃恢复失去占位依据。两张表共用这一份实现。
-pub(in crate::domain) fn gc(conn: &StorageConnection<'_>, table: &str, cutoff: i64) -> Result<()> {
+pub(in crate::domain) async fn gc(conn: &StorageConnection, table: &str, cutoff: i64) -> Result<()> {
     let sql = format!("DELETE FROM {table} WHERE state = 'done' AND created_at < ?1");
-    conn.execute(&sql, params![cutoff])?;
+    conn.execute(&sql, params![cutoff]).await?;
     Ok(())
 }

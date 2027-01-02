@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::{BindPlatformSessionInput, Session};
 use crate::config::Config;
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use wxlike_platform::extract::{ApiJson, PeerAddr};
 use wxlike_platform::SessionDevice;
 
@@ -128,37 +127,31 @@ pub(in crate::http) async fn login(
         .get("user-agent")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    // 登录里有 argon2 校验 + 会话表写入 + 可能的平台签发：整段进阻塞池（ADR-28）。
-    let reply = offload(move || login_blocking(app, body, ip, user_agent)).await?;
-    Ok(Json(reply))
-}
-
-/// 阻塞池内执行的登录主流程：先过 adminx 本地账号体系，再按需签发平台会话对。
-fn login_blocking(
-    app: Shared,
-    body: LoginBody,
-    ip: String,
-    user_agent: Option<String>,
-) -> Result<LoginReply> {
-    // 1) 先走 adminx 本地账号体系：口令、TOTP、退避、停用、角色都在这一层判定。
-    let (local_session, legacy_token) = app.accounts.login(
-        &body.username,
-        &body.password,
-        body.totp.as_deref(),
-        app.cfg.session_ttl_ms,
-        &ip,
-    )?;
+    // 本地口令/TOTP/会话写入整段进阻塞池；平台签发是原生 async，在池外 await。
+    let ttl_ms = app.cfg.session_ttl_ms;
+    let (local_session, legacy_token) = app
+        .accounts
+        .login(
+            &body.username,
+            &body.password,
+            body.totp.as_deref(),
+            ttl_ms,
+            &ip,
+        )
+        .await?;
     tracing::info!(
         actor = %local_session.actor,
         role = local_session.role.as_str(),
         mfa = local_session.mfa,
         "后台登录"
     );
-    issue_platform_login_reply(&app, local_session, &legacy_token, &ip, user_agent)
+    let reply =
+        issue_platform_login_reply(&app, local_session, &legacy_token, &ip, user_agent).await?;
+    Ok(Json(reply))
 }
 
 /// 平台句柄可用时签发 admin audience 会话对并桥接本地会话；未装配则回退本地会话。
-fn issue_platform_login_reply(
+async fn issue_platform_login_reply(
     app: &Shared,
     local_session: Session,
     legacy_token: &str,
@@ -183,11 +176,13 @@ fn issue_platform_login_reply(
         device_name: user_agent,
         ip: Some(ip.to_string()),
     };
-    let pair = issuer.issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))?;
+    let pair = issuer
+        .issue_admin_pair(&platform_user_id, app.cfg.session_ttl_ms, Some(&device))
+        .await?;
 
     // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
     //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。
-    let _ = app.accounts.logout(legacy_token);
+    let _ = app.accounts.logout(legacy_token).await;
     app.accounts
         .bind_platform_session(&BindPlatformSessionInput {
             account_id: &local_session.account_id,
@@ -198,10 +193,12 @@ fn issue_platform_login_reply(
             sid: &pair.sid,
             platform_user_id: &pair.user_id,
             refresh_token: &pair.refresh_token,
-        })?;
+        })
+        .await?;
     let bridged = app
         .accounts
-        .session(&pair.access_token)?
+        .session(&pair.access_token)
+        .await?
         .unwrap_or(local_session);
     Ok(LoginReply::platform(
         pair.access_token,
@@ -217,8 +214,8 @@ fn issue_platform_login_reply(
 mod tests {
     use super::trusted_client_from_xff;
 
-    #[test]
-    fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
+    #[tokio::test]
+    async fn xff_leftmost_forgery_is_ignored_and_rightmost_used() {
         // 最左是攻击者伪造的 9.9.9.9，最右才是受信代理追加的真实客户端。
         assert_eq!(trusted_client_from_xff("9.9.9.9, 1.2.3.4"), Some("1.2.3.4"));
         assert_eq!(

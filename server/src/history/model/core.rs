@@ -4,17 +4,27 @@ use axum::http::StatusCode;
 use wxlike_core::store::StoredMessage;
 use wxlike_core::{MsgBody, MsgId};
 // #684 3B-2f：群成员事实经 Platform 关系事实端口（rel_* 助手）访问。
-use wxlike_platform::{ConversationAccess, Platform};
+
+use wxlike_platform::{ConversationAccess, Platform, PlatformState};
 
 use super::super::HistoryArchivePort;
 
 /// May `user_id` read conversation `conv_id`? Direct chats: the caller must
 /// be one of the two id halves. Groups: platform membership. This check is
 /// what keeps history/search from becoming a cross-tenant read primitive.
-pub fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool {
+pub async fn authorize_conv(platform: &Platform, user_id: &str, conv_id: &str) -> bool {
     // 规则只有一份（`Platform::may_read_conv`）：媒体下载也要用它，
     // 两处各写一遍迟早漂移。
-    platform.may_read_conv(user_id, conv_id)
+    platform.may_read_conv(user_id, conv_id).await
+}
+
+/// Async handler 入口用的授权闸：群成员关系是同步查库，放到 blocking pool，
+/// 不占 Tokio worker；直聊只是 id 形状判断，原地完成。
+pub async fn authorize_conv_async(platform: &PlatformState, user_id: &str, conv_id: &str) -> bool {
+    if conv_id.starts_with("d-") {
+        return authorize_conv(platform.as_ref(), user_id, conv_id).await;
+    }
+    authorize_conv(platform.as_ref(), user_id, conv_id).await
 }
 
 /// Every conversation whose messages `user_id` may see: their groups plus the
@@ -34,13 +44,16 @@ pub async fn allowed_convs(
     archive: &dyn HistoryArchivePort,
     user_id: &str,
 ) -> Vec<String> {
-    let mut convs = platform.rel_groups_of_user(user_id).unwrap_or_default();
+    let mut convs = platform
+        .rel_groups_of_user(user_id)
+        .await
+        .unwrap_or_default();
     // 与旧实现 `if let Ok(all) = store.list_conversations()` 一致：归档会话列表
     // 故障时不阻断群聊可见性（群成员由 platform 权威裁决），仅跳过直聊补全。
     match archive.list_conversations().await {
         Ok(all) => {
             for conv in all.into_iter().take(MAX_DIRECT_CONV_SCAN) {
-                if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id) {
+                if conv.id.starts_with("d-") && authorize_conv(platform, user_id, &conv.id).await {
                     convs.push(conv.id);
                 }
             }
@@ -225,7 +238,7 @@ pub(crate) struct SendBody {
     /// 文本正文。`kind=="image"` 时可为空（图片走 `media_id`）。
     #[serde(default)]
     pub(crate) text: String,
-    /// 消息种类：`text`（默认）或 `image`。其它值在 handler 层 400。
+    /// 消息种类：`text`（默认）/ `image` / `voice` / `file` / `sticker`。其它值在 handler 层 400。
     #[serde(default)]
     pub(crate) kind: Option<String>,
     /// 图片消息引用的媒体对象 id（`kind=="image"` 时必填）。
@@ -242,6 +255,21 @@ pub(crate) struct SendBody {
     /// 与 `duration_ms` 一起进 voice payload，读回时原样平铺，客户端不得当文本渲染。
     #[serde(default)]
     pub(crate) waveform: Option<Vec<u8>>,
+    /// 文件消息展示名。`kind=="file"` 时必填，不含路径分隔符。
+    #[serde(default)]
+    pub(crate) name: Option<String>,
+    /// 文件字节数。`kind=="file"` 时可选：缺省取媒体对象实际大小，给出则必须一致。
+    #[serde(default)]
+    pub(crate) size: Option<u64>,
+    /// 文件 SHA-256。`kind=="file"` 时可选：缺省取媒体对象 digest，给出则必须一致。
+    #[serde(default)]
+    pub(crate) sha256: Option<String>,
+    /// 表情包名。`kind=="sticker"` 时可选，缺省 `default`。
+    #[serde(default)]
+    pub(crate) pack: Option<String>,
+    /// 表情 id。`kind=="sticker"` 时必填。
+    #[serde(default)]
+    pub(crate) sticker: Option<String>,
     /// 幂等键：同一个键重试会落在**同一条消息**上（msg_id 由它派生）。
     #[serde(default)]
     pub(crate) idempotency_key: Option<String>,
@@ -301,6 +329,33 @@ pub(crate) struct ForwardBody {
     pub(crate) idempotency_key: String,
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct SecretSendBody {
+    pub(crate) peer: String,
+    pub(crate) sender_device: String,
+    pub(crate) pre_key: bool,
+    pub(crate) body: String,
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct ReadReceiptBody {
+    pub(crate) msg_id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct MergeForwardBody {
+    #[serde(default)]
+    pub(crate) items: Vec<serde_json::Value>,
+    /// `msg_ids`（catalog/客户端命令面的 StrList）由服务端从归档取权威快照；
+    /// 直接 HTTP 调用方仍可传 `items` 快照（两条入口同一校验口径）。
+    #[serde(default)]
+    pub(crate) msg_ids: Vec<String>,
+    #[serde(default)]
+    pub(crate) idempotency_key: Option<String>,
+}
+
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct SearchQuery {
     pub(crate) q: String,
@@ -311,37 +366,37 @@ pub(crate) struct SearchQuery {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_msg_id_hex_accepts_32_hex_and_trims_whitespace() {
+    #[tokio::test]
+    async fn parse_msg_id_hex_accepts_32_hex_and_trims_whitespace() {
         let id = parse_msg_id_hex("msg_id", "  0123456789abcdef0123456789abcdef  ").unwrap();
         assert_eq!(id[0], 0x01);
         assert_eq!(id[15], 0xef);
     }
 
-    #[test]
-    fn parse_msg_id_hex_rejects_non_hex_with_400_and_field() {
+    #[tokio::test]
+    async fn parse_msg_id_hex_rejects_non_hex_with_400_and_field() {
         let err = parse_msg_id_hex("msg_id", "zzzz").unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
         assert!(err.1.contains("msg_id"), "错误应带字段名：{}", err.1);
         assert!(err.1.contains("must be hex"), "{}", err.1);
     }
 
-    #[test]
-    fn parse_msg_id_hex_rejects_wrong_byte_length_with_400() {
+    #[tokio::test]
+    async fn parse_msg_id_hex_rejects_wrong_byte_length_with_400() {
         // 16 个 hex 字符 = 8 字节，不是 16 字节定长 MsgId。
         let err = parse_msg_id_hex("msg_id", "0123456789abcdef").unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
         assert!(err.1.contains("must be 16 bytes"), "{}", err.1);
     }
 
-    #[test]
-    fn parse_msg_id_hex_rejects_empty_string() {
+    #[tokio::test]
+    async fn parse_msg_id_hex_rejects_empty_string() {
         let err = parse_msg_id_hex("msg_id", "").unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
     }
 
-    #[test]
-    fn one_message_visibility_hides_expired_secret_and_allows_fresh() {
+    #[tokio::test]
+    async fn one_message_visibility_hides_expired_secret_and_allows_fresh() {
         // ttl=0（非秘密会话）一律放行。
         assert!(one_message_visibility(0, &serde_json::json!({"sent_at_ms": 1})).is_ok());
         // 到期：sent 很早 + 短 ttl → 404（不得经单条接口复活阅后即焚消息）。
@@ -368,8 +423,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn recall_target_authorize_requires_exact_conv_and_author() {
+    #[tokio::test]
+    async fn recall_target_authorize_requires_exact_conv_and_author() {
         // 不存在 → 404。
         assert_eq!(
             recall_target_authorize(None, "d-a~b", "alice")

@@ -9,6 +9,14 @@ use axum::http::StatusCode;
 use axum::Router;
 use serde_json::json;
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(f)
+}
+
 use common::{app, call, platform, req, signup, Recorder};
 use wxlike_platform::{AccountSessions, PlatformError};
 
@@ -374,6 +382,7 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
 
     let pair0 = state
         .issue_admin_session_pair(&uid, 60_000, None)
+        .await
         .expect("issue admin pair");
     assert_eq!(pair0.audience, "admin");
     let sid0 = pair0.sid.clone();
@@ -382,6 +391,7 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     // admin 链旋转：新 access+refresh 仍为 admin、同一 sid。
     let pair1 = state
         .rotate_session_refresh_scoped(&refresh0, "admin")
+        .await
         .expect("rotate admin refresh");
     assert_eq!(pair1.audience, "admin");
     assert_eq!(pair1.sid, sid0, "admin 链旋转必须保持同一 sid");
@@ -390,10 +400,14 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     // #636 P1：用户面会话咽喉只接受 audience='user'，admin access 不得被
     // lookup_token 当成普通用户身份；但新 access 必须落库并挂在同一 sid 上。
     assert!(
-        state.lookup_token(&pair1.access_token).unwrap().is_none(),
+        state
+            .lookup_token(&pair1.access_token)
+            .await
+            .unwrap()
+            .is_none(),
         "admin access 不得通过用户面 lookup_token 认证"
     );
-    let live = state.sessions_of(&uid, &pair1.access_token).unwrap();
+    let live = state.sessions_of(&uid, &pair1.access_token).await.unwrap();
     assert!(
         live.iter().any(|s| s.current && s.sid == sid0),
         "新 admin access 必须落库并保持同一 sid"
@@ -402,6 +416,7 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     // 旧 refresh 首次重放落在宽限内 → 补发（响应死在回程的客户端靠这次自愈）。
     let graced = state
         .rotate_session_refresh_scoped(&refresh0, "admin")
+        .await
         .expect("宽限内重放应补发后继");
     assert_eq!(graced.sid, sid0, "补发沿用同一 sid");
     assert_ne!(
@@ -412,6 +427,7 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     // 第二次重放：宽限已用尽 → 专用 Replayed（不是泛化 Unauthorized），并吊销整链。
     let err = state
         .rotate_session_refresh_scoped(&refresh0, "admin")
+        .await
         .unwrap_err();
     assert!(
         matches!(&err, PlatformError::RefreshReplayed { sid } if sid == &sid0),
@@ -419,12 +435,17 @@ async fn admin_refresh_rotation_keeps_audience_and_sid() {
     );
     // 重放后第一次旋转签发的 access 也被删（sessions 按 user_id+sid 删除）。
     assert!(
-        state.lookup_token(&pair1.access_token).unwrap().is_none(),
+        state
+            .lookup_token(&pair1.access_token)
+            .await
+            .unwrap()
+            .is_none(),
         "重放吊销整链后，新 access 必须失效"
     );
     // 合法后继 refresh 同被吊销，不能再旋转。
     assert!(state
         .rotate_session_refresh_scoped(&pair1.refresh_token, "admin")
+        .await
         .is_err());
 }
 
@@ -434,27 +455,42 @@ async fn replay_revokes_whole_sid_chain_and_admin_user_are_isolated() {
     let app = app(state.clone());
     let (uid, _) = signup(&app, "replayadmin").await;
 
-    let admin0 = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
+    let admin0 = state
+        .issue_admin_session_pair(&uid, 60_000, None)
+        .await
+        .unwrap();
     let admin1 = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
+        .await
         .unwrap();
     let grace = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
+        .await
         .expect("首次重放走宽限补发");
     assert_ne!(grace.refresh_token, admin1.refresh_token);
     let err = state
         .rotate_session_refresh_scoped(&admin0.refresh_token, "admin")
+        .await
         .unwrap_err();
     assert!(matches!(err, PlatformError::RefreshReplayed { .. }));
-    assert!(state.lookup_token(&admin1.access_token).unwrap().is_none());
+    assert!(state
+        .lookup_token(&admin1.access_token)
+        .await
+        .unwrap()
+        .is_none());
     assert!(state
         .rotate_session_refresh_scoped(&admin1.refresh_token, "admin")
+        .await
         .is_err());
 
     // 同一用户的 user 链是另一条 sid，admin 链重放吊销不得牵连。
-    let user0 = state.issue_session_pair(&uid, "user", 60_000).unwrap();
+    let user0 = state
+        .issue_session_pair(&uid, "user", 60_000)
+        .await
+        .unwrap();
     let user1 = state
         .rotate_session_refresh_scoped(&user0.refresh_token, "user")
+        .await
         .unwrap();
     assert_eq!(user1.audience, "user");
     assert_eq!(user1.sid, user0.sid);
@@ -467,13 +503,18 @@ async fn audience_mismatch_does_not_consume_and_user_cannot_become_admin() {
     let (uid, _) = signup(&app, "isolate").await;
 
     // user refresh 不能按 admin 旋转：拒绝且不消费。
-    let user = state.issue_session_pair(&uid, "user", 60_000).unwrap();
+    let user = state
+        .issue_session_pair(&uid, "user", 60_000)
+        .await
+        .unwrap();
     let err = state
         .rotate_session_refresh_scoped(&user.refresh_token, "admin")
+        .await
         .unwrap_err();
     assert!(matches!(err, PlatformError::Unauthorized), "{err:?}");
     let rotated_user = state
         .rotate_session_refresh_scoped(&user.refresh_token, "user")
+        .await
         .unwrap();
     assert_eq!(
         rotated_user.audience, "user",
@@ -481,19 +522,25 @@ async fn audience_mismatch_does_not_consume_and_user_cannot_become_admin() {
     );
 
     // admin refresh 不能按 user 旋转：拒绝且不消费。
-    let admin = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
+    let admin = state
+        .issue_admin_session_pair(&uid, 60_000, None)
+        .await
+        .unwrap();
     let err = state
         .rotate_session_refresh_scoped(&admin.refresh_token, "user")
+        .await
         .unwrap_err();
     assert!(matches!(err, PlatformError::Unauthorized), "{err:?}");
     let rotated_admin = state
         .rotate_session_refresh_scoped(&admin.refresh_token, "admin")
+        .await
         .unwrap();
     assert_eq!(rotated_admin.audience, "admin");
 
     // 非法 audience 字符串 → BadInput（不触碰令牌）。
     let err = state
         .rotate_session_refresh_scoped(&rotated_admin.refresh_token, "root")
+        .await
         .unwrap_err();
     assert!(matches!(err, PlatformError::BadInput(_)), "{err:?}");
 }
@@ -503,7 +550,10 @@ async fn concurrent_rotations_of_one_refresh_only_one_succeeds() {
     let state = platform();
     let app = app(state.clone());
     let (uid, _) = signup(&app, "conc").await;
-    let pair = state.issue_admin_session_pair(&uid, 60_000, None).unwrap();
+    let pair = state
+        .issue_admin_session_pair(&uid, 60_000, None)
+        .await
+        .unwrap();
     let token = pair.refresh_token.clone();
 
     let results = std::thread::scope(|s| {
@@ -511,7 +561,7 @@ async fn concurrent_rotations_of_one_refresh_only_one_succeeds() {
         for _ in 0..2 {
             let st = state.clone();
             let t = token.clone();
-            handles.push(s.spawn(move || st.rotate_session_refresh_scoped(&t, "admin")));
+            handles.push(s.spawn(move || block_on(st.rotate_session_refresh_scoped(&t, "admin"))));
         }
         handles
             .into_iter()

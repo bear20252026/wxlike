@@ -5,9 +5,13 @@ use crate::commerce::model::mask_payout;
 use wxlike_commerce::backoffice::OrderQuery;
 
 impl CommerceService {
-    pub fn open_merchant(&self, id: &str, name: &str, payout: &str) -> Result<Merchant> {
+    pub async fn open_merchant(&self, id: &str, name: &str, payout: &str) -> Result<Merchant> {
         let id = crate::target::check_target(id)?;
-        let m = domain(self.domain.open_merchant(&id, name, &mask_payout(payout)))?;
+        let m = domain(
+            self.domain
+                .open_merchant(&id, name, &mask_payout(payout))
+                .await,
+        )?;
         Ok(Merchant {
             id: m.id,
             name: m.name,
@@ -17,8 +21,8 @@ impl CommerceService {
         })
     }
 
-    pub fn merchants(&self) -> Result<Vec<Merchant>> {
-        Ok(domain(self.domain.merchants())?
+    pub async fn merchants(&self) -> Result<Vec<Merchant>> {
+        Ok(domain(self.domain.merchants().await)?
             .into_iter()
             .map(|m| Merchant {
                 id: m.id,
@@ -30,20 +34,28 @@ impl CommerceService {
             .collect())
     }
 
-    pub fn orders(&self, scope: &MerchantScope, filter: &OrderFilter) -> Result<Paged<Order>> {
+    pub async fn orders(
+        &self,
+        scope: &MerchantScope,
+        filter: &OrderFilter,
+    ) -> Result<Paged<Order>> {
         let limit = page_limit(filter.limit);
         let offset = filter.offset.unwrap_or(0).max(0);
         let scope_merchant = match scope {
             MerchantScope::All => None,
             MerchantScope::Only(id) => Some(id.clone()),
         };
-        let page = domain(self.domain.merchant_orders(&OrderQuery {
-            scope_merchant,
-            merchant_id: filter.merchant_id.clone(),
-            state: filter.state.clone(),
-            limit: limit as usize,
-            offset,
-        }))?;
+        let page = domain(
+            self.domain
+                .merchant_orders(&OrderQuery {
+                    scope_merchant,
+                    merchant_id: filter.merchant_id.clone(),
+                    state: filter.state.clone(),
+                    limit: limit as usize,
+                    offset,
+                })
+                .await,
+        )?;
         Ok(Paged {
             total: page.total as i64,
             limit: page.limit as i64,
@@ -52,16 +64,16 @@ impl CommerceService {
         })
     }
 
-    pub fn order(&self, scope: &MerchantScope, id: &str) -> Result<Option<Order>> {
+    pub async fn order(&self, scope: &MerchantScope, id: &str) -> Result<Option<Order>> {
         let id = crate::target::check_target(id)?;
         let scope_merchant = match scope {
             MerchantScope::All => None,
             MerchantScope::Only(m) => Some(m.as_str()),
         };
-        Ok(domain(self.domain.merchant_order(scope_merchant, &id))?.map(to_order))
+        Ok(domain(self.domain.merchant_order(scope_merchant, &id).await)?.map(to_order))
     }
 
-    pub fn issue_card(
+    pub async fn issue_card(
         &self,
         actor: &str,
         role: Role,
@@ -72,18 +84,18 @@ impl CommerceService {
     ) -> Result<Card> {
         auth::require(role, Resource::Merchant, Action::Write)?;
         let merchant_id = crate::target::check_target(merchant_id)?;
-        let card = domain(
+        let card = to_card(domain(
             self.domain
-                .issue_merchant_card(&merchant_id, title, face_value_cents),
-        )?;
-        let card = to_card(card);
+                .issue_merchant_card(&merchant_id, title, face_value_cents)
+                .await,
+        )?);
         self.audit.append(Draft::new(actor, role.as_str(), "commerce.issue_card", "card", &card.id)
             .reason("发行卡券").trace(trace)
-            .after(serde_json::json!({"merchant_id": card.merchant_id, "face_value_cents": card.face_value_cents})))?;
+            .after(serde_json::json!({"merchant_id": card.merchant_id, "face_value_cents": card.face_value_cents}))).await?;
         Ok(card)
     }
 
-    pub fn redeem_card(
+    pub async fn redeem_card(
         &self,
         actor: &str,
         role: Role,
@@ -94,29 +106,31 @@ impl CommerceService {
         auth::require(role, Resource::Merchant, Action::Write)?;
         let card_id = crate::target::check_target(card_id)?;
         let order_id = crate::target::check_target(order_id)?;
-        let face = domain(self.domain.merchant_cards(None))?
+        let face = domain(self.domain.merchant_cards(None).await)?
             .into_iter()
             .find(|c| c.id == card_id)
             .map(|c| c.face_value_cents)
             .unwrap_or(0);
-        domain(self.domain.redeem_merchant_card(&card_id, &order_id))?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "commerce.redeem_card",
-                "card",
-                &card_id,
+        domain(self.domain.redeem_merchant_card(&card_id, &order_id).await)?;
+        self.audit
+            .append(
+                Draft::new(
+                    actor,
+                    role.as_str(),
+                    "commerce.redeem_card",
+                    "card",
+                    &card_id,
+                )
+                .reason("核销卡券")
+                .trace(trace)
+                .after(serde_json::json!({"order_id": order_id, "amount_cents": face})),
             )
-            .reason("核销卡券")
-            .trace(trace)
-            .after(serde_json::json!({"order_id": order_id, "amount_cents": face})),
-        )?;
+            .await?;
         Ok(face)
     }
 
-    pub fn cards(&self, merchant_id: Option<&str>) -> Result<Vec<Card>> {
-        Ok(domain(self.domain.merchant_cards(merchant_id))?
+    pub async fn cards(&self, merchant_id: Option<&str>) -> Result<Vec<Card>> {
+        Ok(domain(self.domain.merchant_cards(merchant_id).await)?
             .into_iter()
             .map(to_card)
             .collect())

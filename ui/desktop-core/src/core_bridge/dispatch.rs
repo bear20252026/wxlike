@@ -319,6 +319,7 @@ pub(crate) fn call_router<R: tauri::Runtime>(
     match req.action_id.as_str() {
         "call.state" => act_call_state(app, state, core, req),
         "call.start" => act_call_start(app, state, core, req),
+        "call.livekit_token" => act_call_livekit_token(app, state, core, req),
         "call.join" => act_call_join(app, state, core, req),
         "call.leave" => act_call_leave(app, state, core, req),
         "call.mute" => act_call_mute(app, state, core, req),
@@ -360,7 +361,6 @@ pub(crate) fn video_router<R: tauri::Runtime>(
     }
 }
 
-
 /// 已归档的通话/RTC 控制面（#673 服务端 `/api/calls*`、`/api/recordings` 已退场）。
 ///
 /// 保留路由臂只为让 capabilities 的 STUBBED_ACTIONS 与实际路由一致；所有动作都
@@ -372,15 +372,29 @@ pub(crate) fn g09_calls_router<R: tauri::Runtime>(
     req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     match req.action_id.as_str() {
-        "call.invite" | "call.accept" | "call.reject" | "call.cancel" | "call.end"
-        | "call.session.state" | "call.records.list" | "call.track.mute"
-        | "call.track.switch" | "call.camera" | "call.track.list" | "rtc.device.list"
-        | "rtc.e2ee.status" | "rtc.device.select"
-        | "rtc.turn.credentials" | "rtc.e2ee.key.rotate" | "rtc.recording.request"
-        | "rtc.recording.consent" | "rtc.recording.stop" | "call.live.watch"
-        | "live.watch" | "call.live.leave" | "call.live.stop" => {
-            act_g09_archived(app, state, core, req)
-        }
+        "call.invite"
+        | "call.accept"
+        | "call.reject"
+        | "call.cancel"
+        | "call.end"
+        | "call.session.state"
+        | "call.records.list"
+        | "call.track.mute"
+        | "call.track.switch"
+        | "call.camera"
+        | "call.track.list"
+        | "rtc.device.list"
+        | "rtc.e2ee.status"
+        | "rtc.device.select"
+        | "rtc.turn.credentials"
+        | "rtc.e2ee.key.rotate"
+        | "rtc.recording.request"
+        | "rtc.recording.consent"
+        | "rtc.recording.stop"
+        | "call.live.watch"
+        | "live.watch"
+        | "call.live.leave"
+        | "call.live.stop" => act_g09_archived(app, state, core, req),
         _ => Err(unrouted(req)),
     }
 }

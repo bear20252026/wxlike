@@ -37,7 +37,7 @@
 //! 路径（端口 + server handler），不得只在具体类型上留死方法。
 //! 仍留后续批次：W1d/W1c 接线。
 
-use sqlx::postgres::{PgConnection, PgPool, PgPoolOptions};
+use sqlx::postgres::{PgConnection, PgPool};
 use sqlx::Row;
 
 use crate::model::{
@@ -55,9 +55,6 @@ const MAIL_COLS: &str = "seq, msg_id, sender, type_id, payload, sent_at_ms, with
 
 /// 会话列表预览长度上限，与 SQLite `PREVIEW_MAX_CHARS` 保持一致。
 const PREVIEW_MAX_CHARS: usize = 120;
-
-/// 连接池上限：服务端单实例的消息写并发由池容量兜底，避免无限建连。
-const MAX_POOL_CONNECTIONS: u32 = 10;
 
 /// `fetch` 单次拉取上限（对齐 SQLite clamp 1..=1000）。
 const FETCH_AFTER_MAX: i64 = 1000;
@@ -108,22 +105,32 @@ pub type PgResult<T> = std::result::Result<T, PgMessageError>;
 #[derive(Clone)]
 pub struct PgMessageStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgMessageStore {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(MAX_POOL_CONNECTIONS)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self::from_shared(
+            wxlike_pg_runtime::SharedPg::connect(url).await?,
+        ))
+    }
+
+    /// 从组合根显式注入的共享句柄构造（同时持有运行时生命周期）。
+    pub fn from_shared(shared: wxlike_pg_runtime::SharedPg) -> Self {
+        let pool = shared.pool().clone();
+        Self {
+            pool,
+            _shared: Some(shared),
+        }
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试做断言与清理。
@@ -844,8 +851,15 @@ mod tests {
 
     #[test]
     fn now_i64_is_non_negative_and_saturated() {
+        // 不比较两次 now_ms() 的瞬时相等：毫秒边界上第二次采样会前进 1ms，
+        // Windows CI 曾因此偶发 left=...380 / right=...381。用采样区间包住即可。
+        let start = wxlike_core::types::now_ms();
         let now = now_i64();
+        let end = wxlike_core::types::now_ms();
         assert!(now >= 0, "epoch ms 绑定值不得为负: {now}");
-        assert_eq!(now, saturating_i64(wxlike_core::types::now_ms()));
+        assert!(
+            now >= saturating_i64(start) && now <= saturating_i64(end),
+            "now_i64 必须落在采样区间 [{start}, {end}] 内，实际 {now}"
+        );
     }
 }

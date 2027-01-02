@@ -5,7 +5,7 @@
 
 * ``contracts/common/entries.schema.json`` 的冻结字段要求；
 * ``composition/platform-matrix.json`` 的能力类 × 平台支持矩阵；
-* ``docs/full-platform-delivery/entry_seed.csv`` 的 331 个种子；
+* ``composition/entry_seed.csv`` 的 331 个种子；
 
 做可执行对账。这是 G00-01「入口 ID 唯一、产品入口无未分配项、map 枚举有记录、
 unsupported 能力必须有替代路径」的离线门禁；与 ci/jobs/contract/check_contracts.py
@@ -32,7 +32,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 ENTRIES = ROOT / "composition" / "entries.json"
 MATRIX = ROOT / "composition" / "platform-matrix.json"
-SEED_CSV = ROOT / "docs" / "full-platform-delivery" / "entry_seed.csv"
+SEED_CSV = ROOT / "composition" / "entry_seed.csv"
 
 REQUIRED_ENTRY_FIELDS = {
     "entry_id", "scope", "platform_design", "page_id", "component",

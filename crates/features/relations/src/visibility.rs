@@ -117,22 +117,24 @@ const FRIEND_IN_GROUP_SQL: &str =
 ///
 /// 服务朋友圈单条详情的 `groups` 受众授权（原 `repo::moments::friend_group_contains`）。
 /// 与列表片段 [`friend_group_exists`] 同一条方向规则；`exec` 由调用方提供
-/// （rusqlite 直连或平台 `StorageSqlExec`）。
-pub fn friend_in_group_via<E: RelExec + ?Sized>(
+/// （rusqlite 直连或平台 平台异步 RelExec 适配器）。
+pub async fn friend_in_group_via<E: RelExec + ?Sized>(
     exec: &E,
     author: &str,
     viewer: &str,
     group: &str,
 ) -> Result<bool> {
-    let row = exec.query(
-        FRIEND_IN_GROUP_SQL,
-        &[
-            RelParam::Text(author.to_string()),
-            RelParam::Text(viewer.to_string()),
-            RelParam::Text(group.to_string()),
-        ],
-        &[RelKind::Int],
-    )?;
+    let row = exec
+        .query(
+            FRIEND_IN_GROUP_SQL,
+            &[
+                RelParam::Text(author.to_string()),
+                RelParam::Text(viewer.to_string()),
+                RelParam::Text(group.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?;
     Ok(row.is_some())
 }
 
@@ -152,8 +154,8 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn fragment_builders_emit_backend_neutral_text() {
+    #[tokio::test]
+    async fn fragment_builders_emit_backend_neutral_text() {
         let blocked = blocked_either_not_exists("?1", "m.author");
         assert!(blocked.contains("NOT EXISTS"));
         assert!(blocked.contains("FROM blocks rel_block"));
@@ -187,8 +189,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn friend_in_group_via_matches_author_to_viewer_direction() {
+    #[tokio::test]
+    async fn friend_in_group_via_matches_author_to_viewer_direction() {
         let conn = db();
         conn.execute_batch("ALTER TABLE friends ADD COLUMN friend_group TEXT NOT NULL DEFAULT '';")
             .unwrap();
@@ -197,23 +199,25 @@ mod tests {
         seed_friend(&conn, "b", "a", "close");
 
         // 作者 a 把 b 标在 close：命中。
-        assert!(friend_in_group_via(&conn, "a", "b", "close").unwrap());
+        assert!(friend_in_group_via(&conn, "a", "b", "close").await.unwrap());
         // 分组名不匹配：不命中。
-        assert!(!friend_in_group_via(&conn, "a", "b", "work").unwrap());
+        assert!(!friend_in_group_via(&conn, "a", "b", "work").await.unwrap());
         // a→c 存在但分组为空，查 close 不命中。
-        assert!(!friend_in_group_via(&conn, "a", "c", "close").unwrap());
+        assert!(!friend_in_group_via(&conn, "a", "c", "close").await.unwrap());
         // 方向隔离：c→a 没有好友行，即使 a→c 存在也不算。
-        assert!(!friend_in_group_via(&conn, "c", "a", "close").unwrap());
+        assert!(!friend_in_group_via(&conn, "c", "a", "close").await.unwrap());
         // 反向行 b→a 分组 close：b 作为 author、a 作为 viewer 命中。
-        assert!(friend_in_group_via(&conn, "b", "a", "close").unwrap());
+        assert!(friend_in_group_via(&conn, "b", "a", "close").await.unwrap());
         // 空分组精确匹配空串行。
-        assert!(friend_in_group_via(&conn, "a", "c", "").unwrap());
+        assert!(friend_in_group_via(&conn, "a", "c", "").await.unwrap());
         // 完全不存在的好友方向。
-        assert!(!friend_in_group_via(&conn, "a", "zzz", "close").unwrap());
+        assert!(!friend_in_group_via(&conn, "a", "zzz", "close")
+            .await
+            .unwrap());
     }
 
-    #[test]
-    fn fragments_compose_into_correlated_feed_query() {
+    #[tokio::test]
+    async fn fragments_compose_into_correlated_feed_query() {
         let conn = db();
         conn.execute_batch("ALTER TABLE friends ADD COLUMN friend_group TEXT NOT NULL DEFAULT '';")
             .unwrap();

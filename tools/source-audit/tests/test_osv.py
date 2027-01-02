@@ -29,11 +29,11 @@ class OsvTransportTest(unittest.TestCase):
             requests.extend(queries)
             return response({"results": [{} for _ in queries]})
 
-        inventory = {"same-name": {"1.0": {"rust-root", "desktop-web", "mobile"}}, "debian": {"bookworm": {"infra"}}}
+        inventory = {"same-name": {"1.0": {"rust-root", "desktop-web"}}, "debian": {"bookworm": {"infra"}}}
         with patch.object(advisories.urllib.request, "urlopen", side_effect=send):
             scanned = advisories._fetch_osv(inventory, 1)
-        self.assertEqual({q["package"]["ecosystem"] for q in requests}, {"crates.io", "npm", "Pub"})
-        self.assertEqual(len(scanned["index"]), 3)
+        self.assertEqual({q["package"]["ecosystem"] for q in requests}, {"crates.io", "npm"})
+        self.assertEqual(len(scanned["index"]), 2)
         self.assertTrue(all(q["package"]["name"] == "same-name" for q in requests))
 
     def test_only_pending_queries_are_paginated(self):

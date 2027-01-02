@@ -1,4 +1,5 @@
-//! 通话信令域：`POST /api/call/invite` 与 `accept/decline/hangup`、`GET /api/call/ice`。
+//! 通话信令域：`POST /api/call/invite` 与 `accept/decline/hangup`、`GET /api/call/ice`，
+//! 以及 LiveKit 入房凭证 `POST /api/call/{conv}/livekit-token`。
 //!
 //! 由 `client/mod.rs` 按职责机械拆出；方法签名、`#[uniffi::export]` 与导出面不变。
 //!
@@ -7,12 +8,13 @@
 //! 401 由 Kotlin 侧 `SessionExecutor.withSessionRetry` 捕获 `CoreFailure.Unauthorized`
 //! → 统一 FFI `refresh_session()` → 重试原请求恰好一次，本模块不另造第二套刷新。
 //!
-//! 边界：当前服务端没有媒体通道（无 SFU/TURN/DTLS-SRTP），这里只做真实信令；
-//! `ice` 返回 `enabled=false` 时壳侧保持占位，绝不伪造接通计时或视频画面。
+//! 边界：媒体面由 LiveKit sidecar 承载，本模块签发入房凭证但不内嵌客户端 SDK；
+//! 壳侧需把 `url/token` 交给 LiveKit 客户端。TURN 未配置时 `ice` 返回
+//! `enabled=false`，壳侧保持占位，绝不伪造接通计时或视频画面。
 
 use super::panic_guard::catch_result;
 use super::*;
-use crate::types::{FfiCallIceInfo, FfiCallSession};
+use crate::types::{FfiCallIceInfo, FfiCallSession, FfiLiveKitToken};
 
 /// RFC 3986 路径段百分号编码：仅保留 unreserved 字符 `A-Za-z0-9-._~`，
 /// 其余按 UTF-8 字节编码为大写 `%XX`；空格编码为 `%20`（不使用表单编码的 `+`）。
@@ -93,6 +95,19 @@ fn map_call_ice(value: &Value) -> FfiCallIceInfo {
     }
 }
 
+/// `POST /api/call/{conv}/livekit-token` 响应 → FFI 记录。
+fn map_livekit_token(value: &Value) -> FfiLiveKitToken {
+    FfiLiveKitToken {
+        url: call_str(value, "url"),
+        token: call_str(value, "token"),
+        room: call_str(value, "room"),
+        identity: call_str(value, "identity"),
+        device: call_str(value, "device"),
+        expires_at_ms: call_i64(value, "expires_at_ms"),
+        engine: call_str(value, "engine"),
+    }
+}
+
 #[uniffi::export]
 impl WxlikeClient {
     /// 主叫发起通话：`POST /api/call/invite`，body `{callee_id, kind, conv_id?}`。
@@ -132,6 +147,30 @@ impl WxlikeClient {
     /// 任一方挂断：`POST /api/call/{id}/hangup`（振铃期按角色记取消/拒绝）。
     pub fn call_hangup(&self, call_id: String) -> Result<FfiCallSession, WxlikeError> {
         self.call_action(&call_id, "hangup")
+    }
+
+    /// LiveKit 入房凭证：`POST /api/call/{scene}/livekit-token`，body `{device_id}`。
+    ///
+    /// 服务端需启用 `WXLIKE_RTC_ENGINE=livekit`；str0m 房间返回 409（`detail` 保留），
+    /// 401 仍由壳侧统一刷新重试。token 只回传给调用方，不写本地存储。
+    pub fn call_livekit_token(
+        &self,
+        conv_id: String,
+        device_id: String,
+    ) -> Result<FfiLiveKitToken, WxlikeError> {
+        catch_result(|| {
+            let conv = encode_path_segment(&conv_id);
+            let body = json!({ "device_id": device_id });
+            let reply = self
+                .http()
+                .expect_json(
+                    "POST",
+                    &format!("/api/call/{conv}/livekit-token"),
+                    Some(&body),
+                )
+                .map_err(|err| classify(&err))?;
+            Ok(map_livekit_token(&reply))
+        })
     }
 
     /// ICE/TURN 探测：`GET /api/call/ice`（幂等读，壳侧同样可经 SessionExecutor 包装）。
@@ -228,5 +267,25 @@ mod tests {
         assert_eq!(disabled.reason.as_deref(), Some("turn_not_configured"));
         assert!(disabled.uris.is_empty());
         assert_eq!(disabled.credential_endpoint, None);
+    }
+
+    #[test]
+    fn map_livekit_token_reads_issued_fields() {
+        let token = map_livekit_token(&json!({
+            "url": "wss://livekit.example.test",
+            "token": "a.b.c",
+            "room": "call-1",
+            "identity": "u1",
+            "device": "android-101",
+            "expires_at_ms": 1_700_000_060_000_i64,
+            "engine": "livekit"
+        }));
+        assert_eq!(token.url, "wss://livekit.example.test");
+        assert_eq!(token.token, "a.b.c");
+        assert_eq!(token.room, "call-1");
+        assert_eq!(token.identity, "u1");
+        assert_eq!(token.device, "android-101");
+        assert_eq!(token.expires_at_ms, 1_700_000_060_000);
+        assert_eq!(token.engine, "livekit");
     }
 }

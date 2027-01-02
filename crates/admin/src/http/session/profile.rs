@@ -7,7 +7,6 @@ use serde::Deserialize;
 
 use crate::auth::AdminAuth;
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::super::Shared;
@@ -19,15 +18,13 @@ pub(in crate::http) async fn me(
     // 再叠加 adminx 本地的 MFA/写权限闸门；两者缺一不可。
     _admin_session: wxlike_api::AdminSession,
 ) -> Result<Json<serde_json::Value>> {
-    let (session, account, sla) = offload(move || {
-        let session = incoming.writer()?.clone();
-        let account = app
-            .accounts
-            .account(&session.actor)?
-            .ok_or(AdminError::NotFound)?;
-        Ok((session, account, app.cfg.report_sla_ms))
-    })
-    .await?;
+    let session = incoming.writer()?.clone();
+    let account = app
+        .accounts
+        .account(&session.actor)
+        .await?
+        .ok_or(AdminError::NotFound)?;
+    let sla = app.cfg.report_sla_ms;
     Ok(Json(serde_json::json!({
         "session": session,
         "account": account,
@@ -55,21 +52,20 @@ pub(in crate::http) async fn totp_enroll(
     incoming: AdminAuth,
     ApiJson(body): ApiJson<EnrollBody>,
 ) -> Result<Json<serde_json::Value>> {
-    let (actor, secret) = offload(move || {
-        let session = incoming.writer()?;
-        // 不可无凭据覆盖既有 MFA：服务端按"是否已绑定"决定是否校验密码/旧码。
-        let secret = app.accounts.totp_enroll_verified(
+    let session = incoming.writer()?;
+    // 不可无凭据覆盖既有 MFA：服务端按"是否已绑定"决定是否校验密码/旧码。
+    let secret = app
+        .accounts
+        .totp_enroll_verified(
             &session.actor,
             body.password.as_deref(),
             body.old_code.as_deref(),
-        )?;
-        Ok((session.actor.clone(), secret))
-    })
-    .await?;
+        )
+        .await?;
     // 密钥只在这一次响应里出现；之后任何接口都只说"已配置"。
     Ok(Json(serde_json::json!({
         "secret": secret,
-        "otpauth": format!("otpauth://totp/wxlike-admin:{}?secret={}&issuer=wxlike-admin", actor, secret),
+        "otpauth": format!("otpauth://totp/wxlike-admin:{}?secret={}&issuer=wxlike-admin", session.actor, secret),
         "next": "POST /api/me/totp/confirm {code} 激活；激活后重新登录才会拿到可写的会话",
     })))
 }
@@ -82,11 +78,10 @@ pub(in crate::http) async fn totp_confirm(
     incoming: AdminAuth,
     ApiJson(body): ApiJson<CodeBody>,
 ) -> Result<Json<serde_json::Value>> {
-    offload(move || {
-        let session = incoming.writer()?;
-        app.accounts.totp_confirm(&session.actor, &body.code)
-    })
-    .await?;
+    let session = incoming.writer()?;
+    app.accounts
+        .totp_confirm(&session.actor, &body.code)
+        .await?;
     Ok(Json(serde_json::json!({
         "mfa_enabled": true,
         "next": "重新登录（带动态码）才会得到 mfa=true 的会话，那才能写",
@@ -98,10 +93,9 @@ pub(in crate::http) async fn totp_disable(
     incoming: AdminAuth,
     ApiJson(body): ApiJson<CodeBody>,
 ) -> Result<StatusCode> {
-    offload(move || {
-        let session = incoming.writer()?;
-        app.accounts.totp_disable(&session.actor, &body.code)
-    })
-    .await?;
+    let session = incoming.writer()?;
+    app.accounts
+        .totp_disable(&session.actor, &body.code)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

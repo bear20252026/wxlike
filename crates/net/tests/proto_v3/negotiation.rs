@@ -4,23 +4,20 @@
 use super::*;
 
 #[tokio::test]
-async fn v3_negotiates_and_a_v2_peer_is_left_alone() {
+async fn legacy_hello_without_clienthello_is_rejected_with_a_reason() {
     let hub = hub_with(Limits::default(), false).await;
-    // v3: the second ack frame carries the device and the version
-    let mut v3 = Peer::attach(&hub);
-    hello_v3(&mut v3, "carol", "dev-carol-1", &[Capability::StoredAck]).await;
-
-    // v2 on the same hub: only HelloAck, never an Auth frame
-    let mut v2 = Peer::attach(&hub);
-    hello_v2(&mut v2, "dave").await;
-    let late = {
-        let read = framing::read_frame(&mut v2.from_hub);
-        tokio::time::timeout(Duration::from_millis(300), read).await
-    };
-    assert!(
-        late.is_err(),
-        "a v2 peer must not be fed v3 downlink frames"
-    );
+    let mut peer = Peer::attach(&hub);
+    peer.send(&WireFrame::Hello {
+        token: "dave".into(),
+    })
+    .await;
+    match peer.next().await.expect("rejection") {
+        WireFrame::HelloReject { reason } => {
+            assert!(reason.contains("ClientHello"), "{reason}")
+        }
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+    assert!(peer.next().await.is_none(), "拒绝后必须断开");
     hub.shutdown().await;
 }
 
@@ -47,19 +44,20 @@ async fn an_unknown_protocol_version_is_refused_with_a_reason() {
 }
 
 #[tokio::test]
-async fn a_v3_frame_on_a_v2_connection_closes_instead_of_silently_working() {
+async fn a_legacy_v2_clienthello_is_refused_with_the_declared_version() {
     let hub = hub_with(Limits::default(), false).await;
     let mut peer = Peer::attach(&hub);
-    hello_v2(&mut peer, "mallory").await;
-    peer.send(&WireFrame::Ack {
-        conv_id: "dm".into(),
-        stored_cursor: 9,
+    peer.send(&WireFrame::ClientHello {
+        device_id: "dev-old".into(),
+        protocol: 2,
+        caps: 0,
     })
     .await;
-    assert!(
-        peer.next().await.is_none(),
-        "protocol error must end the session"
-    );
+    match peer.next().await.expect("rejection") {
+        WireFrame::HelloReject { reason } => assert!(reason.contains("2"), "{reason}"),
+        other => panic!("expected a rejection, got {other:?}"),
+    }
+    assert!(peer.next().await.is_none(), "拒绝后必须断开");
     hub.shutdown().await;
 }
 

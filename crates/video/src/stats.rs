@@ -24,9 +24,9 @@ use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use wxlike_api::{ApiError, ApiJson, ApiResult};
+use wxlike_sqlstore::{params, Connection, OptionalExtension};
 
 use crate::{timing::constant_time_eq, VideoState, VideoStore};
 
@@ -162,8 +162,8 @@ impl std::fmt::Display for WatchError {
 
 impl std::error::Error for WatchError {}
 
-impl From<rusqlite::Error> for WatchError {
-    fn from(err: rusqlite::Error) -> Self {
+impl From<wxlike_sqlstore::Error> for WatchError {
+    fn from(err: wxlike_sqlstore::Error) -> Self {
         Self::Store(err.into())
     }
 }
@@ -331,6 +331,9 @@ impl WatchLimiter {
     }
 
     /// 计入一条事件前先查上限。`seed` 只在该视频第一次出现时调用一次。
+    /// 生产路径直接用 [`Self::note_event_count`]（库外先数清条数再喂内存限流器）；
+    /// 本闭包播种变体只保留给限流单元测试。
+    #[cfg(test)]
     fn note_event(
         &self,
         video_id: &str,
@@ -391,7 +394,7 @@ impl WatchLimiter {
     }
 
     /// 每小时最多清一次过期事件。
-    fn maybe_prune(&self, conn: &rusqlite::Connection) {
+    async fn maybe_prune(&self, conn: &Connection) {
         let now = wxlike_core::types::now_ms() as i64;
         let last = self.last_prune_ms.load(Ordering::Relaxed);
         if last != 0 && now.saturating_sub(last) < PRUNE_INTERVAL_MS {
@@ -399,10 +402,13 @@ impl WatchLimiter {
         }
         self.last_prune_ms.store(now, Ordering::Relaxed);
         let cutoff = now.saturating_sub(self.retention_days.saturating_mul(DAY_MS));
-        match conn.execute(
-            "DELETE FROM watch_events WHERE created_at < ?1",
-            params![cutoff],
-        ) {
+        match conn
+            .execute(
+                "DELETE FROM watch_events WHERE created_at < ?1",
+                params![cutoff],
+            )
+            .await
+        {
             Ok(0) => {}
             Ok(n) => tracing::info!(deleted = n, "清理过期观看事件"),
             Err(err) => tracing::warn!(error = %err, "清理过期观看事件失败"),
@@ -411,12 +417,7 @@ impl WatchLimiter {
 }
 
 /// 冲突时只取 id；拿不到就交给调用方报 500，不要在这里猜。
-fn watch_id_of(
-    c: &rusqlite::Connection,
-    video_id: &str,
-    viewer: &str,
-    event_id: &str,
-) -> Option<i64> {
+async fn watch_id_of(c: &Connection, video_id: &str, viewer: &str, event_id: &str) -> Option<i64> {
     c.query_row(
         "SELECT id FROM watch_events
          WHERE video_id = ?1 AND viewer = ?2 AND event_id = ?3
@@ -424,6 +425,7 @@ fn watch_id_of(
         params![video_id, viewer, event_id],
         |row| row.get(0),
     )
+    .await
     .ok()
 }
 
@@ -432,7 +434,8 @@ impl VideoStore {
     ///
     /// 顺序是刻意的：先认幂等键，再限流，最后才落库。客户端重试被去重时
     /// **不消耗**限流令牌，否则网络抖动会把正常用户挡在门外。
-    pub fn record_watch(
+    /// PG 后端走原生 async 仓储；SQLite 走统一 async SQL 端口。
+    pub async fn record_watch(
         &self,
         video_id: &str,
         event: &WatchEvent,
@@ -441,15 +444,25 @@ impl VideoStore {
         if !self.contains(video_id) {
             return Err(WatchError::UnknownVideo);
         }
+        if let Some(pg) = self.pg() {
+            return self
+                .record_watch_pg(video_id, event, pg, viewer, session_id, event_id)
+                .await;
+        }
         if !event_id.is_empty() {
-            if let Some(existing) = self.watch_by_event_id(video_id, &viewer, &event_id)? {
+            if let Some(existing) = self
+                .watch_by_event_id_sqlite(video_id, &viewer, &event_id)
+                .await?
+            {
                 return Ok(existing);
             }
         }
         self.watch_limiter().check_viewer(&viewer)?;
         self.watch_limiter().check_video(video_id)?;
         let now = wxlike_core::types::now_ms() as i64;
-        let event_id = self.insert_watch(video_id, &viewer, &session_id, &event_id, event, now)?;
+        let event_id = self
+            .insert_watch_sqlite(video_id, &viewer, &session_id, &event_id, event, now)
+            .await?;
         Ok(WatchEventRecord {
             event_id,
             viewer,
@@ -459,51 +472,43 @@ impl VideoStore {
     }
 
     /// 幂等键命中时把**原来那条**原样回执，客户端看到的是同一个 event_id。
-    fn watch_by_event_id(
+    async fn watch_by_event_id_sqlite(
         &self,
         video_id: &str,
         viewer: &str,
         event_id: &str,
     ) -> Result<Option<WatchEventRecord>, WatchError> {
-        let db = self.db().map_err(WatchError::Store)?;
-        let c = db.c();
-        let mut stmt = c.prepare(
-            "SELECT id, session_id, created_at FROM watch_events
+        let db = self.db().await.map_err(WatchError::Store)?;
+        let conn = db.conn();
+        let row = conn
+            .query_row(
+                "SELECT id, session_id, created_at FROM watch_events
                  WHERE video_id = ?1 AND viewer = ?2 AND event_id = ?3
                  LIMIT 1",
-        )?;
-        let mut rows = stmt.query(params![video_id, viewer, event_id])?;
-        let mut found = None;
-        if let Some(row) = rows.next()? {
-            found = Some(WatchEventRecord {
-                event_id: row.get(0)?,
+                params![video_id, viewer, event_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .await
+            .optional()?;
+        Ok(
+            row.map(|(event_id, session_id, recorded_at_ms)| WatchEventRecord {
+                event_id,
                 viewer: viewer.to_string(),
-                session_id: row.get(1)?,
-                recorded_at_ms: row.get(2)?,
-            });
-        }
-        Ok(found)
+                session_id,
+                recorded_at_ms,
+            }),
+        )
     }
 
-    /// 上限检查要在同一条连接里数：数的是"库里已有多少条"，不是内存猜测。
-    fn check_event_budget(
-        &self,
-        video_id: &str,
-        c: &rusqlite::Connection,
-    ) -> Result<(), WatchError> {
-        self.watch_limiter().note_event(video_id, || {
-            let n: i64 = c.query_row(
-                "SELECT COUNT(*) FROM watch_events WHERE video_id = ?1",
-                params![video_id],
-                |row| row.get(0),
-            )?;
-            Ok(n.max(0) as u64)
-        })
-    }
-
-    /// 一次持锁完成 INSERT + last_insert_rowid：分两次取锁的话，中间别人插过
-    /// 一行，回执里的 event_id 就不是自己那条了。
-    fn insert_watch(
+    /// 一次完成 INSERT + last_insert_rowid：分两次的话，中间别人插过一行，
+    /// 回执里的 event_id 就不是自己那条了。
+    async fn insert_watch_sqlite(
         &self,
         video_id: &str,
         viewer: &str,
@@ -512,42 +517,49 @@ impl VideoStore {
         event: &WatchEvent,
         now: i64,
     ) -> Result<i64, WatchError> {
-        let db = self.db().map_err(WatchError::Store)?;
-        let c = db.c();
-        self.check_event_budget(video_id, &c)?;
-        self.watch_limiter().maybe_prune(&c);
-        let stored = c.execute(
-            "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
-                                      position_ms, completed, created_at, event_id)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                video_id,
-                viewer,
-                session_id,
-                event.watched_ms as i64,
-                event.position_ms as i64,
-                i64::from(event.completed),
-                now,
-                if event_id.is_empty() {
-                    None
-                } else {
-                    Some(event_id)
-                }
-            ],
-        );
+        let db = self.db().await.map_err(WatchError::Store)?;
+        let conn = db.conn();
+        // 上限检查：先在库外数清"已有多少条"，再喂给内存限流器（不持库连接跨 await）。
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM watch_events WHERE video_id = ?1",
+                params![video_id],
+                |row| row.get(0),
+            )
+            .await?;
+        self.watch_limiter()
+            .note_event_count(video_id, n.max(0) as u64)?;
+        self.watch_limiter().maybe_prune(&conn).await;
+        let stored = conn
+            .execute(
+                "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
+                                          position_ms, completed, created_at, event_id)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    video_id,
+                    viewer,
+                    session_id,
+                    event.watched_ms as i64,
+                    event.position_ms as i64,
+                    i64::from(event.completed),
+                    now,
+                    if event_id.is_empty() {
+                        None
+                    } else {
+                        Some(event_id)
+                    }
+                ],
+            )
+            .await;
         match stored {
-            Ok(1) => Ok(c.last_insert_rowid()),
+            Ok(1) => Ok(conn.last_insert_rowid().await),
             Ok(n) => Err(WatchError::Store(anyhow::anyhow!(
                 "watch insert affected {n} rows"
             ))),
             // 幂等键撞上了唯一索引：说明并发的另一条请求刚插进去，
             // 回执用那一行，不报 500。
-            Err(rusqlite::Error::SqliteFailure(err, _))
-                if err.code == rusqlite::ErrorCode::ConstraintViolation && !event_id.is_empty() =>
-            {
-                let existing = watch_id_of(&c, video_id, viewer, event_id);
-                // 先放锁再返回：`watch_by_event_id` 会再取同一把库锁。
-                drop(c);
+            Err(err) if err.is_unique_violation() && !event_id.is_empty() => {
+                let existing = watch_id_of(&conn, video_id, viewer, event_id).await;
                 existing.ok_or_else(|| {
                     WatchError::Store(anyhow::anyhow!("watch event_id conflict but no row found"))
                 })
@@ -557,11 +569,33 @@ impl VideoStore {
     }
 
     /// 聚合：多少事件、多少人、看了多久、平均完成度。
-    pub fn watch_stats(&self, video_id: &str) -> anyhow::Result<WatchStats> {
-        let db = self.db()?;
-        let (events, unique_viewers, total_watched_ms, first_seen_ms, last_seen_ms) = {
-            let c = db.c();
-            c.query_row(
+    pub async fn watch_stats(&self, video_id: &str) -> anyhow::Result<WatchStats> {
+        let Some(pg) = self.pg() else {
+            return self.watch_stats_sqlite(video_id).await;
+        };
+        let agg = pg.watch_stats(video_id).await?;
+        let avg_completion = self.avg_completion_pg(pg, video_id).await?;
+        let avg_watched_ms_per_viewer = agg
+            .total_watched_ms
+            .checked_div(agg.unique_viewers)
+            .unwrap_or(0);
+        Ok(WatchStats {
+            video_id: video_id.to_string(),
+            events: agg.events,
+            unique_viewers: agg.unique_viewers,
+            total_watched_ms: agg.total_watched_ms,
+            avg_watched_ms_per_viewer,
+            avg_completion,
+            first_seen_ms: agg.first_seen_ms,
+            last_seen_ms: agg.last_seen_ms,
+        })
+    }
+
+    async fn watch_stats_sqlite(&self, video_id: &str) -> anyhow::Result<WatchStats> {
+        let db = self.db().await?;
+        let conn = db.conn();
+        let (events, unique_viewers, total_watched_ms, first_seen_ms, last_seen_ms) = conn
+            .query_row(
                 "SELECT COUNT(*), COUNT(DISTINCT viewer), COALESCE(SUM(watched_ms), 0),
                         MIN(created_at), MAX(created_at)
                  FROM watch_events WHERE video_id = ?1",
@@ -575,8 +609,8 @@ impl VideoStore {
                         r.get::<_, Option<i64>>(4)?,
                     ))
                 },
-            )?
-        };
+            )
+            .await?;
         // 没人看时是 0，不是除零：`checked_div` 把这件事写成一行
         let avg_watched_ms_per_viewer = total_watched_ms.checked_div(unique_viewers).unwrap_or(0);
         Ok(WatchStats {
@@ -585,18 +619,33 @@ impl VideoStore {
             unique_viewers,
             total_watched_ms,
             avg_watched_ms_per_viewer,
-            avg_completion: self.avg_completion(&db, video_id)?,
+            avg_completion: self.avg_completion_sqlite(&conn, video_id).await?,
             first_seen_ms,
             last_seen_ms,
         })
     }
 
     /// 按人拆开的名册（handler 侧还要过 stats token 这道门）。
-    pub fn watch_viewers(&self, video_id: &str, limit: u32) -> anyhow::Result<Vec<ViewerWatch>> {
+    pub async fn watch_viewers(
+        &self,
+        video_id: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ViewerWatch>> {
         let limit = limit.clamp(1, MAX_VIEWER_PAGE);
-        let db = self.db()?;
-        let c = db.c();
-        let mut stmt = c.prepare(
+        let Some(pg) = self.pg() else {
+            return self.watch_viewers_sqlite(video_id, limit).await;
+        };
+        pg.watch_viewers(video_id, limit).await
+    }
+
+    async fn watch_viewers_sqlite(
+        &self,
+        video_id: &str,
+        limit: u32,
+    ) -> anyhow::Result<Vec<ViewerWatch>> {
+        let db = self.db().await?;
+        let conn = db.conn();
+        let mut stmt = conn.prepare(
             "SELECT viewer, COUNT(*), COUNT(DISTINCT session_id), SUM(watched_ms),
                     MAX(position_ms), MAX(completed), MAX(created_at)
              FROM watch_events WHERE video_id = ?1
@@ -604,17 +653,19 @@ impl VideoStore {
              ORDER BY SUM(watched_ms) DESC, MAX(created_at) DESC
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![video_id, limit as i64], |r| {
-            Ok(ViewerWatch {
-                viewer: r.get(0)?,
-                events: r.get::<_, i64>(1)? as u64,
-                sessions: r.get::<_, i64>(2)? as u64,
-                watched_ms: r.get::<_, i64>(3)? as u64,
-                max_position_ms: r.get::<_, i64>(4)? as u64,
-                completed: r.get::<_, i64>(5)? != 0,
-                last_seen_ms: r.get(6)?,
+        let rows = stmt
+            .query_map(params![video_id, limit as i64], |r| {
+                Ok(ViewerWatch {
+                    viewer: r.get(0)?,
+                    events: r.get::<_, i64>(1)? as u64,
+                    sessions: r.get::<_, i64>(2)? as u64,
+                    watched_ms: r.get::<_, i64>(3)? as u64,
+                    max_position_ms: r.get::<_, i64>(4)? as u64,
+                    completed: r.get::<_, i64>(5)? != 0,
+                    last_seen_ms: r.get(6)?,
+                })
             })
-        })?;
+            .await?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
@@ -623,9 +674,9 @@ impl VideoStore {
     /// 片长来自 `meta.json`。读不到时返回 `None` 而不是 0.0，并分两种情况记日志：
     /// 对象已经不在（被清理）是 `debug`，对象在但 `meta.json` 读不出来是 `warn`——
     /// 后者说明存储坏了，必须看得见。
-    fn avg_completion(
+    async fn avg_completion_sqlite(
         &self,
-        db: &crate::db::VideoDb,
+        conn: &Connection,
         video_id: &str,
     ) -> anyhow::Result<Option<f64>> {
         let duration_ms = match self.meta(video_id) {
@@ -642,14 +693,13 @@ impl VideoStore {
         if duration_ms == 0 {
             return Ok(None);
         }
-        let per_viewer: Vec<i64> = {
-            let c = db.c();
-            let mut stmt = c.prepare(
-                "SELECT SUM(watched_ms) FROM watch_events WHERE video_id = ?1 GROUP BY viewer",
-            )?;
-            let rows = stmt.query_map(params![video_id], |r| r.get::<_, i64>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
+        let mut stmt = conn.prepare(
+            "SELECT SUM(watched_ms) FROM watch_events WHERE video_id = ?1 GROUP BY viewer",
+        )?;
+        let rows = stmt
+            .query_map(params![video_id], |r| r.get::<_, i64>(0))
+            .await?;
+        let per_viewer: Vec<i64> = rows.collect::<Result<Vec<_>, _>>()?;
         if per_viewer.is_empty() {
             return Ok(Some(0.0));
         }
@@ -660,34 +710,17 @@ impl VideoStore {
         Ok(Some(sum / per_viewer.len() as f64))
     }
 
-    // ── 后端切换的 async 入口：PG 走 `PgVideo`，SQLite 逐字委托上面的同步实现 ──
-
-    /// 记录一次观看事件：PG 后端走 async 仓储，SQLite 后端走同步 rusqlite。
-    ///
-    /// 两个后端共用同一套纯校验（`watch_fields`）、对象存在性、幂等、内存限流与
+    /// PG 版观看写入：与 SQLite 路径共用纯校验、对象存在性、幂等、内存限流与
     /// 保留期清理节奏；差异只在持久化与预算 seed 的数据来源。
-    pub async fn record_watch_async(
-        &self,
-        video_id: &str,
-        event: &WatchEvent,
-    ) -> Result<WatchEventRecord, WatchError> {
-        if let Some(pg) = self.pg() {
-            self.record_watch_pg(video_id, event, pg).await
-        } else {
-            self.record_watch(video_id, event)
-        }
-    }
-
     async fn record_watch_pg(
         &self,
         video_id: &str,
         event: &WatchEvent,
         pg: &crate::PgVideo,
+        viewer: String,
+        session_id: String,
+        event_id: String,
     ) -> Result<WatchEventRecord, WatchError> {
-        let (viewer, session_id, event_id) = watch_fields(event)?;
-        if !self.contains(video_id) {
-            return Err(WatchError::UnknownVideo);
-        }
         // 幂等：同一 (video, viewer, event_id) 已落库就直接回读，不重复写。
         if !event_id.is_empty() {
             if let Some((existing_id, existing_session, created_at)) = pg
@@ -743,31 +776,8 @@ impl VideoStore {
         })
     }
 
-    /// 观看统计：PG 走 async 聚合，SQLite 走同步查询。
-    pub async fn watch_stats_async(&self, video_id: &str) -> anyhow::Result<WatchStats> {
-        let Some(pg) = self.pg() else {
-            return self.watch_stats(video_id);
-        };
-        let agg = pg.watch_stats(video_id).await?;
-        let avg_completion = self.avg_completion_pg(pg, video_id).await?;
-        let avg_watched_ms_per_viewer = agg
-            .total_watched_ms
-            .checked_div(agg.unique_viewers)
-            .unwrap_or(0);
-        Ok(WatchStats {
-            video_id: video_id.to_string(),
-            events: agg.events,
-            unique_viewers: agg.unique_viewers,
-            total_watched_ms: agg.total_watched_ms,
-            avg_watched_ms_per_viewer,
-            avg_completion,
-            first_seen_ms: agg.first_seen_ms,
-            last_seen_ms: agg.last_seen_ms,
-        })
-    }
-
     /// PG 版人均完成度：片长取自本地 `meta.json`（对象仍留本地），
-    /// 每人累计观看毫秒取自 PG 聚合，公式与 SQLite [`Self::avg_completion`] 一致。
+    /// 每人累计观看毫秒取自 PG 聚合，公式与 SQLite [`Self::avg_completion_sqlite`] 一致。
     async fn avg_completion_pg(
         &self,
         pg: &crate::PgVideo,
@@ -797,18 +807,6 @@ impl VideoStore {
             .sum();
         Ok(Some(sum / totals.len() as f64))
     }
-
-    /// 观看者名册：PG 走 async 分页聚合，SQLite 走同步查询。
-    pub async fn watch_viewers_async(
-        &self,
-        video_id: &str,
-        limit: u32,
-    ) -> anyhow::Result<Vec<ViewerWatch>> {
-        let Some(pg) = self.pg() else {
-            return self.watch_viewers(video_id, limit);
-        };
-        pg.watch_viewers(video_id, limit).await
-    }
 }
 
 /// 名单分页参数。
@@ -832,7 +830,7 @@ async fn record_view(
     ApiJson(event): ApiJson<WatchEvent>,
 ) -> ApiResult<(StatusCode, Json<WatchEventRecord>)> {
     crate::check_id(&video_id)?;
-    match state.store.record_watch_async(&video_id, &event).await {
+    match state.store.record_watch(&video_id, &event).await {
         Ok(record) => Ok((StatusCode::CREATED, Json(record))),
         Err(WatchError::Invalid(msg)) => Err(ApiError::unprocessable(msg)),
         Err(WatchError::UnknownVideo) => Err(ApiError::not_found("no such video")),
@@ -850,7 +848,7 @@ async fn get_stats(
     crate::check_id(&video_id)?;
     state
         .store
-        .watch_stats_async(&video_id)
+        .watch_stats(&video_id)
         .await
         .map(Json)
         .map_err(|e| crate::internal_error(&e, "watch stats query failed"))
@@ -867,7 +865,7 @@ async fn get_viewers(
     let limit = page.limit.unwrap_or(DEFAULT_VIEWER_PAGE);
     state
         .store
-        .watch_viewers_async(&video_id, limit)
+        .watch_viewers(&video_id, limit)
         .await
         .map(Json)
         .map_err(|e| crate::internal_error(&e, "watch viewers query failed"))

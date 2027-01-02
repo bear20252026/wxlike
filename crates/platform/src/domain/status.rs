@@ -67,14 +67,14 @@ pub struct BackgroundDraft {
 
 impl Platform {
     /// 好友 id 列表（状态变更事件的收件人集合）。
-    pub(crate) fn friend_ids(&self, user: &str) -> Result<Vec<String>> {
+    pub(crate) async fn friend_ids(&self, user: &str) -> Result<Vec<String>> {
         let c = self.db().acquire();
-        friend_ids_for(&c, user)
+        friend_ids_for(&c, user).await
     }
 
     /// 设置状态。同一用户旧的活跃状态在**同一事务**里被清掉（含索引与
     /// 收藏撤权），因此两端不会同时看到两条"当前状态"。
-    pub(crate) fn set_status(&self, owner: &str, body: &StatusBody) -> Result<StatusView> {
+    pub(crate) async fn set_status(&self, owner: &str, body: &StatusBody) -> Result<StatusView> {
         let owner = validate::id(owner)?.to_string();
         let kind = body.kind.as_str();
         if !KINDS.contains(&kind) {
@@ -85,50 +85,59 @@ impl Platform {
             return Err(PlatformError::BadInput("unknown status audience"));
         }
         check_status_text(&body.text, kind)?;
-        let (media_id, background) = resolve_status_media(self, &owner, kind, body)?;
+        let (media_id, background) = resolve_status_media(self, &owner, kind, body).await?;
         let now = wxlike_core::types::now_ms() as i64;
         let expires_at = now + STATUS_TTL_MS;
         let id = crate::auth::random_hex(8);
-        self.db().with_tx(|conn| -> Result<StatusView> {
-            clear_owner(conn, &owner, now)?;
-            if !background.is_empty() {
-                // 背景草稿被用掉了；清掉引用，不留下一个“未使用”的草稿。
-                delete_background_draft(conn, &owner, &background)?;
-            }
-            insert_status_indexed(
-                conn,
-                StatusInsert {
-                    id: &id,
-                    owner: &owner,
-                    kind,
-                    text: &body.text,
-                    media_id: &media_id,
-                    background: &background,
-                    audience: &audience,
-                    now,
-                    expires_at,
-                },
-            )?;
-            status_row(conn, &owner, &id)?.ok_or(PlatformError::NotFound)
-        })
+        self.db()
+            .with_tx(move |conn| async move {
+                clear_owner(&conn, &owner, now).await?;
+                if !background.is_empty() {
+                    // 背景草稿被用掉了；清掉引用，不留下一个“未使用”的草稿。
+                    delete_background_draft(&conn, &owner, &background).await?;
+                }
+                insert_status_indexed(
+                    &conn,
+                    StatusInsert {
+                        id: &id,
+                        owner: &owner,
+                        kind,
+                        text: &body.text,
+                        media_id: &media_id,
+                        background: &background,
+                        audience: &audience,
+                        now,
+                        expires_at,
+                    },
+                )
+                .await?;
+                status_row(&conn, &owner, &id)
+                    .await?
+                    .ok_or(PlatformError::NotFound)
+            })
+            .await
     }
 
-    pub(crate) fn clear_status(&self, owner: &str, id: &str) -> Result<()> {
+    pub(crate) async fn clear_status(&self, owner: &str, id: &str) -> Result<()> {
         let id = validate::id(id)?;
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| -> Result<()> {
-            let changed = mark_cleared(conn, id, owner, now)?;
-            crate::db::ensure_updated(changed)?;
-            // #682 PR2.4：旧 content_index/favorites 仓储已随 7 个旧域删除；
-            // 旧 platform `/api/statuses` 清除只更新 statuses 行。状态收藏撤权与
-            // 检索索引由新 wxlike_content status 动作/PG 仓储负责（见 parity-matrix §9）。
-            Ok(())
-        })
+        self.db()
+            .with_tx(move |conn| async move {
+                let changed = mark_cleared(&conn, id, owner, now).await?;
+                crate::db::ensure_updated(changed)?;
+                // #682 PR2.4：旧 content_index/favorites 仓储已随 7 个旧域删除；
+                // 旧 platform `/api/statuses` 清除只更新 statuses 行。状态收藏撤权与
+                // 检索索引由新 wxlike_content status 动作/PG 仓储负责（见 parity-matrix §9）。
+                Ok(())
+            })
+            .await
     }
 
-    pub(crate) fn clear_all_statuses(&self, owner: &str) -> Result<usize> {
+    pub(crate) async fn clear_all_statuses(&self, owner: &str) -> Result<usize> {
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| clear_owner(conn, owner, now))
+        self.db()
+            .with_tx(move |conn| async move { clear_owner(&conn, owner, now).await })
+            .await
     }
 
     /// 好友 + 自己的可见状态（每人只返回最新一条活跃状态）。
@@ -139,16 +148,16 @@ impl Platform {
     /// [`feed_status_views`] 一条聚合 SQL 完成筛选与投影，可见性/拉黑/好友/
     /// audience/过期/清除语义与旧候选谓词逐字一致；单条详情仍走
     /// [`Self::status`] / [`Self::status_visible`]。
-    pub(crate) fn statuses(&self, viewer: &str) -> Result<Vec<StatusView>> {
+    pub(crate) async fn statuses(&self, viewer: &str) -> Result<Vec<StatusView>> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        feed_status_views(&c, viewer, now)
+        feed_status_views(&c, viewer, now).await
     }
 
-    pub(crate) fn status_visible(&self, viewer: &str, id: &str) -> Result<bool> {
+    pub(crate) async fn status_visible(&self, viewer: &str, id: &str) -> Result<bool> {
         let meta = {
             let c = self.db().acquire();
-            status_meta(&c, id)?
+            status_meta(&c, id).await?
         };
         let Some(meta) = meta else {
             return Ok(false);
@@ -160,66 +169,71 @@ impl Platform {
             return Ok(true);
         }
         // #684 3B-2f：拉黑/好友事实经关系事实端口（server RelationsService 注入）。
-        if self.rel_is_blocked(viewer, &meta.owner)? || self.rel_is_blocked(&meta.owner, viewer)? {
+        if self.rel_is_blocked(viewer, &meta.owner).await?
+            || self.rel_is_blocked(&meta.owner, viewer).await?
+        {
             return Ok(false);
         }
         match meta.audience.as_str() {
             "public" => Ok(true),
-            "friends" => self.rel_are_friends(&meta.owner, viewer),
+            "friends" => self.rel_are_friends(&meta.owner, viewer).await,
             _ => Ok(false),
         }
     }
 
-    pub(crate) fn status(&self, viewer: &str, id: &str) -> Result<Option<StatusView>> {
+    pub(crate) async fn status(&self, viewer: &str, id: &str) -> Result<Option<StatusView>> {
         let id = validate::id(id)?;
-        if !self.status_visible(viewer, id)? {
+        if !self.status_visible(viewer, id).await? {
             return Ok(None);
         }
         let c = self.db().acquire();
-        status_row(&c, viewer, id)
+        status_row(&c, viewer, id).await
     }
 
-    pub(crate) fn react_status(&self, user: &str, id: &str) -> Result<(bool, i64)> {
+    pub(crate) async fn react_status(&self, user: &str, id: &str) -> Result<(bool, i64)> {
         let id = validate::id(id)?;
-        if !self.status_visible(user, id)? {
+        if !self.status_visible(user, id).await? {
             return Err(PlatformError::NotFound);
         }
         let now = wxlike_core::types::now_ms() as i64;
-        self.db().with_tx(|conn| -> Result<(bool, i64)> {
-            let active = toggle_reaction(conn, id, user, now)?;
-            if active {
-                if let Some(owner) = status_owner(conn, id)? {
-                    crate::domain::repo::inbox::notify(
-                        conn,
-                        &crate::domain::repo::inbox::NotificationInput {
-                            user_id: &owner,
-                            kind: "status_reaction",
-                            actor: user,
-                            target_kind: "status",
-                            target_id: id,
-                            text: "回应了你的状态",
-                            dedupe: &format!("heart:status:{id}:{user}"),
-                            now,
-                        },
-                    )?;
+        self.db()
+            .with_tx(move |conn| async move {
+                let active = toggle_reaction(&conn, id, user, now).await?;
+                if active {
+                    if let Some(owner) = status_owner(&conn, id).await? {
+                        crate::domain::repo::inbox::notify(
+                            &conn,
+                            &crate::domain::repo::inbox::NotificationInput {
+                                user_id: &owner,
+                                kind: "status_reaction",
+                                actor: user,
+                                target_kind: "status",
+                                target_id: id,
+                                text: "回应了你的状态",
+                                dedupe: &format!("heart:status:{id}:{user}"),
+                                now,
+                            },
+                        )
+                        .await?;
+                    }
                 }
-            }
-            let count = reaction_count(conn, id)?;
-            Ok((active, count))
-        })
+                let count = reaction_count(&conn, id).await?;
+                Ok((active, count))
+            })
+            .await
     }
 
     /// 背景草稿：先校验再落行；校验失败不会覆盖已存在的草稿。
-    pub(crate) fn save_status_background(
+    pub(crate) async fn save_status_background(
         &self,
         owner: &str,
         media_id: &str,
     ) -> Result<BackgroundDraft> {
         let media_id = validate::id(media_id)?.to_string();
         let now = wxlike_core::types::now_ms() as i64;
-        verify_status_image(self, owner, &media_id)?;
+        verify_status_image(self, owner, &media_id).await?;
         let c = self.db().acquire();
-        upsert_background_draft(&c, owner, &media_id, now)?;
+        upsert_background_draft(&c, owner, &media_id, now).await?;
         Ok(BackgroundDraft {
             owner: owner.to_string(),
             media_id,
@@ -227,14 +241,14 @@ impl Platform {
         })
     }
 
-    pub(crate) fn status_background(&self, owner: &str) -> Result<Option<BackgroundDraft>> {
+    pub(crate) async fn status_background(&self, owner: &str) -> Result<Option<BackgroundDraft>> {
         let c = self.db().acquire();
-        background_draft(&c, owner)
+        background_draft(&c, owner).await
     }
 
-    pub(crate) fn remove_status_background(&self, owner: &str) -> Result<()> {
+    pub(crate) async fn remove_status_background(&self, owner: &str) -> Result<()> {
         let c = self.db().acquire();
-        delete_background(&c, owner)
+        delete_background(&c, owner).await
     }
 
     /// 服务端到期清理：清可见性并留审计。返回清理条数。
@@ -243,17 +257,21 @@ impl Platform {
     /// #682 PR2.4：旧 content_index 索引删除与 favorites 撤权已随旧域移除；新的
     /// 同事务 sweep（批量 expire + status_audit + 撤 `kind='status'` 收藏）在
     /// `wxlike_content` 层（SQLite `Content::status_sweep_expired` / PG 仓储）实现。
-    pub(crate) fn sweep_expired_statuses(&self) -> Result<usize> {
+    pub(crate) async fn sweep_expired_statuses(&self) -> Result<usize> {
         let now = wxlike_core::types::now_ms() as i64;
-        let expired = self.db().with_tx(|conn| -> Result<Vec<(String, String)>> {
-            let rows = expired_statuses(conn, now)?;
-            for (id, _) in &rows {
-                mark_expired(conn, id, now)?;
-            }
-            Ok(rows)
-        })?;
+        let expired = self
+            .db()
+            .with_tx(move |conn| async move {
+                let rows = expired_statuses(&conn, now).await?;
+                for (id, _) in &rows {
+                    mark_expired(&conn, id, now).await?;
+                }
+                Ok(rows)
+            })
+            .await?;
         for (id, owner) in &expired {
-            self.audit(owner, "status_expire", id, "expires_at reached");
+            self.audit(owner, "status_expire", id, "expires_at reached")
+                .await;
         }
         Ok(expired.len())
     }
@@ -274,7 +292,7 @@ fn check_status_text(text: &str, kind: &str) -> Result<()> {
 
 /// 状态媒体经 media 资产端口校验存在、属主（图片额外要求 `image/*` MIME）。
 /// 端口未装配时 fail-closed（`Unavailable`），不接受未校验 id。
-fn verify_status_media(
+async fn verify_status_media(
     platform: &Platform,
     owner: &str,
     media_id: &str,
@@ -284,18 +302,19 @@ fn verify_status_media(
         .media_asset()
         .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
     port.verify_object(owner, media_id, require_image)
+        .await
         .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
     Ok(())
 }
 
 /// 状态图片（背景 / 图片状态）校验。
-fn verify_status_image(platform: &Platform, owner: &str, media_id: &str) -> Result<()> {
-    verify_status_media(platform, owner, media_id, true)
+async fn verify_status_image(platform: &Platform, owner: &str, media_id: &str) -> Result<()> {
+    verify_status_media(platform, owner, media_id, true).await
 }
 
 /// 背景是"草稿消费"：给定了 media 就先验证归属/图片类型，设置成功后由
 /// 事务删草稿行。空串 = 不换背景。
-fn consume_background(
+async fn consume_background(
     platform: &Platform,
     owner: &str,
     background_media_id: &str,
@@ -304,13 +323,13 @@ fn consume_background(
         return Ok(String::new());
     }
     let id = validate::id(background_media_id)?.to_string();
-    verify_status_image(platform, owner, &id)?;
+    verify_status_image(platform, owner, &id).await?;
     Ok(id)
 }
 
 /// 状态媒体前置校验：非文本状态验证媒体归属，背景走"草稿消费"。
 /// 返回 (media_id, background_media_id)，文本状态媒体为空串。
-fn resolve_status_media(
+async fn resolve_status_media(
     platform: &Platform,
     owner: &str,
     kind: &str,
@@ -320,20 +339,20 @@ fn resolve_status_media(
         "text" => String::new(),
         "image" => {
             let media_id = validate::id(&body.media_id)?.to_string();
-            verify_status_image(platform, owner, &media_id)?;
+            verify_status_image(platform, owner, &media_id).await?;
             media_id
         }
         "video" => {
             let media_id = validate::id(&body.media_id)?.to_string();
             // 属主/存在走 media 端口；转码可播状态仍查 video_refs。
-            verify_status_media(platform, owner, &media_id, false)?;
+            verify_status_media(platform, owner, &media_id, false).await?;
             let c = platform.db().acquire();
-            check_video_media(&c, &media_id)?;
+            check_video_media(&c, &media_id).await?;
             media_id
         }
         _ => return Err(PlatformError::BadInput("unknown status kind")),
     };
-    let background = consume_background(platform, owner, &body.background_media_id)?;
+    let background = consume_background(platform, owner, &body.background_media_id).await?;
     Ok((media_id, background))
 }
 
@@ -372,30 +391,22 @@ pub(in crate::domain) const COL_STATUS_EXPIRES_AT: usize = 11;
 pub(in crate::domain) const COL_STATUS_REACTIONS: usize = 12;
 
 /// 定时清理（启动时由装配层调用，与红包退款 sweeper 同一形状）。
-fn sweep_and_log(state: &PlatformState) {
-    match state.sweep_expired_statuses() {
+async fn sweep_and_log(state: &PlatformState) {
+    match state.sweep_expired_statuses().await {
         Ok(0) => {}
         Ok(n) => tracing::info!(cleared = n, "expired status(es) cleared"),
         Err(err) => tracing::error!(error = %err, "status sweep failed"),
     }
 }
 
-pub fn spawn_status_sweeper(
+pub async fn spawn_status_sweeper(
     state: PlatformState,
     every: std::time::Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(every).await;
-            // #636 P2：同步 DB 清理进阻塞池，不占 Tokio worker。
-            let outcome = tokio::task::spawn_blocking({
-                let state = state.clone();
-                move || sweep_and_log(&state)
-            })
-            .await;
-            if let Err(join_err) = outcome {
-                tracing::error!(error = %join_err, "status sweep blocking task failed");
-            }
+            sweep_and_log(&state).await;
         }
     })
 }

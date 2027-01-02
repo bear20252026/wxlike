@@ -7,7 +7,7 @@
 //!
 //! 覆盖三条链路：
 //!
-//! 1. `postgres_sms_challenge_verify_roundtrip_on_pg`：经 `Db::with_identity_exec`
+//! 1. `postgres_sms_challenge_verify_roundtrip_on_pg`：经 `Db::acquire()`
 //!    拿到 identity `SqlExec` 端口，用测试 sender 走 `sms_channel::issue_and_deliver_with`
 //!    生成挑战（PG 写 `identity_challenge`），再 `login_challenge::verify_with` 校验
 //!    通过并取回 E.164 手机号——证明 SMS challenge/verify 状态机在 PG 后端真实可用。
@@ -166,38 +166,29 @@ async fn postgres_sms_challenge_verify_roundtrip_on_pg() {
     let now = now_ms();
 
     let (challenge_id, phone_e164) = {
-        let platform = platform.clone();
-        let phone = phone.clone();
-        tokio::task::spawn_blocking(move || {
-            platform.db().with_identity_exec(|exec| {
-                let issued = sms_channel::issue_and_deliver_with(
-                    exec,
-                    &OkSmsSender,
-                    &sms_channel::IssueAndDeliverInput {
-                        phone_raw: &phone,
-                        default_cc: "+86",
-                        purpose: sms_channel::SmsPurpose::Login,
-                        device_id: &device,
-                        ip: "127.0.0.1",
-                        pepper,
-                        limits: login_challenge::DEFAULT_LIMITS,
-                        now,
-                    },
-                )
-                .expect("issue + deliver SMS challenge on PG");
-                let verified = login_challenge::verify_with(
-                    exec,
-                    &issued.id,
-                    &issued.code,
-                    pepper,
-                    now + 1_000,
-                )
-                .expect("verify SMS challenge on PG");
-                (issued.id, verified.phone_e164)
-            })
-        })
+        let conn = platform.db().acquire();
+        let exec = &conn;
+        let issued = sms_channel::issue_and_deliver_with(
+            exec,
+            &OkSmsSender,
+            &sms_channel::IssueAndDeliverInput {
+                phone_raw: &phone,
+                default_cc: "+86",
+                purpose: sms_channel::SmsPurpose::Login,
+                device_id: &device,
+                ip: "127.0.0.1",
+                pepper,
+                limits: login_challenge::DEFAULT_LIMITS,
+                now,
+            },
+        )
         .await
-        .expect("sms domain blocking task panicked")
+        .expect("issue + deliver SMS challenge on PG");
+        let verified =
+            login_challenge::verify_with(exec, &issued.id, &issued.code, pepper, now + 1_000)
+                .await
+                .expect("verify SMS challenge on PG");
+        (issued.id, verified.phone_e164)
     };
 
     assert!(!challenge_id.is_empty(), "challenge id must be present");
@@ -256,31 +247,25 @@ async fn postgres_sms_http_fail_closed_and_resend_cooldown_on_pg() {
     let seed_pepper = b"pg-stage6-sms-pepper";
     let seed_now = now_ms();
     let cid = {
-        let platform = platform.clone();
-        let seed_phone = seed_phone.clone();
-        let seed_device = seed_device.clone();
-        tokio::task::spawn_blocking(move || {
-            platform.db().with_identity_exec(|exec| {
-                let issued = sms_channel::issue_and_deliver_with(
-                    exec,
-                    &OkSmsSender,
-                    &sms_channel::IssueAndDeliverInput {
-                        phone_raw: &seed_phone,
-                        default_cc: "+86",
-                        purpose: sms_channel::SmsPurpose::Login,
-                        device_id: &seed_device,
-                        ip: "127.0.0.1",
-                        pepper: seed_pepper,
-                        limits: login_challenge::DEFAULT_LIMITS,
-                        now: seed_now,
-                    },
-                )
-                .expect("seed challenge for resend cooldown");
-                issued.id
-            })
-        })
+        let conn = platform.db().acquire();
+        let exec = &conn;
+        let issued = sms_channel::issue_and_deliver_with(
+            exec,
+            &OkSmsSender,
+            &sms_channel::IssueAndDeliverInput {
+                phone_raw: &seed_phone,
+                default_cc: "+86",
+                purpose: sms_channel::SmsPurpose::Login,
+                device_id: &seed_device,
+                ip: "127.0.0.1",
+                pepper: seed_pepper,
+                limits: login_challenge::DEFAULT_LIMITS,
+                now: seed_now,
+            },
+        )
         .await
-        .expect("seed challenge blocking task panicked")
+        .expect("seed challenge for resend cooldown");
+        issued.id
     };
     let resend_body = json!({ "challenge_id": cid, "purpose": "login" });
     let (s1, b1) = send(&app, "POST", "/api/login/resend", Some(resend_body.clone())).await;
@@ -351,20 +336,17 @@ async fn postgres_qr_exchange_issues_session_and_refresh_rotates_on_pg() {
     //    本身仍是真实 HTTP + PG 消费 + 平台会话签发）。
     let actor = platform
         .register(&format!("pgqr_{suffix}"), "pw")
+        .await
         .expect("register approving actor");
     {
-        let platform = platform.clone();
-        let qr_id = qr_id.clone();
-        let secret = secret.clone();
-        let actor = actor.clone();
-        tokio::task::spawn_blocking(move || {
-            platform.db().with_identity_exec(|exec| {
-                qr_login::scan_with(exec, &secret, &actor, now_ms()).expect("scan ticket");
-                qr_login::approve_with(exec, &qr_id, &actor, now_ms()).expect("approve ticket");
-            });
-        })
-        .await
-        .expect("seed scan/approve blocking task panicked");
+        let conn = platform.db().acquire();
+        let exec = &conn;
+        qr_login::scan_with(exec, &secret, &actor, now_ms())
+            .await
+            .expect("scan ticket");
+        qr_login::approve_with(exec, &qr_id, &actor, now_ms())
+            .await
+            .expect("approve ticket");
     }
 
     // 4) HTTP 兑换：一次性消费 approved 票据，平台门面签发真实 session pair。

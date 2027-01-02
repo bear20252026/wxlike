@@ -12,6 +12,8 @@ use sha2::{Digest as _, Sha256};
 use crate::error::Result;
 use crate::ports::{Clock, Entropy, GroupMembership};
 
+use async_trait::async_trait;
+
 /// 可手动推进的时钟。
 #[derive(Clone, Debug)]
 pub struct ManualClock(Arc<AtomicI64>);
@@ -86,8 +88,9 @@ impl StaticMembership {
     }
 }
 
+#[async_trait]
 impl GroupMembership for StaticMembership {
-    fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    async fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
         Ok(self
             .rows
             .lock()

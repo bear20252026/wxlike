@@ -199,6 +199,14 @@ actions:
   unavailable_reason:
     message_key: unavailable.call.archived
     user_message: 通话/RTC 控制面已随服务端 calls-v1 归档退场
+- id: call.livekit_token
+  domain: call
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: call.lock
   domain: call
   status: implemented
@@ -3297,6 +3305,142 @@ actions:
       type: Str
       required: true
       note: 幂等键
+- id: msg.secret.send
+  domain: msg
+  status: implemented
+  surfaces: [cmd]
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+  cmd:
+    order: 51
+    summary: 发送秘密聊天 E2EE 密文（服务端不接触明文）
+    params_human: '{conv: string, peer: string, sender_device: string, pre_key: boolean, body: string, idempotency_key: string}'
+    capability: write
+    needs_conv: true
+    scope: conversation
+    confirmation: none
+    idempotency: required
+    host: none
+    const: MSG_SECRET_SEND
+    domain_file: msg
+    args:
+    - name: conv
+      type: Str
+      required: true
+      note: 会话 id
+    - name: peer
+      type: Str
+      required: true
+      note: 接收方 user id
+    - name: sender_device
+      type: Str
+      required: true
+      note: 发送设备标识
+    - name: pre_key
+      type: Bool
+      required: true
+      note: 是否建立会话的预密钥消息
+    - name: body
+      type: Str
+      required: true
+      note: 密文正文
+    - name: idempotency_key
+      type: Str
+      required: true
+      note: 幂等键
+- id: msg.typing
+  domain: msg
+  status: implemented
+  surfaces: [cmd]
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+  cmd:
+    order: 52
+    summary: 发送在线瞬态 typing 信号（不落库）
+    params_human: '{conv: string}'
+    capability: write
+    needs_conv: true
+    scope: conversation
+    confirmation: none
+    idempotency: none
+    host: none
+    const: MSG_TYPING
+    domain_file: msg
+    args:
+    - name: conv
+      type: Str
+      required: true
+      note: 会话 id
+- id: msg.receipt.read
+  domain: msg
+  status: implemented
+  surfaces: [cmd]
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+  cmd:
+    order: 53
+    summary: 发送已读回执到指定消息
+    params_human: '{conv: string, msg_id: string}'
+    capability: write
+    needs_conv: true
+    scope: conversation
+    confirmation: none
+    idempotency: none
+    host: none
+    const: MSG_RECEIPT_READ
+    domain_file: msg
+    args:
+    - name: conv
+      type: Str
+      required: true
+      note: 会话 id
+    - name: msg_id
+      type: Str
+      required: true
+      note: 已读上界消息 id
+- id: msg.forward.merge
+  domain: msg
+  status: implemented
+  surfaces: [cmd]
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+  cmd:
+    order: 54
+    summary: 合并转发多条消息到另一个会话
+    params_human: '{to_conv: string, msg_ids: string[], idempotency_key: string}'
+    capability: write
+    needs_conv: true
+    scope: conversation
+    confirmation: none
+    idempotency: required
+    host: none
+    const: MSG_FORWARD_MERGE
+    domain_file: msg
+    args:
+    - name: to_conv
+      type: Str
+      required: true
+      note: 目标会话
+    - name: msg_ids
+      type: StrList
+      required: true
+      note: 要合并转发的消息 id 列表
+    - name: idempotency_key
+      type: Str
+      required: true
+      note: 幂等键
 - id: msg.get
   domain: msg
   status: implemented
@@ -3772,6 +3916,38 @@ actions:
     additionalProperties: true
   contract_ref: null
   unavailable_reason: null
+- id: platform.mac.focus_window
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.prefs
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_appearance
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.mac.set_badge
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
 - id: platform.notification.permission
   domain: platform
   status: implemented
@@ -3845,6 +4021,14 @@ actions:
   contract_ref: null
   unavailable_reason: null
 - id: platform.window.close
+  domain: platform
+  status: implemented
+  params_schema:
+    type: object
+    additionalProperties: true
+  contract_ref: null
+  unavailable_reason: null
+- id: platform.window.control
   domain: platform
   status: implemented
   params_schema:
@@ -4232,14 +4416,12 @@ actions:
   unavailable_reason: null
 - id: secret.session.agree
   domain: secret
-  status: stubbed
+  status: implemented
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason:
-    message_key: unavailable.secret.session_agree
-    user_message: 秘密聊天的会话密钥协商通道（真实 E2EE 传输适配器）尚未接入，当前版本无法发起秘密会话协商，也不返回伪造的 proposal_id 或密钥；阅后即焚计时与策略标记仍可使用。
+  unavailable_reason: null
 - id: secret.session.disable
   domain: secret
   status: implemented
@@ -4250,14 +4432,12 @@ actions:
   unavailable_reason: null
 - id: secret.session.enable
   domain: secret
-  status: stubbed
+  status: implemented
   params_schema:
     type: object
     additionalProperties: true
   contract_ref: null
-  unavailable_reason:
-    message_key: unavailable.secret.session_enable
-    user_message: 秘密聊天启用需先接通会话密钥协商与 E2EE 传输，当前版本未接入，不会返回 enabled=true；可使用 secret.session.status 查看本机策略。
+  unavailable_reason: null
 - id: secret.session.exit_clear
   domain: secret
   status: implemented

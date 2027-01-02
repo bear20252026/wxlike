@@ -16,6 +16,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{FromRef, Path, State};
 use axum::http::StatusCode;
@@ -63,18 +64,19 @@ struct FavoritesMediaAuthority {
     media: Arc<MediaService>,
 }
 
+#[async_trait]
 impl MediaAuthority for FavoritesMediaAuthority {
-    fn owns_image(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool {
         // 归属 + 图片 MIME 白名单双重校验；对象查不到一律 false（fail-closed）。
-        let Ok(o) = self.media.object(media_id) else {
+        let Ok(o) = self.media.object(media_id).await else {
             return false;
         };
         o.owner == user && is_allowed_sticker_mime(&o.mime)
     }
 
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
         // 查不到/取大小失败返回 None；收藏域 sticker_pack_create 对 None  fail-closed。
-        self.media.object(media_id).ok().map(|o| o.size)
+        self.media.object(media_id).await.ok().map(|o| o.size)
     }
 }
 
@@ -102,8 +104,9 @@ struct FavoritesMessageAuthority {
     store: Arc<Store>,
 }
 
+#[async_trait]
 impl MessageAuthority for FavoritesMessageAuthority {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,
@@ -111,7 +114,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
     ) -> Result<Option<AuthoritativeMessage>, MessageAuthorityError> {
         // 1. 成员资格：复用平台唯一规则（直聊 id 两半 / 群成员表）；非成员是业务不可见
         //    （Ok(None) → 404 防探测），不是基础设施故障。
-        if !self.platform.may_read_conv(viewer, conv) {
+        if !self.platform.may_read_conv(viewer, conv).await {
             return Ok(None);
         }
         // 2. 解析 16 字节 hex msg_id（与 history 同一形状；非法即查不到，不确认存在性）。
@@ -138,7 +141,7 @@ impl MessageAuthority for FavoritesMessageAuthority {
             return Ok(None);
         }
         // 6. 阅后即焚过期消息不可收藏；secret_state 仓储故障 → Err（500），不伪装成过期。
-        let ttl_ms = match self.platform.secret_state(conv) {
+        let ttl_ms = match self.platform.secret_state(conv).await {
             Ok(state) => state.ttl_ms,
             Err(err) => {
                 return Err(MessageAuthorityError::Storage(format!(
@@ -263,18 +266,15 @@ async fn favorites_action(
     }
 
     let favorites = Arc::clone(&state.favorites);
-    let action = action.clone();
-    let ran =
-        tokio::task::spawn_blocking(move || dispatch(&favorites, &action, &payload, &actor)).await;
+    let value = dispatch(&favorites, &action, &payload, &actor).await;
 
-    match ran {
-        Ok(Ok(value)) => (StatusCode::OK, Json(value)).into_response(),
-        Ok(Err(err)) => {
+    match value {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(err) => {
             let status =
                 StatusCode::from_u16(err.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             (status, Json(serde_json::json!({ "error": err.code() }))).into_response()
         }
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
     }
 }
 
@@ -315,11 +315,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn member_sees_authoritative_snapshot_from_server() {
+    #[tokio::test]
+    async fn member_sees_authoritative_snapshot_from_server() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [7u8; 16];
@@ -329,6 +332,7 @@ mod tests {
         let auth = authority(&platform, store);
         let got = auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .expect("成员应看到权威快照");
         // 快照字段全部来自服务端 StoredMessage，端口根本不接收客户端字段。
@@ -339,12 +343,18 @@ mod tests {
         assert_eq!(got.media_id, "");
     }
 
-    #[test]
-    fn non_member_gets_none() {
+    #[tokio::test]
+    async fn non_member_gets_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
-        let carol = platform.register("carol", "pw").expect("register carol");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
+        let carol = platform
+            .register("carol", "pw")
+            .await
+            .expect("register carol");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [8u8; 16];
@@ -360,16 +370,23 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&carol, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
 
-    #[test]
-    fn cross_conversation_message_is_none() {
+    #[tokio::test]
+    async fn cross_conversation_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
-        let carol = platform.register("carol", "pw").expect("register carol");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
+        let carol = platform
+            .register("carol", "pw")
+            .await
+            .expect("register carol");
         let conv_ab = format!("d-{alice}~{bob}");
         let conv_ac = format!("d-{alice}~{carol}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
@@ -387,15 +404,19 @@ mod tests {
         // alice 是 conv_ac 成员，但消息属于 conv_ab：跨会话必须拒绝。
         assert!(auth
             .authoritative_message(&alice, &conv_ac, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
 
-    #[test]
-    fn withdrawn_message_is_none() {
+    #[tokio::test]
+    async fn withdrawn_message_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let msg_id = [10u8; 16];
@@ -414,18 +435,23 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode(msg_id))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
 
-    #[test]
-    fn expired_secret_message_is_none_but_fresh_visible() {
+    #[tokio::test]
+    async fn expired_secret_message_is_none_but_fresh_visible() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         platform
             .set_secret_chat(&alice, &conv, true, 30_000)
+            .await
             .expect("enable secret chat");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let now = wxlike_core::types::now_ms();
@@ -444,33 +470,39 @@ mod tests {
         let auth = authority(&platform, store);
         assert!(
             auth.authoritative_message(&alice, &conv, &hex::encode(old_id))
+                .await
                 .expect("权威端口不应故障")
                 .is_none(),
             "过期阅后即焚消息必须 None"
         );
         let fresh = auth
             .authoritative_message(&alice, &conv, &hex::encode(fresh_id))
+            .await
             .expect("权威端口不应故障")
             .expect("未过期消息仍可见");
         assert_eq!(fresh.text, "fresh");
     }
 
-    #[test]
-    fn unknown_message_id_is_none() {
+    #[tokio::test]
+    async fn unknown_message_id_is_none() {
         let platform = test_platform();
-        let alice = platform.register("alice", "pw").expect("register alice");
-        let bob = platform.register("bob", "pw").expect("register bob");
+        let alice = platform
+            .register("alice", "pw")
+            .await
+            .expect("register alice");
+        let bob = platform.register("bob", "pw").await.expect("register bob");
         let conv = format!("d-{alice}~{bob}");
         let store = Arc::new(Store::open(None).expect("in-memory store"));
         let auth = authority(&platform, store);
         assert!(auth
             .authoritative_message(&alice, &conv, &hex::encode([99u8; 16]))
+            .await
             .expect("权威端口不应故障")
             .is_none());
     }
 
-    #[test]
-    fn parse_message_id_hex_rejects_bad_input() {
+    #[tokio::test]
+    async fn parse_message_id_hex_rejects_bad_input() {
         assert!(parse_message_id_hex("not-hex").is_none());
         assert!(parse_message_id_hex("00").is_none());
         assert!(parse_message_id_hex(&"ab".repeat(16)).is_some());

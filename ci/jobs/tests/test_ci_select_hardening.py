@@ -234,6 +234,7 @@ class ReverseDependencyClosureTest(unittest.TestCase):
                 "crates/push/Cargo.toml",
                 "crates/rtc/Cargo.toml",
                 "crates/sqlstore/Cargo.toml",
+                "crates/video/Cargo.toml",
                 "server/Cargo.toml",
             ],
         )

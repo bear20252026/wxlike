@@ -60,59 +60,89 @@ fn cleanup_legacy_credentials(db_path: &std::path::Path) -> Result<(), WxlikeErr
     Ok(())
 }
 
+/// 带 OS 密钥端口构造客户端（Android Keystore / iOS Keychain 回调）。
+///
+/// 与默认构造器相比，登录/续期/登出会自动经 [`crate::secrets::SecretStore`] 持久化/清理
+/// `session.credentials.v1`；冷启动用 [`WxlikeClient::restore_session`] 恢复。
+#[uniffi::export]
+pub fn new_wxlike_client_with_secrets(
+    base: String,
+    db_path: String,
+    secret_store: Box<dyn crate::secrets::SecretStore>,
+) -> Result<Arc<WxlikeClient>, WxlikeError> {
+    catch_result(|| {
+        let store: Arc<dyn crate::secrets::SecretStore> = Arc::from(secret_store);
+        let secrets: Arc<dyn wxlike_client_core::ports::Secrets> =
+            Arc::new(crate::secrets::CallbackSecrets::new(store));
+        WxlikeClient::build(base, db_path, Some(secrets))
+    })
+}
+
+impl WxlikeClient {
+    /// 构造内部入口：`session_secrets` 为 `Some` 时由 Rust 会话状态机自动读写
+    /// OS 密钥端口（Keystore/Keychain 回调）；`None` 保持旧壳手工注入模式。
+    pub(super) fn build(
+        base: String,
+        db_path: String,
+        session_secrets: Option<Arc<dyn wxlike_client_core::ports::Secrets>>,
+    ) -> Result<Arc<Self>, WxlikeError> {
+        let path = PathBuf::from(&db_path);
+        if let Some(dir) = path.parent() {
+            if !dir.as_os_str().is_empty() {
+                std::fs::create_dir_all(dir).map_err(|e| {
+                    WxlikeError::unexpected(format!("create {}: {e}", dir.display()))
+                })?;
+            }
+        }
+        // issue #514 P0-2：旧版本把 token/refresh_token/expires_at 明文写进 meta 表。
+        // 新版凭证只留进程内存；构造时先于 Outbox/Cache 长连接对存量库清一次遗留键并
+        // VACUUM 压实（清理连接自开自关，避免与其它连接并发 VACUUM），老用户升级后明文
+        // 不会继续躺在磁盘空闲页里。全新库无 meta 表时函数安全跳过。
+        cleanup_legacy_credentials(&path)?;
+        let outbox = Outbox::open(Some(db_path.as_str()))
+            .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
+        let cache = Arc::new(Cache::open(&path)?);
+        let my_id = cache.meta("user_id")?.unwrap_or_default();
+
+        let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+        let client = Arc::new(WxlikeClient {
+            base,
+            token: Mutex::new(None),
+            refresh_token: Mutex::new(None),
+            expires_at_ms: Mutex::new(None),
+            my_id: Mutex::new(my_id),
+            online: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
+            wake: Mutex::new(wake_tx),
+            send_sessions: RwLock::new(()),
+            send_flights: Mutex::new(HashMap::new()),
+            pump_error: Mutex::new(String::new()),
+            // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
+            // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
+            policy: Policy::new(["*"], true, false),
+            outbox,
+            avalanche: Avalanche::new(AvalancheConfig::messages()),
+            cache,
+            sinks: Arc::new(crate::events::Sinks::default()),
+            realtime: Mutex::new(None),
+            refresh: session_refresh::RefreshFlight::new(),
+            session_secrets,
+            session_persistence_error: Mutex::new(None),
+        });
+        spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
+        Ok(client)
+    }
+}
+
 #[uniffi::export]
 impl WxlikeClient {
     /// 建一个客户端：`base` 是服务端 HTTP 地址，`db_path` 是应用私有目录里的一个文件。
     ///
     /// 构造器是**可失败**的：库打不开必须让调用方看见。（用 constructor 而不是
-    /// 顶层工厂函数，还有一层现实原因：`uniffi-bindgen-dart` 0.2.0 生成的
-    /// "返回对象的顶层函数"少了 handle→对象的提升，Dart 侧编不过。）
+    /// 顶层工厂函数；Kotlin/Swift 官方绑定对顶层对象的提升行为一致。）
     #[uniffi::constructor]
     pub fn new(base: String, db_path: String) -> Result<Arc<Self>, WxlikeError> {
-        catch_result(|| {
-            let path = PathBuf::from(&db_path);
-            if let Some(dir) = path.parent() {
-                if !dir.as_os_str().is_empty() {
-                    std::fs::create_dir_all(dir).map_err(|e| {
-                        WxlikeError::unexpected(format!("create {}: {e}", dir.display()))
-                    })?;
-                }
-            }
-            // issue #514 P0-2：旧版本把 token/refresh_token/expires_at 明文写进 meta 表。
-            // 新版凭证只留进程内存；构造时先于 Outbox/Cache 长连接对存量库清一次遗留键并
-            // VACUUM 压实（清理连接自开自关，避免与其它连接并发 VACUUM），老用户升级后明文
-            // 不会继续躺在磁盘空闲页里。全新库无 meta 表时函数安全跳过。
-            cleanup_legacy_credentials(&path)?;
-            let outbox = Outbox::open(Some(db_path.as_str()))
-                .map_err(|e| WxlikeError::unexpected(e.to_string()))?;
-            let cache = Arc::new(Cache::open(&path)?);
-            let my_id = cache.meta("user_id")?.unwrap_or_default();
-
-            let (wake_tx, wake_rx) = std::sync::mpsc::channel();
-            let client = Arc::new(WxlikeClient {
-                base,
-                token: Mutex::new(None),
-                refresh_token: Mutex::new(None),
-                expires_at_ms: Mutex::new(None),
-                my_id: Mutex::new(my_id),
-                online: AtomicBool::new(false),
-                stop: Arc::new(AtomicBool::new(false)),
-                wake: Mutex::new(wake_tx),
-                send_lock: Mutex::new(()),
-                pump_error: Mutex::new(String::new()),
-                // 移动端是"用户自己的客户端"：会话边界由服务端的鉴权与成员判定给，
-                // 本地这层只关掉破坏性命令（撤回/踢人留给桌面端与后台）。
-                policy: Policy::new(["*"], true, false),
-                outbox,
-                avalanche: Avalanche::new(AvalancheConfig::messages()),
-                cache,
-                sinks: Arc::new(crate::core_handle::Sinks::default()),
-                realtime: Mutex::new(None),
-                refresh: session_refresh::RefreshFlight::new(),
-            });
-            spawn_pump(Arc::downgrade(&client), client.stop.clone(), wake_rx);
-            Ok(client)
-        })
+        catch_result(|| Self::build(base, db_path, None))
     }
 
     // ---------------------------------------------------------------- 凭据
@@ -122,7 +152,8 @@ impl WxlikeClient {
         catch_result(|| self.credentials(&name, &password, false))
     }
 
-    /// 登录。token 落本地库，下次 `create_client` 直接恢复。
+    /// 登录。token 只留进程内存槽，由原生壳 OS 安全存储（Android Keystore / iOS Keychain）加密落盘；
+    /// 下次冷启动由壳经 `set_session_credentials` 注入恢复，不写 SQLite。
     pub fn login(&self, name: String, password: String) -> Result<SessionInfo, WxlikeError> {
         catch_result(|| self.credentials(&name, &password, true))
     }

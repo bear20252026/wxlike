@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use wxlike_media::{
     ids, Audience, AudiencePort, MediaConfig, MediaService, PostgresPool, Purpose, RefType,
     UploadStart,
@@ -13,17 +14,18 @@ use wxlike_media::{
 
 struct AllowAll;
 
+#[async_trait]
 impl AudiencePort for AllowAll {
-    fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+    async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
         true
     }
-    fn may_read_group(&self, _: &str, _: &str) -> bool {
+    async fn may_read_group(&self, _: &str, _: &str) -> bool {
         true
     }
 }
 
-#[test]
-fn postgres_media_metadata_owner_and_signature_roundtrip() {
+#[tokio::test]
+async fn postgres_media_metadata_owner_and_signature_roundtrip() {
     let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
         eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
         return;
@@ -39,6 +41,7 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
         pool,
         Arc::new(AllowAll),
     )
+    .await
     .expect("open media on shared PG pool");
 
     let owner = format!(
@@ -64,6 +67,7 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
                 waveform: None,
             },
         )
+        .await
         .expect("upload_start on PG");
     service
         .upload_chunk(
@@ -73,15 +77,18 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
             bytes,
             Some(&ids::sha256_hex(bytes)),
         )
+        .await
         .expect("upload_chunk on PG");
     let done = service
         .upload_complete(&owner, &start.upload_id, Some(&ids::sha256_hex(bytes)))
+        .await
         .expect("upload_complete on PG");
     assert!(done.newly_stored);
 
     // 属主可拿短期签名 URL；非属主在未授权时被拒。
     let grant = service
         .download_authorize(&owner, &done.object_id)
+        .await
         .expect("owner download authorize");
     assert!(grant.url.starts_with("/api/v1/objects/"));
     let signed = service
@@ -92,9 +99,13 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
             &grant.signature(),
             wxlike_media::db::now_ms(),
         )
+        .await
         .expect("owner signed access verifies on PG");
     assert_eq!(signed.object_id, done.object_id);
-    assert!(service.download_authorize(&other, &done.object_id).is_err());
+    assert!(service
+        .download_authorize(&other, &done.object_id)
+        .await
+        .is_err());
 
     // 显式授予定向 audience 后，另一用户可读且签名语义不变。
     service
@@ -106,9 +117,11 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
             Audience::User { id: other.clone() },
             Purpose::File,
         )
+        .await
         .expect("add_reference on PG");
     let other_grant = service
         .download_authorize(&other, &done.object_id)
+        .await
         .expect("granted user download authorize");
     let verified = service
         .verify_signed(
@@ -118,6 +131,7 @@ fn postgres_media_metadata_owner_and_signature_roundtrip() {
             &other_grant.signature(),
             wxlike_media::db::now_ms(),
         )
+        .await
         .expect("verify signed on PG");
     assert_eq!(verified.object_id, done.object_id);
     assert_eq!(verified.owner, owner);

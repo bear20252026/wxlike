@@ -35,7 +35,8 @@ impl DeviceDirectory for PlatformDirectory {
     async fn devices_of(&self, user_id: &str) -> anyhow::Result<Vec<(String, String)>> {
         Ok(self
             .0
-            .devices_of(user_id)?
+            .devices_of(user_id)
+            .await?
             .into_iter()
             .map(|d| (d.platform, d.device_token))
             .collect())
@@ -61,9 +62,9 @@ fn text(from: &str, to: &str, body: &str) -> Envelope {
 #[tokio::test]
 async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
     let platform = wxlike_platform::Platform::in_memory().unwrap();
-    platform.register("alice", "pw").unwrap();
-    platform.register("bob", "pw").unwrap();
-    let bob_id = platform.user_id_by_name("bob").unwrap().unwrap();
+    platform.register("alice", "pw").await.unwrap();
+    platform.register("bob", "pw").await.unwrap();
+    let bob_id = platform.user_id_by_name("bob").await.unwrap().unwrap();
 
     // bob has a phone and a tablet registered; the phone re-registers with a
     // newer token first (latest per platform wins)
@@ -75,6 +76,7 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "old-phone-token".into(),
             },
         )
+        .await
         .unwrap();
     platform
         .register_device(
@@ -84,6 +86,7 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "new-phone-token".into(),
             },
         )
+        .await
         .unwrap();
     platform
         .register_device(
@@ -93,8 +96,9 @@ async fn offline_recipient_gets_pushed_and_online_recipient_does_not() {
                 device_token: "tablet-token".into(),
             },
         )
+        .await
         .unwrap();
-    assert_eq!(platform.devices_of(&bob_id).unwrap().len(), 2);
+    assert_eq!(platform.devices_of(&bob_id).await.unwrap().len(), 2);
 
     let provider = Arc::new(RecordingProvider::default());
     let hook = DispatchHook::new(

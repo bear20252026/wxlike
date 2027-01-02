@@ -35,7 +35,7 @@ import com.wxlike.mobile.ui.v2.components.WxLineIcon
 
 // B 组：发现 / 动态 / 短视频 / 订阅号
 //
-// 真实度结论（与 artifacts/agent-reports/android-report.md 页面矩阵一致）：
+// 真实度结论（与页面矩阵一致）：
 // - DiscoverPage：PARTIAL（纯导航枢纽，跳转真实路由；其目的地多为 BLOCKED）。
 // - MomentsPage：BLOCKED（FFI 无 moment.*，服务端无路由，无媒体平面）。
 // - ChannelsPage：BLOCKED（FFI 无 video/channels.*，服务端无路由，无视频平面）。

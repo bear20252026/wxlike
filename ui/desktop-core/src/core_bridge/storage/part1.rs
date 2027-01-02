@@ -9,8 +9,11 @@ pub(crate) fn act_backup_verify<R: tauri::Runtime>(
     let _ = (app, core);
     let raw = req.params["base64"].as_str().unwrap_or_default();
     let digest = hex::encode(Sha256::digest(raw.as_bytes()));
-    let path = match with_local(state, |s| Ok(s.path().to_path_buf())) {
-        Ok(path) => path,
+    let path = match with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf()))) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            return Ok(json!({ "valid": false, "reason": "本地库未打开", "digest": digest }))
+        }
         Err(err) => {
             return Ok(json!({ "valid": false, "reason": err.message(), "digest": digest }))
         }
@@ -126,7 +129,9 @@ pub(crate) fn act_backup_import<R: tauri::Runtime>(
     if outbox_pending(state) > 0 {
         return Err(BridgeError::Conflict("还有未发送消息，导入前先清空".into()));
     }
-    let path = with_local(state, |s| Ok(s.path().to_path_buf()))?;
+    let Some(path) = with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf())))? else {
+        return Err(BridgeError::Other("本地库未打开".into()));
+    };
     let account_id = current_account_id(state, core)?;
     let unpacked = unpack_backup(&path, raw)?;
     if unpacked.account_id != account_id {

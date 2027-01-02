@@ -45,6 +45,7 @@ SCAN_ROOTS = (
     "crates/features",
     "crates/admin/src",
     "crates/rtc/src",
+    "crates/sqlstore/src",
     "crates/video/src",
     "crates/ledger/src",
     # #682 PR2.2：favorites 已并入 crates/features/content/src/favorites/，
@@ -142,6 +143,10 @@ WAIVER = "TODO(ADR-28)"
 # scripts/guard_scope_guard.py 判红。
 NON_DB_IMPL_TYPES = {
     ("crates/admin/src/identity/model.rs", "FixturePort"),
+    # Confirmer 只锁进程内令牌池（HashMap），不持 SQLite 连接。
+    ("crates/admin/src/identity/model.rs", "Confirmer"),
+    # 通话房间注册表是纯进程内 HashMap；通话状态不落库。
+    ("crates/platform/src/domain/call.rs", "CallRegistry"),
     # M-07：隐私作业的测试替身只锁作业台账（HashMap）与故障注入开关，
     # 没有 SQLite 连接；生产装配只用 `HttpPrivacyPort`。
     ("crates/admin/src/privacy_port.rs", "FixturePrivacyPort"),
@@ -179,7 +184,15 @@ WITH_TX = re.compile(r"\bwith_tx\s*\(")
 # 闭包是同步 FnOnce（不能含 .await），锁不跨 await，故 async fn 里允许。
 # 只有“持有连接变量再 with_tx”（`conn.with_tx(..)` / `c.with_tx(..)`）或裸
 # `with_tx(..)` 才是会把同步连接守卫带进 async 上下文的漏检形状。
-SAFE_DB_WITH_TX = re.compile(r"\bdb\s*\(\s*\)\s*\.\s*with_tx\s*\(")
+SAFE_DB_WITH_TX = re.compile(
+    r"(?:\bdb\s*\(\s*\)|\bdb)\s*\.\s*with_tx\s*\("
+)
+# 原生 async 存储端口（sqlstore::Connection / MediaDb）的事务是 owned 句柄 +
+# async 闭包：`conn.with_tx(|tx| async move { ... }).await` 不持有同步守卫，
+# 与旧的同步 `HasTx::with_tx(FnOnce(&Transaction))` 形状有本质区别。
+SAFE_ASYNC_WITH_TX = re.compile(
+    r"\.\s*with_tx\s*\(\s*(?:move\s+)?\|[^|]*\|\s*async\b"
+)
 BLOCK_ON = re.compile(r"\bblock_on\s*\(")
 # 搬进阻塞池的调用：这些括号里的同步代码不算违规。`offload_api` 是
 # `offload` 的 ApiError 版本（qr_login / 群管理读在用），同为阻塞池入口。
@@ -500,6 +513,7 @@ def remove_offloaded(code: str, start: int, end: int) -> str:
 def _unsafe_with_tx(body: str) -> bool:
     """存在不在安全 `db().with_tx(` 链上的 `with_tx(` 调用（持有连接/裸调用）。"""
     safe_spans = [m.span() for m in SAFE_DB_WITH_TX.finditer(body)]
+    safe_spans.extend(m.span() for m in SAFE_ASYNC_WITH_TX.finditer(body))
     for match in WITH_TX.finditer(body):
         if not any(lo <= match.start() < hi for lo, hi in safe_spans):
             return True
@@ -513,8 +527,8 @@ def direct_lock_violation(body: str, *, skip_primitives: bool = False) -> str:
     # （见 non_db_impl_spans 的登记约束与 scan() 里的事后补判）。
     if DB_LOCK.search(body):
         return "体内出现 db().lock()"
-    if not skip_primitives and DB_ACQUIRE.search(body):
-        return "体内出现 db().acquire()（async 上下文里获取同步连接）"
+    # 新 async 端口：`db().acquire()` 只做 Arc 克隆，返回 owned、Clone、Send+Sync 的
+    # StorageConnection 句柄，不取同步锁、不持守卫，跨 .await 安全，故不再判违规。
     lock = ANY_LOCK.search(body)
     if lock and TRANSACTION.search(body[lock.end():]):
         return ".lock() 之后紧跟 transaction()"
@@ -539,8 +553,13 @@ def production_files(root: pathlib.Path):
 
 
 def code_of(path: pathlib.Path) -> str:
+    # 整文件即测试模块（`#![cfg(test)]`，例如由 `#[cfg(test)] mod tests;`
+    # 引入的独立文件）按测试代码处理：不参与生产代码的 async/阻塞扫描。
+    text = read(path)
+    if re.search(r"(?m)^\s*#!\[cfg\(test\)\]", mask(text)):
+        return ""
     # drop_test_modules 内部先做词法掩码，再精确剥离 #[cfg(test)] item。
-    return drop_test_modules(read(path))
+    return drop_test_modules(text)
 
 
 def read(path: pathlib.Path) -> str:
@@ -568,6 +587,12 @@ HANDLE_ROOTS = frozenset({
 # （post/calls/len/acquire）经闭包膨胀进种子集，反而制造误报。泄漏检测阶段
 # （async 体）才用更宽的 HANDLE_ROOTS 覆盖 handler 里的非白名单句柄变量。
 SEED_HANDLE_ROOTS = frozenset({"self", "this", "platform", "state", "p"})
+# 标准库/常见容器方法名不是“同步查库方法”，不得作为种子闭包的传播边；
+# 否则 `Confirmer::prepare` 经 std `len`/`clone` 之类会把同名 async 端口方法
+# （如 `Connection::prepare`、`Vec::is_empty`）拖进同步名单造成误报。
+STD_PROPAGATION_NAMES = frozenset({
+    "len", "is_empty", "clone", "iter", "get", "to_string", "contains", "clear",
+})
 # 捕获 `root.method(`（root 可为 `a::b` 路径）；方法名在 group(2)。
 HANDLE_CALL = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
@@ -575,18 +600,30 @@ HANDLE_CALL = re.compile(
 )
 
 
-def handle_calls(body: str, roots: frozenset = HANDLE_ROOTS) -> set:
+def handle_calls(
+    body: str, roots: frozenset = HANDLE_ROOTS, *, skip_awaited: bool = False
+) -> set:
     """体内所有 `句柄根 . 方法(` 的方法名——一次扫描，之后只做集合运算。
 
     只保留根接收者属于 ``roots`` 的调用，避免 headers.get(..)、
     Vec::is_empty(..)、future.await.map_err(..) 这类同名通用方法混入集合。
-    （把候选名拼成一条大正则再逐函数匹配，147 个文件要跑三分钟，守卫就没人愿意跑了。）
+    ``skip_awaited``：规则 3 的 await 泄漏检测里，调用后紧跟 `.await` 的
+    同名方法已经是异步端口调用（平台 async 化后 admin 与 platform 可能有
+    同名同步/异步方法），不能再按同步查库函数误报。
     """
     calls = set()
     for match in HANDLE_CALL.finditer(body):
         root = match.group(1).split("::")[0]
-        if root in roots:
-            calls.add(match.group(2))
+        if root not in roots:
+            continue
+        if skip_awaited:
+            open_index = body.find("(", match.start())
+            if open_index >= 0:
+                end = balanced_end(body, open_index)
+                tail = body[end:].lstrip()
+                if tail.startswith(".await"):
+                    continue
+        calls.add(match.group(2))
     return calls
 
 
@@ -601,12 +638,24 @@ def sync_db_names(files) -> set:
     for path in files:
         code = code_of(path)
         posix = path.as_posix()
+        rel = posix
+        for marker in ("/crates/", "/server/", "/ui/"):
+            at = posix.find(marker)
+            if at >= 0:
+                rel = posix[at + 1:]
+                break
+        skip_spans = non_db_impl_spans(code, rel)
         # 种子来源：platform 与 adminx 的服务方法（带 self 接收者且体内持锁）。
         seed_root = "/platform/src/" in posix or "/admin/src/" in posix
         for name, _, sig, (start, end) in iter_fns(code, SYNC_FN):
+            if any(s <= sig < e for s, e in skip_spans):
+                continue
             body = code[start:end]
             # 种子闭包用窄根，保持种子集精确（见 SEED_HANDLE_ROOTS 注释）。
-            bodies.setdefault(name, []).append(handle_calls(body, SEED_HANDLE_ROOTS))
+            calls = handle_calls(body, SEED_HANDLE_ROOTS) - STD_PROPAGATION_NAMES
+            bodies.setdefault(name, []).append(calls)
+            # 种子：platform/admin 中带 self 接收者且体内真实持同步锁的方法；
+            # 纯内存替身 impl 已在上面按 skip_spans 跳过，不会成为种子。
             locks = ANY_LOCK.search(body) or DB_LOCK.search(body)
             if (
                 locks
@@ -689,7 +738,23 @@ def check_async_fn(
 def leaked_call(body: str, sync_names: set) -> str:
     """挖掉 `offload(..)` / `blocking(..)` 之后，还剩哪些同步查库调用裸在 await 里。"""
     stripped = remove_offloaded(body, 0, len(body))
-    hits = handle_calls(stripped) & sync_names
+    # 闭包参数（如 `.filter(|p| !p.is_empty())`）遮蔽同名句柄根时不能当查库调用。
+    shadowed = set()
+    for m in re.finditer(r"\|([^|]{1,120})\|", stripped):
+        for ident in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(1)):
+            shadowed.add(ident)
+    hits = set()
+    for match in HANDLE_CALL.finditer(stripped):
+        root = match.group(1).split("::")[0]
+        if root not in HANDLE_ROOTS or root in shadowed:
+            continue
+        open_index = stripped.find("(", match.start())
+        if open_index >= 0:
+            tail = stripped[balanced_end(stripped, open_index):].lstrip()
+            if tail.startswith(".await"):
+                continue
+        hits.add(match.group(2))
+    hits &= sync_names
     return sorted(hits)[0] if hits else ""
 
 
@@ -731,7 +796,7 @@ def scan(root: pathlib.Path):
     findings = []
     for path in files:
         raw = read(path)
-        code = drop_test_modules(raw)
+        code = code_of(path)
         rel = path.relative_to(root).as_posix()
         non_db_spans = non_db_impl_spans(code, rel)
         async_fn_spans: list[tuple[int, int]] = []

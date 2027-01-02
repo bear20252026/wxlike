@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
 use crate::error::{ApiError, PlatformError};
 use crate::extract::ApiJson;
 use axum::extract::{Path, Query, State};
@@ -92,7 +91,7 @@ async fn get_preferences(
 ) -> std::result::Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
     let quiet_hours = q.quiet_hours;
-    let value = offload(&platform, move |p| p.preferences_document(&me, quiet_hours)).await?;
+    let value = platform.preferences_document(&me, quiet_hours).await?;
     Ok(Json(value))
 }
 
@@ -101,21 +100,22 @@ async fn put_preferences(
     authed: Authed,
     Json(body): Json<PreferencesPatch>,
 ) -> std::result::Result<Json<Value>, ApiError> {
-    let value = offload_api(&platform, move |p| {
-        let patch = body.patch()?;
-        let device = p.patch_device(&authed, &body.device_id)?;
-        let keys = patch.keys().cloned().collect::<Vec<_>>();
-        p.patch_preferences(&authed.user_id, patch, &device)?;
-        // 审计只记改了哪些键——白名单内的键名不是个人数据，**值**才是。
-        p.audit(
+    let patch = body.patch()?;
+    let device = platform.patch_device(&authed, &body.device_id).await?;
+    let keys = patch.keys().cloned().collect::<Vec<_>>();
+    platform
+        .patch_preferences(&authed.user_id, patch, &device)
+        .await?;
+    // 审计只记改了哪些键——白名单内的键名不是个人数据，**值**才是。
+    platform
+        .audit(
             &authed.user_id,
             "preferences.patch",
             "preferences",
             &keys.join(","),
-        );
-        Ok(p.preferences_document(&authed.user_id, None)?)
-    })
-    .await?;
+        )
+        .await;
+    let value = platform.preferences_document(&authed.user_id, None).await?;
     Ok(Json(value))
 }
 
@@ -130,7 +130,7 @@ async fn sync_preferences(
         .unwrap_or(MAX_PREF_SYNC_PAGE)
         .clamp(1, MAX_PREF_SYNC_PAGE);
     let me = authed.user_id.clone();
-    let (rows, head) = offload(&platform, move |p| p.preferences_since(&me, since, limit)).await?;
+    let (rows, head) = platform.preferences_since(&me, since, limit).await?;
     let changes = rows
         .iter()
         .map(|r| {
@@ -162,11 +162,9 @@ async fn step_up_grant(
     if body.password.is_empty() && body.totp_code.is_empty() {
         let me = authed.user_id.clone();
         let purpose = body.purpose.clone();
-        offload_api(&platform, move |p| {
-            p.audit(&me, "account.step_up", &purpose, "missing_credentials");
-            Ok(())
-        })
-        .await?;
+        platform
+            .audit(&me, "account.step_up", &purpose, "missing_credentials")
+            .await;
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "password or totp_code required",
@@ -180,24 +178,27 @@ async fn step_up_grant(
     let purpose_for_task = purpose.clone();
     let password = body.password;
     let totp_code = body.totp_code;
-    let expires_at = offload_api(&platform, move |p| {
-        p.step_up_gate(&me)?;
-        if !p.confirm_identity(&me, &totp_code, &password)? {
-            p.step_up_denied(&me);
-            p.audit(&me, "account.step_up", &purpose_for_task, "denied");
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid credentials",
-            ));
-        }
-        p.step_up_passed(&me);
-        let sid = p.account_sid(&token)?;
-        let expires_at = p.grant_step_up(&me, &sid, &purpose_for_task)?;
-        // 审计只记"给哪张用途发了证"。口令一个字节都不进审计，也不进日志。
-        p.audit(&me, "account.step_up", &purpose_for_task, "granted");
-        Ok(expires_at)
-    })
-    .await?;
+    platform.step_up_gate(&me).await?;
+    if !platform
+        .confirm_identity(&me, &totp_code, &password)
+        .await?
+    {
+        platform.step_up_denied(&me).await;
+        platform
+            .audit(&me, "account.step_up", &purpose_for_task, "denied")
+            .await;
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials",
+        ));
+    }
+    platform.step_up_passed(&me).await;
+    let sid = platform.account_sid(&token).await?;
+    let expires_at = platform.grant_step_up(&me, &sid, &purpose_for_task).await?;
+    // 审计只记"给哪张用途发了证"。口令一个字节都不进审计，也不进日志。
+    platform
+        .audit(&me, "account.step_up", &purpose_for_task, "granted")
+        .await;
     Ok(Json(
         json!({ "purpose": purpose, "expires_at": expires_at }),
     ))
@@ -208,13 +209,13 @@ async fn request_export(
     authed: Authed,
     ApiJson(body): ApiJson<JobRequest>,
 ) -> std::result::Result<(StatusCode, Json<JobReply>), ApiError> {
-    let job = offload_api(&platform, move |p| {
-        p.take_step_up(&authed, PURPOSE_EXPORT, &body.step_up_purpose)?;
-        let job = p.request_export_job(&authed.user_id)?;
-        p.audit(&authed.user_id, "account.export.requested", &job.id, "");
-        Ok(job)
-    })
-    .await?;
+    platform
+        .take_step_up(&authed, PURPOSE_EXPORT, &body.step_up_purpose)
+        .await?;
+    let job = platform.request_export_job(&authed.user_id).await?;
+    platform
+        .audit(&authed.user_id, "account.export.requested", &job.id, "")
+        .await;
     Ok((StatusCode::ACCEPTED, Json(JobReply::of(&job))))
 }
 
@@ -224,7 +225,7 @@ async fn export_status(
     Path(job_id): Path<String>,
 ) -> std::result::Result<Json<JobReply>, ApiError> {
     let me = authed.user_id.clone();
-    let job = offload(&platform, move |p| p.account_job(&me, &job_id)).await?;
+    let job = platform.account_job(&me, &job_id).await?;
     Ok(Json(JobReply::of(&job)))
 }
 
@@ -234,12 +235,10 @@ async fn create_link(
     Path(job_id): Path<String>,
 ) -> std::result::Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
-    let (raw, expires_in_ms) = offload_api(&platform, move |p| {
-        let pair = p.create_export_link(&me, &job_id)?;
-        p.audit(&me, "account.export.link", &job_id, "");
-        Ok(pair)
-    })
-    .await?;
+    let (raw, expires_in_ms) = platform.create_export_link(&me, &job_id).await?;
+    platform
+        .audit(&me, "account.export.link", &job_id, "")
+        .await;
     Ok(Json(json!({
         "download_token": raw,
         "url": format!("/api/account/export/download/{raw}"),
@@ -265,7 +264,7 @@ async fn list_jobs(
     authed: Authed,
 ) -> std::result::Result<Json<Value>, ApiError> {
     let me = authed.user_id.clone();
-    let jobs = offload(&platform, move |p| p.account_jobs(&me)).await?;
+    let jobs = platform.account_jobs(&me).await?;
     let list = jobs.iter().map(JobReply::of).collect::<Vec<_>>();
     Ok(Json(
         json!({ "jobs": list, "purge_domains": PURGE_DOMAINS }),
@@ -282,12 +281,10 @@ async fn cancel_job(
     Path(job_id): Path<String>,
 ) -> std::result::Result<Json<JobReply>, ApiError> {
     let me = authed.user_id.clone();
-    let job = offload_api(&platform, move |p| {
-        let job = p.cancel_account_job(&me, &job_id)?;
-        p.audit(&me, "account.job.cancel", &job.id, job.kind.as_str());
-        Ok(job)
-    })
-    .await?;
+    let job = platform.cancel_account_job(&me, &job_id).await?;
+    platform
+        .audit(&me, "account.job.cancel", &job.id, job.kind.as_str())
+        .await;
     Ok(Json(JobReply::of(&job)))
 }
 
@@ -304,18 +301,18 @@ async fn delete_account(
             "confirm must be true",
         ));
     }
-    let (job, revoked) = offload_api(&platform, move |p| {
-        p.take_step_up(&authed, PURPOSE_DELETE, &body.step_up_purpose)?;
-        let (job, revoked) = p.schedule_deletion(&authed.user_id)?;
-        p.audit(
+    platform
+        .take_step_up(&authed, PURPOSE_DELETE, &body.step_up_purpose)
+        .await?;
+    let (job, revoked) = platform.schedule_deletion(&authed.user_id).await?;
+    platform
+        .audit(
             &authed.user_id,
             "account.delete",
             &job.id,
             &format!("revoked_sessions={revoked}"),
-        );
-        Ok((job, revoked))
-    })
-    .await?;
+        )
+        .await;
     Ok((
         StatusCode::ACCEPTED,
         Json(json!({

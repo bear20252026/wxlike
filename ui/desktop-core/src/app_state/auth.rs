@@ -10,7 +10,7 @@ impl AppState {
             Some(&serde_json::json!({"name": name, "password": password})),
         )?;
         let token = session_token(&reply, "注册")?;
-        self.http().token = Some(token);
+        self.set_http_token(Some(token));
         Ok(reply)
     }
 
@@ -21,13 +21,13 @@ impl AppState {
             Some(&serde_json::json!({"name": name, "password": password})),
         )?;
         let token = session_token(&reply, "登录")?;
-        self.http().token = Some(token);
+        self.set_http_token(Some(token));
         Ok(reply)
     }
 
     pub fn logout(&self) -> Result<(), String> {
         self.http().expect_json("POST", "/api/logout", None)?;
-        self.http().token = None;
+        self.set_http_token(None);
         Ok(())
     }
 
@@ -66,12 +66,12 @@ impl AppState {
     /// 连 hub 与网络诊断都要用它：hub 只从凭据解析身份，不接受客户端自报
     /// `user_id`（issue #3）。测试与前端也不该直接拿整个 `Http`。
     pub fn auth_token(&self) -> Option<String> {
-        self.http().token.clone()
+        self.http().effective_token()
     }
 
     /// 恢复一次登录（重启后重新载入保存的凭据；命令层不做持久化）。
     pub fn set_auth_token(&self, token: &str) {
-        self.http().token = Some(token.to_string());
+        self.set_http_token(Some(token.to_string()));
     }
 
     pub fn user_id(&self) -> Result<String, String> {

@@ -20,7 +20,8 @@ scrape_configs:
 
 `/metrics` 是 Prometheus 文本格式，无需认证，因此**不要直接暴露到公网**：只允许
 监控网段访问，前面用反向代理或安全组限制。`/health` 是存活探针，不代表数据库/
-消息队列可用；就绪探针仍是 `READINESS-ENDPOINT` 缺口。
+消息队列可用；就绪探针为 `GET /ready`（同时探测数据库与 MQ hub，任一失败 503，
+分项 `database`/`mq`），compose healthcheck 已指向 `/ready`。
 
 ## 指标与告警
 

@@ -8,9 +8,10 @@
 //!
 //! * platform data plane (accounts, friends, groups, wallet, media) over
 //!   HTTP ([`http`]);
-//! * message transport over the QUIC hub ([`wxlike_transport_client::Client`]), with
-//!   WP-12 TOFU certificate pinning — first connect pins the hub cert
-//!   fingerprint under the app data dir, a changed cert is refused.
+//! * message transport over the shared client-core Session (subscribe event
+//!   stream + persistent outbox), with WP-12 TOFU certificate pinning — first
+//!   connect pins the hub cert fingerprint under the app data dir, a changed
+//!   cert is refused.
 //!
 //! Command handlers are thin wrappers; the real logic lives in inherent
 //! methods on [`AppState`], which the integration tests drive against a
@@ -23,21 +24,17 @@
 
 use tauri::Manager as _;
 
-pub mod callrtc;
-
 // Stage 4B (#686)：业务状态/core bridge/本地存储已迁出到 `wxlike-desktop-core`，
-// 本 crate 只保留窗口/托盘/菜单、callrtc 设备桥与薄 Tauri IPC 转发。
+// 本 crate 只保留窗口/托盘/菜单与薄 Tauri IPC 转发。
 pub mod commands;
-pub mod win;
-mod win_size;
-// macOS 平台层（原生菜单 / mac_* 命令 / 生命周期）；Windows 构建整体 cfg 掉。
+// macOS 平台层（原生菜单 / 生命周期）；Windows 构建整体 cfg 掉。
+// 窗口控制与 mac_* 偏好已全部收进 core_dispatch 的 platform.* action，
+// 这里不再注册任何 raw IPC 命令。
 #[cfg(target_os = "macos")]
 pub mod mac;
 
 pub use wxlike_client::direct_conv_id;
-pub use wxlike_desktop_core::{
-    core_bridge, local_kv, translate_local, AppState, CoreState, Http, LocalStore,
-};
+pub use wxlike_desktop_core::{core_bridge, local_kv, translate_local, AppState, CoreState, Http};
 
 /// Q-26：Tauri 托管状态的**唯一注册点**（组合根）。
 ///
@@ -47,7 +44,6 @@ pub use wxlike_desktop_core::{
 /// 三个不同类型各占一行，集中在本函数内。
 fn register_managed_states(app: &tauri::App, state: AppState) {
     app.manage(core_bridge::CoreState::new());
-    app.manage(callrtc::CallEngine::default());
     app.manage(state);
     // 客户端直连混元翻译（第二轮）：进程内 Rust 客户端，默认 local_direct。
     app.manage(translate_local::TranslationState::new());
@@ -57,9 +53,10 @@ fn register_managed_states(app: &tauri::App, state: AppState) {
 /// command registry is testable next to the code it calls.
 pub fn run() -> Result<(), tauri::Error> {
     // platform 域的原生能力插件：全部是 Rust 侧直接调用（core_dispatch 内
-    // `app.notification()` 等），不经过 IPC，因此不需要改 capabilities JSON。
+    // `app.dialog()` / `app.autolaunch()` 等），不经过 IPC，因此不需要改 capabilities JSON。
+    // 桌面通知由 wxlike-desktop-core 直接调用 notify-rust，不挂 tauri-plugin-notification
+    // （该插件 2.x 固定 zbus 5.19，命中 RUSTSEC-2026-0724 且无修复版）。
     let app = tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--wxlike-autostart"]),
@@ -67,7 +64,7 @@ pub fn run() -> Result<(), tauri::Error> {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        // Q-26：CoreState/CallEngine/AppState 统一在 build 之后由
+        // Q-26：CoreState/AppState 统一在 build 之后由
         // [`register_managed_states`] 注册（组合根唯一注册点）；读取侧只走
         // `BridgeStateExt::bridge_state`（`app.bridge_state::<T>()`），缺失回
         // NOT_READY，不做惰性 manage 兜底。
@@ -108,16 +105,19 @@ pub fn run() -> Result<(), tauri::Error> {
     // > AppState::DEFAULT_BASE_URL（唯一默认常量，不再在装配处写死）。
     let data_dir = app.path().app_data_dir().ok();
     let (state, _server_source) = AppState::bootstrap(data_dir.as_deref());
+    if let Some(dir) = data_dir.as_deref() {
+        state.start_client_core_session(dir);
+    }
     register_managed_states(&app, state);
     // messaging.send 客户端幂等的跨进程/重启持久层（WXLIKE_DATA_DIR 覆盖，与
-    // messages.db 同源；失败降级纯内存，不阻断发送）。
+    // client.db 同源；失败降级纯内存，不阻断发送）。
     core_bridge::install_send_dedupe_store(&app);
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::WindowEvent { label, event, .. } = &event {
             if label == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    win::save(app_handle);
+                    wxlike_desktop_core::core_bridge::window_save(app_handle);
                     // macOS：关窗只隐藏窗口、不退出进程；Cmd+Q / 菜单 Quit 才 exit。
                     #[cfg(target_os = "macos")]
                     {
@@ -161,20 +161,9 @@ fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         commands::core_dispatch,
         commands::core_subscribe,
         commands::core_capabilities,
-        // 自定义标题栏（decorations:false）：置顶/最小化/最大化/关闭/全屏 + 状态查询
-        win::win_control,
-        win::win_state,
-        // macOS 平台层命令（仅 mac 编译；Windows 前端不会调用）
-        #[cfg(target_os = "macos")]
-        mac::mac_prefs,
-        #[cfg(target_os = "macos")]
-        mac::mac_set_appearance,
-        #[cfg(target_os = "macos")]
-        mac::mac_set_badge,
-        #[cfg(target_os = "macos")]
-        mac::mac_focus_window,
-        // 本地直连翻译的 7 个能力已收进 core_dispatch 的 translate.local.* action
-        // （见 desktop-core translate_local.rs），不再注册 raw IPC command。
+        // 窗口控制（platform.window.control）、macOS 偏好（platform.mac.*）与
+        // 本地直连翻译（translate.local.*）均已收进唯一的 core_dispatch，
+        // 不再注册任何 raw IPC command。
     ]
 }
 
@@ -193,7 +182,7 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let store = LocalStore::open(&path).expect("open");
+        let store = wxlike_client_native::SqliteStore::open(&path).expect("open");
         let row = |conv: &str, seq: i64, msg: &str, at: u64| {
             serde_json::json!({
                 "conv_id": conv, "seq": seq, "msg_id": msg, "sender": "u1",
@@ -201,9 +190,15 @@ mod tests {
             })
         };
         let now = 10_000_000u64;
-        store.append(&row("c1", 1, "old", now - 61_000)).unwrap();
-        store.append(&row("c1", 2, "fresh", now - 1_000)).unwrap();
-        store.append(&row("c2", 1, "other", now - 61_000)).unwrap();
+        store
+            .local_messages_append(&row("c1", 1, "old", now - 61_000))
+            .unwrap();
+        store
+            .local_messages_append(&row("c1", 2, "fresh", now - 1_000))
+            .unwrap();
+        store
+            .local_messages_append(&row("c2", 1, "other", now - 61_000))
+            .unwrap();
 
         store.set_secret_ttl("c1", true, 60_000).unwrap();
         store.set_secret_ttl("c2", false, 0).unwrap();
@@ -216,13 +211,13 @@ mod tests {
             .unwrap();
         assert_eq!(removed, 1);
         let left: Vec<Option<String>> = store
-            .page("c1", 0, 10)
+            .local_messages_page("c1", 0, 10)
             .unwrap()
             .into_iter()
             .map(|r| r.msg_id)
             .collect();
         assert_eq!(left, vec![Some("fresh".to_string())]);
-        assert_eq!(store.page("c2", 0, 10).unwrap().len(), 1);
+        assert_eq!(store.local_messages_page("c2", 0, 10).unwrap().len(), 1);
 
         drop(store);
         let _ = std::fs::remove_file(&path);

@@ -10,6 +10,7 @@ license.workspace = true
 description = "G04 object storage, uploads, files, isolated transcoding, backup and cache budgets"
 
 [dependencies]
+async-trait = { workspace = true }
 wxlike-core = { path = "../../core" }
 wxlike-api = { path = "../../api" }
 # 默认页/搜索条数的唯一出处（见 `crates/limits` 的 "放什么、不放什么"）

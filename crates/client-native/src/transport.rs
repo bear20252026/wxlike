@@ -30,6 +30,14 @@ pub struct HttpTransport {
     http: Http,
 }
 
+impl std::ops::Deref for HttpTransport {
+    type Target = Http;
+
+    fn deref(&self) -> &Http {
+        &self.http
+    }
+}
+
 impl HttpTransport {
     /// 用服务端 base URL 构造。
     #[must_use]

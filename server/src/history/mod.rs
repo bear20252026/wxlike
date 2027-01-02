@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
 use wxlike_net::HubHandle;
-use wxlike_platform::{AccountSessions, Authed, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformState};
 
 mod archive_port;
 mod conv_search;
@@ -20,7 +20,8 @@ mod search_port;
 
 pub use archive_port::{HistoryArchivePort, PgHistoryArchiveAdapter, SqliteHistoryArchive};
 use handlers::{
-    forward_message, history_page, one_message, recall_message, search_messages, send_message,
+    forward_merge, forward_message, history_page, one_message, recall_message, search_messages,
+    send_message, send_read_receipt, send_secret_message, send_typing,
 };
 pub use search_port::{
     MessageSearchCandidate, MessageSearchPort, PgArchiveMessageSearch, TantivyMessageSearch,
@@ -47,7 +48,8 @@ pub(crate) fn secret_ttl_or_fail_closed<E: std::fmt::Display>(
     }
 }
 pub use model::{
-    allowed_convs, authorize_conv, message_json, message_json_with_seq, MAX_DIRECT_CONV_SCAN,
+    allowed_convs, authorize_conv, authorize_conv_async, message_json, message_json_with_seq,
+    MAX_DIRECT_CONV_SCAN,
 };
 
 /// Shared by the history/search handlers (they need the platform for
@@ -96,7 +98,8 @@ impl FromRequestParts<Arc<HistoryDeps>> for HistoryAuth {
         let token = Authed::bearer_from(&parts.headers)
             .ok_or((StatusCode::UNAUTHORIZED, "missing bearer token"))?;
         let token = token.to_string();
-        match state.platform.lookup_token(&token) {
+        // PostgreSQL 走原生 async 查询；SQLite 由 Platform 内部投到 blocking pool。
+        match state.platform.clone().lookup_token_async(&token).await {
             Ok(Some(user_id)) => Ok(HistoryAuth { user_id }),
             _ => Err((StatusCode::UNAUTHORIZED, "invalid or expired token")),
         }
@@ -109,6 +112,10 @@ pub fn history_routes(deps: Arc<HistoryDeps>) -> Router {
         .route("/api/conv/{conv_id}/send", post(send_message))
         .route("/api/conv/{conv_id}/recall", post(recall_message))
         .route("/api/conv/{conv_id}/forward", post(forward_message))
+        .route("/api/conv/{conv_id}/forward/merge", post(forward_merge))
+        .route("/api/conv/{conv_id}/secret/send", post(send_secret_message))
+        .route("/api/conv/{conv_id}/typing", post(send_typing))
+        .route("/api/conv/{conv_id}/receipt/read", post(send_read_receipt))
         .route("/api/conv/{conv_id}/msg/{msg_id}", get(one_message))
         // P0 会话内搜索（成员校验 + 服务端 keyset 分页）。
         .route("/api/conv/{conv_id}/search", get(conv_search::search))

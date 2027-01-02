@@ -13,7 +13,7 @@ impl MediaService {
     /// Plan a cache sweep. A candidate is recoverable only when the server still
     /// holds a ready copy; anything unique stays protected, so an unsent
     /// attachment is never deleted by a budget decision.
-    pub fn plan_cache(
+    pub async fn plan_cache(
         &self,
         user_id: &str,
         budget_bytes: u64,
@@ -22,7 +22,7 @@ impl MediaService {
         let mut entries = Vec::new();
         let mut protected = Vec::new();
         for candidate in candidates {
-            let entry = self.classify_cache_candidate(user_id, candidate)?;
+            let entry = self.classify_cache_candidate(user_id, candidate).await?;
             if entry.recoverable {
                 entries.push(entry);
             } else {
@@ -56,7 +56,7 @@ impl MediaService {
         })
     }
 
-    fn classify_cache_candidate(
+    async fn classify_cache_candidate(
         &self,
         user_id: &str,
         candidate: CacheCandidate,
@@ -70,7 +70,7 @@ impl MediaService {
             Some(id) if ids::is_sha256_hex(id) => {
                 // 除对象就绪、字节在仓外，还要求调用方对 backing object 有读权限，
                 // 不把他人私密对象的缓存纳入可回收计划。
-                let authorized = match self.authorize_read(user_id, id) {
+                let authorized = match self.authorize_read(user_id, id).await {
                     Ok(_) => true,
                     Err(MediaError::Forbidden) | Err(MediaError::NotFound) => false,
                     Err(other) => return Err(other),
@@ -79,8 +79,8 @@ impl MediaService {
                     false
                 } else {
                     // 就绪探测的意外错误（DB/存储）直接上抛，不静默当成"不可回收"。
-                    let object = self.object(id)?;
-                    object.ready() && self.store.size(id)?.is_some()
+                    let object = self.object(id).await?;
+                    object.ready() && self.store.size(id).await?.is_some()
                 }
             }
             _ => false,
@@ -113,7 +113,7 @@ impl MediaService {
     /// 3. 对象仍 ready 且仓内字节仍在；
     /// 4. 解析出的路径严格位于 `cache/<user>/<object>/` 作用域内，且是普通文件
     ///    才删除；符号链接/非普通文件跳过，绝不跟随统计或删除。
-    pub fn execute_cache_plan(&self, user_id: &str, plan: &CachePlan) -> Result<u64> {
+    pub async fn execute_cache_plan(&self, user_id: &str, plan: &CachePlan) -> Result<u64> {
         let mut freed = 0u64;
         for entry in &plan.entries {
             // 客户端提交的 plan 不可信：先统一校验 key，非法即整体拒绝，
@@ -131,14 +131,14 @@ impl MediaService {
             if !ids::is_sha256_hex(id) {
                 continue;
             }
-            match self.authorize_read(user_id, id) {
+            match self.authorize_read(user_id, id).await {
                 Ok(_) => {}
                 Err(MediaError::Forbidden) | Err(MediaError::NotFound) => continue,
                 Err(other) => return Err(other),
             }
             // 就绪复核的意外错误上抛（不静默跳过）；未就绪则跳过删除（fail-closed）。
-            let object = self.object(id)?;
-            let ready = object.ready() && self.store.size(id)?.is_some();
+            let object = self.object(id).await?;
+            let ready = object.ready() && self.store.size(id).await?.is_some();
             if !ready {
                 continue;
             }

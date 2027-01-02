@@ -24,8 +24,8 @@ async fn submit(env: &Env, token: &str, idem: &str) -> Value {
 
 #[tokio::test]
 async fn queue_is_empty_at_first_and_reports_rule_versions() {
-    let mut env = Env::new("g14-03-queue");
-    let mod_token = env.token("mod");
+    let mut env = Env::new("g14-03-queue").await;
+    let mod_token = env.token("mod").await;
     let (st, body) = env
         .call("GET", "/api/g14/publishing/queue", Some(&mod_token), None)
         .await;
@@ -42,8 +42,8 @@ async fn queue_is_empty_at_first_and_reports_rule_versions() {
 #[tokio::test]
 async fn submitted_by_in_the_body_is_ignored() {
     // M-11：客户端自带 submitted_by 不能改写归因，落库的必须是会话 actor。
-    let mut env = Env::new("g14-03-actor");
-    let mod_token = env.token("mod");
+    let mut env = Env::new("g14-03-actor").await;
+    let mod_token = env.token("mod").await;
     let (st, body) = env
         .call(
             "POST",
@@ -64,8 +64,8 @@ async fn submitted_by_in_the_body_is_ignored() {
 
 #[tokio::test]
 async fn duplicate_submission_keeps_one_review_item() {
-    let mut env = Env::new("g14-03-idem");
-    let mod_token = env.token("mod");
+    let mut env = Env::new("g14-03-idem").await;
+    let mod_token = env.token("mod").await;
     let a = submit(&env, &mod_token, "same-idem").await;
     let b = submit(&env, &mod_token, "same-idem").await;
     assert_eq!(
@@ -80,7 +80,7 @@ async fn duplicate_submission_keeps_one_review_item() {
 
 #[tokio::test]
 async fn takedown_and_restore_change_client_visible_state() {
-    let mut env = Env::new("g14-03-takedown");
+    let mut env = Env::new("g14-03-takedown").await;
     let mod_token = env.ready("mod").await;
     let item = submit(&env, &mod_token, "td-1").await;
     let id = item["item"]["id"].as_str().unwrap().to_string();
@@ -147,8 +147,8 @@ async fn takedown_and_restore_change_client_visible_state() {
 
 #[tokio::test]
 async fn reviewer_cannot_sign_and_signer_cannot_review() {
-    let mut env = Env::new("g14-03-separation");
-    let mod_token = env.token("mod");
+    let mut env = Env::new("g14-03-separation").await;
+    let mod_token = env.token("mod").await;
     let pub_token = env.ready("pub").await;
 
     let (st, body) = env
@@ -203,7 +203,7 @@ async fn reviewer_cannot_sign_and_signer_cannot_review() {
 
 #[tokio::test]
 async fn publish_is_idempotent_with_real_domain_commands() {
-    let mut env = Env::new("g14-03-publish");
+    let mut env = Env::new("g14-03-publish").await;
     let pub_token = env.ready("pub").await;
     let (_, body) = env
         .call(
@@ -288,7 +288,7 @@ async fn publish_is_idempotent_with_real_domain_commands() {
 
 #[tokio::test]
 async fn reconcile_resets_an_interrupted_release_transition() {
-    let mut env = Env::new("g14-03-reconcile");
+    let mut env = Env::new("g14-03-reconcile").await;
     let pub_token = env.ready("pub").await;
     let (st, body) = env
         .call(
@@ -325,8 +325,8 @@ async fn reconcile_resets_an_interrupted_release_transition() {
 
 #[tokio::test]
 async fn service_config_refuses_plaintext_secrets_and_versions_changes() {
-    let mut env = Env::new("g14-03-service");
-    let pub_token = env.token("pub");
+    let mut env = Env::new("g14-03-service").await;
+    let pub_token = env.token("pub").await;
 
     let (st, body) = env
         .call(
@@ -393,9 +393,9 @@ async fn service_config_refuses_plaintext_secrets_and_versions_changes() {
 
 #[tokio::test]
 async fn viewer_can_read_queue_but_not_decide() {
-    let mut env = Env::new("g14-03-viewer");
-    let mod_token = env.token("mod");
-    let view_token = env.token("view");
+    let mut env = Env::new("g14-03-viewer").await;
+    let mod_token = env.token("mod").await;
+    let view_token = env.token("view").await;
     let item = submit(&env, &mod_token, "v-1").await;
     let id = item["item"]["id"].as_str().unwrap().to_string();
 

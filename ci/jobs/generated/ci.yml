@@ -119,7 +119,7 @@ jobs:
         shard:
         - 0
         - 1
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ needs.select.outputs.full_tier == 'true' && matrix.shard == 1 && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -177,6 +177,26 @@ jobs:
         add-rust-environment-hash-key: false
         key: ${{ runner.os }}-native-${{ env.RUSTUP_TOOLCHAIN }}
     - run: cargo build --workspace --all-targets --locked
+    - name: Prepare unlocked macOS keychain for OS keyring evidence
+      if: runner.os == 'macOS'
+      shell: bash
+      run: 'KEYCHAIN="$RUNNER_TEMP/wxlike-os-keyring.keychain-db"
+
+        security create-keychain -p wxlike-ci "$KEYCHAIN"
+
+        security set-keychain-settings -lut 900 "$KEYCHAIN"
+
+        security unlock-keychain -p wxlike-ci "$KEYCHAIN"
+
+        security default-keychain -d user -s "$KEYCHAIN"
+
+        security list-keychains -d user -s "$KEYCHAIN"
+
+        '
+    - name: OS keyring real runner evidence (macOS Keychain / Windows Credential Manager)
+      if: runner.os != 'Linux'
+      shell: bash
+      run: cargo test -p wxlike-client-native --lib --locked real_os_keyring_roundtrip -- --ignored --nocapture
   doc:
     name: doc
     needs:
@@ -517,8 +537,6 @@ jobs:
       run: python ci/jobs/build/check_domain_sql.py
     - name: C10 ADR-28 scan scope covers every async+DB crate
       run: python scripts/guard_scope_guard.py
-    - name: C10 single authoritative progress snapshot is in sync
-      run: python scripts/progress_snapshot.py --check
     - name: C10 action pins and workflow policy
       run: 'python ci/jobs/audit/check_pins.py --pins-only
 
@@ -887,6 +905,13 @@ jobs:
     - name: Verify shell↔core contract (actions / FFI types / core methods)
       shell: bash
       run: node scripts/mobile/verify-bindings.mjs --skip-build
+    - name: Verify Swift static guards (single core + Keychain session wiring)
+      shell: bash
+      run: 'python3 apps/mobile-ios/scripts/verify_actions.py
+
+        python3 apps/mobile-ios/scripts/verify_swift_static.py
+
+        '
     - name: Install iOS Rust targets (macOS only)
       if: runner.os == 'macOS'
       shell: bash

@@ -3,7 +3,7 @@ use super::super::helpers::csv_cell;
 use super::*;
 
 impl CommerceService {
-    pub fn export_orders(
+    pub async fn export_orders(
         &self,
         actor: &str,
         role: Role,
@@ -12,8 +12,8 @@ impl CommerceService {
         filter: &OrderFilter,
     ) -> Result<String> {
         auth::require(role, Resource::Order, Action::ExportPii)?;
-        self.stepup.require(actor, Action::ExportPii)?;
-        let page = self.orders(scope, filter)?;
+        self.stepup.require(actor, Action::ExportPii).await?;
+        let page = self.orders(scope, filter).await?;
         let mut csv =
             String::from("order_id,merchant_id,internal_no,external_no,amount_cents,state\n");
         for o in &page.rows {
@@ -27,12 +27,14 @@ impl CommerceService {
                 csv_cell(&o.state)
             ));
         }
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "commerce.export_orders", "order", "")
-                .reason("导出订单报表（含个人信息）")
-                .trace(trace)
-                .detail(serde_json::json!({"rows": page.rows.len()})),
-        )?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "commerce.export_orders", "order", "")
+                    .reason("导出订单报表（含个人信息）")
+                    .trace(trace)
+                    .detail(serde_json::json!({"rows": page.rows.len()})),
+            )
+            .await?;
         Ok(csv)
     }
 }

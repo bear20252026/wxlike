@@ -43,6 +43,8 @@ pub mod custom_kind {
     pub const MENTION: &str = "mention";
     /// RTC signaling payload.
     pub const RTC_SIGNAL: &str = "rtc-signal";
+    /// 1v1 通话状态通知（服务端状态机变更后走实时连接直投，不落库）。
+    pub const CALL_SIGNAL: &str = "call.signal";
     /// Wallet transfer.
     pub const WALLET_TRANSFER: &str = "wallet.transfer";
     /// Wallet red packet.
@@ -187,6 +189,21 @@ impl Envelope {
     #[must_use]
     pub fn is_typing(&self) -> bool {
         matches!(&self.body, MsgBody::Custom { kind, .. } if kind == custom_kind::TYPING)
+    }
+
+    /// `high_priority` 通道的瞬态帧（ADR-17：`typing` / `rtc-signal` /
+    /// `live.signal` / `live.danmaku`）：网关直投在线端，绝不落库/不占会话
+    /// seq/不写离线队列。`rtc-signal` 过去漏在内容分支里被归档，这里统一收口。
+    #[must_use]
+    pub fn is_transient_signal(&self) -> bool {
+        matches!(&self.body, MsgBody::Custom { kind, .. } if matches!(
+            kind.as_str(),
+            custom_kind::TYPING
+                | custom_kind::RTC_SIGNAL
+                | custom_kind::CALL_SIGNAL
+                | "live.signal"
+                | "live.danmaku"
+        ))
     }
 
     /// The message this envelope refers to: recall target, quote, or the

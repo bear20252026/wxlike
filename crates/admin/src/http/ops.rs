@@ -8,7 +8,6 @@ use crate::accounts::{OpRecord, OpStatus, Session};
 use crate::auth::AdminAuth;
 use crate::auth::{self, ModerationMode, Op};
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::reads::to_value;
@@ -55,35 +54,30 @@ pub(super) async fn run_op(
 ) -> Result<Json<OpReply>> {
     let raw = body.0;
     let svc = app.clone();
-    let prepared = offload(move || run_op_prepare(&svc, &incoming, &op_id, &raw)).await?;
+    let prepared = run_op_prepare(&svc, &incoming, &op_id, &raw).await?;
     let (session, op, target, payload, label) = prepared;
 
     let outcome = execute_op(&app, op, target.as_deref(), payload, &session.actor).await;
 
     // 先分类留痕，再把**原始错误**抛出去：平台拒绝的理由（409 非法流转 / 404 没有
     // 这条工单）必须原样到达操作者，不能被 adminx 二次加工成"上游失败"。
-    let svc = app.clone();
-    let logged = offload(move || {
-        let (status, detail, result) = classify_outcome(&outcome);
-        let rec = OpRecord {
-            account_id: session.account_id.clone(),
-            actor: session.actor.clone(),
-            op: op.id.to_string(),
-            capability: op.capability.as_str().to_string(),
-            target: target.clone().unwrap_or_default(),
-            upstream: label,
-            status,
-            detail,
-            mfa: session.mfa,
-        };
-        let logged = svc.accounts.log_op(&rec).is_ok();
-        if !logged {
-            tracing::error!(op = %op.id, "留痕写入失败：这次操作将无法追责");
-        }
-        Ok((outcome, op, target, session, result, logged))
-    })
-    .await?;
-    let (outcome, op, target, session, result, logged) = logged;
+    let (status, detail, result) = classify_outcome(&outcome);
+    let rec = OpRecord {
+        account_id: session.account_id.clone(),
+        actor: session.actor.clone(),
+        op: op.id.to_string(),
+        capability: op.capability.as_str().to_string(),
+        target: target.clone().unwrap_or_default(),
+        upstream: label,
+        status,
+        detail,
+        mfa: session.mfa,
+    };
+    let logged = svc.accounts.log_op(&rec).await.is_ok();
+    if !logged {
+        tracing::error!(op = %op.id, "留痕写入失败：这次操作将无法追责");
+    }
+    let (outcome, op, target, session, result) = (outcome, op, target, session, result);
 
     match outcome {
         Ok(_reply) => Ok(Json(OpReply {
@@ -121,65 +115,71 @@ async fn execute_op(
     let actor = actor.to_string();
     let payload = payload.unwrap_or(serde_json::Value::Null);
     let op_id = op.id;
-    let joined = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-        use wxlike_platform::{AdminOpsDesk, ModerationDesk, ReportDesk};
-        let as_json = |value: serde_json::Value| -> Result<serde_json::Value> { Ok(value) };
-        match op_id {
-            "report.triage" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .triage_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.act" => {
-                let action = action_from_payload(&payload)?;
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .act_on_report(&target, &actor, action, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.close" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .close_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "report.reject" => {
-                let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
-                let ticket = platform
-                    .reject_report(&target, &actor, note)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(ticket)?)
-            }
-            "moderation.release" => {
-                let item = platform
-                    .release_moderated(&target, &actor)
-                    .map_err(map_platform_err)?;
-                as_json(serde_json::to_value(item)?)
-            }
-            "moderation.reject" => {
-                let rejected = platform
-                    .reject_moderated(&target, &actor)
-                    .map_err(map_platform_err)?;
-                Ok(serde_json::json!({"rejected": rejected}))
-            }
-            "moderation.mode" => {
-                let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
-                platform
-                    .moderation_mode_direct(mode, &actor)
-                    .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
-            }
-            other => Err(AdminError::bad_input(format!(
-                "目录里 {other:?} 没有进程内实现"
-            ))),
+    let platform = platform.clone();
+    let target = target.clone();
+    let actor = actor.clone();
+    let payload = payload.clone();
+    let as_json = |value: serde_json::Value| -> Result<serde_json::Value> { Ok(value) };
+    use wxlike_platform::{AdminOpsDesk, ModerationDesk, ReportDesk};
+    match op_id {
+        "report.triage" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .triage_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
         }
-    })
-    .await
-    .map_err(|err| AdminError::upstream(0, format!("域侧任务被终止: {err}")))?;
-    joined
+        "report.act" => {
+            let action = action_from_payload(&payload)?;
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .act_on_report(&target, &actor, action, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "report.close" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .close_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "report.reject" => {
+            let note = payload.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let ticket = platform
+                .reject_report(&target, &actor, note)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(ticket)?)
+        }
+        "moderation.release" => {
+            let item = platform
+                .release_moderated(&target, &actor)
+                .await
+                .map_err(map_platform_err)?;
+            as_json(serde_json::to_value(item)?)
+        }
+        "moderation.reject" => {
+            let rejected = platform
+                .reject_moderated(&target, &actor)
+                .await
+                .map_err(map_platform_err)?;
+            Ok(serde_json::json!({"rejected": rejected}))
+        }
+        "moderation.mode" => {
+            let mode = payload.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            platform
+                .moderation_mode_direct(mode, &actor)
+                .await
+                .map_err(|err| AdminError::upstream(err.status.as_u16(), err.message))
+        }
+        other => Err(AdminError::bad_input(format!(
+            "目录里 {other:?} 没有进程内实现"
+        ))),
+    }
 }
 
 fn map_platform_err(err: wxlike_platform::PlatformError) -> AdminError {
@@ -223,7 +223,12 @@ type PreparedOp = (
 );
 
 /// 目标形状不合法：先留痕再原样返回（含路径穿越尝试）。
-fn target_denied(app: &Shared, session: &Session, op_id: &str, err: AdminError) -> AdminError {
+async fn target_denied(
+    app: &Shared,
+    session: &Session,
+    op_id: &str,
+    err: AdminError,
+) -> AdminError {
     log_denied(
         app,
         session,
@@ -233,12 +238,13 @@ fn target_denied(app: &Shared, session: &Session, op_id: &str, err: AdminError) 
             .unwrap_or("unknown"),
         None,
         &err.to_string(),
-    );
+    )
+    .await;
     err
 }
 
 /// 授权被拒：留一条 `Denied` 记录，再映射成 HTTP 错误。
-fn authorize_denied(
+async fn authorize_denied(
     app: &Shared,
     session: &Session,
     op_id: &str,
@@ -260,7 +266,7 @@ fn authorize_denied(
         detail,
         mfa: session.mfa,
     };
-    if let Err(err) = app.accounts.log_op(&rec) {
+    if let Err(err) = app.accounts.log_op(&rec).await {
         tracing::error!(op = %op_id, %err, "留痕写入失败（被拒的操作也记不上）");
     }
     tracing::warn!(actor = %session.actor, op = %op_id, deny = %deny, "写操作被拒");
@@ -274,7 +280,7 @@ fn authorize_denied(
 }
 
 /// 载荷不合法：留痕后返回 422。
-fn payload_denied(
+async fn payload_denied(
     app: &Shared,
     session: &Session,
     op: &auth::Op,
@@ -288,13 +294,14 @@ fn payload_denied(
         op.capability.as_str(),
         target,
         &err.to_string(),
-    );
+    )
+    .await;
     err
 }
 
 /// [`run_op`] 的同步前段：准入 → 目标校验 → 授权 → 载荷。整段在阻塞池里跑。
 /// 每一步被拒都留痕（含路径穿越尝试），拒绝结论原样返回。
-fn run_op_prepare(
+async fn run_op_prepare(
     app: &Shared,
     incoming: &AdminAuth,
     op_id: &str,
@@ -304,26 +311,35 @@ fn run_op_prepare(
     let session = incoming.writer()?.clone();
     let body = parse_op_body(raw)?;
     // 目标 id 的形状校验在转发之前：它会被拼进上游 URL 的路径段。
-    let target = body
+    let target = match body
         .target
         .as_deref()
         .map(crate::target::check_target)
         .transpose()
-        .map_err(|err| target_denied(app, &session, op_id, err))?;
+    {
+        Ok(target) => target,
+        Err(err) => return Err(target_denied(app, &session, op_id, err).await),
+    };
     let has_target = target.is_some();
 
-    let op = auth::authorize(op_id, session.role, session.mfa, has_target)
-        .map_err(|deny| authorize_denied(app, &session, op_id, deny, target.as_deref()))?;
+    let op = match auth::authorize(op_id, session.role, session.mfa, has_target) {
+        Ok(op) => op,
+        Err(deny) => {
+            return Err(authorize_denied(app, &session, op_id, deny, target.as_deref()).await)
+        }
+    };
 
     // 参数按目录声明的形状取；缺了就 422，不猜默认值
-    let payload = build_payload(op, &body)
-        .map_err(|err| payload_denied(app, &session, op, target.as_deref(), err))?;
+    let payload = match build_payload(op, &body) {
+        Ok(payload) => payload,
+        Err(err) => return Err(payload_denied(app, &session, op, target.as_deref(), err).await),
+    };
     let path = op.path.replace("{id}", target.as_deref().unwrap_or(""));
     let label = format!("{} {}", op.method.as_str(), path);
     Ok((session, op, target, payload, label))
 }
 
-fn log_denied(
+async fn log_denied(
     app: &Shared,
     session: &Session,
     op_id: &str,
@@ -342,7 +358,7 @@ fn log_denied(
         detail: why.to_string(),
         mfa: session.mfa,
     };
-    if let Err(err) = app.accounts.log_op(&rec) {
+    if let Err(err) = app.accounts.log_op(&rec).await {
         tracing::error!(op = %op_id, %err, "留痕写入失败（被拒的操作也记不上）");
     }
 }
@@ -505,8 +521,8 @@ mod tests {
     use super::*;
     use crate::auth::OPS;
 
-    #[test]
-    fn echo_caps_without_losing_the_marker() {
+    #[tokio::test]
+    async fn echo_caps_without_losing_the_marker() {
         let big = serde_json::json!({"mismatches": (0..2_000).map(|i| format!("u{i}")).collect::<Vec<_>>()});
         let text = echo(&big);
         assert!(text.chars().count() <= crate::accounts::DETAIL_MAX_CHARS);
@@ -516,8 +532,8 @@ mod tests {
         assert_eq!(echo(&serde_json::Value::Null), "null");
     }
 
-    #[test]
-    fn op_body_parsing_treats_blank_strings_as_absent() {
+    #[tokio::test]
+    async fn op_body_parsing_treats_blank_strings_as_absent() {
         let body = parse_op_body(&serde_json::json!({"target": "  ", "note": " 有依据 "})).unwrap();
         assert_eq!(body.target, None);
         assert_eq!(body.note.as_deref(), Some("有依据"));
@@ -530,8 +546,8 @@ mod tests {
         assert!(parse_op_body(&serde_json::json!({"whatever": 1})).is_ok());
     }
 
-    #[test]
-    fn payload_builder_matches_the_catalog_declaration() {
+    #[tokio::test]
+    async fn payload_builder_matches_the_catalog_declaration() {
         // 目录里每条的 payload 种类都必须能被 build_payload 处理，
         // 否则"加了目录忘了实现"会变成一个 422 的谜。
         for op in OPS {
@@ -567,8 +583,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mute_needs_its_duration_and_act_needs_a_note() {
+    #[tokio::test]
+    async fn mute_needs_its_duration_and_act_needs_a_note() {
         let op = auth::get("report.act").unwrap();
         let no_note = OpBody {
             action: Some(serde_json::json!("warn")),
@@ -604,8 +620,8 @@ mod tests {
         assert!(sent.get("note").is_some());
     }
 
-    #[test]
-    fn mode_values_are_the_platforms_serde_words() {
+    #[tokio::test]
+    async fn mode_values_are_the_platforms_serde_words() {
         let op = auth::get("moderation.mode").unwrap();
         let bad = OpBody {
             mode: Some("pre-review".into()),

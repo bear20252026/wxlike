@@ -104,11 +104,12 @@ impl Default for GeoConfig {
 /// 对 `Friends` 可见性采取 fail-closed：无法证实好友关系就不返回；`Everyone` 仍受
 /// 域内 blocklist 过滤。生产装配必须经 [`GeoService::with_stores_and_relations`]
 /// 注入真实关系图。
+#[async_trait]
 pub trait NearbyRelation: Send + Sync {
     /// `a` 与 `b` 是否为双向好友。
-    fn is_friend(&self, a: &str, b: &str) -> bool;
+    async fn is_friend(&self, a: &str, b: &str) -> bool;
     /// 任一方向是否存在拉黑（查询失败也必须由适配器 fail-closed 返回 `true`）。
-    fn blocked_either(&self, a: &str, b: &str) -> bool;
+    async fn blocked_either(&self, a: &str, b: &str) -> bool;
 }
 
 /// 临时 presence / 限流端口（Redis 实现；内存实现仅用于测试与显式 dev fallback）。
@@ -430,10 +431,11 @@ impl<C: Clock> GeoService<C> {
             // 未注入端口时 Friends 无法证实，fail-closed 隐藏（#654 HIGH discovery）。
             match &self.relations {
                 Some(rel) => {
-                    if rel.blocked_either(actor, &user_id) {
+                    if rel.blocked_either(actor, &user_id).await {
                         continue;
                     }
-                    if presence.visibility == Visibility::Friends && !rel.is_friend(actor, &user_id)
+                    if presence.visibility == Visibility::Friends
+                        && !rel.is_friend(actor, &user_id).await
                     {
                         continue;
                     }

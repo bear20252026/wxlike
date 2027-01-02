@@ -14,7 +14,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 wxlike-client = { path = "../client" }
 wxlike-cmd = { path = "../cmd" }
 wxlike-core = { path = "../core" }
-# 新核心：共享类型 + 端口 + 原生实现（CoreHandle 只是它的 FFI 外壳）
+# 共享类型 + 端口 + 原生实现（FFI 直接暴露 WxlikeClient 单核）
 # sqlite feature：FFI 补发队列用 client-core 的 SQLite Outbox 实现
 wxlike-types = { path = "../types" }
 wxlike-client-core = { path = "../client-core", features = ["sqlite"] }
@@ -26,14 +26,8 @@ wxlike-translation = { path = "../translation" }
 tokio = { workspace = true }
 # FFI 层 MemSecrets 实现 client-core 的 Secrets trait（async_trait 过程宏）
 async-trait = { workspace = true }
-# `scaffolding-ffi-buffer-fns` 不是可选项：uniffi-bindgen-dart 生成的绑定走的是
-# ffibuffer 调用约定（一次调用把参数打成一个 buffer 递进去），而 uniffi 0.32 默认
-# 不导出那批 `uniffi_ffibuffer_*` 符号。不开它的话绑定层每个调用都在
-# DynamicLibrary.lookup 上失败，而且失败点在 Rust 之外，cargo test 全绿也照样跑不通。
+# 官方 UniFFI（Kotlin/Swift 生成；Dart 后端与依赖已随 Flutter 归档彻底删除）。
 uniffi = { version = "0.33.0", features = ["scaffolding-ffi-buffer-fns"] }
-# 第三方 Dart 后端（Mozilla 的 uniffi 官方只有 Kotlin/Swift/Python/Ruby）。
-# MIT；只在生成绑定时用，见 crates/ffi/src/bin/uniffi-bindgen-dart.rs。
-uniffi-bindgen-dart = { version = "0.2.0", optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
@@ -44,17 +38,11 @@ thiserror = { workspace = true }
 default = []
 # 只在生成绑定时开：`uniffi/cli` 会拉进 uniffi_bindgen，不该链进手机上的 .so
 bindgen = ["uniffi/cli"]
-dart = ["dep:uniffi-bindgen-dart"]
 
 [[bin]]
 name = "uniffi-bindgen"
 path = "src/bin/uniffi-bindgen.rs"
 required-features = ["bindgen"]
-
-[[bin]]
-name = "uniffi-bindgen-dart"
-path = "src/bin/uniffi-bindgen-dart.rs"
-required-features = ["bindgen", "dart"]
 
 [dev-dependencies]
 tempfile = "3"

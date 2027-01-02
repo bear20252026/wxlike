@@ -13,6 +13,7 @@ use rand::RngCore as _;
 use sha2::Sha256;
 
 use crate::error::{ApiError, PlatformError, Result};
+use crate::AccountSessionsAsync as _;
 use crate::Platform;
 
 /// Legacy-verify floor for PBKDF2 accounts (AR-3/H-3, audit round 4).
@@ -114,7 +115,9 @@ impl FromRequestParts<std::sync::Arc<Platform>> for Authed {
         };
         let token = token.to_string();
         let token_for_task = token.clone();
-        let found = crate::db::offload(state, move |p| p.lookup_token(&token_for_task))
+        let found = state
+            .clone()
+            .lookup_token_async(&token_for_task)
             .await
             .map_err(|_| {
                 ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "session lookup failed")
@@ -151,7 +154,7 @@ impl FromRequestParts<std::sync::Arc<Platform>> for OptionalAuthed {
         let token = token.to_string();
         // 闭包按 move 捕获一份用于查会话；外层 `token` 还要用于构造 Authed。
         let token_for_lookup = token.clone();
-        let found = crate::db::offload(state, move |p| p.lookup_token(&token_for_lookup)).await;
+        let found = state.clone().lookup_token_async(&token_for_lookup).await;
         let actor = found
             .ok()
             .flatten()
@@ -253,8 +256,8 @@ fn sanitize_admin_actor(raw: &str) -> std::result::Result<String, ApiError> {
 mod tests {
     use super::sanitize_admin_actor;
 
-    #[test]
-    fn sanitize_admin_actor_defaults_trims_and_rejects_bad_shapes() {
+    #[tokio::test]
+    async fn sanitize_admin_actor_defaults_trims_and_rejects_bad_shapes() {
         assert!(matches!(sanitize_admin_actor("   "), Ok(actor) if actor == "admin"));
         assert!(matches!(sanitize_admin_actor("  ops-1  "), Ok(actor) if actor == "ops-1"));
         assert!(sanitize_admin_actor("ops\nforger").is_err());

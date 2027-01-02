@@ -134,18 +134,20 @@ const ACTIVE_COMMON_GROUP_FROM: &str = "FROM groups g \
 /// 两人共同的、未解散群 id（按建群时间升序），经 [`RelExec`] 端口执行。
 ///
 /// 与 [`common_groups`] 同一套交集谓词（两边都必须是成员、排除已解散），
-/// 但只回 id；平台 repo 经 `StorageSqlExec` 复用，避免两条路径各抄一份 SQL。
-pub fn common_group_ids_via<E: RelExec + ?Sized>(
+/// 但只回 id；平台 repo 经 平台异步 RelExec 适配器 复用，避免两条路径各抄一份 SQL。
+pub async fn common_group_ids_via<E: RelExec + ?Sized>(
     exec: &E,
     a: &str,
     b: &str,
 ) -> Result<Vec<String>> {
     let sql = format!("SELECT g.id {ACTIVE_COMMON_GROUP_FROM} ORDER BY g.created_at ASC");
-    let rows = exec.query_many(
-        &sql,
-        &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
-        &[RelKind::Text],
-    )?;
+    let rows = exec
+        .query_many(
+            &sql,
+            &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
+            &[RelKind::Text],
+        )
+        .await?;
     rows.into_iter()
         .map(|row| {
             row.into_iter()
@@ -160,16 +162,21 @@ pub fn common_group_ids_via<E: RelExec + ?Sized>(
 ///
 /// 与 [`common_group_ids_via`] 共用 `ACTIVE_COMMON_GROUP_FROM` 谓词：
 /// 排除已解散群、兼容无 `group_meta` 行的老群（视为未解散）、无共同群返回
-/// `false`。平台 `repo::keys::shares_group` 经 `StorageSqlExec` 复用本函数，
+/// `false`。平台 `repo::keys::shares_group` 经 平台异步 RelExec 适配器 复用本函数，
 /// 不再在 platform 侧手抄一份存在性 SQL；`COUNT(*) > 0` 与 id 列表非空等价。
-pub fn shares_active_group_via<E: RelExec + ?Sized>(exec: &E, a: &str, b: &str) -> Result<bool> {
+pub async fn shares_active_group_via<E: RelExec + ?Sized>(
+    exec: &E,
+    a: &str,
+    b: &str,
+) -> Result<bool> {
     let sql = format!("SELECT COUNT(*) {ACTIVE_COMMON_GROUP_FROM}");
     let row = exec
         .query(
             &sql,
             &[RelParam::Text(a.to_string()), RelParam::Text(b.to_string())],
             &[RelKind::Int],
-        )?
+        )
+        .await?
         .ok_or_else(|| RelError::Corrupt("common group count missing"))?;
     let n = row
         .into_iter()
@@ -248,7 +255,7 @@ const INSERT_GROUP_ROW_SQL: &str =
     "INSERT INTO groups(id, name, owner_uid, created_at) VALUES(?1, ?2, ?3, ?4)";
 
 /// 经 [`RelExec`] 插入群主表行，返回受影响行数（正常为 1）。
-pub fn insert_group_row_via<E: RelExec + ?Sized>(
+pub async fn insert_group_row_via<E: RelExec + ?Sized>(
     exec: &E,
     id: &str,
     name: &str,
@@ -264,13 +271,14 @@ pub fn insert_group_row_via<E: RelExec + ?Sized>(
             RelParam::Int(now),
         ],
     )
+    .await
 }
 
 /// 改群名（平台 `rename_group`；`?1` 为新名，`?2` 为群 id）。
 const RENAME_GROUP_SQL: &str = "UPDATE groups SET name = ?1 WHERE id = ?2";
 
 /// 经 [`RelExec`] 更新群名，返回受影响行数（平台据此 `ensure_updated`，0 行→404）。
-pub fn rename_group_via<E: RelExec + ?Sized>(
+pub async fn rename_group_via<E: RelExec + ?Sized>(
     exec: &E,
     name: &str,
     group_id: &str,
@@ -282,6 +290,7 @@ pub fn rename_group_via<E: RelExec + ?Sized>(
             RelParam::Text(group_id.to_string()),
         ],
     )
+    .await
 }
 
 /// 写群可见性（平台 `set_visibility`；UPSERT `group_meta.visibility`）。
@@ -290,7 +299,7 @@ const SET_GROUP_VISIBILITY_SQL: &str =
      ON CONFLICT(group_id) DO UPDATE SET visibility = excluded.visibility";
 
 /// 经 [`RelExec`] UPSERT 群可见性，返回受影响行数。
-pub fn set_group_visibility_via<E: RelExec + ?Sized>(
+pub async fn set_group_visibility_via<E: RelExec + ?Sized>(
     exec: &E,
     group_id: &str,
     visibility: &str,
@@ -302,4 +311,5 @@ pub fn set_group_visibility_via<E: RelExec + ?Sized>(
             RelParam::Text(visibility.to_string()),
         ],
     )
+    .await
 }

@@ -13,20 +13,20 @@ use crate::Commerce;
 use super::*;
 
 impl PgBackend {
-    pub(crate) fn recon_run(&self, commerce: &Commerce) -> Result<ReconciliationReport> {
+    pub(crate) async fn recon_run(&self, commerce: &Commerce) -> Result<ReconciliationReport> {
         // 供应商网络调用在事务之外。
         let provider_rows = commerce.ports.provider.statement().map_err(map_provider)?;
-        let mut local = self.block_on(async {
+        let mut local = {
             let mut conn = self.pool.acquire().await?;
-            local_statement_rows_pg(&mut conn).await
-        })?;
+            local_statement_rows_pg(&mut conn).await?
+        };
         let mut checked = 0usize;
         let mut pending: Vec<(ProviderMatchRowPg, String, i64)> = Vec::new();
         match_provider_rows_pg(&provider_rows, &mut local, &mut pending, &mut checked)?;
         push_local_only_pg(local, &mut pending)?;
         let run_id = store::new_id(commerce.entropy());
         let now = commerce.now();
-        let exceptions = self.block_on(async {
+        let exceptions = {
             let mut tx = self.pool.begin().await?;
             let mut exceptions = Vec::new();
             for (row, reason, signed) in &pending {
@@ -55,8 +55,8 @@ impl PgBackend {
                 );
             }
             tx.commit().await?;
-            Ok(exceptions)
-        })?;
+            exceptions
+        };
         Ok(ReconciliationReport {
             run_id,
             checked,
@@ -65,28 +65,29 @@ impl PgBackend {
     }
 
     /// 列出某次对账的差异。
-    pub(crate) fn recon_exceptions(&self, run_id: &str) -> Result<Vec<ReconciliationException>> {
-        self.block_on(async {
-            let mut conn = self.pool.acquire().await?;
-            let rows = sqlx::query(
-                "SELECT id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
-                        reason, status, resolved_by, approval_ref, journal_key, created_at
-                 FROM commerce_reconciliation_exceptions
-                 WHERE run_id = $1 ORDER BY created_at ASC, id ASC",
-            )
-            .bind(run_id)
-            .fetch_all(&mut *conn)
-            .await?;
-            let mut items = Vec::new();
-            for row in &rows {
-                items.push(build_exception_pg(row)?);
-            }
-            Ok(items)
-        })
+    pub(crate) async fn recon_exceptions(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<ReconciliationException>> {
+        let mut conn = self.pool.acquire().await?;
+        let rows = sqlx::query(
+            "SELECT id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
+                    reason, status, resolved_by, approval_ref, journal_key, created_at
+             FROM commerce_reconciliation_exceptions
+             WHERE run_id = $1 ORDER BY created_at ASC, id ASC",
+        )
+        .bind(run_id)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut items = Vec::new();
+        for row in &rows {
+            items.push(build_exception_pg(row)?);
+        }
+        Ok(items)
     }
 
     /// 审批并挂账一条差异。补账本身是不可变分录，不删除任何历史。
-    pub(crate) fn recon_resolve(
+    pub(crate) async fn recon_resolve(
         &self,
         commerce: &Commerce,
         approver: &str,
@@ -95,63 +96,61 @@ impl PgBackend {
         business_key: &str,
     ) -> Result<ReconciliationException> {
         let now = commerce.now();
-        self.block_on(async {
-            let mut tx = self.pool.begin().await?;
-            let exception = load_exception_pg(&mut tx, exception_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            if exception.status != "open" {
-                return Err(CommerceError::Conflict("exception already resolved".into()));
-            }
-            let currency = exception.amount.currency();
-            let external = ensure_external_pg(
-                &mut tx,
-                commerce.provider_name(),
-                currency,
-                commerce.config.fund_class,
-                now,
-            )
-            .await?;
-            let suspense =
-                ensure_suspense_pg(&mut tx, currency, commerce.config.fund_class, now).await?;
-            let amount = exception.amount.minor();
-            if amount == 0 {
-                return Err(CommerceError::BadInput("exception has no amount".into()));
-            }
-            let mut lines = adjustment_posting_lines_pg(&external, &suspense, amount)?;
-            lines.retain(|line| line.amount != 0);
-            let request = PostingRequest::new(
-                format!("recon:{exception_id}:{business_key}"),
-                "reconciliation.adjustment",
-                currency,
-                lines,
-            )
-            .with_memo(format!("approval {approval_ref}"));
-            let digest = wxlike_ledger::request_digest(&request)?;
-            let input = posting_input(&request);
-            let posted = wxlike_ledger::pg_tx::post_checked(&mut tx, &input, now, &digest).await?;
-            let changed = sqlx::query(
-                "UPDATE commerce_reconciliation_exceptions
-                 SET status = 'resolved', resolved_by = $1, approval_ref = $2, journal_key = $3
-                 WHERE id = $4 AND status = 'open'",
-            )
-            .bind(approver)
-            .bind(approval_ref)
-            .bind(&posted.transaction.id)
-            .bind(exception_id)
-            .execute(&mut *tx)
+        let mut tx = self.pool.begin().await?;
+        let exception = load_exception_pg(&mut tx, exception_id)
             .await?
-            .rows_affected();
-            if changed != 1 {
-                // 并发 resolve 只能有一个赢家；落败方回滚刚写入的分录。
-                return Err(CommerceError::Conflict("exception already resolved".into()));
-            }
-            let updated = load_exception_pg(&mut tx, exception_id)
-                .await?
-                .ok_or(CommerceError::NotFound)?;
-            tx.commit().await?;
-            Ok(updated)
-        })
+            .ok_or(CommerceError::NotFound)?;
+        if exception.status != "open" {
+            return Err(CommerceError::Conflict("exception already resolved".into()));
+        }
+        let currency = exception.amount.currency();
+        let external = ensure_external_pg(
+            &mut tx,
+            commerce.provider_name(),
+            currency,
+            commerce.config.fund_class,
+            now,
+        )
+        .await?;
+        let suspense =
+            ensure_suspense_pg(&mut tx, currency, commerce.config.fund_class, now).await?;
+        let amount = exception.amount.minor();
+        if amount == 0 {
+            return Err(CommerceError::BadInput("exception has no amount".into()));
+        }
+        let mut lines = adjustment_posting_lines_pg(&external, &suspense, amount)?;
+        lines.retain(|line| line.amount != 0);
+        let request = PostingRequest::new(
+            format!("recon:{exception_id}:{business_key}"),
+            "reconciliation.adjustment",
+            currency,
+            lines,
+        )
+        .with_memo(format!("approval {approval_ref}"));
+        let digest = wxlike_ledger::request_digest(&request)?;
+        let input = posting_input(&request);
+        let posted = wxlike_ledger::pg_tx::post_checked(&mut tx, &input, now, &digest).await?;
+        let changed = sqlx::query(
+            "UPDATE commerce_reconciliation_exceptions
+             SET status = 'resolved', resolved_by = $1, approval_ref = $2, journal_key = $3
+             WHERE id = $4 AND status = 'open'",
+        )
+        .bind(approver)
+        .bind(approval_ref)
+        .bind(&posted.transaction.id)
+        .bind(exception_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed != 1 {
+            // 并发 resolve 只能有一个赢家；落败方回滚刚写入的分录。
+            return Err(CommerceError::Conflict("exception already resolved".into()));
+        }
+        let updated = load_exception_pg(&mut tx, exception_id)
+            .await?
+            .ok_or(CommerceError::NotFound)?;
+        tx.commit().await?;
+        Ok(updated)
     }
 }
 

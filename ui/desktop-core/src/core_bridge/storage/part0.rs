@@ -73,7 +73,7 @@ pub(crate) fn act_secrets_migrate<R: tauri::Runtime>(
 
 /// 解析应用真实数据目录：`WXLIKE_DATA_DIR` 覆盖 > 已打开本地库所在目录 > Tauri app_data_dir。
 /// 与 platform.inc 的 secrets_data_dir 同口径，但额外参考本地库父目录，
-/// 保证 storage.status/location 与 messages.db 实际位置一致。
+/// 保证 storage.status/location 与 client.db 实际位置一致。
 pub(crate) fn resolve_storage_data_dir<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -84,7 +84,7 @@ pub(crate) fn resolve_storage_data_dir<R: tauri::Runtime>(
             return Some(std::path::PathBuf::from(dir));
         }
     }
-    if let Ok(db_path) = with_local(state, |s| Ok(s.path().to_path_buf())) {
+    if let Ok(Some(db_path)) = with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf()))) {
         if let Some(parent) = db_path.parent() {
             return Some(parent.to_path_buf());
         }
@@ -110,7 +110,7 @@ pub(crate) fn dir_size_bytes(path: &std::path::Path) -> u64 {
 }
 
 /// 清空缓存目录内容（保留目录本身），返回 (释放字节, 被清掉的条目名)。
-/// 只删 `<data_dir>/cache` 下的东西；messages.db / outbox / drafts / secrets / keys 不碰。
+/// 只删 `<data_dir>/cache` 下的东西；client.db / drafts / secrets / keys 不碰。
 pub(crate) fn clear_cache_dir_contents(path: &std::path::Path) -> (u64, Vec<String>) {
     let mut freed = 0u64;
     let mut cleared = Vec::new();
@@ -162,7 +162,9 @@ pub(crate) fn storage_media_dir(data_dir: &std::path::Path) -> std::path::PathBu
 }
 
 pub(crate) fn storage_db_path(state: &AppState) -> Option<std::path::PathBuf> {
-    with_local(state, |s| Ok(s.path().to_path_buf())).ok()
+    with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf())))
+        .ok()
+        .flatten()
 }
 
 pub(crate) fn act_storage_status<R: tauri::Runtime>(
@@ -250,7 +252,7 @@ pub(crate) fn act_storage_cache_clear<R: tauri::Runtime>(
         "cleared": cleared,
         "cache_dir": cache_dir.to_string_lossy().to_string(),
         "kept": [
-            "messages.db 本地消息库",
+            "client.db 本地消息库",
             "outbox 未发送队列",
             "drafts 草稿",
             "secrets-file.json 凭据",
@@ -343,7 +345,7 @@ pub(crate) fn backup_aad(
 }
 
 pub(crate) fn strip_backup_secrets(path: &std::path::Path) -> Result<(), BridgeError> {
-    let store = LocalStore::open(path)
+    let store = SqliteStore::open(path)
         .map_err(|e| BridgeError::Other(format!("打开备份快照失败：{e:#}")))?;
     store
         .kv_delete("auth_token")
@@ -352,7 +354,7 @@ pub(crate) fn strip_backup_secrets(path: &std::path::Path) -> Result<(), BridgeE
         .kv_delete("lock_passcode_sha")
         .map_err(|e| BridgeError::Other(format!("清理备份口令失败：{e:#}")))?;
     store
-        .lock()
+        .lock_connection()
         .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
         .map_err(|e| BridgeError::Other(format!("备份快照落盘失败：{e}")))?;
     Ok(())
@@ -552,7 +554,7 @@ pub(crate) fn validate_backup_db(
     }
     let version = read_db_user_version(path)?;
     // 解密后的备份库 user_version 必须落在可导入区间：v1/v2 旧库接受（导入后由
-    // LocalStore::open 迁移到当前统一版本），高于当前版本的未来库明确拒绝。
+    // SqliteStore 打开时迁移到当前统一版本），高于当前版本的未来库明确拒绝。
     if let Err(reason) = crate::store::check_backup_schema_version(version) {
         return Err(BridgeError::Validation(reason));
     }
@@ -606,12 +608,16 @@ pub(crate) fn act_backup_create<R: tauri::Runtime>(
             "还有未发送消息，先发完或清空再备份".into(),
         ));
     }
-    let path = with_local(state, |s| Ok(s.path().to_path_buf()))?;
+    let Some(path) = with_local(state, |s| Ok(s.path().map(|p| p.to_path_buf())))? else {
+        return Err(BridgeError::Other("本地库未打开".into()));
+    };
     let account_id = current_account_id(state, core)?;
     // WAL checkpoint 后原文件即完整快照；再复制一份，从副本里删掉本机凭据，
     // 绝不把 auth_token / 锁口令摘要带进备份。
     with_local(state, |s| {
-        let _ = s.lock().execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = s
+            .lock_connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         Ok(())
     })?;
     let mut snapshot = path.as_os_str().to_owned();

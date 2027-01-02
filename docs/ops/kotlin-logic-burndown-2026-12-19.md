@@ -4,6 +4,7 @@
 - 范围：`apps/mobile-android/app/src/main/**/*.kt`（生产）与 `app/src/test/**/*.kt`（测试单列）。
 - 目的：把任务书所称"196 KB Kotlin 逻辑层"与仓内实测对账，并对**存量** Kotlin 逻辑逐文件分级（迁 / 留 / 待定），作为后续 android/core 线按域串行下沉 Rust 的台账。**本文件只做台账与分级，不重写、不迁移任何 Kotlin 代码。**
 - 关联：`docs/architecture/17-native-shell-boundary.md`（原生壳边界与守卫）、`scripts/check-native-shell.py`（新增越界前向硬闸）、PR #596 `apps/mobile-android/UPGRADE-LEDGER.md`（第一波升级台账，截至本 PR 尚未合入 `b811bad`，仅作参考）、`docs/architecture/12-code-map-and-boundaries.md`（D5/D6/R1/R2）。
+- 时点注记（2026-12-30 B3 收口）：本台账为 2026-12-19 存量分级快照；其中 `EncryptedSessionStore.kt` 等旧壳侧凭据路径已在 B3 删除，当前移动端只保留 Rust `Secrets` seam 一条路径，文件内分级结论不代表现状。
 
 ---
 

@@ -23,6 +23,9 @@ rustls = { workspace = true }
 tokio-rustls = "0.26"
 rustls-native-certs = "0.8"
 tower-service = "0.3"
+# APNs provider token (ES256) and PEM/base64 decoding; both already in Cargo.lock offline cache.
+ring = "0.17"
+base64 = "0.22"
 
 [dev-dependencies]
 wxlike-platform = { path = "../platform" }

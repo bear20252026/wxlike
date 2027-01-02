@@ -19,20 +19,20 @@ pub(in crate::domain) struct CallSessionRow {
 }
 
 /// 用户是否存在（邀请前显式校验，避免外键报错被折成 500）。
-pub(in crate::domain) fn user_exists(conn: &StorageConnection<'_>, user_id: &str) -> Result<bool> {
+pub(in crate::domain) async fn user_exists(conn: &StorageConnection, user_id: &str) -> Result<bool> {
     let exists = conn
         .query_row(
             "SELECT 1 FROM users WHERE id = ?1 LIMIT 1",
             params![user_id],
             |r| r.get::<_, i64>(0),
         )
-        .optional()?
+        .await.optional()?
         .is_some();
     Ok(exists)
 }
 
-pub(in crate::domain) fn insert_session(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn insert_session(
+    conn: &StorageConnection,
     row: &CallSessionRow,
 ) -> Result<()> {
     conn.execute(
@@ -47,12 +47,12 @@ pub(in crate::domain) fn insert_session(
             row.created_at,
             row.ended_at
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn get_session(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn get_session(
+    conn: &StorageConnection,
     id: &str,
 ) -> Result<Option<CallSessionRow>> {
     conn.query_row(
@@ -70,14 +70,14 @@ pub(in crate::domain) fn get_session(
                 ended_at: r.get(7)?,
             })
         },
-    )
+    ).await
     .optional()
 }
 
 /// 条件推进状态：仅当当前状态等于 `expected` 时更新，返回受影响行数。
 /// 并发/重复动作撞车时 `changed == 0`，由域层折成冲突。
-pub(in crate::domain) fn advance_state(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn advance_state(
+    conn: &StorageConnection,
     id: &str,
     expected: &str,
     next: &str,
@@ -86,5 +86,5 @@ pub(in crate::domain) fn advance_state(
     conn.execute(
         "UPDATE call_session SET state = ?1, ended_at = ?2 WHERE id = ?3 AND state = ?4",
         params![next, ended_at, id, expected],
-    )
+    ).await
 }

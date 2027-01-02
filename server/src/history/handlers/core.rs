@@ -6,14 +6,15 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use wxlike_core::{Envelope, MsgId};
+use wxlike_core::{custom_kind, Envelope, MsgBody, MsgId, MsgKind, Receipt};
 use wxlike_platform::extract::ApiJson;
 use wxlike_platform::{ConversationAccess, GovernanceGate, MailboxRead};
 
 use super::super::model::{
-    allowed_convs, authorize_conv, hex, idempotent_msg_id, message_json, message_json_with_seq,
-    one_message_visibility, parse_msg_id_hex, recall_target_authorize, secret_ttl_expired,
-    ForwardBody, HistoryQuery, RecallBody, SearchQuery,
+    allowed_convs, authorize_conv_async, hex, idempotent_msg_id, message_json,
+    message_json_with_seq, one_message_visibility, parse_msg_id_hex, recall_target_authorize,
+    secret_ttl_expired, ForwardBody, HistoryQuery, MergeForwardBody, ReadReceiptBody, RecallBody,
+    SearchQuery, SecretSendBody,
 };
 use super::super::{secret_ttl_or_fail_closed, HistoryArchivePort, HistoryAuth, HistoryDeps};
 use crate::history_archive;
@@ -32,7 +33,7 @@ pub(crate) async fn history_page(
     Path(conv_id): Path<String>,
     Query(q): Query<HistoryQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
@@ -40,6 +41,7 @@ pub(crate) async fn history_page(
     let owner = deps
         .platform
         .owner_kind_of(&conv_id)
+        .await
         .unwrap_or(wxlike_message::OwnerType::Group);
 
     // P3：**信箱决定顺序**，归档只提供正文。
@@ -50,7 +52,7 @@ pub(crate) async fn history_page(
     // 下发"这条线，否则换设备或重装后拉历史会让消失的消息复活。
     // #669 MEDIUM #9（同根因收口）：存储故障必须 fail-closed 上抛 500，不能
     // unwrap_or(0) 把故障伪装成 ttl=0，否则到期消息会经历史翻页接口被误放行。
-    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id).await)?;
     // W1b：历史翻页走后端中立读端口（SQLite 默认委托同一信箱；PG 读端口可装配）。
     let (page, next) = deps
         .message_port
@@ -316,7 +318,7 @@ pub(crate) async fn recall_message(
     Path(conv_id): Path<String>,
     ApiJson(body): ApiJson<RecallBody>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     // 与 quote_of / forward / one_message 共用同一份 hex+16 字节校验，
@@ -358,7 +360,7 @@ pub(crate) async fn forward_message(
     if body.to_conv != to_conv {
         return Err((StatusCode::BAD_REQUEST, "to_conv 与路径不一致".to_string()).into());
     }
-    check_forward_access(&deps, &authed.user_id, &body.from_conv, &to_conv)?;
+    check_forward_access(&deps, &authed.user_id, &body.from_conv, &to_conv).await?;
     let env = build_forward(
         &deps,
         &body.from_conv,
@@ -383,15 +385,288 @@ pub(crate) async fn forward_message(
     Ok(forward_ok(&to_conv, env.msg_id))
 }
 
+/// 直聊收件人（与 `handlers.rs` 的 send 入口同一规则）。
+fn recipients_for(conv_id: &str, user_id: &str) -> Vec<String> {
+    match conv_id.strip_prefix("d-") {
+        Some(pair) => pair
+            .split('~')
+            .filter(|u| *u != user_id)
+            .map(str::to_string)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// 合并转发条目里的源会话字段（快照可能来自不同版本的转发体）。
+fn source_conv(item: &serde_json::Value) -> Option<&str> {
+    item.get("conv_id")
+        .or_else(|| item.get("from_conv"))
+        .or_else(|| item.get("origin_conv"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn clean_idempotency_key(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|key| !key.is_empty())
+}
+
+/// `POST /api/conv/{conv}/secret/send`：发送 1:1 秘密聊天的 E2EE 密文。
+///
+/// 服务端只做形状校验与投递，不接触明文，也不允许退化成普通文本消息：
+/// payload 必须是带 `peer/sender_device/pre_key/body` 的密封信封。
+pub(crate) async fn send_secret_message(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+    ApiJson(body): ApiJson<SecretSendBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let peer = body.peer.trim();
+    let sender_device = body.sender_device.trim();
+    if peer.is_empty() || body.body.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "secret payload requires peer and body".to_string(),
+        )
+            .into());
+    }
+    if body.body.len() > 64 * 1024 {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "secret payload too large".to_string(),
+        )
+            .into());
+    }
+    if wxlike_core::e2ee::validate_device_id(sender_device).is_err() {
+        return Err((StatusCode::BAD_REQUEST, "invalid sender_device".to_string()).into());
+    }
+    let to = recipients_for(&conv_id, &authed.user_id);
+    if to.is_empty() || !to.iter().any(|u| u == peer) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "secret recipient must be the direct conversation peer".to_string(),
+        )
+            .into());
+    }
+    let payload = serde_json::json!({
+        "peer": peer,
+        "sender_device": sender_device,
+        "pre_key": body.pre_key,
+        "body": body.body,
+    });
+    let mut env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        vec![peer.to_string()],
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::E2EE_DM.to_string(),
+            payload,
+        },
+    );
+    if let Some(key) = clean_idempotency_key(body.idempotency_key.as_deref()) {
+        env.msg_id = idempotent_msg_id(key, &authed.user_id, &conv_id);
+        if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+            return Ok(send_ok(&conv_id, msg_id));
+        }
+    }
+    if let Err(error) = deps.hub.submit(&authed.user_id, &env).await {
+        if clean_idempotency_key(body.idempotency_key.as_deref()).is_some()
+            && error.is::<wxlike_net::mq_hub::QuoteReplayConflict>()
+        {
+            if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+                return Ok(send_ok(&conv_id, msg_id));
+            }
+        }
+        return Err(send_error(error));
+    }
+    Ok(send_ok(&conv_id, env.msg_id))
+}
+
+/// `POST /api/conv/{conv}/typing`：在线瞬态 typing 信号（不落库）。
+pub(crate) async fn send_typing(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        recipients_for(&conv_id, &authed.user_id),
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::TYPING.to_string(),
+            payload: serde_json::json!({ "conv_id": conv_id }),
+        },
+    );
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "accepted": true,
+        "conv_id": conv_id,
+        "transient": true,
+    })))
+}
+
+/// `POST /api/conv/{conv}/receipt/read`：发送已读回执（up_to_msg_id）。
+pub(crate) async fn send_read_receipt(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(conv_id): Path<String>,
+    ApiJson(body): ApiJson<ReadReceiptBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
+        return Err((StatusCode::FORBIDDEN, "not your conversation".into()).into());
+    }
+    let target = parse_msg_id_hex("msg_id", body.msg_id.trim())?;
+    let key = target.to_vec();
+    let mut found = deps
+        .archive
+        .bodies_by_msg_ids(std::slice::from_ref(&key))
+        .await
+        .map_err(internal)?;
+    let Some(row) = found.remove(&key) else {
+        return Err((StatusCode::NOT_FOUND, "no such message".into()).into());
+    };
+    if row.envelope.conv_id != conv_id {
+        return Err((
+            StatusCode::NOT_FOUND,
+            "no such message in this conversation".into(),
+        )
+            .into());
+    }
+    if row.withdrawn {
+        return Err((StatusCode::CONFLICT, "message is withdrawn".into()).into());
+    }
+    let mut env = Envelope::with_body(
+        &conv_id,
+        authed.user_id.clone(),
+        Vec::new(),
+        0,
+        MsgBody::Notice(String::new()),
+    );
+    env.kind = MsgKind::System;
+    env.quote_of = Some(target);
+    env.receipt = Some(Receipt::Read {
+        up_to_msg_id: target,
+    });
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "acknowledged": true,
+        "conv_id": conv_id,
+        "up_to_msg_id": hex(target),
+    })))
+}
+
+/// `POST /api/conv/{conv}/forward/merge`：多条消息合并转发成一张卡片。
+pub(crate) async fn forward_merge(
+    State(deps): State<Arc<HistoryDeps>>,
+    authed: HistoryAuth,
+    Path(to_conv): Path<String>,
+    ApiJson(body): ApiJson<MergeForwardBody>,
+) -> Result<Json<serde_json::Value>, SendHttpError> {
+    if body.items.is_empty() && body.msg_ids.is_empty() {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "没有选中要合并转发的消息".to_string(),
+        )
+            .into());
+    }
+    if body.items.len() + body.msg_ids.len() > 100 {
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "合并转发最多 100 条消息".to_string(),
+        )
+            .into());
+    }
+    let mut items = body.items;
+    for raw_id in &body.msg_ids {
+        let target = parse_msg_id_hex("msg_id", raw_id.trim())?;
+        let Some(row) = deps
+            .archive
+            .message_by_id(&target)
+            .await
+            .map_err(internal)?
+        else {
+            return Err((StatusCode::NOT_FOUND, "no such message".into()).into());
+        };
+        if row.withdrawn {
+            return Err((StatusCode::CONFLICT, "源消息已撤回".into()).into());
+        }
+        let from_conv = row.envelope.conv_id.clone();
+        if matches!(&row.envelope.body, MsgBody::Custom { kind, .. } if kind == custom_kind::E2EE_DM)
+        {
+            return Err((StatusCode::FORBIDDEN, "秘密聊天的消息不能转发".to_string()).into());
+        }
+        check_forward_access(&deps, &authed.user_id, &from_conv, &to_conv).await?;
+        items.push(message_json(&row));
+    }
+    let item_count = items.len();
+    for item in &items {
+        let Some(from_conv) = source_conv(item) else {
+            return Err((StatusCode::BAD_REQUEST, "转发条目缺少源会话".to_string()).into());
+        };
+        if item.get("kind").and_then(|v| v.as_str()) == Some(custom_kind::E2EE_DM) {
+            return Err((StatusCode::FORBIDDEN, "秘密聊天的消息不能转发".to_string()).into());
+        }
+        check_forward_access(&deps, &authed.user_id, from_conv, &to_conv).await?;
+    }
+    let mut env = Envelope::with_body(
+        &to_conv,
+        authed.user_id.clone(),
+        recipients_for(&to_conv, &authed.user_id),
+        0,
+        MsgBody::Custom {
+            kind: custom_kind::MERGE_FORWARD.to_string(),
+            payload: serde_json::json!({
+                "title": format!("{item_count} 条聊天记录"),
+                "items": items,
+            }),
+        },
+    );
+    if let Some(key) = clean_idempotency_key(body.idempotency_key.as_deref()) {
+        env.msg_id = idempotent_msg_id(key, &authed.user_id, &to_conv);
+        if let Some(msg_id) = http_send_replay(&deps, &env).await? {
+            return Ok(Json(serde_json::json!({
+                "forwarded": true,
+                "merged": item_count,
+                "conv_id": to_conv,
+                "msg_id": hex(msg_id),
+            })));
+        }
+    }
+    deps.hub
+        .submit(&authed.user_id, &env)
+        .await
+        .map_err(send_error)?;
+    Ok(Json(serde_json::json!({
+        "forwarded": true,
+        "merged": item_count,
+        "conv_id": to_conv,
+        "msg_id": hex(env.msg_id),
+    })))
+}
+
 /// 两边都要鉴权，且两边都不能是秘密会话（issue #15：服务端自己守，不靠客户端）。
-fn check_forward_access(
+async fn check_forward_access(
     deps: &HistoryDeps,
     user_id: &str,
     from_conv: &str,
     to_conv: &str,
 ) -> Result<(), (StatusCode, String)> {
     for conv in [from_conv, to_conv] {
-        if !authorize_conv(&deps.platform, user_id, conv) {
+        if !authorize_conv_async(&deps.platform, user_id, conv).await {
             return Err((
                 StatusCode::FORBIDDEN,
                 format!("not your conversation: {conv}"),
@@ -399,14 +674,24 @@ fn check_forward_access(
         }
     }
     // 源端：转发会破坏"两端各持一份密钥"的前提，消失消息在第三方副本上也会失效。
-    if deps.platform.is_secret_conv(from_conv).map_err(internal)? {
+    if deps
+        .platform
+        .is_secret_conv(from_conv)
+        .await
+        .map_err(internal)?
+    {
         return Err((
             StatusCode::FORBIDDEN,
             "secret conversations cannot be forwarded".to_string(),
         ));
     }
     // 目标端：往秘密会话里塞普通消息，接收方会以为它受保护。
-    if deps.platform.is_secret_conv(to_conv).map_err(internal)? {
+    if deps
+        .platform
+        .is_secret_conv(to_conv)
+        .await
+        .map_err(internal)?
+    {
         return Err((
             StatusCode::FORBIDDEN,
             "cannot forward into a secret conversation".to_string(),
@@ -472,7 +757,7 @@ pub(crate) async fn one_message(
     authed: HistoryAuth,
     Path((conv_id, msg_id)): Path<(String, String)>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if !authorize_conv(&deps.platform, &authed.user_id, &conv_id) {
+    if !authorize_conv_async(&deps.platform, &authed.user_id, &conv_id).await {
         return Err((StatusCode::FORBIDDEN, "not your conversation".into()));
     }
     let id = parse_msg_id_hex("msg_id", msg_id.trim())?;
@@ -508,7 +793,7 @@ pub(crate) async fn one_message(
     // search 的 secret_ttl_expired 过滤同口径，#654 HIGH history）。
     // #669 MEDIUM #9：存储故障必须 fail-closed 上抛 500，绝不能 unwrap_or(0)
     // 把故障伪装成"无 TTL"而放行到期消息；无秘密设置时 Ok(ttl=0) 是正常路径。
-    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id))?;
+    let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&conv_id).await)?;
     one_message_visibility(ttl_ms, &value)?;
     Ok(Json(value))
 }
@@ -553,7 +838,7 @@ pub(crate) async fn search_messages(
             // #669 MEDIUM #9（同根因收口）：搜索在 per-hit 循环内解析 TTL，
             // 任一候选会话的秘密状态存储故障都必须 fail-closed 上抛 500，
             // 不能 unwrap_or(0) 伪装成 ttl=0 而把到期消息放进搜索结果。
-            let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&hit.conv_id))?;
+            let ttl_ms = secret_ttl_or_fail_closed(deps.platform.secret_state(&hit.conv_id).await)?;
             if !secret_ttl_expired(ttl_ms, &v) {
                 results.push(v);
             }
@@ -583,8 +868,8 @@ mod tests {
 
     /// 正常读取：显式 TTL 原样返回；无秘密设置（ttl=0）也是合法结果，
     /// 不能与存储故障混为一谈。
-    #[test]
-    fn secret_ttl_ok_state_is_used_including_zero() {
+    #[tokio::test]
+    async fn secret_ttl_ok_state_is_used_including_zero() {
         assert_eq!(
             secret_ttl_or_fail_closed(Ok::<SecretState, String>(secret(12_345))).expect("ttl"),
             12_345
@@ -598,8 +883,8 @@ mod tests {
     /// #669 MEDIUM #9 负向回归（故障注入）：存储层报错时必须返回 500，
     /// 而不是像旧实现 `unwrap_or(0)` 那样把故障伪装成 ttl=0 误放行到期消息。
     /// 修复前本测试会得到 `Ok(0)`（fail-open），修复后必须是 `Err(500)`。
-    #[test]
-    fn secret_ttl_storage_fault_is_propagated_fail_closed() {
+    #[tokio::test]
+    async fn secret_ttl_storage_fault_is_propagated_fail_closed() {
         let err = secret_ttl_or_fail_closed(Err("simulated sqlite failure")).unwrap_err();
         assert_eq!(err.0, StatusCode::INTERNAL_SERVER_ERROR);
         // 固定文案，不把底层错误细节（路径/SQL）泄漏给客户端。
@@ -611,8 +896,8 @@ mod tests {
     /// `secret_state(...).map(|s| s.ttl_ms).unwrap_or(0)` 会把 `Err` 折叠成 `0`，
     /// 下游 `secret_ttl_expired(0, ..)` 视为永不过期，到期消息经历史翻页被误放行；
     /// 修复后统一走 `secret_ttl_or_fail_closed`，故障上抛 500。
-    #[test]
-    fn history_page_secret_ttl_storage_fault_fails_closed() {
+    #[tokio::test]
+    async fn history_page_secret_ttl_storage_fault_fails_closed() {
         let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
         // 修复前的旧表达式：同一存储故障被伪装成 ttl=0（fail-open）。
         let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);
@@ -628,8 +913,8 @@ mod tests {
     /// fail-closed。修复前 search_messages 的 per-hit 表达式与 history_page 同构
     /// （`.map(|s| s.ttl_ms).unwrap_or(0)`），故障被伪装成 ttl=0 后到期消息会进入
     /// 搜索结果；修复后复用同一 helper 上抛 500。
-    #[test]
-    fn search_messages_secret_ttl_storage_fault_fails_closed() {
+    #[tokio::test]
+    async fn search_messages_secret_ttl_storage_fault_fails_closed() {
         let fault: Result<SecretState, &str> = Err("simulated sqlite failure");
         // 修复前的旧表达式：per-hit 存储故障被伪装成 ttl=0（fail-open）。
         let legacy_ttl = fault.clone().map(|s| s.ttl_ms).unwrap_or(0);

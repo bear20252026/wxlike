@@ -13,7 +13,7 @@ async fn no_mfa_means_no_write_for_every_role() {
         ("m-no-mfa", Role::Moderator),
         ("s-no-mfa", Role::Superadmin),
     ] {
-        let token = login(&app, name, role);
+        let token = login(&app, name, role).await;
         for op in OPS {
             let body = op_body(op.id);
             let (status, resp) = call(
@@ -115,9 +115,9 @@ async fn static_token_cannot_write_at_all() {
 async fn role_matrix_who_can_do_what() {
     let (_dir, _p, app, _base) = live("d3-matrix").await;
     let router = app.router();
-    let viewer = login_mfa(&app, "v1", Role::Viewer);
-    let moderator = login_mfa(&app, "m1", Role::Moderator);
-    let superadmin = login_mfa(&app, "s1", Role::Superadmin);
+    let viewer = login_mfa(&app, "v1", Role::Viewer).await;
+    let moderator = login_mfa(&app, "m1", Role::Moderator).await;
+    let superadmin = login_mfa(&app, "s1", Role::Superadmin).await;
 
     let (_, queue) = call(&router, req("GET", "/api/reports", None, Some(ADMIN_TOKEN))).await;
     let id = queue["rows"][0]["id"].as_str().unwrap().to_string();
@@ -234,8 +234,8 @@ async fn role_matrix_who_can_do_what() {
 async fn mute_action_carries_its_duration_and_ban_needs_superadmin() {
     let (_dir, p, app, _base) = live("d3-act").await;
     let router = app.router();
-    let moderator = login_mfa(&app, "m2", Role::Moderator);
-    let superadmin = login_mfa(&app, "s2", Role::Superadmin);
+    let moderator = login_mfa(&app, "m2", Role::Moderator).await;
+    let superadmin = login_mfa(&app, "s2", Role::Superadmin).await;
     let (_, queue) = call(&router, req("GET", "/api/reports", None, Some(ADMIN_TOKEN))).await;
     let id = queue["rows"][0]["id"].as_str().unwrap().to_string();
     call(
@@ -286,14 +286,15 @@ async fn mute_action_carries_its_duration_and_ban_needs_superadmin() {
     // ban 是 destructive：另开一张已分诊的工单，用 moderator 试，必须被角色门挡下
     let fresh = p
         .create_report(
-            &p.user_id_by_name("carol").unwrap().unwrap(),
+            &p.user_id_by_name("carol").await.unwrap().unwrap(),
             "user",
-            &p.user_id_by_name("dave").unwrap().unwrap(),
+            &p.user_id_by_name("dave").await.unwrap().unwrap(),
             wxlike_report::Reason::Fraud,
             "疑似诈骗号",
         )
+        .await
         .unwrap();
-    p.triage_report(&fresh.id, "seed", "先分诊").unwrap();
+    p.triage_report(&fresh.id, "seed", "先分诊").await.unwrap();
     let (status, body) = call(
         &router,
         req(
@@ -358,7 +359,7 @@ async fn mute_action_carries_its_duration_and_ban_needs_superadmin() {
 async fn target_shape_is_checked_before_the_socket_and_logged() {
     let (_dir, _p, app, _base) = live("d3-target").await;
     let router = app.router();
-    let superadmin = login_mfa(&app, "s3", Role::Superadmin);
+    let superadmin = login_mfa(&app, "s3", Role::Superadmin).await;
     for nasty in ["/../../etc/passwd", "a/b", "id\nX-Evil: 1", ""] {
         let (status, body) = call(
             &router,
@@ -404,7 +405,7 @@ async fn target_shape_is_checked_before_the_socket_and_logged() {
 async fn unknown_op_is_422_and_recorded_as_unknown_capability() {
     let (_dir, _p, app, _base) = live("d3-unknown").await;
     let router = app.router();
-    let superadmin = login_mfa(&app, "s4", Role::Superadmin);
+    let superadmin = login_mfa(&app, "s4", Role::Superadmin).await;
     let (status, body) = call(
         &router,
         req(

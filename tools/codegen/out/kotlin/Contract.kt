@@ -105,6 +105,10 @@ val actionCapabilities: Map<String, String> = mapOf(
     "media.object.revoke" to "write",
     "group.kick" to "destructive",
     "msg.recall" to "destructive",
+    "msg.secret.send" to "write",
+    "msg.typing" to "write",
+    "msg.receipt.read" to "write",
+    "msg.forward.merge" to "write",
 )
 
 // 一条命令参数的规格（与 crates/cmd 的 Param 声明同源）。
@@ -163,12 +167,16 @@ val actionParams: Map<String, List<ParamSpec>> = mapOf(
     "media.object.revoke" to listOf(ParamSpec("object_id", "String", true, "对象 id（内容 digest）")),
     "group.kick" to listOf(ParamSpec("conv", "String", true, "群 id"), ParamSpec("user_id", "String", true, "被移出的 user_id"), ParamSpec("confirmation_token", "String", false, "确认令牌：先 prepare，再把令牌带回来")),
     "msg.recall" to listOf(ParamSpec("conv", "String", true, "会话 id"), ParamSpec("msg_id", "String", true, "消息 id"), ParamSpec("confirmation_token", "String", false, "确认令牌：先 prepare，再把令牌带回来")),
+    "msg.secret.send" to listOf(ParamSpec("conv", "String", true, "会话 id"), ParamSpec("peer", "String", true, "接收方 user id"), ParamSpec("sender_device", "String", true, "发送设备标识"), ParamSpec("pre_key", "Boolean", true, "是否建立会话的预密钥消息"), ParamSpec("body", "String", true, "密文正文"), ParamSpec("idempotency_key", "String", true, "幂等键")),
+    "msg.typing" to listOf(ParamSpec("conv", "String", true, "会话 id")),
+    "msg.receipt.read" to listOf(ParamSpec("conv", "String", true, "会话 id"), ParamSpec("msg_id", "String", true, "已读上界消息 id")),
+    "msg.forward.merge" to listOf(ParamSpec("to_conv", "String", true, "目标会话"), ParamSpec("msg_ids", "List<String>", true, "要合并转发的消息 id 列表"), ParamSpec("idempotency_key", "String", true, "幂等键")),
 )
 
 // 解码一条命令结果；未知 status 返回 null（跳过，不抛）。
 //
 // 服务端先上线新状态、旧客户端后升级是常态：这时候应当"跳过并记一笔"，
-// 不是抛异常把整条渲染链打断。与 TS/Dart 的 decodeActionResult 同语义。
+// 不是抛异常把整条渲染链打断。与 TS 的 decodeActionResult 同语义。
 fun decodeActionResult(raw: Any?): ActionResult? {
     val value = raw as? Map<*, *> ?: return null
     val actionId = value["action_id"] as? String ?: return null

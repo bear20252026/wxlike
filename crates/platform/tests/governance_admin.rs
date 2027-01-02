@@ -53,7 +53,7 @@ fn sidecar(path: &str) -> rusqlite::Connection {
 }
 
 /// 设备先注册再开会话（identity 域的设备是一等实体，会话挂在设备下）。
-fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
+async fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
     let reg = wxlike_identity::device::Registration {
         platform: "desktop".to_string(),
         label: "管理端".to_string(),
@@ -68,12 +68,13 @@ fn ensure_device(conn: &rusqlite::Connection, user_id: &str, device_id: &str) {
         &reg,
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
 }
 
 /// 经 identity 域 API 签发 Admin audience 操作者会话。
-fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
-    ensure_device(conn, user_id, "device-admin0001");
+async fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
+    ensure_device(conn, user_id, "device-admin0001").await;
     let grant = session::open(
         conn,
         user_id,
@@ -83,6 +84,7 @@ fn admin_session(conn: &rusqlite::Connection, user_id: &str) -> String {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
     grant.access_token
 }
@@ -154,13 +156,14 @@ async fn suspend_revokes_sessions_blocks_login_and_mirrors() {
     let victim = register(&app, "gov-victim").await;
     let operator_id = register(&app, "gov-operator").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     // 封禁前的正常访问。
     let victim_tok = login(&app, "gov-victim").await.expect("victim login");
 
     let receipt = platform
         .admin_suspend_direct(&operator_token, &victim, "spam", None, "ops", "t-1")
+        .await
         .expect("suspend");
     assert_eq!(receipt["already"], false, "首次封禁非幂等命中: {receipt}");
     assert_eq!(receipt["after"]["state"], "suspended", "{receipt}");
@@ -200,15 +203,17 @@ async fn unsuspend_restores_access_and_replays_idempotently() {
     let victim = register(&app, "gov-unsus").await;
     let operator_id = register(&app, "gov-operator2").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     let r1 = platform
         .admin_suspend_direct(&operator_token, &victim, "review", None, "ops", "")
+        .await
         .expect("suspend");
     assert_eq!(r1["after"]["state"], "suspended", "{r1}");
 
     let r2 = platform
         .admin_unsuspend_direct(&operator_token, &victim, "cleared", "ops", "")
+        .await
         .expect("unsuspend");
     assert_eq!(r2["after"]["state"], "active", "{r2}");
 
@@ -218,6 +223,7 @@ async fn unsuspend_restores_access_and_replays_idempotently() {
     // 重复解封：幂等命中（already=true），不产生二次效果。
     let r3 = platform
         .admin_unsuspend_direct(&operator_token, &victim, "cleared", "ops", "")
+        .await
         .expect("idempotent unsuspend");
     assert_eq!(r3["already"], true, "重复解封应幂等命中: {r3}");
 
@@ -240,7 +246,7 @@ async fn suspend_requires_admin_audience() {
     let conn = sidecar(&path);
 
     // 普通用户会话（Audience::User）当操作者令牌 → 401。
-    ensure_device(&conn, &intruder, "device-intruder1");
+    ensure_device(&conn, &intruder, "device-intruder1").await;
     let grant = session::open(
         &conn,
         &intruder,
@@ -250,9 +256,11 @@ async fn suspend_requires_admin_audience() {
         "127.0.0.1",
         wxlike_core::types::now_ms() as i64,
     )
+    .await
     .unwrap();
     let err = platform
         .admin_suspend_direct(&grant.access_token, &victim, "abuse", None, "intruder", "")
+        .await
         .expect_err("普通用户令牌进不来");
     assert_eq!(
         err.status,
@@ -264,6 +272,7 @@ async fn suspend_requires_admin_audience() {
     for token in ["", "not-an-admin-session"] {
         let err = platform
             .admin_suspend_direct(token, &victim, "abuse", None, "x", "")
+            .await
             .expect_err("空/错令牌不能通过域鉴权");
         assert_eq!(
             err.status,
@@ -292,11 +301,12 @@ async fn temporary_suspend_expires_lazily() {
     let victim = register(&app, "gov-temp").await;
     let operator_id = register(&app, "gov-operator3").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     let until = wxlike_core::types::now_ms() as i64 + 8_000;
     let receipt = platform
         .admin_suspend_direct(&operator_token, &victim, "cooldown", Some(until), "ops", "")
+        .await
         .expect("temporary suspend");
     assert_eq!(receipt["after"]["suspended_until_ms"], until, "{receipt}");
 
@@ -322,7 +332,7 @@ async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
     let _owner = register(&app, "gov-owner").await;
     let operator_id = register(&app, "gov-operator4").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     // 建群（owner 会话经普通登录）。
     let owner_tok = login(&app, "gov-owner").await.unwrap();
@@ -349,6 +359,7 @@ async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
             "",
             None,
         )
+        .await
         .expect("freeze");
     assert_eq!(r1["after"]["state"], "frozen", "{r1}");
 
@@ -363,6 +374,7 @@ async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
             "",
             None,
         )
+        .await
         .expect("idempotent freeze");
     assert_eq!(r2["already"], true, "重复 freeze 应幂等: {r2}");
 
@@ -376,12 +388,14 @@ async fn group_govern_freeze_unfreeze_and_idempotent_replay() {
             "",
             None,
         )
+        .await
         .expect("unfreeze");
     assert_eq!(r3["after"]["state"], "active", "{r3}");
 
     // 未知动作 → 422，稳定分类。
     let err = platform
         .admin_govern_group_direct(&operator_token, &group_id, "detonate", "x", "ops", "", None)
+        .await
         .expect_err("unknown action");
     assert_eq!(
         err.status,
@@ -396,11 +410,12 @@ async fn device_and_group_current_views_are_read_from_the_server() {
     let victim = register(&app, "gov-current").await;
     let operator_id = register(&app, "gov-operator-view").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     // 设备视图：管理端自己那台设备；不能把 identity_key 带出来。
     let device = platform
         .admin_device_view_direct(&operator_token, "device-admin0001")
+        .await
         .expect("device view");
     assert_eq!(device["device_id"], "device-admin0001", "{device}");
     assert_eq!(device["user_id"], operator_id, "{device}");
@@ -424,6 +439,7 @@ async fn device_and_group_current_views_are_read_from_the_server() {
 
     let group = platform
         .admin_group_view_direct(&operator_token, &group_id)
+        .await
         .expect("group view");
     assert_eq!(group["group_id"], group_id, "{group}");
     assert_eq!(group["state"], "active", "{group}");
@@ -439,10 +455,12 @@ async fn device_and_group_current_views_are_read_from_the_server() {
             "",
             None,
         )
+        .await
         .expect("freeze");
     assert_eq!(r["after"]["state"], "frozen", "{r}");
     let group = platform
         .admin_group_view_direct(&operator_token, &group_id)
+        .await
         .expect("group view after freeze");
     assert_eq!(group["state"], "frozen", "{group}");
 }
@@ -455,7 +473,7 @@ async fn metadata_view_is_whitelist_projection_with_counts() {
     let _owner = register(&app, "gov-gowner").await;
     let operator_id = register(&app, "gov-operator5").await;
     let conn = sidecar(&path);
-    let operator_token = admin_session(&conn, &operator_id);
+    let operator_token = admin_session(&conn, &operator_id).await;
 
     // 举报一次（target_kind=user）→ report_count=1。
     let reporter_tok = login(&app, "gov-reporter").await.unwrap();
@@ -487,6 +505,7 @@ async fn metadata_view_is_whitelist_projection_with_counts() {
 
     let view = platform
         .admin_user_view_direct(&operator_token, &victim)
+        .await
         .expect("user metadata view");
     assert_eq!(view["user_id"], victim, "{view}");
     assert_eq!(view["state"], "active", "{view}");

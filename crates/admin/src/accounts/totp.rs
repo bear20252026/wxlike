@@ -4,22 +4,26 @@ use super::*;
 impl AccountStore {
     /// 生成（或重生成）TOTP 密钥。未确认前不改变 `totp_enabled`——与平台的
     /// `totp_enable` 同一语义，避免"扫了码就以为开了"。
-    pub fn totp_enroll(&self, name: &str) -> Result<String> {
+    pub async fn totp_enroll(&self, name: &str) -> Result<String> {
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         let secret = wxlike_platform::totp_generate_secret();
         let sealed = self.secrets.seal_totp(&secret)?;
-        let c = self.lock();
-        let tx = c.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 0, \
-             totp_last_step = NULL, updated_at = ?3 WHERE id = ?1",
-            params![row.id, sealed, crate::read::now_ms()],
-        )?;
-        // H-14：换 seed 等于换身份，旧会话和旧 step-up 必须一起失效。
-        Self::revoke_mfa_bound_state(&tx, &row.id)?;
-        tx.commit()?;
+        self.conn
+            .with_tx(|tx| async move {
+                tx.execute(
+                    "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 0, \
+                     totp_last_step = NULL, updated_at = ?3 WHERE id = ?1",
+                    params![row.id, sealed, crate::read::now_ms()],
+                )
+                .await?;
+                // H-14：换 seed 等于换身份，旧会话和旧 step-up 必须一起失效。
+                Self::revoke_mfa_bound_state(&tx, &row.id).await?;
+                Ok::<(), AdminError>(())
+            })
+            .await?;
         Ok(secret)
     }
 
@@ -27,14 +31,15 @@ impl AccountStore {
     /// 登录密码，任一通过）；首次绑定（尚无 secret）不要求额外凭据——调用方已是
     /// 认证后台会话。#654 HIGH 7：旧实现 `totp_enroll` 无任何凭据，持有会话的人
     /// 可直接覆盖管理员 MFA seed 并把 `totp_enabled` 清 0，等于无凭据降级。
-    pub fn totp_enroll_verified(
+    pub async fn totp_enroll_verified(
         &self,
         name: &str,
         password: Option<&str>,
         old_code: Option<&str>,
     ) -> Result<String> {
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         let has_existing_mfa = row.totp_secret.is_some() || row.totp_enabled;
         if has_existing_mfa {
@@ -45,22 +50,27 @@ impl AccountStore {
                 // 原子消费 `totp_last_step`，同一旧码不能在覆盖校验里重放。
                 // 限流直接传播（不能用密码因子绕过 TOTP 退避）；码错/重放则回落
                 // 到登录密码因子继续判定。
-                match self.consume_totp_code(
-                    name,
-                    code,
-                    now,
-                    false,
-                    AdminError::Forbidden("动态码不对".into()),
-                    AdminError::Forbidden("动态码已使用过（防重放），请使用新的动态码".into()),
-                    |tx, step| {
-                        let n = tx.execute(
-                            "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
-                             AND (totp_last_step IS NULL OR totp_last_step < ?2)",
-                            params![row.id, step],
-                        )?;
-                        Ok(n)
-                    },
-                ) {
+                match self
+                    .consume_totp_code(
+                        name,
+                        code,
+                        now,
+                        false,
+                        AdminError::Forbidden("动态码不对".into()),
+                        AdminError::Forbidden("动态码已使用过（防重放），请使用新的动态码".into()),
+                        |tx, step| async move {
+                            let n = tx
+                                .execute(
+                                    "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
+                                     AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                                    params![row.id, step],
+                                )
+                                .await?;
+                            Ok(n)
+                        },
+                    )
+                    .await
+                {
                     Ok(_) => credential_ok = true,
                     Err(err @ AdminError::RateLimited(_)) => return Err(err),
                     Err(_) => {}
@@ -80,7 +90,7 @@ impl AccountStore {
             }
         }
         // 凭据通过（或首次绑定）后走统一轮换。
-        self.totp_enroll(name)
+        self.totp_enroll(name).await
     }
 
     /// TOTP 失败退避键（与登录的 `user:`/`ip:` 键区分，互不污染）。
@@ -115,19 +125,11 @@ impl AccountStore {
     /// [`Self::verify_second_factor`]、关闭 MFA [`Self::totp_disable`]、登录
     /// [`AccountStore::check_mfa`]、覆盖旧 MFA 的旧码凭据
     /// [`Self::totp_enroll_verified`]——都收敛到这里，避免某条路径漏掉
-    /// `totp_last_step` 防重放或失败限流：
+    /// `totp_last_step` 防重放或失败限流。
     ///
-    /// 1. `totp:<name>` 失败退避（连续错码锁定，先于读密钥/验码）；
-    /// 2. 读账号与密钥；`require_enabled` 控制是否要求已启用 MFA；
-    /// 3. 走平台共享原语 [`wxlike_platform::verify_and_consume_totp_step`]
-    ///    做 ±1 步核验，命中步交给 `action` 在**同一事务**里执行条件写
-    ///    （`totp_last_step IS NULL OR totp_last_step < ?step`，影响 1 行才算
-    ///    赢得消费权；`action` 返回影响行数，0 = 同一步已被消费/并发双花）；
-    /// 4. 码错 / 重放分别计失败并返回调用方给定的错误；成功提交并记成功。
-    ///
-    /// `action` 内可在影响 1 行后追加同事务副作用（如 confirm/disable 的
-    /// 状态翻转与 `revoke_mfa_bound_state`）；返回 0 行时不得做这些副作用。
-    pub(crate) fn consume_totp_code<F>(
+    /// 命中步交给 `action` 在**同一事务**里执行条件写（影响 1 行才算赢得
+    /// 消费权；`action` 返回影响行数，0 = 同一步已被消费/并发双花）。
+    pub(crate) async fn consume_totp_code<F, Fut>(
         &self,
         name: &str,
         code: &str,
@@ -138,11 +140,13 @@ impl AccountStore {
         action: F,
     ) -> Result<u64>
     where
-        F: FnOnce(&wxlike_sqlstore::Transaction<'_>, i64) -> Result<usize>,
+        F: FnOnce(Connection, i64) -> Fut,
+        Fut: std::future::Future<Output = Result<usize>>,
     {
         self.check_totp_throttle(name, now)?;
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         if require_enabled && !row.totp_enabled {
             return Err(AdminError::Forbidden(
@@ -153,42 +157,41 @@ impl AccountStore {
         let secret = self
             .totp_secret(&row)?
             .ok_or_else(|| AdminError::bad_input("还没生成 TOTP 密钥，先调 enroll"))?;
-        let c = self.lock();
-        let tx = c.unchecked_transaction()?;
-        let outcome = wxlike_platform::verify_and_consume_totp_step(&secret, code.trim(), |step| {
-            let n = action(&tx, step as i64)?;
-            Ok::<bool, AdminError>(n == 1)
-        });
-        let step = match outcome {
-            Ok(step) => step,
-            Err(wxlike_platform::TotpConsumeError::InvalidCode) => {
-                tx.rollback()?;
-                self.record_totp_failure(name, now);
-                return Err(invalid_error);
-            }
-            Err(wxlike_platform::TotpConsumeError::Replayed) => {
-                tx.rollback()?;
-                self.record_totp_failure(name, now);
-                return Err(replay_error);
-            }
-            Err(wxlike_platform::TotpConsumeError::Consume(e)) => {
-                tx.rollback()?;
-                return Err(e);
-            }
+        let Some(step) = wxlike_platform::totp_verify_step(&secret, code.trim()) else {
+            self.record_totp_failure(name, now);
+            return Err(invalid_error);
         };
-        tx.commit()?;
-        self.record_totp_success(name);
-        Ok(step)
+        let outcome = self
+            .conn
+            .with_tx(|tx| async move {
+                let n = action(tx, step as i64).await?;
+                if n != 1 {
+                    return Err(replay_error);
+                }
+                Ok(step)
+            })
+            .await;
+        match outcome {
+            Ok(step) => {
+                self.record_totp_success(name);
+                Ok(step)
+            }
+            Err(err) => {
+                self.record_totp_failure(name, now);
+                Err(err)
+            }
+        }
     }
 
     /// 首码确认激活。之后所有高于 Read 的操作都要求登录时带码。
     ///
     /// 失败限流（#654 HIGH 7）；命中步在同一写事务里原子消费（`totp_last_step`），
     /// 同一 30s 步的码不能重复确认（防重放/并发双花）。
-    pub fn totp_confirm(&self, name: &str, code: &str) -> Result<()> {
+    pub async fn totp_confirm(&self, name: &str, code: &str) -> Result<()> {
         let now = crate::read::now_ms();
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         self.consume_totp_code(
             name,
@@ -197,21 +200,24 @@ impl AccountStore {
             false,
             AdminError::bad_input("动态码不对（时钟偏差 30 秒内可接受）"),
             AdminError::Forbidden("动态码已使用过（防重放），请使用新的动态码".into()),
-            |tx, step| {
+            |tx, step| async move {
                 // 条件 UPDATE 原子占用该步：last_step 为空或严格小于命中步才放行，
                 // 同时把 MFA 置为启用。
-                let n = tx.execute(
-                    "UPDATE admin_accounts SET totp_enabled = 1, totp_last_step = ?2, updated_at = ?3 \
-                     WHERE id = ?1 AND (totp_last_step IS NULL OR totp_last_step < ?2)",
-                    params![row.id, step, now],
-                )?;
+                let n = tx
+                    .execute(
+                        "UPDATE admin_accounts SET totp_enabled = 1, totp_last_step = ?2, updated_at = ?3 \
+                         WHERE id = ?1 AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                        params![row.id, step, now],
+                    )
+                    .await?;
                 if n == 1 {
                     // 确认 MFA 也是安全边界变化：确认前拿到的会话不能自动升级成 MFA 会话。
-                    Self::revoke_mfa_bound_state(tx, &row.id)?;
+                    Self::revoke_mfa_bound_state(&tx, &row.id).await?;
                 }
                 Ok(n)
             },
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -221,10 +227,11 @@ impl AccountStore {
     ///
     /// 失败计入 TOTP 退避（连续错误码会锁定 step-up，#654 HIGH 7）；命中步原子
     /// 消费，同一动态码不能在多个 step-up 窗口里重放。
-    pub fn verify_second_factor(&self, name: &str, code: &str) -> Result<()> {
+    pub async fn verify_second_factor(&self, name: &str, code: &str) -> Result<()> {
         let now = crate::read::now_ms();
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         self.consume_totp_code(
             name,
@@ -233,15 +240,18 @@ impl AccountStore {
             true,
             AdminError::Forbidden("动态码不对（时钟偏差 30 秒内可接受）".into()),
             AdminError::Forbidden("动态码已使用过（防重放），请使用新的动态码".into()),
-            |tx, step| {
-                let n = tx.execute(
-                    "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
-                     AND (totp_last_step IS NULL OR totp_last_step < ?2)",
-                    params![row.id, step],
-                )?;
+            |tx, step| async move {
+                let n = tx
+                    .execute(
+                        "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
+                         AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                        params![row.id, step],
+                    )
+                    .await?;
                 Ok(n)
             },
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -249,10 +259,11 @@ impl AccountStore {
     /// 就是现成的降级路径（"手机丢了 → 用还没验码的会话把 MFA 关掉"）。
     ///
     /// 失败限流；命中步原子消费防重放（#654 HIGH 7）。
-    pub fn totp_disable(&self, name: &str, code: &str) -> Result<()> {
+    pub async fn totp_disable(&self, name: &str, code: &str) -> Result<()> {
         let now = crate::read::now_ms();
         let row = self
-            .row_by_name(name)?
+            .row_by_name(name)
+            .await?
             .ok_or_else(|| AdminError::bad_input("没有这个管理员账号"))?;
         self.consume_totp_code(
             name,
@@ -261,20 +272,23 @@ impl AccountStore {
             false,
             AdminError::Forbidden("动态码不对".into()),
             AdminError::Forbidden("动态码已使用过（防重放），请使用新的动态码".into()),
-            |tx, step| {
-                let n = tx.execute(
-                    "UPDATE admin_accounts SET totp_enabled = 0, totp_secret = NULL, \
-                     totp_last_step = NULL, updated_at = ?3 \
-                     WHERE id = ?1 AND (totp_last_step IS NULL OR totp_last_step < ?2)",
-                    params![row.id, step, now],
-                )?;
+            |tx, step| async move {
+                let n = tx
+                    .execute(
+                        "UPDATE admin_accounts SET totp_enabled = 0, totp_secret = NULL, \
+                         totp_last_step = NULL, updated_at = ?3 \
+                         WHERE id = ?1 AND (totp_last_step IS NULL OR totp_last_step < ?2)",
+                        params![row.id, step, now],
+                    )
+                    .await?;
                 if n == 1 {
                     // H-14：关闭 MFA 是降级，旧会话/旧 step-up 不能跨过这次降级继续用。
-                    Self::revoke_mfa_bound_state(tx, &row.id)?;
+                    Self::revoke_mfa_bound_state(&tx, &row.id).await?;
                 }
                 Ok(n)
             },
-        )?;
+        )
+        .await?;
         Ok(())
     }
 }

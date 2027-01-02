@@ -37,6 +37,9 @@ pub mod identity_mount;
 pub mod media_mount;
 // #571 方向 2 W1b：组合根消息后端选择 + history 读端口装配（env-gated PG 读）。
 pub mod message_backend;
+
+pub use stack::PgDeliveryOutbox;
+/// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
 /// G08/D6：小程序域的组合根装配（目录/授权/安装落盘，install 与包体下载诚实阻塞）。
 pub mod mini_mount;
 /// #684 3B-3d：小程序控制面（apps/grants/installs）原生 PostgreSQL 仓储（M035）。
@@ -44,14 +47,13 @@ pub mod mini_pg;
 /// G08：小程序真实域面（目录搜索/包检视/验签/容器沙箱启动），dispatch 进
 /// wxlike-miniapps / wxlike-container / wxlike-dpage，收口「测而未接」。
 pub mod mini_runtime;
-/// 域挂载公共前置（会话鉴权/JSON 解析/稳定错误形状），三个挂载共用一份。
 mod mount_common;
 mod platform_sessions;
 /// Q-27/IR-090：服务端日志脱敏唯一实现点（手机号/邮箱/token/session 掩码）。
 mod redact;
 /// #684 3B-2f：关系域挂载（friends/groups/groups_admin/relations），承接原
 /// platform 18 个文件的 HTTP 编排与同步领域/仓储适配，以 `wxlike-relations`
-/// 域 + `StorageSqlExec` 双后端路径提供服务。
+/// 域 + `StorageConnection` 双后端路径提供服务。
 pub mod relations_mount;
 /// G05：搜索域组合根装配（`SearchService` + `TrendsSource`，热搜无源 `available:false`）。
 pub mod search_mount;

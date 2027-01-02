@@ -305,7 +305,7 @@ PY
    在 `pretypecheck`/`prebuild` 生成（`package.json:9,11`），**不要提交**；若旧 `src/shell/lock-policy.ts`
    被删，需同步更新生成器输入并重新 `npm run build` 验证。
 6. **旧 UI 退役 CI 台账（`OldUiRetirementTest` 守护，不得改弱）**：
-   - `ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT`（`status=open`、`blocks_release=false`、`owner=G10`、`close_when`）；
+   - `ci/jobs/policy/known-gaps.json` 的 `OLD-UI-RETIREMENT`（已于 2026-12-26 按 `close_when` 关闭为 `status=closed`、`blocks_release=false`、`owner=G10`；证据保留在 `evidence`）；
    - `ui/README.md`「命令面」清单必须与 `ui/src-tauri/src/lib.rs` 的 `generate_handler!` 逐字相等
      （`test_readme_command_lists_match_registry` / `test_readme_lists_no_phantom_commands`）；
    - 仅当 desktop-web 覆盖旧 UI 全部独有能力（其 `close_when` 所列 calls/secret chat/local history/wallet/redpacket/video/favorites/session management）后，才由 owner 按 `close_when` 关闭该 gap。
@@ -325,7 +325,7 @@ PY
 
 | 用例 | 断言要点 |
 |---|---|
-| `test_gap_is_registered_and_not_release_blocking` (`:1369`) | `known-gaps.json` 有 `OLD-UI-RETIREMENT`，`status=open`、`blocks_release=false`、有 `owner/close_when` |
+| `test_gap_is_registered_and_not_release_blocking` (`:1369`) | `known-gaps.json` 有 `OLD-UI-RETIREMENT`，`status=closed`（2026-12-26 对等补齐后关闭）、`blocks_release=false`、有 `owner/close_when` 与各对等面证据 |
 | `test_readme_command_lists_match_registry` (`:1389`) | `ui/README.md` 命令清单 ⊇ `generate_handler!` 注册命令 |
 | `test_readme_lists_no_phantom_commands` (`:1395`) | 反向：README 不得列注册表里不存在的命令 |
 | `test_default_host_still_points_to_desktop_web` (`:1405`) | `tauri.conf.json` 的 `frontendDist` 含 `desktop-web`；`tauri.conf.old-ui.json`、`scripts/build-old-ui.sh` 必须不存在 |

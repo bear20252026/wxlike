@@ -66,8 +66,8 @@ fn snapshot_path() -> std::path::PathBuf {
     std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/schema_snapshot.txt")
 }
 
-#[test]
-fn schema_matches_the_committed_snapshot() {
+#[tokio::test]
+async fn schema_matches_the_committed_snapshot() {
     let dir = std::env::temp_dir().join(format!(
         "wxlike-schema-{}-{}",
         std::process::id(),

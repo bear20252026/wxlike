@@ -414,14 +414,24 @@ async fn quic_probe(addr: SocketAddr, opts: &DiagOptions) -> Result<String, Stri
                 .await
                 .map_err(|_| "开控制流超时".to_string())?
                 .map_err(|e| format!("开控制流失败：{e}"))?;
-            let frame = crate::wire::WireFrame::Hello {
-                token: token.clone(),
+            let hello = [
+                crate::wire::WireFrame::ClientHello {
+                    device_id: "diag-client".to_string(),
+                    protocol: crate::wire::PROTOCOL_V3,
+                    caps: crate::wire::CAP_RESUME,
+                },
+                crate::wire::WireFrame::Hello {
+                    token: token.clone(),
+                },
+            ];
+            for frame in &hello {
+                let bytes = frame
+                    .to_bytes()
+                    .map_err(|e| format!("编码 hello 失败：{e}"))?;
+                crate::framing::write_frame(&mut send, &bytes)
+                    .await
+                    .map_err(|e| format!("发 hello 失败：{e}"))?;
             }
-            .to_bytes()
-            .map_err(|e| format!("编码 hello 失败：{e}"))?;
-            crate::framing::write_frame(&mut send, &frame)
-                .await
-                .map_err(|e| format!("发 hello 失败：{e}"))?;
             // 必须读回服务端应答：只发 Hello 就 drop(recv) 并报告“凭据有效”
             // 是假绿（issue #638 P1-6）。HelloAck 才算接受，HelloReject 要报错。
             let raw =

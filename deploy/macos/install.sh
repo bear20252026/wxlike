@@ -76,7 +76,7 @@ cat <<EOF
   数据     $DATA（wxlike.db 与 media/）
   日志     $LOGS/server.out.log
   接口     http://127.0.0.1:${HTTP_BIND##*:}  /health  /endpoints  /metrics
-  媒体     UDP ${QUIC_BIND##*:}（QUIC）· 通话另需放行 SFU 端口段
+  媒体     UDP ${QUIC_BIND##*:}（QUIC）· 通话另需放行 LiveKit/coturn 媒体端口段
 
 常用命令：
   launchctl kickstart -k gui/$UID/$LABEL     # 重启

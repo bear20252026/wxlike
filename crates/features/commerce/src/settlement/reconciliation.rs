@@ -16,22 +16,28 @@ impl Commerce {
     ///
     /// # Errors
     /// 供应商不可用或存储失败。
-    pub fn run_reconciliation(&self) -> Result<ReconciliationReport> {
+    pub async fn run_reconciliation(&self) -> Result<ReconciliationReport> {
         if let Some(pg) = &self.pg {
-            return pg.recon_run(self);
+            return pg.recon_run(self).await;
         }
         let provider_rows = self.ports.provider.statement().map_err(map_provider)?;
-        let mut local = local_statement_rows(self)?;
+        let mut local = self.local_statement_rows().await?;
         let mut checked = 0usize;
         let mut pending: Vec<(ProviderMatchRow, String, i64)> = Vec::new();
         match_provider_rows(&provider_rows, &mut local, &mut pending, &mut checked)?;
         push_local_only(local, &mut pending)?;
-        let run_id = store::new_id(self.entropy());
+        let ctx = self.sqlite_ctx();
+        let run_id = store::new_id(ctx.entropy());
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exceptions = self.insert_exceptions(&tx, &run_id, pending, now)?;
-        tx.commit()?;
+        let run_id_clone = run_id.clone();
+        let exceptions = self
+            .with_sqlite(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let exceptions = insert_exceptions(&tx, &ctx, &run_id_clone, pending, now)?;
+                tx.commit()?;
+                Ok(exceptions)
+            })
+            .await?;
         Ok(ReconciliationReport {
             run_id,
             checked,
@@ -39,68 +45,53 @@ impl Commerce {
         })
     }
 
-    /// 把差异队列写成例外记录（status='open'），等审批后挂账。
-    fn insert_exceptions(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        run_id: &str,
-        pending: Vec<(ProviderMatchRow, String, i64)>,
-        now: i64,
-    ) -> Result<Vec<ReconciliationException>> {
-        let mut exceptions = Vec::new();
-        for (row, reason, signed) in pending {
-            let id = store::new_id(self.entropy());
-            tx.execute(
-                "INSERT INTO commerce_reconciliation_exceptions
-                    (id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
-                     reason, status, created_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9)",
-                params![
-                    id,
-                    run_id,
-                    row.provider_ref,
-                    row.kind.as_str(),
-                    row.local_id,
-                    signed,
-                    row.currency.as_str(),
-                    reason,
-                    now
-                ],
-            )?;
-            exceptions.push(load_exception(tx, &id)?.ok_or(CommerceError::NotFound)?);
-        }
-        Ok(exceptions)
+    /// 已成功支付、已成功退款与已到账提现的本地对账视图。
+    async fn local_statement_rows(&self) -> Result<Vec<LocalStatementRow>> {
+        self.with_sqlite(|conn| {
+            let mut rows = Vec::new();
+            collect_statement(conn, PAYMENT_SQL, StatementKind::Payment, &mut rows)?;
+            collect_statement(conn, REFUND_SQL, StatementKind::Refund, &mut rows)?;
+            collect_statement(conn, PAYOUT_SQL, StatementKind::Payout, &mut rows)?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// 列出某次对账的差异。
     ///
     /// # Errors
     /// 存储失败。
-    pub fn reconciliation_exceptions(&self, run_id: &str) -> Result<Vec<ReconciliationException>> {
+    pub async fn reconciliation_exceptions(
+        &self,
+        run_id: &str,
+    ) -> Result<Vec<ReconciliationException>> {
         store::validate_id("run", run_id)?;
         if let Some(pg) = &self.pg {
-            return pg.recon_exceptions(run_id);
+            return pg.recon_exceptions(run_id).await;
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
-                    reason, status, resolved_by, approval_ref, journal_key, created_at
-             FROM commerce_reconciliation_exceptions
-             WHERE run_id = ?1 ORDER BY created_at ASC, id ASC",
-        )?;
-        let rows = stmt.query_map(params![run_id], scan_exception)?;
-        let mut items = Vec::new();
-        for row in rows {
-            items.push(build_exception(row?)?);
-        }
-        Ok(items)
+        let run_id = run_id.to_string();
+        self.with_sqlite(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
+                        reason, status, resolved_by, approval_ref, journal_key, created_at
+                 FROM commerce_reconciliation_exceptions
+                 WHERE run_id = ?1 ORDER BY created_at ASC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![run_id], scan_exception)?;
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(build_exception(row?)?);
+            }
+            Ok(items)
+        })
+        .await
     }
 
     /// 审批并挂账一条差异。补账本身是不可变分录，不删除任何历史。
     ///
     /// # Errors
     /// 差异不存在/已处理、缺少审批引用、参数非法或存储失败。
-    pub fn resolve_exception(
+    pub async fn resolve_exception(
         &self,
         approver: &str,
         exception_id: &str,
@@ -111,57 +102,62 @@ impl Commerce {
         store::validate_key(approval_ref)?;
         store::validate_key(business_key)?;
         if let Some(pg) = &self.pg {
-            return pg.recon_resolve(self, approver, exception_id, approval_ref, business_key);
+            return pg
+                .recon_resolve(self, approver, exception_id, approval_ref, business_key)
+                .await;
         }
         self.resolve_exception_sqlite(approver, exception_id, approval_ref, business_key)
+            .await
     }
 
-    fn resolve_exception_sqlite(
+    async fn resolve_exception_sqlite(
         &self,
         approver: &str,
         exception_id: &str,
         approval_ref: &str,
         business_key: &str,
     ) -> Result<ReconciliationException> {
+        let approver = approver.to_string();
+        let exception_id = exception_id.to_string();
+        let approval_ref = approval_ref.to_string();
+        let business_key = business_key.to_string();
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exception = load_exception(&tx, exception_id)?.ok_or(CommerceError::NotFound)?;
-        if exception.status != "open" {
-            return Err(CommerceError::Conflict("exception already resolved".into()));
-        }
-        let currency = exception.amount.currency();
-        let external = store::ensure_external(
-            &tx,
-            self.provider_name(),
-            currency,
-            self.config.fund_class,
-            now,
-        )?;
-        let suspense = store::ensure_suspense(&tx, currency, self.config.fund_class, now)?;
-        let amount = exception.amount.minor();
-        if amount == 0 {
-            return Err(CommerceError::BadInput("exception has no amount".into()));
-        }
-        let mut lines = adjustment_posting_lines(&external, &suspense, amount)?;
-        lines.retain(|line| line.amount != 0);
-        let request = PostingRequest::new(
-            format!("recon:{exception_id}:{business_key}"),
-            "reconciliation.adjustment",
-            currency,
-            lines,
-        )
-        .with_memo(format!("approval {approval_ref}"));
-        let posted = wxlike_ledger::post_in(&tx, &request, now)?;
-        tx.execute(
-            "UPDATE commerce_reconciliation_exceptions
-             SET status = 'resolved', resolved_by = ?1, approval_ref = ?2, journal_key = ?3
-             WHERE id = ?4 AND status = 'open'",
-            params![approver, approval_ref, posted.id, exception_id],
-        )?;
-        let updated = load_exception(&tx, exception_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(updated)
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let exception = load_exception(&tx, &exception_id)?.ok_or(CommerceError::NotFound)?;
+            if exception.status != "open" {
+                return Err(CommerceError::Conflict("exception already resolved".into()));
+            }
+            let currency = exception.amount.currency();
+            let external =
+                store::ensure_external(&tx, ctx.provider, currency, ctx.fund_class, now)?;
+            let suspense = store::ensure_suspense(&tx, currency, ctx.fund_class, now)?;
+            let amount = exception.amount.minor();
+            if amount == 0 {
+                return Err(CommerceError::BadInput("exception has no amount".into()));
+            }
+            let mut lines = adjustment_posting_lines(&external, &suspense, amount)?;
+            lines.retain(|line| line.amount != 0);
+            let request = PostingRequest::new(
+                format!("recon:{exception_id}:{business_key}"),
+                "reconciliation.adjustment",
+                currency,
+                lines,
+            )
+            .with_memo(format!("approval {approval_ref}"));
+            let posted = wxlike_ledger::post_in(&tx, &request, now)?;
+            tx.execute(
+                "UPDATE commerce_reconciliation_exceptions
+                 SET status = 'resolved', resolved_by = ?1, approval_ref = ?2, journal_key = ?3
+                 WHERE id = ?4 AND status = 'open'",
+                params![approver, approval_ref, posted.id, exception_id],
+            )?;
+            let updated = load_exception(&tx, &exception_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 }
 
@@ -364,25 +360,49 @@ struct LocalStatementRow {
     local_id: String,
 }
 
-/// 已成功支付、已成功退款与已到账提现的本地对账视图。
-fn local_statement_rows(commerce: &Commerce) -> Result<Vec<LocalStatementRow>> {
-    const PAYMENT_SQL: &str = "SELECT id, provider_ref, amount_minor, currency
-         FROM commerce_payment_intents
-         WHERE provider_ref IS NOT NULL
-           AND status IN ('succeeded', 'partially_refunded', 'refunded')";
-    const REFUND_SQL: &str = "SELECT r.id, i.provider_ref, r.amount_minor, r.currency
-         FROM commerce_refunds r
-         JOIN commerce_payment_intents i ON i.id = r.intent_id
-         WHERE r.status = 'succeeded' AND i.provider_ref IS NOT NULL";
-    const PAYOUT_SQL: &str = "SELECT id, provider_ref, amount_minor, currency
-         FROM commerce_withdrawals
-         WHERE status = 'paid' AND provider_ref IS NOT NULL";
-    let conn = commerce.lock();
-    let mut rows = Vec::new();
-    collect_statement(&conn, PAYMENT_SQL, StatementKind::Payment, &mut rows)?;
-    collect_statement(&conn, REFUND_SQL, StatementKind::Refund, &mut rows)?;
-    collect_statement(&conn, PAYOUT_SQL, StatementKind::Payout, &mut rows)?;
-    Ok(rows)
+const PAYMENT_SQL: &str = "SELECT id, provider_ref, amount_minor, currency
+     FROM commerce_payment_intents
+     WHERE provider_ref IS NOT NULL
+       AND status IN ('succeeded', 'partially_refunded', 'refunded')";
+const REFUND_SQL: &str = "SELECT r.id, i.provider_ref, r.amount_minor, r.currency
+     FROM commerce_refunds r
+     JOIN commerce_payment_intents i ON i.id = r.intent_id
+     WHERE r.status = 'succeeded' AND i.provider_ref IS NOT NULL";
+const PAYOUT_SQL: &str = "SELECT id, provider_ref, amount_minor, currency
+     FROM commerce_withdrawals
+     WHERE status = 'paid' AND provider_ref IS NOT NULL";
+
+/// 把差异队列写成例外记录（status='open'），等审批后挂账。
+fn insert_exceptions(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &store::SqliteCtx,
+    run_id: &str,
+    pending: Vec<(ProviderMatchRow, String, i64)>,
+    now: i64,
+) -> Result<Vec<ReconciliationException>> {
+    let mut exceptions = Vec::new();
+    for (row, reason, signed) in pending {
+        let id = store::new_id(ctx.entropy());
+        tx.execute(
+            "INSERT INTO commerce_reconciliation_exceptions
+                (id, run_id, provider_ref, local_kind, local_id, amount_minor, currency,
+                 reason, status, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9)",
+            params![
+                id,
+                run_id,
+                row.provider_ref,
+                row.kind.as_str(),
+                row.local_id,
+                signed,
+                row.currency.as_str(),
+                reason,
+                now
+            ],
+        )?;
+        exceptions.push(load_exception(tx, &id)?.ok_or(CommerceError::NotFound)?);
+    }
+    Ok(exceptions)
 }
 
 /// 按 `(local_id, provider_ref, amount, currency)` 四列收集一类本地流水。

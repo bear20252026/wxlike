@@ -14,8 +14,9 @@ struct ExportMemoryAssets {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
+#[async_trait::async_trait]
 impl MediaAssetPort for ExportMemoryAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         _owner: &str,
         _object_id: &str,
@@ -23,21 +24,21 @@ impl MediaAssetPort for ExportMemoryAssets {
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn verify_avatar(
+    async fn verify_avatar(
         &self,
         _owner: &str,
         _object_id: &str,
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
         self.blobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key.to_string(), bytes.to_vec());
         Ok(bytes.len() as u64)
     }
-    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+    async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
         Ok(self
             .blobs
             .lock()
@@ -68,8 +69,7 @@ async fn export_payload_actually_contains_the_users_data() {
     // source_kind/source_id/snapshot_label/revoked，等价旧路由写入的行；断言不弱化：
     // 下方仍要求导出 messages 恰好 1 条且 text 为该快照正文。
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "INSERT INTO favorites \
              (id, user_id, source_conv, source_msg_id, kind, text, media_id, sender, \
@@ -82,6 +82,7 @@ async fn export_payload_actually_contains_the_users_data() {
                 "0123456789abcdef0123456789abcdef",
             ],
         )
+        .await
         .expect("seed favorite row for export");
     // #684：旧 platform ledger 导出域已随钱包栈删除，资金流水归 commerce/ledger
     // （其导出/对账由 commerce 测试覆盖）；platform 数据导出不再包含 ledger 键。
@@ -209,12 +210,12 @@ async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
 
     // 模拟别的写入方/迁移留下的坏行：kind 是拼错的 delete
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .execute(
             "UPDATE identity_job SET kind = 'deleet' WHERE id = ?1",
             params![job],
         )
+        .await
         .unwrap();
 
     // 旧实现 `unwrap_or(JobKind::Export)` 会在这里回一个正常的 export。
@@ -247,12 +248,14 @@ async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
         .expect("坏行必须被 dead-letter，而不是把 worker 打挂");
     assert_eq!(processed, 1, "坏行之后的那条正常作业必须被推进");
     assert_eq!(
-        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job),
+        text(&st, "SELECT status FROM identity_job WHERE id = ?1", &job).await,
         "failed",
         "坏 kind 只能进 dead-letter，绝不能假装成 export 跑完"
     );
     assert!(
-        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job).contains("corrupt"),
+        text(&st, "SELECT error FROM identity_job WHERE id = ?1", &job)
+            .await
+            .contains("corrupt"),
         "坏行的失败原因必须写清楚是数据损坏"
     );
     assert_eq!(
@@ -260,7 +263,8 @@ async fn a_corrupt_job_row_is_dead_lettered_not_a_fabricated_export() {
             &st,
             "SELECT status FROM identity_job WHERE id = ?1",
             &healthy
-        ),
+        )
+        .await,
         "done",
         "排在坏行后面的正常导出不能被毒死"
     );

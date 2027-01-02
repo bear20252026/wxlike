@@ -1247,3 +1247,24 @@ BEGIN
         RAISE EXCEPTION 'M039: 缺扩展 pg_trgm（search_text ILIKE GIN 索引依赖）';
     END IF;
 END $$;
+
+-- M040：hub delivery_outbox 必须落 PG（表 + pending 索引），PG 组合根注入
+-- PgDeliveryOutbox 后 ensure/pending/mark/prune 均走该表。
+DO $$
+DECLARE
+    missing text;
+BEGIN
+    SELECT string_agg(wanted.name, ', ' ORDER BY wanted.name) INTO missing
+    FROM (VALUES
+        ('hub_delivery_outbox'),
+        ('idx_hub_delivery_pending')
+    ) AS wanted(name)
+    WHERE NOT EXISTS (
+        SELECT 1 FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relname = wanted.name
+    );
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'M040: 缺 hub delivery_outbox 表/索引: %', missing;
+    END IF;
+END $$;

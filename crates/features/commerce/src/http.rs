@@ -19,53 +19,58 @@ use crate::Commerce;
 ///
 /// # Errors
 /// 未知动作、参数非法、权限不足或领域错误。
-pub fn dispatch(commerce: &Commerce, actor: &str, action: &str, payload: &Value) -> Result<Value> {
+pub async fn dispatch(
+    commerce: &Commerce,
+    actor: &str,
+    action: &str,
+    payload: &Value,
+) -> Result<Value> {
     store::validate_id("actor", actor)?;
     match action {
-        "balance.get" => balance_get(commerce, actor, payload),
-        "statement.page" => statement_page(commerce, actor, payload),
-        "payment.create" => payment_create(commerce, actor, payload),
-        "payment.pay" => payment_pay(commerce, actor, payload),
-        "payment.get" => payment_get(commerce, actor, payload),
-        "payment.qr.pay" => payment_qr_pay(commerce, actor, payload),
-        "payment.refresh" => payment_refresh(commerce, actor, payload),
-        "card.bind" => card_bind(commerce, actor, payload),
-        "card.list" => card_list(commerce, actor),
-        "card.unbind" => card_unbind(commerce, actor, payload),
-        "topup.create" => topup_create(commerce, actor, payload),
-        "topup.get" => topup_get(commerce, actor, payload),
-        "topup.confirm" => topup_confirm(commerce, actor, payload),
-        "withdrawal.create" => withdrawal_create(commerce, actor, payload),
-        "withdrawal.get" => withdrawal_get(commerce, actor, payload),
-        "withdrawal.refresh" => withdrawal_refresh(commerce, actor, payload),
-        "refund.create" => refund_create(commerce, actor, payload),
-        "refund.refresh" => refund_refresh(commerce, actor, payload),
-        "reconcile.run" => reconcile_run(commerce),
-        "reconcile.list" => reconcile_list(commerce, payload),
-        "reconcile.resolve" => reconcile_resolve(commerce, actor, payload),
-        "transfer.prepare" => transfer_prepare(commerce, actor, payload),
-        "transfer.create" => transfer_create(commerce, actor, payload),
-        "transfer.accept" => transfer_accept(commerce, actor, payload),
-        "transfer.reject" => transfer_reject(commerce, actor, payload),
-        "transfer.expire" => transfer_expire(commerce, actor, payload),
-        "transfer.get" => transfer_get(commerce, actor, payload),
-        "redpacket.create" => redpacket_create(commerce, actor, payload),
-        "redpacket.claim" => redpacket_claim(commerce, actor, payload),
-        "redpacket.expire" => redpacket_expire(commerce, actor, payload),
-        "redpacket.get" => redpacket_get(commerce, actor, payload),
-        "entitlement.rule.publish" => rule_publish(commerce, actor, payload),
-        "entitlement.issue" => entitlement_issue(commerce, actor, payload),
-        "entitlement.claim" => entitlement_claim(commerce, actor, payload),
-        "entitlement.get" => entitlement_get(commerce, actor, payload),
-        "entitlement.token" => entitlement_token(commerce, actor, payload),
-        "entitlement.redeem" => entitlement_redeem(commerce, actor, payload),
-        "entitlement.barcode" => entitlement_barcode(commerce, actor, payload),
-        "order.create" => order_create(commerce, actor, payload),
-        "order.pay" => order_pay(commerce, actor, payload),
-        "order.fulfil" => order_fulfil(commerce, actor, payload),
-        "order.cancel" => order_cancel(commerce, actor, payload),
-        "order.get" => order_get(commerce, actor, payload),
-        "order.payment" => order_payment(commerce, actor, payload),
+        "balance.get" => balance_get(commerce, actor, payload).await,
+        "statement.page" => statement_page(commerce, actor, payload).await,
+        "payment.create" => payment_create(commerce, actor, payload).await,
+        "payment.pay" => payment_pay(commerce, actor, payload).await,
+        "payment.get" => payment_get(commerce, actor, payload).await,
+        "payment.qr.pay" => payment_qr_pay(commerce, actor, payload).await,
+        "payment.refresh" => payment_refresh(commerce, actor, payload).await,
+        "card.bind" => card_bind(commerce, actor, payload).await,
+        "card.list" => card_list(commerce, actor).await,
+        "card.unbind" => card_unbind(commerce, actor, payload).await,
+        "topup.create" => topup_create(commerce, actor, payload).await,
+        "topup.get" => topup_get(commerce, actor, payload).await,
+        "topup.confirm" => topup_confirm(commerce, actor, payload).await,
+        "withdrawal.create" => withdrawal_create(commerce, actor, payload).await,
+        "withdrawal.get" => withdrawal_get(commerce, actor, payload).await,
+        "withdrawal.refresh" => withdrawal_refresh(commerce, actor, payload).await,
+        "refund.create" => refund_create(commerce, actor, payload).await,
+        "refund.refresh" => refund_refresh(commerce, actor, payload).await,
+        "reconcile.run" => reconcile_run(commerce).await,
+        "reconcile.list" => reconcile_list(commerce, payload).await,
+        "reconcile.resolve" => reconcile_resolve(commerce, actor, payload).await,
+        "transfer.prepare" => transfer_prepare(commerce, actor, payload).await,
+        "transfer.create" => transfer_create(commerce, actor, payload).await,
+        "transfer.accept" => transfer_accept(commerce, actor, payload).await,
+        "transfer.reject" => transfer_reject(commerce, actor, payload).await,
+        "transfer.expire" => transfer_expire(commerce, actor, payload).await,
+        "transfer.get" => transfer_get(commerce, actor, payload).await,
+        "redpacket.create" => redpacket_create(commerce, actor, payload).await,
+        "redpacket.claim" => redpacket_claim(commerce, actor, payload).await,
+        "redpacket.expire" => redpacket_expire(commerce, actor, payload).await,
+        "redpacket.get" => redpacket_get(commerce, actor, payload).await,
+        "entitlement.rule.publish" => rule_publish(commerce, actor, payload).await,
+        "entitlement.issue" => entitlement_issue(commerce, actor, payload).await,
+        "entitlement.claim" => entitlement_claim(commerce, actor, payload).await,
+        "entitlement.get" => entitlement_get(commerce, actor, payload).await,
+        "entitlement.token" => entitlement_token(commerce, actor, payload).await,
+        "entitlement.redeem" => entitlement_redeem(commerce, actor, payload).await,
+        "entitlement.barcode" => entitlement_barcode(commerce, actor, payload).await,
+        "order.create" => order_create(commerce, actor, payload).await,
+        "order.pay" => order_pay(commerce, actor, payload).await,
+        "order.fulfil" => order_fulfil(commerce, actor, payload).await,
+        "order.cancel" => order_cancel(commerce, actor, payload).await,
+        "order.get" => order_get(commerce, actor, payload).await,
+        "order.payment" => order_payment(commerce, actor, payload).await,
         other => Err(CommerceError::BadInput(format!("unknown action {other}"))),
     }
 }
@@ -74,8 +79,8 @@ pub fn dispatch(commerce: &Commerce, actor: &str, action: &str, payload: &Value)
 ///
 /// # Errors
 /// 签名、时间窗、金额或状态错误。
-pub fn webhook(commerce: &Commerce, raw_body: &str, signature: &str) -> Result<Value> {
-    let outcome = commerce.handle_webhook(raw_body, signature)?;
+pub async fn webhook(commerce: &Commerce, raw_body: &str, signature: &str) -> Result<Value> {
+    let outcome = commerce.handle_webhook(raw_body, signature).await?;
     Ok(json!({
         "event_id": outcome.event_id,
         "applied": outcome.applied,
@@ -95,8 +100,14 @@ pub fn webhook(commerce: &Commerce, raw_body: &str, signature: &str) -> Result<V
 ///
 /// # Errors
 /// 签名错误、时间窗外、参数非法、幂等冲突、事件重复或领域错误。
-pub fn provider_callback(commerce: &Commerce, raw_body: &str, signature: &str) -> Result<Value> {
-    let outcome = commerce.handle_provider_callback(raw_body, signature)?;
+pub async fn provider_callback(
+    commerce: &Commerce,
+    raw_body: &str,
+    signature: &str,
+) -> Result<Value> {
+    let outcome = commerce
+        .handle_provider_callback(raw_body, signature)
+        .await?;
     Ok(json!({
         "operation_id": outcome.operation_id,
         "event_id": outcome.event_id,
@@ -113,8 +124,8 @@ pub fn provider_callback(commerce: &Commerce, raw_body: &str, signature: &str) -
 ///
 /// # Errors
 /// 参数非法或存储失败。
-pub fn provider_callback_get(commerce: &Commerce, operation_id: &str) -> Result<Value> {
-    let record = commerce.provider_callback(operation_id)?;
+pub async fn provider_callback_get(commerce: &Commerce, operation_id: &str) -> Result<Value> {
+    let record = commerce.provider_callback(operation_id).await?;
     let Some(record) = record else {
         return Err(CommerceError::NotFound);
     };
@@ -223,8 +234,8 @@ fn intent_json(intent: &PaymentIntent) -> Value {
     })
 }
 
-fn balance_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let balance = commerce.wallet_balance(actor, currency(payload)?)?;
+async fn balance_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let balance = commerce.wallet_balance(actor, currency(payload)?).await?;
     Ok(json!({
         "currency": balance.currency.as_str(),
         "total": money_json(balance.total()),
@@ -233,13 +244,15 @@ fn balance_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Valu
     }))
 }
 
-fn statement_page(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn statement_page(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let cursor = payload.get("cursor").and_then(Value::as_i64);
     let limit = payload
         .get("limit")
         .and_then(Value::as_u64)
         .unwrap_or(wxlike_limits::DEFAULT_PAGE_LIMIT) as u32;
-    let page = commerce.wallet_statement(actor, currency(payload)?, cursor, limit)?;
+    let page = commerce
+        .wallet_statement(actor, currency(payload)?, cursor, limit)
+        .await?;
     let items: Vec<Value> = page
         .items
         .iter()
@@ -260,7 +273,7 @@ fn statement_page(commerce: &Commerce, actor: &str, payload: &Value) -> Result<V
     }))
 }
 
-fn payment_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn payment_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let direction = match payload
         .get("direction")
         .and_then(Value::as_str)
@@ -279,52 +292,63 @@ fn payment_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<V
         .and_then(Value::as_str)
         .unwrap_or(actor);
     let amount = money(payload, commerce.config().max_payment_minor)?;
-    let (intent, ticket) =
-        commerce.create_payment_intent(direction, actor, payee, amount, key(payload)?)?;
+    let (intent, ticket) = commerce
+        .create_payment_intent(direction, actor, payee, amount, key(payload)?)
+        .await?;
     Ok(json!({
         "intent": intent_json(&intent),
         "ticket": ticket.token,
     }))
 }
 
-fn payment_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let intent = commerce.pay_payment_intent(actor, text(payload, "intent_id")?)?;
+async fn payment_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let intent = commerce
+        .pay_payment_intent(actor, text(payload, "intent_id")?)
+        .await?;
     Ok(json!({ "intent": intent_json(&intent) }))
 }
 
-fn payment_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let intent = commerce.payment_intent(actor, text(payload, "intent_id")?)?;
+async fn payment_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let intent = commerce
+        .payment_intent(actor, text(payload, "intent_id")?)
+        .await?;
     Ok(json!({ "intent": intent_json(&intent) }))
 }
 
-fn payment_qr_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let intent = commerce.pay_with_ticket(actor, text(payload, "ticket")?)?;
+async fn payment_qr_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let intent = commerce
+        .pay_with_ticket(actor, text(payload, "ticket")?)
+        .await?;
     Ok(json!({ "intent": intent_json(&intent) }))
 }
 
 /// 用供应商查询解决未知状态（响应丢失/超时后的对客与服务端自愈入口）。
-fn payment_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let intent = commerce.refresh_payment_intent(actor, text(payload, "intent_id")?)?;
+async fn payment_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let intent = commerce
+        .refresh_payment_intent(actor, text(payload, "intent_id")?)
+        .await?;
     Ok(json!({ "intent": intent_json(&intent) }))
 }
 
-fn card_bind(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn card_bind(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let pan = text(payload, "pan")?;
     let cvv = text(payload, "cvv")?;
     let brand = text(payload, "brand")?;
     let exp_month = number(payload, "exp_month")?;
     let exp_year = number(payload, "exp_year")?;
-    let card = commerce.bind_card(
-        actor,
-        &CardInput {
-            pan,
-            cvv,
-            brand,
-            exp_month,
-            exp_year,
-        },
-        key(payload)?,
-    )?;
+    let card = commerce
+        .bind_card(
+            actor,
+            &CardInput {
+                pan,
+                cvv,
+                brand,
+                exp_month,
+                exp_year,
+            },
+            key(payload)?,
+        )
+        .await?;
     Ok(json!({
         "card_id": card.id,
         "brand": card.brand,
@@ -335,9 +359,10 @@ fn card_bind(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value>
     }))
 }
 
-fn card_list(commerce: &Commerce, actor: &str) -> Result<Value> {
+async fn card_list(commerce: &Commerce, actor: &str) -> Result<Value> {
     let cards: Vec<Value> = commerce
-        .list_cards(actor)?
+        .list_cards(actor)
+        .await?
         .into_iter()
         .map(|card| {
             json!({
@@ -356,14 +381,16 @@ fn card_list(commerce: &Commerce, actor: &str) -> Result<Value> {
     Ok(json!({ "cards": cards }))
 }
 
-fn card_unbind(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    commerce.unbind_card(actor, text(payload, "card_id")?)?;
+async fn card_unbind(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    commerce
+        .unbind_card(actor, text(payload, "card_id")?)
+        .await?;
     Ok(json!({ "ok": true }))
 }
 
-fn topup_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn topup_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let amount = money(payload, commerce.config().max_payment_minor)?;
-    let (topup, ticket) = commerce.create_topup(actor, amount, key(payload)?)?;
+    let (topup, ticket) = commerce.create_topup(actor, amount, key(payload)?).await?;
     Ok(json!({
         "topup_id": topup.id,
         "intent_id": topup.intent_id,
@@ -373,8 +400,8 @@ fn topup_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Val
     }))
 }
 
-fn topup_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let topup = commerce.topup(actor, text(payload, "topup_id")?)?;
+async fn topup_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let topup = commerce.topup(actor, text(payload, "topup_id")?).await?;
     Ok(json!({
         "topup_id": topup.id,
         "intent_id": topup.intent_id,
@@ -383,18 +410,21 @@ fn topup_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value>
     }))
 }
 
-fn topup_confirm(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let topup = commerce.confirm_topup(actor, text(payload, "topup_id")?)?;
+async fn topup_confirm(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let topup = commerce
+        .confirm_topup(actor, text(payload, "topup_id")?)
+        .await?;
     Ok(json!({
         "topup_id": topup.id,
         "status": topup.status.as_str(),
     }))
 }
 
-fn withdrawal_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn withdrawal_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let amount = money(payload, commerce.config().max_transfer_minor)?;
-    let withdrawal =
-        commerce.request_withdrawal(actor, amount, text(payload, "account_ref")?, key(payload)?)?;
+    let withdrawal = commerce
+        .request_withdrawal(actor, amount, text(payload, "account_ref")?, key(payload)?)
+        .await?;
     Ok(json!({
         "withdrawal_id": withdrawal.id,
         "amount": money_json(withdrawal.amount),
@@ -403,8 +433,10 @@ fn withdrawal_create(commerce: &Commerce, actor: &str, payload: &Value) -> Resul
     }))
 }
 
-fn withdrawal_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let withdrawal = commerce.withdrawal(actor, text(payload, "withdrawal_id")?)?;
+async fn withdrawal_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let withdrawal = commerce
+        .withdrawal(actor, text(payload, "withdrawal_id")?)
+        .await?;
     Ok(json!({
         "withdrawal_id": withdrawal.id,
         "amount": money_json(withdrawal.amount),
@@ -412,18 +444,21 @@ fn withdrawal_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<V
     }))
 }
 
-fn withdrawal_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let withdrawal = commerce.refresh_withdrawal(actor, text(payload, "withdrawal_id")?)?;
+async fn withdrawal_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let withdrawal = commerce
+        .refresh_withdrawal(actor, text(payload, "withdrawal_id")?)
+        .await?;
     Ok(json!({
         "withdrawal_id": withdrawal.id,
         "status": withdrawal.status.as_str(),
     }))
 }
 
-fn refund_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn refund_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let amount = money(payload, commerce.config().max_payment_minor)?;
-    let refund =
-        commerce.request_refund(actor, text(payload, "intent_id")?, amount, key(payload)?)?;
+    let refund = commerce
+        .request_refund(actor, text(payload, "intent_id")?, amount, key(payload)?)
+        .await?;
     Ok(json!({
         "refund_id": refund.id,
         "intent_id": refund.intent_id,
@@ -432,16 +467,18 @@ fn refund_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Va
     }))
 }
 
-fn refund_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let refund = commerce.refresh_refund(actor, text(payload, "refund_id")?)?;
+async fn refund_refresh(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let refund = commerce
+        .refresh_refund(actor, text(payload, "refund_id")?)
+        .await?;
     Ok(json!({
         "refund_id": refund.id,
         "status": refund.status.as_str(),
     }))
 }
 
-fn reconcile_run(commerce: &Commerce) -> Result<Value> {
-    let report = commerce.run_reconciliation()?;
+async fn reconcile_run(commerce: &Commerce) -> Result<Value> {
+    let report = commerce.run_reconciliation().await?;
     Ok(json!({
         "run_id": report.run_id,
         "checked": report.checked,
@@ -449,20 +486,24 @@ fn reconcile_run(commerce: &Commerce) -> Result<Value> {
     }))
 }
 
-fn reconcile_list(commerce: &Commerce, payload: &Value) -> Result<Value> {
-    let items = commerce.reconciliation_exceptions(text(payload, "run_id")?)?;
+async fn reconcile_list(commerce: &Commerce, payload: &Value) -> Result<Value> {
+    let items = commerce
+        .reconciliation_exceptions(text(payload, "run_id")?)
+        .await?;
     Ok(json!({
         "items": items.iter().map(exception_json).collect::<Vec<_>>(),
     }))
 }
 
-fn reconcile_resolve(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let item = commerce.resolve_exception(
-        actor,
-        text(payload, "exception_id")?,
-        text(payload, "approval_ref")?,
-        key(payload)?,
-    )?;
+async fn reconcile_resolve(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let item = commerce
+        .resolve_exception(
+            actor,
+            text(payload, "exception_id")?,
+            text(payload, "approval_ref")?,
+            key(payload)?,
+        )
+        .await?;
     Ok(json!({ "exception": exception_json(&item) }))
 }
 
@@ -482,21 +523,25 @@ fn exception_json(item: &crate::settlement::ReconciliationException) -> Value {
     })
 }
 
-fn transfer_prepare(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn transfer_prepare(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let amount = money(payload, commerce.config().max_transfer_minor)?;
     let memo = payload.get("memo").and_then(Value::as_str).unwrap_or("");
-    let draft = commerce.prepare_transfer(actor, text(payload, "payee_id")?, amount, memo)?;
+    let draft = commerce
+        .prepare_transfer(actor, text(payload, "payee_id")?, amount, memo)
+        .await?;
     Ok(json!({ "draft": draft_json(&draft) }))
 }
 
-fn transfer_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn transfer_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let draft = draft_from(payload)?;
-    let transfer = commerce.create_transfer(
-        actor,
-        &draft,
-        text(payload, "confirmation_token")?,
-        key(payload)?,
-    )?;
+    let transfer = commerce
+        .create_transfer(
+            actor,
+            &draft,
+            text(payload, "confirmation_token")?,
+            key(payload)?,
+        )
+        .await?;
     Ok(json!({ "transfer": transfer_json(&transfer) }))
 }
 
@@ -549,28 +594,36 @@ fn transfer_json(transfer: &crate::transfers::Transfer) -> Value {
     })
 }
 
-fn transfer_accept(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn transfer_accept(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     // 收款方确认；actor 即收款人。
-    let transfer = commerce.accept_transfer(actor, text(payload, "transfer_id")?)?;
+    let transfer = commerce
+        .accept_transfer(actor, text(payload, "transfer_id")?)
+        .await?;
     Ok(json!({ "transfer": transfer_json(&transfer) }))
 }
 
-fn transfer_reject(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let transfer = commerce.reject_transfer(actor, text(payload, "transfer_id")?)?;
+async fn transfer_reject(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let transfer = commerce
+        .reject_transfer(actor, text(payload, "transfer_id")?)
+        .await?;
     Ok(json!({ "transfer": transfer_json(&transfer) }))
 }
 
-fn transfer_expire(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let transfer = commerce.expire_transfer(actor, text(payload, "transfer_id")?)?;
+async fn transfer_expire(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let transfer = commerce
+        .expire_transfer(actor, text(payload, "transfer_id")?)
+        .await?;
     Ok(json!({ "transfer": transfer_json(&transfer) }))
 }
 
-fn transfer_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let transfer = commerce.transfer(actor, text(payload, "transfer_id")?)?;
+async fn transfer_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let transfer = commerce
+        .transfer(actor, text(payload, "transfer_id")?)
+        .await?;
     Ok(json!({ "transfer": transfer_json(&transfer) }))
 }
 
-fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let total = money(payload, commerce.config().max_transfer_minor)?;
     let count = number(payload, "count")?;
     let memo = payload.get("memo").and_then(Value::as_str).unwrap_or("");
@@ -580,15 +633,17 @@ fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result
         .get("cover_id")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let packet = commerce.create_red_packet(
-        actor,
-        text(payload, "conversation_id")?,
-        total,
-        count,
-        memo,
-        cover_id,
-        key(payload)?,
-    )?;
+    let packet = commerce
+        .create_red_packet(
+            actor,
+            text(payload, "conversation_id")?,
+            total,
+            count,
+            memo,
+            cover_id,
+            key(payload)?,
+        )
+        .await?;
     Ok(json!({
         "packet_id": packet.id,
         "sender_id": packet.sender_id,
@@ -600,8 +655,10 @@ fn redpacket_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result
     }))
 }
 
-fn redpacket_claim(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let claim = commerce.claim_red_packet(actor, text(payload, "packet_id")?)?;
+async fn redpacket_claim(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let claim = commerce
+        .claim_red_packet(actor, text(payload, "packet_id")?)
+        .await?;
     Ok(json!({
         "packet_id": claim.packet_id,
         "amount": money_json(claim.amount),
@@ -609,16 +666,20 @@ fn redpacket_claim(commerce: &Commerce, actor: &str, payload: &Value) -> Result<
     }))
 }
 
-fn redpacket_expire(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let packet = commerce.expire_red_packet(actor, text(payload, "packet_id")?)?;
+async fn redpacket_expire(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let packet = commerce
+        .expire_red_packet(actor, text(payload, "packet_id")?)
+        .await?;
     Ok(json!({
         "packet_id": packet.id,
         "status": packet.status.as_str(),
     }))
 }
 
-fn redpacket_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let view = commerce.red_packet(actor, text(payload, "packet_id")?)?;
+async fn redpacket_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let view = commerce
+        .red_packet(actor, text(payload, "packet_id")?)
+        .await?;
     Ok(json!({
         "packet_id": view.packet.id,
         "sender_id": view.packet.sender_id,
@@ -634,12 +695,12 @@ fn redpacket_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Va
     }))
 }
 
-fn rule_publish(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn rule_publish(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let kind = EntitlementKind::parse(text(payload, "kind")?)?;
     let rule = payload
         .get("rule")
         .ok_or_else(|| CommerceError::BadInput("rule is required".into()))?;
-    let rule = commerce.publish_entitlement_rule(actor, kind, rule)?;
+    let rule = commerce.publish_entitlement_rule(actor, kind, rule).await?;
     Ok(json!({
         "issuer_id": rule.issuer_id,
         "kind": rule.kind.as_str(),
@@ -648,13 +709,15 @@ fn rule_publish(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Val
     }))
 }
 
-fn entitlement_issue(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn entitlement_issue(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let kind = EntitlementKind::parse(text(payload, "kind")?)?;
     let owner = payload.get("owner_id").and_then(Value::as_str);
     let body = payload
         .get("payload")
         .ok_or_else(|| CommerceError::BadInput("payload is required".into()))?;
-    let entitlement = commerce.issue_entitlement(actor, owner, kind, body, key(payload)?)?;
+    let entitlement = commerce
+        .issue_entitlement(actor, owner, kind, body, key(payload)?)
+        .await?;
     Ok(json!({
         "entitlement_id": entitlement.id,
         "kind": entitlement.kind.as_str(),
@@ -663,16 +726,20 @@ fn entitlement_issue(commerce: &Commerce, actor: &str, payload: &Value) -> Resul
     }))
 }
 
-fn entitlement_claim(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let entitlement = commerce.claim_entitlement(actor, text(payload, "entitlement_id")?)?;
+async fn entitlement_claim(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let entitlement = commerce
+        .claim_entitlement(actor, text(payload, "entitlement_id")?)
+        .await?;
     Ok(json!({
         "entitlement_id": entitlement.id,
         "status": entitlement.status_name(),
     }))
 }
 
-fn entitlement_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let entitlement = commerce.entitlement(actor, text(payload, "entitlement_id")?)?;
+async fn entitlement_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let entitlement = commerce
+        .entitlement(actor, text(payload, "entitlement_id")?)
+        .await?;
     Ok(json!({
         "entitlement_id": entitlement.id,
         "issuer_id": entitlement.issuer_id,
@@ -685,16 +752,20 @@ fn entitlement_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<
     }))
 }
 
-fn entitlement_token(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let token = commerce.request_redemption_token(actor, text(payload, "entitlement_id")?)?;
+async fn entitlement_token(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let token = commerce
+        .request_redemption_token(actor, text(payload, "entitlement_id")?)
+        .await?;
     Ok(json!({
         "token": token.token,
         "expires_at": token.expires_at,
     }))
 }
 
-fn entitlement_redeem(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let redemption = commerce.redeem_entitlement(actor, text(payload, "token")?, key(payload)?)?;
+async fn entitlement_redeem(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let redemption = commerce
+        .redeem_entitlement(actor, text(payload, "token")?, key(payload)?)
+        .await?;
     Ok(json!({
         "redemption_id": redemption.id,
         "entitlement_id": redemption.entitlement_id,
@@ -702,52 +773,64 @@ fn entitlement_redeem(commerce: &Commerce, actor: &str, payload: &Value) -> Resu
     }))
 }
 
-fn entitlement_barcode(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let barcode = commerce.ticket_barcode(actor, text(payload, "entitlement_id")?)?;
+async fn entitlement_barcode(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let barcode = commerce
+        .ticket_barcode(actor, text(payload, "entitlement_id")?)
+        .await?;
     Ok(json!({
         "format": barcode.format,
         "value": barcode.value,
     }))
 }
 
-fn order_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+async fn order_create(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
     let amount = money(payload, commerce.config().max_payment_minor)?;
-    let order = commerce.create_order(
-        actor,
-        text(payload, "payee_id")?,
-        text(payload, "quote_ref")?,
-        amount,
-        key(payload)?,
-    )?;
+    let order = commerce
+        .create_order(
+            actor,
+            text(payload, "payee_id")?,
+            text(payload, "quote_ref")?,
+            amount,
+            key(payload)?,
+        )
+        .await?;
     Ok(json!({ "order": order_json(&order) }))
 }
 
-fn order_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let order = commerce.pay_order(actor, text(payload, "order_id")?, key(payload)?)?;
+async fn order_pay(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let order = commerce
+        .pay_order(actor, text(payload, "order_id")?, key(payload)?)
+        .await?;
     Ok(json!({ "order": order_json(&order) }))
 }
 
-fn order_fulfil(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let order = commerce.fulfil_order(
-        actor,
-        text(payload, "order_id")?,
-        text(payload, "provider_order_ref")?,
-    )?;
+async fn order_fulfil(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let order = commerce
+        .fulfil_order(
+            actor,
+            text(payload, "order_id")?,
+            text(payload, "provider_order_ref")?,
+        )
+        .await?;
     Ok(json!({ "order": order_json(&order) }))
 }
 
-fn order_cancel(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let order = commerce.cancel_order(actor, text(payload, "order_id")?)?;
+async fn order_cancel(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let order = commerce
+        .cancel_order(actor, text(payload, "order_id")?)
+        .await?;
     Ok(json!({ "order": order_json(&order) }))
 }
 
-fn order_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let order = commerce.order(actor, text(payload, "order_id")?)?;
+async fn order_get(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let order = commerce.order(actor, text(payload, "order_id")?).await?;
     Ok(json!({ "order": order_json(&order) }))
 }
 
-fn order_payment(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
-    let intent = commerce.order_payment(actor, text(payload, "order_id")?)?;
+async fn order_payment(commerce: &Commerce, actor: &str, payload: &Value) -> Result<Value> {
+    let intent = commerce
+        .order_payment(actor, text(payload, "order_id")?)
+        .await?;
     Ok(json!({ "intent": intent.as_ref().map(intent_json) }))
 }
 

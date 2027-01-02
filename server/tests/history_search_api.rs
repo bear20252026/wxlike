@@ -241,6 +241,7 @@ async fn history_denies_outsiders() {
     let group = stack
         .relations
         .create_group(&alice, "g", std::slice::from_ref(&bob))
+        .await
         .unwrap();
     send_text(&alice_c, &group, vec![bob.clone()], "group secret").await;
     wait_store_settles().await;
@@ -259,7 +260,7 @@ async fn history_denies_outsiders() {
     assert_eq!(status_of(res), 401);
 
     // while bob (a member) reads the group fine
-    let bob_tok = stack.platform.create_session(&bob, 60_000).unwrap();
+    let bob_tok = stack.platform.create_session(&bob, 60_000).await.unwrap();
     let res = ureq::get(&format!("{}/api/history/{group}?limit=5", stack.http))
         .header("Authorization", &format!("Bearer {bob_tok}"))
         .call()
@@ -278,9 +279,9 @@ async fn search_only_covers_conversations_i_may_see() {
     let alice_c = connect(&stack, &alice_tok).await;
     let bob_c = connect(&stack, &bob_tok).await;
     let _carol_c = connect(&stack, &carol_tok).await;
-    let alice_tok = stack.platform.create_session(&alice, 60_000).unwrap();
-    let bob_tok2 = stack.platform.create_session(&bob, 60_000).unwrap();
-    let carol_tok2 = stack.platform.create_session(&carol, 60_000).unwrap();
+    let alice_tok = stack.platform.create_session(&alice, 60_000).await.unwrap();
+    let bob_tok2 = stack.platform.create_session(&bob, 60_000).await.unwrap();
+    let carol_tok2 = stack.platform.create_session(&carol, 60_000).await.unwrap();
     befriend(&stack, &alice, &alice_tok, &bob, &bob_tok2).await;
     befriend(&stack, &alice, &alice_tok, &carol, &carol_tok2).await;
 
@@ -298,7 +299,7 @@ async fn search_only_covers_conversations_i_may_see() {
 
     // bob sees both hits (his conversation with alice)
     let hits = search(
-        &stack.platform.create_session(&bob, 60_000).unwrap(),
+        &stack.platform.create_session(&bob, 60_000).await.unwrap(),
         "pineapple",
         2,
     );
@@ -331,8 +332,8 @@ async fn search_needle_wildcards_stay_literal() {
     let alice_c = connect(&stack, &alice_tok).await;
     let bob_c = connect(&stack, &bob_tok).await;
     let _ = bob_c;
-    let alice_tok = stack.platform.create_session(&alice, 60_000).unwrap();
-    let bob_tok2 = stack.platform.create_session(&bob, 60_000).unwrap();
+    let alice_tok = stack.platform.create_session(&alice, 60_000).await.unwrap();
+    let bob_tok2 = stack.platform.create_session(&bob, 60_000).await.unwrap();
     befriend(&stack, &alice, &alice_tok, &bob, &bob_tok2).await;
     send_text(&alice_c, &conv_id, vec![bob.clone()], "100% match_").await;
     send_text(&alice_c, &conv_id, vec![bob.clone()], "1x0y0z% match_").await;

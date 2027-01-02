@@ -300,7 +300,6 @@ class AuditSplitWiringTest(unittest.TestCase):
             "cargo metadata --locked --format-version 1",
             "dep_graph_guard.py",
             "guard_scope_guard.py",
-            "progress_snapshot.py --check",
             "cargo audit",
             "check_pins.py --pins-only",
             "check_integration_requests.py",

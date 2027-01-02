@@ -19,7 +19,7 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 
-use crate::PlatformState;
+use crate::{AccountSessionsAsync as _, PlatformState};
 
 /// 调用方声明"这条请求是执行哪条命令"的头。
 pub const COMMAND_HEADER: &str = "x-wxlike-command";
@@ -55,7 +55,7 @@ pub async fn command_audit(
         .and_then(wxlike_types::Bearer::parse)
         .map(|presented| presented.token().to_string());
     let actor = match token {
-        Some(token) => match crate::db::offload(&platform, move |p| p.lookup_token(&token)).await {
+        Some(token) => match platform.clone().lookup_token_async(&token).await {
             Ok(Some(actor)) => actor,
             Ok(None) => String::new(),
             Err(err) => {
@@ -79,10 +79,11 @@ pub async fn command_audit(
     }
     let action = format!("cmd.{command}");
     let detail = format!("status={} method={method}", response.status().as_u16());
-    if let Err(err) = crate::db::offload(&platform, move |p| {
-        p.audit(&actor, &action, &path, &detail);
-        Ok(())
-    })
+    if let Err(err) = async {
+        let p = &platform;
+        p.audit(&actor, &action, &path, &detail).await;
+        Ok::<(), crate::PlatformError>(())
+    }
     .await
     {
         // 审计写失败不改变响应（审计是增强，不是可用性单点），但必须显式告警。
@@ -98,15 +99,17 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt as _;
 
+    use crate::params;
     use crate::Platform;
 
-    fn cmd_audit_count(p: &Platform, action: &str) -> i64 {
-        let conn = p.db().lock().expect("db lock");
+    async fn cmd_audit_count(p: &Platform, action: &str) -> i64 {
+        let conn = p.db().acquire();
         conn.query_row(
             "SELECT COUNT(*) FROM audit_log WHERE action = ?1",
-            rusqlite::params![action],
+            params![action],
             |row| row.get::<_, i64>(0),
         )
+        .await
         .expect("count audit rows")
     }
 
@@ -130,7 +133,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(p.as_ref(), "cmd.probe.anon"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.anon").await,
             0,
             "未鉴权命令头不得写 audit_log（防灌库/伪造日志）"
         );
@@ -141,8 +144,8 @@ mod tests {
     #[tokio::test]
     async fn authenticated_command_header_is_audited() {
         let p = std::sync::Arc::new(Platform::in_memory().expect("in-memory platform"));
-        let uid = p.register("alice", "pw").expect("register");
-        let token = p.create_session(&uid, 60_000).expect("session");
+        let uid = p.register("alice", "pw").await.expect("register");
+        let token = p.create_session(&uid, 60_000).await.expect("session");
         let router = Platform::router(p.clone());
 
         let req = Request::builder()
@@ -160,7 +163,7 @@ mod tests {
             resp.status()
         );
         assert_eq!(
-            cmd_audit_count(p.as_ref(), "cmd.probe.auth"),
+            cmd_audit_count(p.as_ref(), "cmd.probe.auth").await,
             1,
             "已认证命令必须落一条审计"
         );

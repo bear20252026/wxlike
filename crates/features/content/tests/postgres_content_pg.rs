@@ -14,6 +14,7 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use wxlike_content::favorites::ObjectAuthority;
 use wxlike_content::{
     AuthorNamePort, ContentError, PgContentError, PgContentStore, PgFavoritesError,
@@ -867,15 +868,21 @@ enum StubAuthVerdict {
 struct StubObjectAuthority {
     verdict: StubAuthVerdict,
 }
+#[async_trait]
 impl ObjectAuthority for StubObjectAuthority {
-    fn visible(&self, _viewer: &str, _kind: &str, _source_id: &str) -> Result<bool, ContentError> {
+    async fn visible(
+        &self,
+        _viewer: &str,
+        _kind: &str,
+        _source_id: &str,
+    ) -> Result<bool, ContentError> {
         match self.verdict {
             StubAuthVerdict::Allow => Ok(true),
             StubAuthVerdict::Deny => Ok(false),
             StubAuthVerdict::Fail => Err(ContentError::Internal("authority db down".into())),
         }
     }
-    fn snapshot_label(&self, _kind: &str, _source_id: &str) -> Result<String, ContentError> {
+    async fn snapshot_label(&self, _kind: &str, _source_id: &str) -> Result<String, ContentError> {
         Ok("权威摘要".to_string())
     }
 }

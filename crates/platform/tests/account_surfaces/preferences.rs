@@ -50,7 +50,8 @@ async fn preferences_round_trip_is_per_user_and_the_policy_layer_decides() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &alice
-        ),
+        )
+        .await,
         2
     );
 
@@ -119,7 +120,8 @@ async fn preferences_refuse_unknown_keys_without_writing_anything() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &_uid
-        ),
+        )
+        .await,
         0
     );
 
@@ -136,7 +138,8 @@ async fn preferences_refuse_unknown_keys_without_writing_anything() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &_uid
-        ),
+        )
+        .await,
         0,
         "一个键非法就不能写任何其他键"
     );
@@ -189,7 +192,8 @@ async fn preferences_sync_returns_the_increment_not_a_full_snapshot() {
             &st,
             "SELECT COUNT(*) FROM identity_pref WHERE user_id = ?1",
             &uid
-        ),
+        )
+        .await,
         2,
         "UPSERT 不该把同一键插成两行"
     );

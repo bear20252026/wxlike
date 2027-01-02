@@ -106,7 +106,7 @@ async fn public_admin_report_routes_are_retired() {
     }
 
     // 用户侧路由仍保留；管理端通过进程内 `ReportDesk` 读取队列。
-    let queue = p.report_queue(Some("open"), 50).unwrap();
+    let queue = p.report_queue(Some("open"), 50).await.unwrap();
     assert_eq!(queue.len(), 1);
     let (status, _) =
         common::call(&app, common::req("GET", "/api/reports", None, Some(&alice))).await;
@@ -122,7 +122,7 @@ async fn lifecycle_direct_moves_through_every_state() {
     let id = report_as(&app, &alice, &bob_id).await;
 
     // 分诊
-    let ticket = p.triage_report(&id, "mod-alice", "受理").unwrap();
+    let ticket = p.triage_report(&id, "mod-alice", "受理").await.unwrap();
     assert_eq!(ticket.state, State::Triaged);
     assert_eq!(
         ticket.handler.as_deref(),
@@ -133,17 +133,22 @@ async fn lifecycle_direct_moves_through_every_state() {
     // 处置
     let ticket = p
         .act_on_report(&id, "mod-alice", Action::Warn, "警告一次")
+        .await
         .unwrap();
     assert_eq!(ticket.state, State::Actioned);
 
     // 关闭
-    let ticket = p.close_report(&id, "mod-alice", "已通知举报人").unwrap();
+    let ticket = p
+        .close_report(&id, "mod-alice", "已通知举报人")
+        .await
+        .unwrap();
     assert_eq!(ticket.state, State::Closed);
     assert_eq!(ticket.history.len(), 3);
 
     // 终态之后不能再改判：稳定 4xx。
     let err = p
         .reject_report(&id, "mod-alice", "改判")
+        .await
         .expect_err("终态后的非法流转必须是错误");
     assert!(
         err.status().is_client_error(),
@@ -152,7 +157,7 @@ async fn lifecycle_direct_moves_through_every_state() {
     );
 
     // 队列里已经没有它了
-    let queue = p.report_queue(None, 50).unwrap();
+    let queue = p.report_queue(None, 50).await.unwrap();
     assert!(queue.is_empty(), "{queue:?}");
 }
 
@@ -166,6 +171,7 @@ async fn acting_before_triage_is_a_client_error_not_a_500() {
 
     let err = p
         .act_on_report(&id, "mod-alice", Action::Ban, "跳过分诊")
+        .await
         .expect_err("未分诊直接处置应当失败");
     assert!(
         err.status().is_client_error(),

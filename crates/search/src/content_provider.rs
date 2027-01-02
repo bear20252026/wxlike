@@ -32,8 +32,9 @@ pub trait ContentSource: Send + Sync {
 }
 
 /// 权威授权：viewer 能否看到该 doc（不可见必须 false，且不得抛错暴露存在性）。
+#[async_trait::async_trait]
 pub trait ContentAuthorizer: Send + Sync {
-    fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool>;
+    async fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool>;
 }
 
 /// 授权后的正文投影（内部必须再挡一次未授权访问，纵深防御）。
@@ -68,6 +69,7 @@ impl PortProvider {
     }
 }
 
+#[async_trait::async_trait]
 impl Provider for PortProvider {
     fn kind(&self) -> &str {
         &self.kind
@@ -85,8 +87,8 @@ impl Provider for PortProvider {
             .candidates(q, range, before_at, before_id, limit)
     }
 
-    fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
-        self.authorizer.authorize(viewer, doc_id)
+    async fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
+        self.authorizer.authorize(viewer, doc_id).await
     }
 
     fn project(&self, doc_id: &str, q: &NormalizedQuery) -> ProviderResult<Option<Item>> {
@@ -143,12 +145,14 @@ impl ContentSource for ContentSearchBackend {
     }
 }
 
+#[async_trait::async_trait]
 impl ContentAuthorizer for ContentSearchBackend {
-    fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
+    async fn authorize(&self, viewer: &str, doc_id: &str) -> ProviderResult<bool> {
         // 不可见（含不存在/已删/过期）一律 false；存储错误上抛为 Internal，
         // 不把 DB 故障伪装成"无权"。
         self.content
             .object_visible(viewer, &self.kind, doc_id)
+            .await
             .map_err(anyhow::Error::from)
     }
 }
@@ -192,62 +196,72 @@ mod tests {
     use crate::unified::{SearchError, SearchService};
     use serde_json::json;
 
-    fn service_with_content() -> (Arc<Content>, SearchService) {
+    async fn service_with_content() -> (Arc<Content>, SearchService) {
         let content = Arc::new(Content::in_memory().unwrap());
         content
             .moment_publish(
                 "alice",
                 &json!({"text":"rustlang alpha","visibility":"public"}),
             )
+            .await
             .unwrap();
         content
             .moment_publish(
                 "alice",
                 &json!({"text":"secretterm private","visibility":"private"}),
             )
+            .await
             .unwrap();
         let mut svc = SearchService::new(vec![]);
         svc.register_content(Arc::clone(&content));
         (content, svc)
     }
 
-    #[test]
-    fn content_provider_authorizes_before_projection() {
-        let (_content, svc) = service_with_content();
+    #[tokio::test]
+    async fn content_provider_authorizes_before_projection() {
+        let (_content, svc) = service_with_content().await;
         assert!(svc.content_available());
         assert!(svc.has_scope("moment"));
 
         // 陌生人搜公开朋友圈：命中。
-        let page = svc.search("bob", "rustlang", &[], None, 10).unwrap();
+        let page = svc.search("bob", "rustlang", &[], None, 10).await.unwrap();
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.items[0].kind, "moment");
         assert!(page.items[0].snippet.contains("rustlang"));
 
         // 私密朋友圈对陌生人不可见：候选被 authorize 挡掉，不泄漏。
-        let private_page = svc.search("bob", "secretterm", &[], None, 10).unwrap();
+        let private_page = svc
+            .search("bob", "secretterm", &[], None, 10)
+            .await
+            .unwrap();
         assert!(private_page.items.is_empty());
 
         // 作者本人可见自己的私密内容。
-        let own = svc.search("alice", "secretterm", &[], None, 10).unwrap();
+        let own = svc
+            .search("alice", "secretterm", &[], None, 10)
+            .await
+            .unwrap();
         assert_eq!(own.items.len(), 1);
 
         // scope 过滤与未知 scope 拒绝。
         let scoped = svc
             .search("bob", "rustlang", &["moment".to_string()], None, 10)
+            .await
             .unwrap();
         assert_eq!(scoped.items.len(), 1);
         assert!(matches!(
-            svc.search("bob", "rustlang", &["wallet".to_string()], None, 10),
+            svc.search("bob", "rustlang", &["wallet".to_string()], None, 10)
+                .await,
             Err(SearchError::UnknownScope(_))
         ));
     }
 
-    #[test]
-    fn empty_content_returns_empty_page_not_fabrication() {
+    #[tokio::test]
+    async fn empty_content_returns_empty_page_not_fabrication() {
         let content = Arc::new(Content::in_memory().unwrap());
         let mut svc = SearchService::new(vec![]);
         svc.register_content(content);
-        let page = svc.search("bob", "anything", &[], None, 10).unwrap();
+        let page = svc.search("bob", "anything", &[], None, 10).await.unwrap();
         assert!(page.items.is_empty());
         assert!(!page.has_more);
         assert_eq!(page.next_cursor, "");

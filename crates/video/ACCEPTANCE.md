@@ -109,7 +109,7 @@ $ GET /api/video/<id>/select?kbps=0       → 422
 ```
 
 规则写在 Rust（`select_rendition`）：取**放得下**的最高档，一档都放不下时给最低档
-（宁糊不黑），并留 20% 抖动余量（`SELECTION_HEADROOM_PCT`）。TS/Dart 端只传实测带宽。
+（宁糊不黑），并留 20% 抖动余量（`SELECTION_HEADROOM_PCT`）。TS 端只传实测带宽。
 
 ## 5. E3 · 转码流水线（卡面门槛：50 MB → 3 分钟内可播）
 

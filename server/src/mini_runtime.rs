@@ -47,7 +47,7 @@ use wxlike_miniapps::catalog::source::{
 use wxlike_miniapps::catalog::{Catalog, CatalogError};
 use wxlike_miniapps::packages::{self, MiniError, PackageSignature};
 use wxlike_miniapps::toolchain::{self, DEFAULT_HOST_VERSION};
-use wxlike_platform::{AccountSessions, Authed, PlatformState};
+use wxlike_platform::{AccountSessionsAsync as _, Authed, PlatformState};
 
 /// 根信任快照路径的环境变量（验签面用）。没配 = 验签诚实阻塞。
 pub const TRUST_ENV: &str = "WXLIKE_MINI_TRUST";
@@ -139,23 +139,21 @@ impl IntoResponse for RuntimeError {
 
 type ApiResult = Result<Json<Value>, RuntimeError>;
 
-/// 会话校验：bearer → 平台 sessions 表换可信 actor。`lookup_token` 是同步 rusqlite，
-/// 整段进阻塞池（ADR-28），async handler 不持连接锁。失败一律 401，不放行。
+/// 会话校验：bearer → 平台 sessions 表换可信 actor。PostgreSQL 走原生 async
+/// `lookup_token_async`，SQLite 仍由平台内部投到 blocking pool。失败一律 401，不放行。
 async fn actor(state: &AppState, headers: &HeaderMap) -> Result<String, RuntimeError> {
     let token = Authed::bearer_from(headers)
-        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "missing session"))?
-        .to_string();
-    let platform = state.platform.clone();
-    let found = tokio::task::spawn_blocking(move || platform.lookup_token(&token))
+        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "missing session"))?;
+    let found = state
+        .platform
+        .clone()
+        .lookup_token_async(token)
         .await
         .map_err(|err| {
-            tracing::error!(%err, "mini runtime 会话校验阻塞任务异常结束");
+            tracing::error!(%err, "mini runtime 会话校验失败");
             RuntimeError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
         })?;
-    found
-        .ok()
-        .flatten()
-        .ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "session rejected"))
+    found.ok_or_else(|| RuntimeError::new(StatusCode::UNAUTHORIZED, "session rejected"))
 }
 
 /// 把同步域工作整段搬进阻塞池（ADR-28）。闭包只捕获 `Send` 数据，域对象在闭包内
@@ -638,8 +636,8 @@ pub fn assemble(platform: &PlatformState, db_path: Option<&str>) -> anyhow::Resu
 mod tests {
     use super::*;
 
-    #[test]
-    fn launch_requires_non_empty_signature_material() {
+    #[tokio::test]
+    async fn launch_requires_non_empty_signature_material() {
         // 缺 key_id / sig（或纯空白）一律 400，不允许无签名启动。
         assert!(launch_signature(None, Some("s")).is_err());
         assert!(launch_signature(Some("  "), Some("s")).is_err());
@@ -650,8 +648,8 @@ mod tests {
         assert_eq!(sig.sig, "abc");
     }
 
-    #[test]
-    fn launch_without_trust_root_is_refused_before_execution() {
+    #[tokio::test]
+    async fn launch_without_trust_root_is_refused_before_execution() {
         // 未配置 WXLIKE_MINI_TRUST：在解包/宿主执行之前诚实 501，而非放行。
         let sig = PackageSignature {
             key_id: "k".into(),
@@ -661,8 +659,8 @@ mod tests {
         assert_eq!(err.status, StatusCode::NOT_IMPLEMENTED);
     }
 
-    #[test]
-    fn runtime_budget_caps_memory_per_target() {
+    #[tokio::test]
+    async fn runtime_budget_caps_memory_per_target() {
         assert!(runtime_budget(DeviceTarget::Desktop).memory_bytes <= 64 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Web).memory_bytes <= 48 * 1024 * 1024);
         assert!(runtime_budget(DeviceTarget::Ios).memory_bytes <= 32 * 1024 * 1024);

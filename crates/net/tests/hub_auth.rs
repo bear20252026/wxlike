@@ -107,14 +107,15 @@ async fn revoked_credential_closes_the_long_connection() {
     struct Revocable {
         revoked: Arc<AtomicBool>,
     }
+    #[async_trait::async_trait]
     impl wxlike_net::HubAuthenticator for Revocable {
-        fn authenticate(&self, token: &str) -> Option<HubIdentity> {
+        async fn authenticate(&self, token: &str) -> Option<HubIdentity> {
             (token == "good-token").then(|| HubIdentity {
                 user_id: "alice".into(),
                 session_id: "sess-1".into(),
             })
         }
-        fn is_revoked(&self, _token: &str) -> bool {
+        async fn is_revoked(&self, _token: &str) -> bool {
             self.revoked.load(Ordering::SeqCst)
         }
     }

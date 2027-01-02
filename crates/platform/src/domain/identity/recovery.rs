@@ -70,26 +70,27 @@ impl Platform {
     /// 题目；缺失则返回 [`PlatformError::CaptchaRequired`]（HTTP 428），
     /// 客户端据此取题重试。
     // #684 3B-2f：关系域迁入 server 后仍经 Platform 风控闸门，提升为 pub。
-    pub(crate) fn risk_gate(
+    pub(crate) async fn risk_gate(
         &self,
         action: wxlike_risk::Action,
         key: &str,
         captcha: Option<(&str, &str)>,
     ) -> Result<()> {
-        self.risk_gate_many(&[(action, key)], captcha)
+        self.risk_gate_many(&[(action, key)], captcha).await
     }
 
     /// 多键闸门：登录同时按账号与来源计数，取**最严**的裁决。
     ///
     /// 题目只消费一次——两个键都命中 Challenge 时不能各验一遍（第二次必然
     /// 因为"已使用"失败，正常用户会被自己的正确验证码挡住）。
-    pub(crate) fn risk_gate_many(
+    pub(crate) async fn risk_gate_many(
         &self,
         checks: &[(wxlike_risk::Action, &str)],
         captcha: Option<(&str, &str)>,
     ) -> Result<()> {
         let worst = self.worst_verdict(checks)?;
         self.verdict_result(worst.unwrap_or(wxlike_risk::Verdict::Allow), captcha)
+            .await
     }
 
     /// 逐个键取裁决，保留排名最高的那个。
@@ -110,7 +111,7 @@ impl Platform {
     }
 
     /// 把裁决翻译成平台错误；Challenge 在这里消费题目。
-    fn verdict_result(
+    async fn verdict_result(
         &self,
         verdict: wxlike_risk::Verdict,
         captcha: Option<(&str, &str)>,
@@ -124,7 +125,7 @@ impl Platform {
                 retry_after_ms: 60_000,
             }),
             wxlike_risk::Verdict::Challenge { .. } => match captcha {
-                Some((id, answer)) => self.solve_captcha(id, answer).map_err(|e| match e {
+                Some((id, answer)) => self.solve_captcha(id, answer).await.map_err(|e| match e {
                     PlatformError::BadInput(_) => PlatformError::CaptchaRequired,
                     other => other,
                 }),
@@ -143,10 +144,14 @@ impl Platform {
     /// 中间件预占闸门（#654 HIGH 9）：原子「裁决 + 落账」，在 handler **之前**
     /// 完成，消除旧实现 check→handler→record 之间的并发突发绕过（突发请求可在
     /// 落账前全部通过只读 check）。裁决非 Allow 时直接返回错误，不进入 handler。
-    pub(crate) fn risk_gate_reserve(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+    pub(crate) async fn risk_gate_reserve(
+        &self,
+        action: wxlike_risk::Action,
+        key: &str,
+    ) -> Result<()> {
         let now = wxlike_core::types::now_ms();
         let verdict = self.risk().check_and_record(action, key, now)?;
-        self.verdict_result(verdict, None)
+        self.verdict_result(verdict, None).await
     }
 
     pub(crate) fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
@@ -155,13 +160,14 @@ impl Platform {
     }
 
     /// 出题：返回 `(challenge_id, question)`。答案只以摘要入库。
-    pub(crate) fn issue_captcha(&self) -> Result<(String, String)> {
-        let mut rng = rand::thread_rng();
+    pub(crate) async fn issue_captcha(&self) -> Result<(String, String)> {
         // #654 HIGH 9：旧实现操作数仅 2..=9（答案空间 64），配合单题可被
         // 无限试错，算术挑战形同虚设。加宽到 10..=99（约 8k 组合），仍可人工口算；
         // 真正的防爆破由"成功即原子消费 + TTL + 风控闸门"共同承担。
-        let a: u32 = rng.gen_range(10..=99);
-        let b: u32 = rng.gen_range(10..=99);
+        let (a, b): (u32, u32) = {
+            let mut rng = rand::thread_rng();
+            (rng.gen_range(10..=99), rng.gen_range(10..=99))
+        };
         let question = format!("{a} + {b} = ?");
         let id = crate::auth::random_hex(8);
         let now = wxlike_core::types::now_ms();
@@ -172,16 +178,17 @@ impl Platform {
             &sha256_hex(&(a + b).to_string()),
             now as i64,
             now.saturating_add(CAPTCHA_TTL_MS) as i64,
-        )?;
+        )
+        .await?;
         Ok((id, question))
     }
 
     /// 校验并消费题目。错误一律 `BadInput`（不区分"过期/已用/答错"，
     /// 避免把题目状态变成探测面）。
-    pub(crate) fn solve_captcha(&self, id: &str, answer: &str) -> Result<()> {
+    pub(crate) async fn solve_captcha(&self, id: &str, answer: &str) -> Result<()> {
         let now = wxlike_core::types::now_ms() as i64;
         let c = self.db().acquire();
-        let row = captcha_row(&c, id)?;
+        let row = captcha_row(&c, id).await?;
         let Some(row) = row else {
             return Err(PlatformError::BadInput("captcha not found"));
         };
@@ -197,14 +204,14 @@ impl Platform {
         }
         // 原子消费：并发双提交只有一个把 used 0→1（affected=1），另一个
         // affected=0 判重放，关闭 check-then-consume 的 TOCTOU（#654 HIGH 9）。
-        if !consume_captcha(&c, id)? {
+        if !consume_captcha(&c, id).await? {
             return Err(PlatformError::BadInput("captcha already used"));
         }
         Ok(())
     }
 
     /// 生成一次性恢复码（明文只返回这一次）。
-    pub(crate) fn issue_recovery_code(&self, user_id: &str) -> Result<String> {
+    pub(crate) async fn issue_recovery_code(&self, user_id: &str) -> Result<String> {
         let user_id = validate::id(user_id)?.to_string();
         let raw = crate::auth::random_hex(10); // 80 bit
         let code = format!(
@@ -216,15 +223,16 @@ impl Platform {
         );
         let hash = crate::domain::security::hash_argon2id(&code)?;
         let c = self.db().acquire();
-        upsert_recovery_code(&c, &user_id, &hash, wxlike_core::types::now_ms() as i64)?;
+        upsert_recovery_code(&c, &user_id, &hash, wxlike_core::types::now_ms() as i64).await?;
         drop(c);
-        self.audit(&user_id, "account.recovery.issue", &user_id, "");
+        self.audit(&user_id, "account.recovery.issue", &user_id, "")
+            .await;
         Ok(code)
     }
 
     /// 凭恢复码重置密码：校验 → 换 argon2id 密码 → 吊销全部会话 → 作废恢复码。
     /// 返回被重置的用户 id（不返回 token：重置后必须重新登录）。
-    pub(crate) fn reset_password_with_code(
+    pub(crate) async fn reset_password_with_code(
         &self,
         name: &str,
         code: &str,
@@ -236,7 +244,7 @@ impl Platform {
         // 枚举防护（#654 HIGH 9）：用户不存在与"有用户但恢复码错误/已用/过期"
         // 返回完全相同的 Forbidden；用户不存在时也做一次同等强度的 argon2 运算
         // 抹平耗时差异，避免用户名枚举（状态码 + 时序两个通道）。
-        let user_id = match self.user_id_by_name(&name)? {
+        let user_id = match self.user_id_by_name(&name).await? {
             Some(id) => id,
             None => {
                 crate::domain::security::hash_argon2id(code)?;
@@ -245,7 +253,7 @@ impl Platform {
         };
         let row = {
             let c = self.db().acquire();
-            recovery_row(&c, &user_id)?
+            recovery_row(&c, &user_id).await?
         };
         let Some(row) = row else {
             // 该用户没有恢复码：同样消耗一次 argon2 成本后统一拒绝。
@@ -259,29 +267,34 @@ impl Platform {
             || now.saturating_sub(row.created_at) > RECOVERY_TTL_MS as i64
             || !code_valid
         {
-            self.audit(&user_id, "account.recovery.reset", &user_id, "bad code");
+            self.audit(&user_id, "account.recovery.reset", &user_id, "bad code")
+                .await;
             return Err(PlatformError::Forbidden);
         }
 
         let phc = crate::domain::security::hash_argon2id(new_password)?;
-        self.db().with_tx(|conn| -> Result<()> {
-            update_password(conn, &user_id, &phc)?;
-            delete_sessions(conn, &user_id)?;
-            // 原子占用恢复码（仅 used_at IS NULL）：并发重置只有一个 affected=1；
-            // 另一个得到 false → 回滚整个事务，密码/会话不被二次改写（TOCTOU）。
-            if !mark_recovery_used(conn, &user_id, now)? {
-                return Err(PlatformError::Forbidden);
-            }
-            Ok(())
-        })?;
-        self.audit(&user_id, "account.recovery.reset", &user_id, "ok");
+        let tx_user = user_id.clone();
+        self.db()
+            .with_tx(move |conn| async move {
+                update_password(&conn, &tx_user, &phc).await?;
+                delete_sessions(&conn, &tx_user).await?;
+                // 原子占用恢复码（仅 used_at IS NULL）：并发重置只有一个 affected=1；
+                // 另一个得到 false → 回滚整个事务，密码/会话不被二次改写（TOCTOU）。
+                if !mark_recovery_used(&conn, &tx_user, now).await? {
+                    return Err(PlatformError::Forbidden);
+                }
+                Ok(())
+            })
+            .await?;
+        self.audit(&user_id, "account.recovery.reset", &user_id, "ok")
+            .await;
         Ok(user_id)
     }
 
     /// 是否已设置恢复码（UI 提示"未设置"用）。
-    pub(crate) fn has_recovery_code(&self, user_id: &str) -> Result<bool> {
+    pub(crate) async fn has_recovery_code(&self, user_id: &str) -> Result<bool> {
         let c = self.db().acquire();
-        let used = recovery_used_at(&c, user_id)?;
+        let used = recovery_used_at(&c, user_id).await?;
         Ok(matches!(used, Some(None)))
     }
 }
@@ -314,20 +327,27 @@ mod tests {
 
     /// #654 HIGH 9 枚举防护：未知用户与"存在用户但恢复码错误"必须返回完全相同的
     /// `Forbidden`，且未知用户分支也做一次 argon2 运算抹平耗时（见实现注释）。
-    #[test]
-    fn unknown_user_and_wrong_recovery_code_return_identical_forbidden() {
+    #[tokio::test]
+    async fn unknown_user_and_wrong_recovery_code_return_identical_forbidden() {
         let p = Platform::in_memory().expect("in-memory platform");
-        let uid = p.register("alice", "pw").expect("register");
-        let code = p.issue_recovery_code(&uid).expect("issue recovery code");
+        let uid = p.register("alice", "pw").await.expect("register");
+        let code = p
+            .issue_recovery_code(&uid)
+            .await
+            .expect("issue recovery code");
 
-        let unknown = p.reset_password_with_code("nobody", "0000-0000-0000-0000", "newpw");
+        let unknown = p
+            .reset_password_with_code("nobody", "0000-0000-0000-0000", "newpw")
+            .await;
         assert!(
             matches!(unknown, Err(PlatformError::Forbidden)),
             "未知用户必须统一 Forbidden，实际 {unknown:?}"
         );
 
         // 存在用户、恢复码行存在但码错误：同样 Forbidden，不泄露"码错/已用/过期"细分。
-        let wrong = p.reset_password_with_code("alice", "0000-0000-0000-0000", "newpw");
+        let wrong = p
+            .reset_password_with_code("alice", "0000-0000-0000-0000", "newpw")
+            .await;
         assert!(
             matches!(wrong, Err(PlatformError::Forbidden)),
             "错误恢复码必须统一 Forbidden，实际 {wrong:?}"
@@ -335,16 +355,16 @@ mod tests {
 
         // 负向测试不能把正常路径打挂：正确码仍可重置成功。
         let reset = p.reset_password_with_code("alice", &code, "newpw");
-        assert_eq!(reset.expect("正确恢复码应重置成功"), uid);
+        assert_eq!(reset.await.expect("正确恢复码应重置成功"), uid);
     }
 
     /// #654 HIGH 9：算术验证码操作数从 2..=9 加宽到 10..=99（答案空间扩大），
     /// 且题目仍可被 `a + b` 直接解析作答。
-    #[test]
-    fn captcha_operands_are_wide_and_answer_solves() {
+    #[tokio::test]
+    async fn captcha_operands_are_wide_and_answer_solves() {
         let p = Platform::in_memory().expect("in-memory platform");
         for _ in 0..20 {
-            let (id, question) = p.issue_captcha().expect("issue captcha");
+            let (id, question) = p.issue_captcha().await.expect("issue captcha");
             let cleaned: String = question
                 .chars()
                 .filter(|c| c.is_ascii_digit() || *c == '+')
@@ -355,19 +375,24 @@ mod tests {
             assert!((10..=99).contains(&a), "操作数必须加宽到两位: {question}");
             assert!((10..=99).contains(&b), "操作数必须加宽到两位: {question}");
             let answer = (a + b).to_string();
-            p.solve_captcha(&id, &answer).expect("正确答案必须通过");
+            p.solve_captcha(&id, &answer)
+                .await
+                .expect("正确答案必须通过");
         }
     }
 
     /// #654 HIGH 9：`risk_gate_reserve` 在 handler 前原子「裁决+落账」，
     /// 突发请求在阈值后必须被限流，不能像旧 check→record 那样全部穿透。
-    #[test]
-    fn risk_gate_reserve_atomically_records_and_blocks_burst() {
+    #[tokio::test]
+    async fn risk_gate_reserve_atomically_records_and_blocks_burst() {
         let p = Platform::in_memory().expect("in-memory platform");
         let mut allowed = 0usize;
         let mut blocked = false;
         for _ in 0..200 {
-            match p.risk_gate_reserve(wxlike_risk::Action::Send, "burst-key") {
+            match p
+                .risk_gate_reserve(wxlike_risk::Action::Send, "burst-key")
+                .await
+            {
                 Ok(()) => allowed += 1,
                 Err(PlatformError::RateLimited { .. }) => {
                     blocked = true;

@@ -21,7 +21,7 @@ use crate::{device, IdError, Result};
 /// 多语句、提交/回滚与事件派发边界都在本层，属于 SQLite 装配适配，不是端口面。
 /// 端口核心（`SqlExec`/内存实现可注入，事务由调用方持有，事件在提交后由调用方派发）
 /// 是 `revoke_device_tx`；跨存储或生产装配应走该端口核心。
-pub fn revoke_device(
+pub async fn revoke_device(
     conn: &Connection,
     operator_token: &str,
     cmd: &GovernCommand,
@@ -29,14 +29,14 @@ pub fn revoke_device(
     now: i64,
 ) -> Result<GovernEffect> {
     let tx = conn.unchecked_transaction()?;
-    let effect = revoke_device_tx(&SqliteExec(&tx), operator_token, cmd, now)?;
+    let effect = revoke_device_tx(&SqliteExec(&tx), operator_token, cmd, now).await?;
     tx.commit()?;
     port.dispatch(&effect.events);
     Ok(effect)
 }
 
 /// 端口版设备撤销：调用方负责事务边界，事件在提交后由调用方派发。
-pub fn revoke_device_tx<E: SqlExec + ?Sized>(
+pub async fn revoke_device_tx<E: SqlExec + ?Sized>(
     exec: &E,
     operator_token: &str,
     cmd: &GovernCommand,
@@ -45,9 +45,11 @@ pub fn revoke_device_tx<E: SqlExec + ?Sized>(
     let device_id = check_target(&cmd.target)?;
     let reason = check_reason(&cmd.reason)?;
     let actor = check_actor(&cmd.actor)?;
-    authenticate_operator_with(exec, operator_token, now)?;
+    authenticate_operator_with(exec, operator_token, now).await?;
 
-    let row = device::get_with(exec, &device_id)?.ok_or(IdError::NotFound("device"))?;
+    let row = device::get_with(exec, &device_id)
+        .await?
+        .ok_or(IdError::NotFound("device"))?;
     let user_id = row.user_id.clone();
     let already = !row.is_active();
     let before = serde_json::json!({
@@ -57,7 +59,7 @@ pub fn revoke_device_tx<E: SqlExec + ?Sized>(
     });
 
     // 复用域撤销：幂等命中返回 sessions=0；未撤销则同事务作废会话/刷新链/step-up。
-    let outcome = device::revoke_with(exec, &user_id, &device_id, now)?;
+    let outcome = device::revoke_with(exec, &user_id, &device_id, now).await?;
     let sessions_revoked = outcome.sessions as u64;
     let after = serde_json::json!({
         "device_id": device_id,
@@ -78,7 +80,8 @@ pub fn revoke_device_tx<E: SqlExec + ?Sized>(
             already,
             now,
         }),
-    )?;
+    )
+    .await?;
 
     Ok(GovernEffect {
         reference: reference("device.revoke", seq),
@@ -157,10 +160,12 @@ mod tests {
     use super::*;
     use crate::testing::db;
     use crate::{device::Registration, Audience};
+    use async_trait::async_trait;
 
     struct NoopPort;
+    #[async_trait]
     impl PlatformGovernancePort for NoopPort {
-        fn mirror_user_state(
+        async fn mirror_user_state(
             &self,
             _user_id: &str,
             _suspended: bool,
@@ -172,7 +177,7 @@ mod tests {
         fn dispatch(&self, _events: &[GovernanceEvent]) {}
     }
 
-    fn admin_token(conn: &Connection) -> String {
+    async fn admin_token(conn: &Connection) -> String {
         let reg = Registration {
             platform: "desktop".into(),
             ..Default::default()
@@ -184,9 +189,11 @@ mod tests {
             &reg,
             1_000,
         )
+        .await
         .unwrap();
         let grant =
             crate::session::open_default(conn, "ops", "dev-ops00001", Audience::Admin, "", 1_000)
+                .await
                 .unwrap();
         grant.access_token
     }
@@ -203,10 +210,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn revoke_kills_sessions_and_is_idempotent() {
+    #[tokio::test]
+    async fn revoke_kills_sessions_and_is_idempotent() {
         let conn = db();
-        let token = admin_token(&conn);
+        let token = admin_token(&conn).await;
         let reg = Registration {
             platform: "android".into(),
             ..Default::default()
@@ -218,12 +225,16 @@ mod tests {
             &reg,
             1_000,
         )
+        .await
         .unwrap();
         let grant =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
+                .await
                 .unwrap();
 
-        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100).unwrap();
+        let effect = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_100)
+            .await
+            .unwrap();
         assert_eq!(effect.sessions_revoked, 1);
         assert!(!effect.already);
         assert!(crate::session::authenticate_with(
@@ -232,15 +243,18 @@ mod tests {
             Audience::User,
             1_200
         )
+        .await
         .is_err());
 
-        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300).unwrap();
+        let again = revoke_device(&conn, &token, &cmd("dev-aaaa1111"), &NoopPort, 1_300)
+            .await
+            .unwrap();
         assert!(again.already);
         assert_eq!(again.sessions_revoked, 0);
     }
 
-    #[test]
-    fn user_token_cannot_revoke_device() {
+    #[tokio::test]
+    async fn user_token_cannot_revoke_device() {
         let conn = db();
         let reg = Registration {
             platform: "android".into(),
@@ -253,9 +267,11 @@ mod tests {
             &reg,
             1_000,
         )
+        .await
         .unwrap();
         let user =
             crate::session::open_default(&conn, "u1", "dev-aaaa1111", Audience::User, "", 1_000)
+                .await
                 .unwrap();
         let err = revoke_device(
             &conn,
@@ -264,22 +280,26 @@ mod tests {
             &NoopPort,
             1_100,
         )
+        .await
         .unwrap_err();
         assert!(matches!(err, IdError::Unauthorized(_)));
         // 设备仍然活跃（越权没有产生效果）。
         assert!(
             device::get_with(&crate::sqlport::SqliteExec(&conn), "dev-aaaa1111")
+                .await
                 .unwrap()
                 .unwrap()
                 .is_active()
         );
     }
 
-    #[test]
-    fn unknown_device_is_not_found() {
+    #[tokio::test]
+    async fn unknown_device_is_not_found() {
         let conn = db();
-        let token = admin_token(&conn);
-        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100).unwrap_err();
+        let token = admin_token(&conn).await;
+        let err = revoke_device(&conn, &token, &cmd("dev-missing0"), &NoopPort, 1_100)
+            .await
+            .unwrap_err();
         assert!(matches!(err, IdError::NotFound(_)));
     }
 }

@@ -3,6 +3,8 @@
 
 use super::*;
 
+use wxlike_platform::storage::params;
+
 #[tokio::test]
 async fn community_create_join_and_member_limit() {
     let p = platform();
@@ -87,13 +89,14 @@ async fn tenant_id_reserved_column_defaults() {
     .await;
     let community = body["community_id"].as_str().unwrap().to_string();
 
-    let c = p.db().lock().expect("db lock");
+    let c = p.db().acquire();
     let tenant: String = c
         .query_row(
             "SELECT tenant_id FROM communities WHERE id = ?1",
-            rusqlite::params![community],
+            params![community],
             |r| r.get(0),
         )
+        .await
         .unwrap();
     assert_eq!(tenant, "default");
     // users 表的 tenant_id 随 P6 全表迁移补列；新 P3 表已预留

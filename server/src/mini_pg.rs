@@ -33,7 +33,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::postgres::PgPool;
 use sqlx::Row;
 
 use crate::mini_mount::{MiniApp, MiniGrant, MiniStore};
@@ -45,18 +45,32 @@ use crate::mini_mount::{MiniApp, MiniGrant, MiniStore};
 #[derive(Clone)]
 pub struct MiniPgStore {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl MiniPgStore {
     /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
     /// （M035）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgOfflineStore` 同风格）。
     pub async fn open(url: &str) -> anyhow::Result<Arc<Self>> {
-        let pool = PgPoolOptions::new()
-            .max_connections(10)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
-        Ok(Arc::new(Self { pool }))
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        Ok(Self::from_shared(shared))
+    }
+
+    /// 从组合根显式注入的共享句柄构造（同时持有运行时生命周期）。
+    pub fn from_shared(shared: wxlike_pg_runtime::SharedPg) -> Arc<Self> {
+        let pool = shared.pool().clone();
+        Arc::new(Self {
+            pool,
+            _shared: Some(shared),
+        })
+    }
+
+    /// 从已有连接池构造（调用方负责持有池所属的共享句柄/运行时）。
+    pub fn from_pool(pool: PgPool) -> Arc<Self> {
+        Arc::new(Self {
+            pool,
+            _shared: None,
+        })
     }
 
     /// 连接池句柄（集成测试做直连播种/断言时使用；生产路径不需要）。
@@ -269,8 +283,8 @@ mod tests {
     // 生产模块不内嵌 PG 集成测试：env-gated 真实 PG 测试位于
     // `server/tests/postgres_mini_pg.rs`（由 pg_platform_tests.sh server 段自动发现），
     // 避免 wxlike-server 测试目标在无 PG 环境下误连。这里仅保留编译期类型检查。
-    #[test]
-    fn store_is_send_sync() {
+    #[tokio::test]
+    async fn store_is_send_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<super::MiniPgStore>();
     }

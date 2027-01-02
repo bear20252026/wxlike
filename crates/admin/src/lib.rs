@@ -44,7 +44,7 @@
 //! # 库用法（集成测试与嵌入式）
 //!
 //! ```no_run
-//! # fn main() -> anyhow::Result<()> {
+//! # async fn demo() -> anyhow::Result<()> {
 //! let cfg = wxlike_admin::Config {
 //!     platform_db: std::path::PathBuf::from("/var/lib/wxlike/wxlike.db"),
 //!     accounts_db: std::path::PathBuf::from("/var/lib/wxlike/admin.db"), // 仅 SQLite 测试夹具；生产 PG 用共享池
@@ -59,8 +59,9 @@
 //!     registration_id: None,
 //!     platform_admin_user_id: None,
 //! };
-//! let app = wxlike_admin::App::open(&cfg)?.router();
+//! let app = wxlike_admin::App::open(&cfg).await?.router();
 //! # let _ = app; Ok(()) }
+//! # fn main() {}
 //! ```
 
 pub mod accounts;
@@ -74,7 +75,6 @@ pub mod http;
 pub mod identity;
 pub mod jobs;
 pub mod mount;
-mod offload;
 pub mod platform_sessions;
 pub mod privacy_port;
 pub mod publishing;

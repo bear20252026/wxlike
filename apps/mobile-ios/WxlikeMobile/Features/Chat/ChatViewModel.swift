@@ -7,8 +7,7 @@ import SwiftUI
 // - 历史：WxlikeClient.history(conv, beforeSeq, limit) -> MessagePage（类型化，含 nextBeforeSeq）
 // - 文本：WxlikeClient.sendText -> SendOutcome（状态由 Rust outbox 维护）
 // - 图片：PhotosPicker 取字节 -> SHA-256 -> mediaUploadBegin/Part/Complete ->
-//   sendImage(mediaId)；分片字节走 WxlikeClient.mediaUploadPart（CoreHandle router
-//   未登记 media.upload.part，故不能经 CoreGateway.dispatch 发送）
+//   sendImage(mediaId)；分片字节走 WxlikeClient.mediaUploadPart（类型化 FFI）
 // - 重试：WxlikeClient.retryOutbox(taskId)；媒体渲染：mediaBlobGet 真实字节
 // - 已读：markRead(conv, uptoSeq)
 // 不构造假消息：发送行只在真实 FFI 返回 SendOutcome 后追加。

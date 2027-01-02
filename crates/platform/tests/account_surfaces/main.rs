@@ -31,7 +31,7 @@ mod common;
 
 use axum::http::StatusCode;
 
-use rusqlite::params;
+use wxlike_platform::storage::params;
 
 use serde_json::{json, Value};
 
@@ -40,19 +40,19 @@ use common::{app, call, inject_zero_funds_gate, platform, req, signup};
 use wxlike_platform::{AuditTrail, PlatformState};
 
 /// 读库做断言：状态以库里行为准，不以响应为准。
-fn count(st: &PlatformState, sql: &str, arg: &str) -> i64 {
+async fn count(st: &PlatformState, sql: &str, arg: &str) -> i64 {
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .query_row(sql, params![arg], |r| r.get::<_, i64>(0))
+        .await
         .unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
 }
 
-fn text(st: &PlatformState, sql: &str, arg: &str) -> String {
+async fn text(st: &PlatformState, sql: &str, arg: &str) -> String {
     st.db()
-        .lock()
-        .expect("db lock")
+        .acquire()
         .query_row(sql, params![arg], |r| r.get::<_, String>(0))
+        .await
         .unwrap_or_else(|e| panic!("{sql} 读不出来: {e}"))
 }
 

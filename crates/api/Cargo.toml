@@ -8,6 +8,7 @@ license.workspace = true
 # 依赖保持轻量：axum/serde 负责 HTTP 投影，wxlike-types 只提供唯一 Bearer 解析，
 # 不引入 SQLite/ffmpeg/QUIC 等重依赖。
 [dependencies]
+async-trait = { workspace = true }
 axum = { version = "0.8", features = ["json"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -15,7 +16,9 @@ serde_json = { workspace = true }
 serde_path_to_error = "0.1"
 # Bearer 头解析全服务端唯一实现（wxlike_types::Bearer），不新增外部 crate
 wxlike-types = { path = "../types" }
+tracing = "0.1"
 
 [dev-dependencies]
 # 只为 `#[tokio::test]` 跑 `into_response()` 的异步断言（不进生产依赖）
 tokio = { workspace = true }
+tower = { version = "0.5", features = ["util"] }

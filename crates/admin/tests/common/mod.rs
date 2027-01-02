@@ -76,16 +76,17 @@ pub struct Seed {
 }
 
 /// 造一组运营真的会看的数据：用户、群、命令审计、待办工单、挂起内容、钱包。
-pub fn seed(p: &PlatformState) -> Seed {
-    let alice = p.register("alice", "pw").unwrap();
-    let bob = p.register("bob", "pw").unwrap();
-    let carol = p.register("carol", "pw").unwrap();
-    let dave = p.register("dave", "pw").unwrap();
+pub async fn seed(p: &PlatformState) -> Seed {
+    let alice = p.register("alice", "pw").await.unwrap();
+    let bob = p.register("bob", "pw").await.unwrap();
+    let carol = p.register("carol", "pw").await.unwrap();
+    let dave = p.register("dave", "pw").await.unwrap();
     // #684 3B-2f：建群编排迁到 server relations_mount；admin 测试经 dev-dep
     // 复用真实 RelationsService（dev 边不参与 dep_graph 生产分层守卫），保留建群
     // 副作用（成员信箱快照 / 审计 / owner_kind），不另写 SQL 占位。
     let group = wxlike_server::relations_mount::RelationsService::new(p.clone())
         .create_group(&alice, "研发大群", &[bob.clone(), carol])
+        .await
         .unwrap();
     // 命令审计的形状（`audit_mw.rs`）：action = "cmd.<id>"
     p.audit(
@@ -93,29 +94,34 @@ pub fn seed(p: &PlatformState) -> Seed {
         "cmd.group.create",
         "/api/groups",
         "status=200 method=POST",
-    );
+    )
+    .await;
     p.audit(
         &bob,
         "cmd.msg.send",
         "/api/conv/g-1/send",
         "status=200 method=POST",
-    );
+    )
+    .await;
     p.audit(
         &bob,
         "cmd.msg.send",
         "/api/conv/g-1/send",
         "status=200 method=POST",
-    );
-    p.audit(&alice, "user.login", &alice, "ok");
+    )
+    .await;
+    p.audit(&alice, "user.login", &alice, "ok").await;
     // #684：旧 platform 钱包 fund/transfer 已删除，资金归 commerce/ledger；
     // 本夹具只构造举报/审核/审计数据，不再播种旧钱包余额。
     // 举报人用 dave：不自举报，形状更接近真实工单
     let ticket = p
         .create_report(&dave, "user", &bob, wxlike_report::Reason::Spam, "广告轰炸")
+        .await
         .unwrap();
     // 先审后发：这条会进 moderation_queue（平台的默认模式就是 PreReview）
     let verdict = p
         .moderate_for_send(&bob, &format!("d-{alice}~{bob}"), "加我微信领红包")
+        .await
         .unwrap();
     let held_id = verdict
         .queued_id
@@ -148,14 +154,17 @@ pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, _platform_url: String) ->
 }
 
 /// 只用**只读面**的装配（不需要平台进程）。
-pub fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Arc<App> {
+pub async fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Arc<App> {
     let read = PlatformRead::open(&platform_db).expect("只读打开平台库");
-    let accounts = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&accounts_db)
+        .await
+        .unwrap();
     App::assemble(
         read,
         accounts,
         cfg(platform_db, accounts_db, "http://127.0.0.1:1".into()),
     )
+    .await
     .unwrap()
 }
 
@@ -212,11 +221,12 @@ pub async fn call(app: &Router, r: Request<Body>) -> (StatusCode, Value) {
 
 /// 建一个管理员并登录，返回会话令牌。`mfa=false` 时账号不绑 TOTP，
 /// 令牌自然没有写权限。
-pub fn login(app: &App, name: &str, role: Role) -> String {
-    app.accounts().add(name, PW, role).unwrap();
+pub async fn login(app: &App, name: &str, role: Role) -> String {
+    app.accounts().add(name, PW, role).await.unwrap();
     let (session, token) = app
         .accounts()
         .login(name, PW, None, app.config().session_ttl_ms, "")
+        .await
         .unwrap();
     assert_eq!(session.role, role);
     token
@@ -268,16 +278,17 @@ pub fn next_totp_code(secret_b32: &str) -> String {
 
 /// 建号 → 绑 TOTP → 激活 → 带码登录，返回**有写权限**的会话令牌。
 /// 走完真实流程，不是给测试开后门。
-pub fn login_mfa(app: &App, name: &str, role: Role) -> String {
-    app.accounts().add(name, PW, role).unwrap();
-    let secret = app.accounts().totp_enroll(name).unwrap();
+pub async fn login_mfa(app: &App, name: &str, role: Role) -> String {
+    app.accounts().add(name, PW, role).await.unwrap();
+    let secret = app.accounts().totp_enroll(name).await.unwrap();
     let code = current_totp_code(&secret);
-    app.accounts().totp_confirm(name, &code).unwrap();
+    app.accounts().totp_confirm(name, &code).await.unwrap();
     // confirm 已消费当前步 S；登录必须用下一歩码 S+1（#669 #3 登录防重放）。
     let login_code = code_at_offset(&secret, 1);
     let (session, token) = app
         .accounts()
         .login(name, PW, Some(&login_code), app.config().session_ttl_ms, "")
+        .await
         .unwrap();
     assert!(session.mfa, "带对了码，会话必须是 mfa=true");
     assert_eq!(session.role, role);
@@ -289,11 +300,13 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let dir = TempDir::create(tag);
     let db = dir.join("wxlike.db");
     let p = platform(&db);
-    seed(&p);
+    seed(&p).await;
     let base = serve_platform(p.clone()).await;
     let read = PlatformRead::open(&db).expect("平台在线时应能严格只读打开");
     assert_eq!(read.open_mode(), "read_only");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     let app = wxlike_admin::App::assemble_with_platform(
         read,
         accounts,
@@ -301,6 +314,7 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
         p.clone(),
         std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
     )
+    .await
     .unwrap();
     (dir, p, app, base)
 }

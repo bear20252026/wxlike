@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::{offload, offload_api};
 use crate::error::ApiError;
 use crate::PlatformState;
 use axum::extract::{Path, State};
@@ -12,6 +11,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use crate::domain::sessions::{cache_clear_envelope, RefreshReply, STEP_UP_DEVICE_REVOKE};
+use crate::facade::AccountSessionsAsync;
 
 pub fn routes() -> Router<PlatformState> {
     Router::new()
@@ -42,13 +42,7 @@ async fn list(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let token = authed.token.clone();
-    let (sessions, push) = offload(&platform, move |p| {
-        p.touch_session(&token)?;
-        let sessions = p.sessions_of(&actor, &token)?;
-        let push = p.devices_of(&actor)?;
-        Ok((sessions, push))
-    })
-    .await?;
+    let (sessions, push) = platform.clone().sessions_page_async(&actor, &token).await?;
     Ok(Json(serde_json::json!({
         "sessions": sessions,
         "push_devices": push,
@@ -61,17 +55,13 @@ async fn revoke(
     Path(sid): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload_api(&platform, move |p| {
-        let hit = p.revoke_session_by_sid(&actor, &sid)?;
-        if !hit {
-            return Err(ApiError::new(StatusCode::NOT_FOUND, "no such session"));
-        }
-        // 刷新链跟着一起断：只删会话行的话，对方用刷新令牌就能把会话续回来。
-        p.revoke_refresh_of_sid(&sid)?;
-        p.audit(&actor, "session.revoke", &sid, "");
-        Ok(())
-    })
-    .await?;
+    let hit = platform
+        .clone()
+        .revoke_session_with_audit_async(&actor, &sid)
+        .await?;
+    if !hit {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "no such session"));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -81,12 +71,10 @@ async fn revoke_others(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let token = authed.token.clone();
-    let n = offload_api(&platform, move |p| {
-        let n = p.revoke_other_sessions(&actor, &token)?;
-        p.audit(&actor, "session.revoke_others", "", &n.to_string());
-        Ok(n)
-    })
-    .await?;
+    let n = platform
+        .clone()
+        .revoke_other_sessions_with_audit_async(&actor, &token)
+        .await?;
     Ok(Json(serde_json::json!({ "revoked": n })))
 }
 
@@ -99,8 +87,7 @@ async fn refresh_session(
     Json(body): Json<RefreshBody>,
 ) -> std::result::Result<Json<RefreshReply>, ApiError> {
     let refresh_token = body.refresh_token;
-    let (rotated, token) =
-        offload(&platform, move |p| p.rotate_refresh(&refresh_token, "")).await?;
+    let (rotated, token) = platform.rotate_refresh(&refresh_token, "").await?;
     Ok(Json(RefreshReply {
         user_id: rotated.user_id,
         sid: rotated.sid,
@@ -130,20 +117,23 @@ async fn step_up_grant(
     let token = authed.token.clone();
     let password = body.password;
     let totp_code = body.totp_code;
-    let expires_at = offload_api(&platform, move |p| {
-        if !p.confirm_identity(&actor, &totp_code, &password)? {
-            p.audit(&actor, "session.step_up", "", "failed");
-            return Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "invalid credentials",
-            ));
-        }
-        let sid = p.session_sid(&token)?.unwrap_or_default();
-        let expires_at = p.grant_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)?;
-        p.audit(&actor, "session.step_up", "", "ok");
-        Ok(expires_at)
-    })
-    .await?;
+    if !platform
+        .confirm_identity(&actor, &totp_code, &password)
+        .await?
+    {
+        platform
+            .audit(&actor, "session.step_up", "", "failed")
+            .await;
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "invalid credentials",
+        ));
+    }
+    let sid = platform.session_sid(&token).await?.unwrap_or_default();
+    let expires_at = platform
+        .grant_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)
+        .await?;
+    platform.audit(&actor, "session.step_up", "", "ok").await;
     Ok(Json(
         serde_json::json!({ "purpose": STEP_UP_DEVICE_REVOKE, "expires_at": expires_at }),
     ))
@@ -161,14 +151,16 @@ async fn revoke_device(
     let actor = authed.user_id.clone();
     let token = authed.token.clone();
     let device_id_for_task = device_id.clone();
-    let revoked = offload_api(&platform, move |p| {
-        let sid = p.session_sid(&token)?.unwrap_or_default();
-        p.consume_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)?;
-        let revoked = p.revoke_device_sessions(&actor, &device_id_for_task)?;
-        p.audit(&actor, "device.revoke", &device_id_for_task, "");
-        Ok(revoked)
-    })
-    .await?;
+    let sid = platform.session_sid(&token).await?.unwrap_or_default();
+    platform
+        .consume_step_up(&actor, &sid, STEP_UP_DEVICE_REVOKE)
+        .await?;
+    let revoked = platform
+        .revoke_device_sessions(&actor, &device_id_for_task)
+        .await?;
+    platform
+        .audit(&actor, "device.revoke", &device_id_for_task, "")
+        .await;
     platform
         .emit(cache_clear_envelope(&authed.user_id, &device_id))
         .await;

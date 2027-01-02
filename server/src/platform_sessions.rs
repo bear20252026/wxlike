@@ -16,9 +16,10 @@ impl PlatformSessions {
     }
 }
 
+#[async_trait::async_trait]
 impl SessionResolver for PlatformSessions {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
-        match AccountSessions::lookup_token(self.0.as_ref(), token) {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+        match AccountSessions::lookup_token(self.0.as_ref(), token).await {
             Ok(Some(user_id)) => Ok(Some(SessionInfo {
                 user_id,
                 audience: Audience::User,

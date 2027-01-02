@@ -2,7 +2,9 @@
 """Minimal stdlib-only WebSocket client for the wxlike `/ws` gateway.
 
 The gateway speaks the SAME binary wire protocol as QUIC: one RFC6455 binary
-frame per bincode `WireFrame`, `Hello { token }` first, `HelloAck` back.
+frame per bincode `WireFrame`. It only accepts protocol v3:
+`ClientHello{device_id, protocol=3, caps=Resume}` followed by `Hello{token}`,
+answered by `HelloAck` + `Auth`.
 This helper exists so the 0.6.0 smoke can assert **real-time push over a real
 socket** without adding a third-party Python dependency (the existing e2e
 harness is stdlib-only so it runs in minimal CI containers).
@@ -24,7 +26,10 @@ from typing import Optional
 # bincode default encoding: enum discriminant is a u32 little-endian.
 VARIANT_HELLO = 0
 VARIANT_HELLO_ACK = 1
+VARIANT_HELLO_REJECT = 2
 VARIANT_MSG = 3
+VARIANT_CLIENT_HELLO = 5
+VARIANT_AUTH = 6
 
 OPCODE_CONT = 0x0
 OPCODE_TEXT = 0x1
@@ -37,6 +42,16 @@ OPCODE_PONG = 0xA
 def bincode_string(value: str) -> bytes:
     raw = value.encode("utf-8")
     return struct.pack("<Q", len(raw)) + raw
+
+
+def client_hello_frame(device_id: str = "smoke-ws-device") -> bytes:
+    """WireFrame::ClientHello { device_id, protocol=3, caps=Resume(2) }."""
+    return (
+        struct.pack("<I", VARIANT_CLIENT_HELLO)
+        + bincode_string(device_id)
+        + struct.pack("<B", 3)
+        + struct.pack("<I", 2)
+    )
 
 
 def hello_frame(token: str) -> bytes:
@@ -156,20 +171,27 @@ class MiniWS:
         masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
         self.sock.sendall(bytes([0x80 | opcode, 0x80 | len(payload)]) + mask + masked)
 
-    def send_hello(self, token: str) -> None:
+    def send_hello(self, token: str, device_id: str = "smoke-ws-device") -> None:
+        self.send_binary(client_hello_frame(device_id))
         self.send_binary(hello_frame(token))
 
     def wait_hello_ack(self, timeout: float = 10.0) -> str:
         deadline = time.monotonic() + timeout
+        acked: Optional[str] = None
         while time.monotonic() < deadline:
             _, payload = self.recv_frame(timeout=max(0.1, deadline - time.monotonic()))
             variant = struct.unpack_from("<I", payload, 0)[0]
             if variant == VARIANT_HELLO_ACK:
                 user_id, _ = decode_hello_ack(payload)
-                return user_id
-            # 服务端可能先推系统帧；HelloAck 必须是第一帧，这里不吞非 ACK。
-            raise ConnectionError(f"expected HelloAck, got variant {variant}")
-        raise TimeoutError("no HelloAck within timeout")
+                acked = user_id
+                continue  # v3: Auth 紧随 HelloAck
+            if variant == VARIANT_AUTH and acked is not None:
+                return acked
+            if variant == VARIANT_HELLO_REJECT:
+                reason, _ = decode_bincode_string(payload, 4)
+                raise ConnectionError(f"handshake rejected: {reason}")
+            raise ConnectionError(f"expected HelloAck+Auth, got variant {variant}")
+        raise TimeoutError("no v3 HelloAck+Auth within timeout")
 
     def wait_for_msg_id(self, msg_id_hex: str, timeout: float = 12.0) -> bytes:
         """Wait for a binary WireFrame whose Envelope carries this 16-byte id."""

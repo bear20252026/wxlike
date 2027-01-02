@@ -31,25 +31,33 @@ impl Commerce {
     ///
     /// id 非法、红包不存在、非会话成员、发送方自领、重复领取幂等命中之外的
     /// 状态冲突/过期/份额抢空，或存储/记账失败。
-    pub fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
+    pub async fn claim_red_packet(&self, user: &str, packet_id: &str) -> Result<RedPacketClaim> {
         store::validate_id("user", user)?;
         if let Some(pg) = &self.pg {
-            return pg.redpacket_claim(self, user, packet_id);
+            return pg.redpacket_claim(self, user, packet_id).await;
         }
-        let packet = {
-            let conn = self.lock();
-            load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let packet_id = packet_id.to_string();
+        let packet_id_read = packet_id.clone();
+        let packet = self
+            .with_sqlite(move |conn| load(conn, &packet_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         // 发送方权威拦截（guard clause，早返回）：规则唯一落点在服务端。
         if packet.sender_id == user {
             return Err(CommerceError::Forbidden);
         }
-        if !self.is_conversation_member(&packet.conversation_id, user)? {
+        if !self
+            .is_conversation_member(&packet.conversation_id, user)
+            .await?
+        {
             return Err(CommerceError::Forbidden);
         }
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        self.claim_in_tx(tx, packet_id, user, now)
+        let user = user.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            claim_in_tx(&ctx, tx, &packet_id, &user, now)
+        })
+        .await
     }
 }

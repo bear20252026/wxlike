@@ -279,7 +279,7 @@ fn now_ms() -> i64 {
 
 /// `POST /api/v1/recognition/consent`：上传前显式授权（域内 TTL 到期自动失效）。
 async fn vision_consent(State(state): State<AiState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -298,7 +298,7 @@ async fn vision_consent(State(state): State<AiState>, headers: HeaderMap, body: 
 
 /// `DELETE /api/v1/recognition/consent`：撤回上传授权。
 async fn vision_consent_revoke(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -310,7 +310,7 @@ async fn vision_consent_revoke(State(state): State<AiState>, headers: HeaderMap)
 /// `{"kind": "identify"|"ocr"|"transcribe", "image_base64"|"audio_base64",
 ///   "mime", "languages": [...]}`。无供应商 → 503 DEPENDENCY_UNAVAILABLE。
 async fn vision_run(State(state): State<AiState>, headers: HeaderMap, body: Bytes) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -447,7 +447,7 @@ async fn vision_job(
     headers: HeaderMap,
     Path(job_id): Path<String>,
 ) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -466,7 +466,7 @@ async fn vision_job(
 
 /// `DELETE /api/v1/recognition/data`：一键删除本人结果与授权。
 async fn vision_delete_data(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -488,7 +488,7 @@ async fn translation_consent(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -507,7 +507,7 @@ async fn translation_consent(
 
 /// `DELETE /api/v1/translation/consent`：撤回授权。
 async fn translation_consent_revoke(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };
@@ -522,7 +522,7 @@ async fn translation_run(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (actor, payload) = match authed_json(&state.platform, &headers, &body) {
+    let (actor, payload) = match authed_json(&state.platform, &headers, &body).await {
         Ok(v) => v,
         Err(resp) => return *resp,
     };
@@ -554,7 +554,7 @@ async fn translation_run(
 
 /// `DELETE /api/v1/translation/data`：删除本人授权与限流痕迹。
 async fn translation_delete_data(State(state): State<AiState>, headers: HeaderMap) -> Response {
-    let actor = match actor_or_response(&state.platform, &headers) {
+    let actor = match actor_or_response(&state.platform, &headers).await {
         Ok(actor) => actor,
         Err(resp) => return *resp,
     };

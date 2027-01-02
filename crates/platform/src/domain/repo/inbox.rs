@@ -19,8 +19,8 @@ pub(in crate::domain) struct NotificationInput<'a> {
 }
 
 /// 事务内插入一条通知。空 `dedupe` = 不参与去重（如每条评论各一条）。
-pub(in crate::domain) fn notify(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn notify(
+    conn: &StorageConnection,
     input: &NotificationInput<'_>,
 ) -> Result<()> {
     let NotificationInput { user_id, kind, actor, target_kind, target_id, text, dedupe, now } =
@@ -44,13 +44,13 @@ pub(in crate::domain) fn notify(
             dedupe,
             now
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 通知分页（按 `seq` 倒序）。
-pub(in crate::domain) fn page(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn page(
+    conn: &StorageConnection,
     user: &str,
     before: i64,
     limit: i64,
@@ -72,20 +72,20 @@ pub(in crate::domain) fn page(
             created_at: r.get(7)?,
             read: r.get::<_, Option<i64>>(8)?.is_some(),
         })
-    })?;
+    }).await?;
     it.collect::<std::result::Result<Vec<_>, _>>()
 }
 
-pub(in crate::domain) fn unread(conn: &StorageConnection<'_>, user: &str) -> Result<i64> {
+pub(in crate::domain) async fn unread(conn: &StorageConnection, user: &str) -> Result<i64> {
     conn.query_row(
         "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND read_at IS NULL",
         params![user],
         |r| r.get(0),
-    )
+    ).await
 }
 
-pub(in crate::domain) fn mark_up_to(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn mark_up_to(
+    conn: &StorageConnection,
     user: &str,
     up_to: i64,
     now: i64,
@@ -94,11 +94,11 @@ pub(in crate::domain) fn mark_up_to(
         "UPDATE notifications SET read_at = ?1
          WHERE user_id = ?2 AND seq <= ?3 AND read_at IS NULL",
         params![now, user, up_to],
-    )
+    ).await
 }
 
-pub(in crate::domain) fn mark_id(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn mark_id(
+    conn: &StorageConnection,
     user: &str,
     id: &str,
     now: i64,
@@ -107,27 +107,27 @@ pub(in crate::domain) fn mark_id(
         "UPDATE notifications SET read_at = ?1
          WHERE user_id = ?2 AND id = ?3 AND read_at IS NULL",
         params![now, user, id],
-    )
+    ).await
 }
 
 #[cfg(test)]
 mod pg_tests {
     use super::{mark_id, notify, page, NotificationInput};
     use crate::storage::{PostgresPool, StorageConnection};
+    use std::sync::Arc;
 
-    #[test]
-    fn postgres_notify_dedupes_and_marks_read() {
+    #[tokio::test]
+    async fn postgres_notify_dedupes_and_marks_read() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
-        let pg = PostgresPool::open(&url).expect("postgres pool");
-        pg.block_on(
-            sqlx::query("DELETE FROM notifications WHERE user_id = 'pgbe-inbox'")
-                .execute(pg.pool()),
-        )
-        .expect("cleanup");
+        let pg = Arc::new(PostgresPool::open(&url).expect("postgres pool"));
+        sqlx::query("DELETE FROM notifications WHERE user_id = 'pgbe-inbox'")
+            .execute(pg.pool())
+            .await
+            .expect("cleanup");
 
-        let conn = StorageConnection::Postgres(&pg);
+        let conn = StorageConnection::Postgres(Arc::clone(&pg));
         notify(
             &conn,
             &NotificationInput {
@@ -141,7 +141,7 @@ mod pg_tests {
                 now: 10,
             },
         )
-        .expect("notify");
+        .await.expect("notify");
         notify(
             &conn,
             &NotificationInput {
@@ -155,15 +155,14 @@ mod pg_tests {
                 now: 11,
             },
         )
-        .expect("dedupe");
-        let rows = page(&conn, "pgbe-inbox", i64::MAX, 10).expect("page");
+        .await.expect("dedupe");
+        let rows = page(&conn, "pgbe-inbox", i64::MAX, 10).await.expect("page");
         assert_eq!(rows.len(), 1, "dedupe key suppresses the second notify");
-        assert_eq!(mark_id(&conn, "pgbe-inbox", &rows[0].id, 12).expect("mark"), 1);
+        assert_eq!(mark_id(&conn, "pgbe-inbox", &rows[0].id, 12).await.expect("mark"), 1);
 
-        pg.block_on(
-            sqlx::query("DELETE FROM notifications WHERE user_id = 'pgbe-inbox'")
-                .execute(pg.pool()),
-        )
-        .expect("cleanup end");
+        sqlx::query("DELETE FROM notifications WHERE user_id = 'pgbe-inbox'")
+            .execute(pg.pool())
+            .await
+            .expect("cleanup end");
     }
 }

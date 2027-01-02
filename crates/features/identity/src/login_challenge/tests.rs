@@ -6,7 +6,7 @@ use rusqlite::params;
 
 const PEPPER: &[u8] = b"test-pepper-not-in-repo";
 
-fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
+async fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
     issue_with(
         &crate::sqlport::SqliteExec(conn),
         &IssueChallengeInput {
@@ -20,11 +20,12 @@ fn issue_one(conn: &Connection, now: i64) -> ChallengeIssued {
             now,
         },
     )
+    .await
     .unwrap()
 }
 
-#[test]
-fn normalizes_e164() {
+#[tokio::test]
+async fn normalizes_e164() {
     assert_eq!(
         normalize_phone("13800000000", "+86").unwrap(),
         "+8613800000000"
@@ -55,10 +56,10 @@ fn normalizes_e164() {
     ));
 }
 
-#[test]
-fn happy_path_consumes_once() {
+#[tokio::test]
+async fn happy_path_consumes_once() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(!format!("{c:?}").contains(&c.code), "Debug 不得打印验证码");
     let v = verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -67,6 +68,7 @@ fn happy_path_consumes_once() {
         PEPPER,
         1_100,
     )
+    .await
     .unwrap();
     assert_eq!(v.phone_e164, "+8613800000000");
     assert!(
@@ -77,17 +79,18 @@ fn happy_path_consumes_once() {
                 &c.code,
                 PEPPER,
                 1_200
-            ),
+            )
+            .await,
             Err(IdError::Unauthorized(_))
         ),
         "重放必须失败"
     );
 }
 
-#[test]
-fn wrong_code_expiry_and_attempt_cap() {
+#[tokio::test]
+async fn wrong_code_expiry_and_attempt_cap() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(matches!(
         verify_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -95,7 +98,8 @@ fn wrong_code_expiry_and_attempt_cap() {
             "000000",
             PEPPER,
             1_100
-        ),
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
     // 用另一枚挑战测过期，避免被尝试次数影响。
@@ -112,6 +116,7 @@ fn wrong_code_expiry_and_attempt_cap() {
             now: 2_000,
         },
     )
+    .await
     .unwrap();
     assert!(matches!(
         verify_with(
@@ -120,7 +125,8 @@ fn wrong_code_expiry_and_attempt_cap() {
             &stale.code,
             PEPPER,
             2_000 + DEFAULT_TTL_MS + 1
-        ),
+        )
+        .await,
         Err(IdError::Expired)
     ));
     let capped = issue_with(
@@ -136,6 +142,7 @@ fn wrong_code_expiry_and_attempt_cap() {
             now: 3_000,
         },
     )
+    .await
     .unwrap();
     for _ in 0..DEFAULT_MAX_ATTEMPTS {
         let _ = verify_with(
@@ -144,19 +151,20 @@ fn wrong_code_expiry_and_attempt_cap() {
             "999999",
             PEPPER,
             3_100,
-        );
+        )
+        .await;
     }
     assert!(matches!(
-        verify_with(&crate::sqlport::SqliteExec(&conn),  &capped.id, &capped.code, PEPPER, 3_200),
+        verify_with(&crate::sqlport::SqliteExec(&conn),  &capped.id, &capped.code, PEPPER, 3_200).await,
         Err(IdError::Unauthorized(m)) if m.contains("too many")
     ));
 }
 
-#[test]
-fn attempts_are_counted_only_on_failure() {
+#[tokio::test]
+async fn attempts_are_counted_only_on_failure() {
     // 上游只在比对失配时 `count+1`。原实现是"进门先加"，输对了也扣一格。
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     for _ in 0..2 {
         assert!(verify_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -165,6 +173,7 @@ fn attempts_are_counted_only_on_failure() {
             PEPPER,
             1_100
         )
+        .await
         .is_err());
     }
     let attempts: i64 = conn
@@ -183,11 +192,12 @@ fn attempts_are_counted_only_on_failure() {
         PEPPER,
         1_200,
     )
+    .await
     .unwrap();
 }
 
-#[test]
-fn budget_locks_the_credential_across_codes() {
+#[tokio::test]
+async fn budget_locks_the_credential_across_codes() {
     // 单枚挑战 5 次就到顶；预算拦的是"换一枚码继续试"。
     // 3 枚 × 5 次 = 15 次正好撞到 CODE_BUDGET.max_retries（SMS 每号每小时 5 条
     // 的下发上限在 3 枚这一档还没到，测试因此不会被另一层限速提前挡下）。
@@ -207,6 +217,7 @@ fn budget_locks_the_credential_across_codes() {
                 now: 1_000 + round,
             },
         )
+        .await
         .unwrap();
         for _ in 0..5 {
             assert!(verify_with(
@@ -216,11 +227,14 @@ fn budget_locks_the_credential_across_codes() {
                 PEPPER,
                 1_000 + round
             )
+            .await
             .is_err());
         }
     }
     assert_eq!(
-        crate::throttle::budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &budget).unwrap(),
+        crate::throttle::budget_attempts_with(&crate::sqlport::SqliteExec(&conn), &budget)
+            .await
+            .unwrap(),
         15,
         "重发不得清零预算（与上游 :0: 的分歧点）"
     );
@@ -237,6 +251,7 @@ fn budget_locks_the_credential_across_codes() {
             now: 2_000,
         },
     )
+    .await
     .unwrap();
     // 预算见底之后：**连码都不比**（顺序与上游一致），且正确的码也一样失败。
     assert!(matches!(
@@ -246,15 +261,16 @@ fn budget_locks_the_credential_across_codes() {
             &last.code,
             PEPPER,
             2_001
-        ),
+        )
+        .await,
         Err(IdError::RateLimited { .. })
     ));
 }
 
-#[test]
-fn success_retires_sibling_codes_of_the_same_credential() {
+#[tokio::test]
+async fn success_retires_sibling_codes_of_the_same_credential() {
     let conn = db();
-    let a = issue_one(&conn, 1_000);
+    let a = issue_one(&conn, 1_000).await;
     let b = issue_with(
         &crate::sqlport::SqliteExec(&conn),
         &IssueChallengeInput {
@@ -268,6 +284,7 @@ fn success_retires_sibling_codes_of_the_same_credential() {
             now: 1_001,
         },
     )
+    .await
     .unwrap();
     verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -276,6 +293,7 @@ fn success_retires_sibling_codes_of_the_same_credential() {
         PEPPER,
         1_100,
     )
+    .await
     .unwrap();
     // 同一手机号+用途下的另一枚码即便自己没被用过，也不能再换会话。
     assert!(matches!(
@@ -285,15 +303,16 @@ fn success_retires_sibling_codes_of_the_same_credential() {
             &b.code,
             PEPPER,
             1_101
-        ),
+        )
+        .await,
         Err(IdError::Unauthorized(_))
     ));
 }
 
-#[test]
-fn issuing_sweeps_expired_rows() {
+#[tokio::test]
+async fn issuing_sweeps_expired_rows() {
     let conn = db();
-    let stale = issue_one(&conn, 1_000);
+    let stale = issue_one(&conn, 1_000).await;
     let horizon = 1_000 + DEFAULT_TTL_MS + 1;
     let before: i64 = conn
         .query_row("SELECT COUNT(*) FROM identity_challenge", [], |r| r.get(0))
@@ -312,6 +331,7 @@ fn issuing_sweeps_expired_rows() {
             now: horizon,
         },
     )
+    .await
     .unwrap();
     let left: i64 = conn
         .query_row(
@@ -323,10 +343,10 @@ fn issuing_sweeps_expired_rows() {
     assert_eq!(left, 0, "过期未消费的旧挑战必须在下发时被扫掉");
 }
 
-#[test]
-fn code_is_bound_to_device_and_purpose() {
+#[tokio::test]
+async fn code_is_bound_to_device_and_purpose() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     // 同一个码换设备：摘要输入不同，必须对不上。
     let other = issue_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -341,6 +361,7 @@ fn code_is_bound_to_device_and_purpose() {
             now: 1_000,
         },
     )
+    .await
     .unwrap();
     assert!(verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -349,15 +370,16 @@ fn code_is_bound_to_device_and_purpose() {
         PEPPER,
         1_100
     )
+    .await
     .is_err());
 }
 
-#[test]
-fn resend_invalidates_old_code() {
+#[tokio::test]
+async fn resend_invalidates_old_code() {
     let conn = db();
-    let c = issue_one(&conn, 1_000);
+    let c = issue_one(&conn, 1_000).await;
     assert!(matches!(
-        resend(&conn, &c.id, PEPPER, DEFAULT_LIMITS, 1_100),
+        resend(&conn, &c.id, PEPPER, DEFAULT_LIMITS, 1_100).await,
         Err(IdError::RateLimited { .. })
     ));
     let c2 = resend(
@@ -367,6 +389,7 @@ fn resend_invalidates_old_code() {
         DEFAULT_LIMITS,
         1_000 + DEFAULT_RESEND_MS,
     )
+    .await
     .unwrap();
     assert_ne!(c2.id, c.id);
     assert!(verify_with(
@@ -376,6 +399,7 @@ fn resend_invalidates_old_code() {
         PEPPER,
         1_000 + DEFAULT_RESEND_MS + 1
     )
+    .await
     .is_err());
     verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -384,14 +408,15 @@ fn resend_invalidates_old_code() {
         PEPPER,
         1_000 + DEFAULT_RESEND_MS + 2,
     )
+    .await
     .unwrap();
 }
 
-#[test]
-fn per_phone_rate_limit_blocks_sixth_sms() {
+#[tokio::test]
+async fn per_phone_rate_limit_blocks_sixth_sms() {
     let conn = db();
     for i in 0..crate::throttle::SMS_PHONE.max_attempts {
-        issue_one(&conn, 1_000 + i);
+        issue_one(&conn, 1_000 + i).await;
     }
     assert!(matches!(
         issue_with(
@@ -406,13 +431,14 @@ fn per_phone_rate_limit_blocks_sixth_sms() {
                 limits: DEFAULT_LIMITS,
                 now: 2_000,
             },
-        ),
+        )
+        .await,
         Err(IdError::RateLimited { .. })
     ));
 }
 
-#[test]
-fn unknown_challenge_is_generic() {
+#[tokio::test]
+async fn unknown_challenge_is_generic() {
     let conn = db();
     let err = verify_with(
         &crate::sqlport::SqliteExec(&conn),
@@ -421,6 +447,7 @@ fn unknown_challenge_is_generic() {
         PEPPER,
         1_000,
     )
+    .await
     .unwrap_err();
     assert!(matches!(
         err,
@@ -428,8 +455,8 @@ fn unknown_challenge_is_generic() {
     ));
 }
 
-#[test]
-fn bad_purpose_rejected() {
+#[tokio::test]
+async fn bad_purpose_rejected() {
     let conn = db();
     assert!(matches!(
         issue_with(
@@ -444,7 +471,8 @@ fn bad_purpose_rejected() {
                 limits: DEFAULT_LIMITS,
                 now: 1_000,
             },
-        ),
+        )
+        .await,
         Err(IdError::BadInput("purpose"))
     ));
 }

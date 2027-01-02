@@ -5,8 +5,8 @@ use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 
 
-pub(in crate::domain) fn set_settings(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn set_settings(
+    conn: &StorageConnection,
     conv_id: &str,
     enabled: bool,
     ttl_ms: i64,
@@ -20,12 +20,12 @@ pub(in crate::domain) fn set_settings(
            ttl_ms = excluded.ttl_ms,
            updated_at = excluded.updated_at",
         params![conv_id, i64::from(enabled), ttl_ms, now],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn settings(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn settings(
+    conn: &StorageConnection,
     conv_id: &str,
 ) -> Result<Option<(i64, i64)>> {
     conn
@@ -34,11 +34,11 @@ pub(in crate::domain) fn settings(
             params![conv_id],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
-        .optional()
+        .await.optional()
 }
 
-pub(in crate::domain) fn identity(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn identity(
+    conn: &StorageConnection,
     user_id: &str,
 ) -> Result<Option<String>> {
     conn
@@ -47,11 +47,11 @@ pub(in crate::domain) fn identity(
             params![user_id],
             |r| r.get::<_, String>(0),
         )
-        .optional()
+        .await.optional()
 }
 
-pub(in crate::domain) fn save_verification(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn save_verification(
+    conn: &StorageConnection,
     conv_id: &str,
     user_id: &str,
     peer_identity: &str,
@@ -64,12 +64,12 @@ pub(in crate::domain) fn save_verification(
            peer_identity = excluded.peer_identity,
            verified_at = excluded.verified_at",
         params![conv_id, user_id, peer_identity, now],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn verification(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn verification(
+    conn: &StorageConnection,
     conv_id: &str,
     user_id: &str,
 ) -> Result<Option<(String, i64)>> {
@@ -80,5 +80,5 @@ pub(in crate::domain) fn verification(
             params![conv_id, user_id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
-        .optional()
+        .await.optional()
 }

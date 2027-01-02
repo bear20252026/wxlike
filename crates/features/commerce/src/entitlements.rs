@@ -137,7 +137,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、规则不是对象或存储失败。
-    pub fn publish_entitlement_rule(
+    pub async fn publish_entitlement_rule(
         &self,
         issuer: &str,
         kind: EntitlementKind,
@@ -155,39 +155,45 @@ impl Commerce {
         }
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_rule_publish(issuer, kind, rule, now);
+            return pg.entitlement_rule_publish(issuer, kind, rule, now).await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let version: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_entitlement_rules
-             WHERE issuer_id = ?1 AND kind = ?2",
-            params![issuer, kind.as_str()],
-            |r| r.get(0),
-        )?;
-        let digest = store::digest_hex(&[issuer, kind.as_str(), &version.to_string(), &rule_json]);
-        tx.execute(
-            "INSERT INTO commerce_entitlement_rules
-                (issuer_id, kind, version, rule_json, digest, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![issuer, kind.as_str(), version, rule_json, digest, now],
-        )?;
-        tx.commit()?;
-        Ok(EntitlementRule {
-            issuer_id: issuer.to_string(),
-            kind,
-            version,
-            rule: rule.clone(),
-            digest,
-            created_at: now,
+        let issuer = issuer.to_string();
+        let rule_json = rule_json.clone();
+        let rule = rule.clone();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let version: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(version), 0) + 1 FROM commerce_entitlement_rules
+                 WHERE issuer_id = ?1 AND kind = ?2",
+                params![&issuer, kind.as_str()],
+                |r| r.get(0),
+            )?;
+            let digest =
+                store::digest_hex(&[&issuer, kind.as_str(), &version.to_string(), &rule_json]);
+            tx.execute(
+                "INSERT INTO commerce_entitlement_rules
+                    (issuer_id, kind, version, rule_json, digest, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![&issuer, kind.as_str(), version, &rule_json, digest, now],
+            )?;
+            tx.commit()?;
+            Ok(EntitlementRule {
+                issuer_id: issuer,
+                kind,
+                version,
+                rule,
+                digest,
+                created_at: now,
+            })
         })
+        .await
     }
 
     /// 发放权益；`owner` 为空表示未认领。
     ///
     /// # Errors
     /// 没有已发布规则、参数非法、幂等键冲突或存储失败。
-    pub fn issue_entitlement(
+    pub async fn issue_entitlement(
         &self,
         issuer: &str,
         owner: Option<&str>,
@@ -212,100 +218,121 @@ impl Commerce {
         let digest = entitlement_issue_digest(issuer, owner, kind.as_str(), &payload_json);
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_issue(crate::pg::EntitlementIssueCtx {
-                issuer,
-                owner,
-                kind,
-                payload_json: &payload_json,
-                business_key,
-                now,
-                digest: &digest,
-                entropy: self.entropy(),
-            });
+            return pg
+                .entitlement_issue(crate::pg::EntitlementIssueCtx {
+                    issuer,
+                    owner,
+                    kind,
+                    payload_json: &payload_json,
+                    business_key,
+                    now,
+                    digest: &digest,
+                    entropy: self.entropy(),
+                })
+                .await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = store::replay(load_by_key(&tx, business_key)?, &digest)? {
-            return Ok(existing);
-        }
-        let (rule_version, rule) = latest_rule(&tx, issuer, kind)?;
-        let valid_to = now + validity_days(&rule)? * 24 * 60 * 60 * 1000;
-        let id = store::new_id(self.entropy());
-        insert_entitlement(
-            &tx,
-            self,
-            &InsertEntitlementInput {
-                id: &id,
-                business_key,
-                issuer,
-                owner,
-                kind,
-                rule_version,
-                valid_to,
-                payload_json: &payload_json,
-                now,
-            },
-        )?;
-        let entitlement = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(entitlement)
+        let issuer = issuer.to_string();
+        let owner = owner.map(str::to_string);
+        let payload_json = payload_json.clone();
+        let business_key = business_key.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = store::replay(load_by_key(&tx, &business_key)?, &digest)? {
+                return Ok(existing);
+            }
+            let (rule_version, rule) = latest_rule(&tx, &issuer, kind)?;
+            let valid_to = now + validity_days(&rule)? * 24 * 60 * 60 * 1000;
+            let id = store::new_id(ctx.entropy());
+            insert_entitlement(
+                &tx,
+                &ctx,
+                &InsertEntitlementInput {
+                    id: &id,
+                    business_key: &business_key,
+                    issuer: &issuer,
+                    owner: owner.as_deref(),
+                    kind,
+                    rule_version,
+                    valid_to,
+                    payload_json: &payload_json,
+                    now,
+                },
+            )?;
+            let entitlement = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(entitlement)
+        })
+        .await
     }
 
     /// 认领一张未分配属主的权益。
     ///
     /// # Errors
     /// 不存在、已被他人认领或过期。
-    pub fn claim_entitlement(&self, owner: &str, entitlement_id: &str) -> Result<Entitlement> {
+    pub async fn claim_entitlement(
+        &self,
+        owner: &str,
+        entitlement_id: &str,
+    ) -> Result<Entitlement> {
         store::validate_id("owner", owner)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.entitlement_claim(owner, entitlement_id, now);
+            return pg.entitlement_claim(owner, entitlement_id, now).await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let entitlement = load(&tx, entitlement_id)?.ok_or(CommerceError::NotFound)?;
-        if let Some(existing) = entitlement.owner_id.as_deref() {
-            if existing == owner {
-                return Ok(entitlement);
+        let owner = owner.to_string();
+        let entitlement_id = entitlement_id.to_string();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let entitlement = load(&tx, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
+            if let Some(existing) = entitlement.owner_id.as_deref() {
+                if existing == owner {
+                    return Ok(entitlement);
+                }
+                return Err(CommerceError::Forbidden);
             }
-            return Err(CommerceError::Forbidden);
-        }
-        if now > entitlement.valid_to {
-            return Err(CommerceError::Expired);
-        }
-        tx.execute(
-            "UPDATE commerce_entitlements SET owner_id = ?1
-             WHERE id = ?2 AND owner_id IS NULL",
-            params![owner, entitlement_id],
-        )?;
-        let updated = load(&tx, entitlement_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(updated)
+            if now > entitlement.valid_to {
+                return Err(CommerceError::Expired);
+            }
+            tx.execute(
+                "UPDATE commerce_entitlements SET owner_id = ?1
+                 WHERE id = ?2 AND owner_id IS NULL",
+                params![owner, &entitlement_id],
+            )?;
+            let updated = load(&tx, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 
     /// 读取权益（属主或发行方可见）。
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn entitlement(&self, viewer: &str, entitlement_id: &str) -> Result<Entitlement> {
+    pub async fn entitlement(&self, viewer: &str, entitlement_id: &str) -> Result<Entitlement> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.entitlement_get(viewer, entitlement_id);
+            return pg.entitlement_get(viewer, entitlement_id).await;
         }
-        let conn = self.lock();
-        let entitlement = load(&conn, entitlement_id)?.ok_or(CommerceError::NotFound)?;
-        let owner = entitlement.owner_id.as_deref();
-        if owner != Some(viewer) && entitlement.issuer_id != viewer {
-            return Err(CommerceError::Forbidden);
-        }
-        Ok(entitlement)
+        let viewer = viewer.to_string();
+        let entitlement_id = entitlement_id.to_string();
+        self.with_sqlite(move |conn| {
+            let entitlement = load(conn, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
+            let owner = entitlement.owner_id.as_deref();
+            if owner != Some(viewer.as_str()) && entitlement.issuer_id != viewer {
+                return Err(CommerceError::Forbidden);
+            }
+            Ok(entitlement)
+        })
+        .await
     }
 
     /// 申请一次性核销令牌（短期有效，库存只保存哈希）。
     ///
     /// # Errors
     /// 无权申请、权益已核销/过期或存储失败。
-    pub fn request_redemption_token(
+    pub async fn request_redemption_token(
         &self,
         owner: &str,
         entitlement_id: &str,
@@ -316,45 +343,52 @@ impl Commerce {
         let token_hash = store::digest_hex(&["redemption-token", &token]);
         let expires_at = now + self.config.redemption_token_ttl_ms;
         if let Some(pg) = &self.pg {
-            return pg.redemption_token_request(
-                owner,
-                entitlement_id,
-                &token,
-                &token_hash,
-                expires_at,
-                now,
-            );
+            return pg
+                .redemption_token_request(
+                    owner,
+                    entitlement_id,
+                    &token,
+                    &token_hash,
+                    expires_at,
+                    now,
+                )
+                .await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let entitlement = load(&tx, entitlement_id)?.ok_or(CommerceError::NotFound)?;
-        if entitlement.owner_id.as_deref() != Some(owner) {
-            return Err(CommerceError::Forbidden);
-        }
-        if entitlement.status != EntitlementStatus::Active {
-            return Err(CommerceError::Conflict(
-                "entitlement already redeemed".into(),
-            ));
-        }
-        if now < entitlement.valid_from || now > entitlement.valid_to {
-            return Err(CommerceError::Expired);
-        }
+        let owner = owner.to_string();
+        let entitlement_id = entitlement_id.to_string();
+        let token_hash = token_hash.clone();
         let business_key = format!("token:{token_hash}");
-        tx.execute(
-            "INSERT INTO commerce_redemption_tokens
-                (token_hash, entitlement_id, business_key, expires_at, created_at)
-             VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![token_hash, entitlement_id, business_key, expires_at, now],
-        )?;
-        tx.commit()?;
-        Ok(RedemptionToken { token, expires_at })
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let entitlement = load(&tx, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
+            if entitlement.owner_id.as_deref() != Some(owner.as_str()) {
+                return Err(CommerceError::Forbidden);
+            }
+            if entitlement.status != EntitlementStatus::Active {
+                return Err(CommerceError::Conflict(
+                    "entitlement already redeemed".into(),
+                ));
+            }
+            if now < entitlement.valid_from || now > entitlement.valid_to {
+                return Err(CommerceError::Expired);
+            }
+            tx.execute(
+                "INSERT INTO commerce_redemption_tokens
+                    (token_hash, entitlement_id, business_key, expires_at, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![&token_hash, &entitlement_id, business_key, expires_at, now],
+            )?;
+            tx.commit()?;
+            Ok(RedemptionToken { token, expires_at })
+        })
+        .await
     }
 
     /// 在线核销。同一令牌只能成功一次；同一业务键重试返回同一结果。
     ///
     /// # Errors
     /// 令牌无效/已用/过期、权益状态或所有权不符、幂等键冲突。
-    pub fn redeem_entitlement(
+    pub async fn redeem_entitlement(
         &self,
         actor: &str,
         token: &str,
@@ -368,41 +402,56 @@ impl Commerce {
         let token_hash = store::digest_hex(&["redemption-token", token]);
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redemption_redeem(actor, &token_hash, business_key, now, self.entropy());
+            return pg
+                .redemption_redeem(actor, &token_hash, business_key, now, self.entropy())
+                .await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(done) = replay_redemption(&tx, business_key, &token_hash, actor)? {
-            return Ok(done);
-        }
-        let entitlement_id = load_unused_token(&tx, &token_hash, now)?;
-        let entitlement = load(&tx, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
-        ensure_redeemable(&entitlement, actor, now)?;
-        let id = store::new_id(self.entropy());
-        tx.execute(
-            "INSERT INTO commerce_redemptions
-                (id, business_key, entitlement_id, actor_id, token_hash, redeemed_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, business_key, entitlement_id, actor, token_hash, now],
-        )?;
-        mark_token_used(&tx, &token_hash, now)?;
-        mark_redeemed(&tx, self, &entitlement_id, now, &id)?;
-        tx.commit()?;
-        Ok(Redemption {
-            id,
-            entitlement_id,
-            actor_id: actor.to_string(),
-            redeemed_at: now,
+        let actor = actor.to_string();
+        let token_hash = token_hash.clone();
+        let business_key = business_key.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(done) = replay_redemption(&tx, &business_key, &token_hash, &actor)? {
+                return Ok(done);
+            }
+            let entitlement_id = load_unused_token(&tx, &token_hash, now)?;
+            let entitlement = load(&tx, &entitlement_id)?.ok_or(CommerceError::NotFound)?;
+            ensure_redeemable(&entitlement, &actor, now)?;
+            let id = store::new_id(ctx.entropy());
+            tx.execute(
+                "INSERT INTO commerce_redemptions
+                    (id, business_key, entitlement_id, actor_id, token_hash, redeemed_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    &id,
+                    &business_key,
+                    &entitlement_id,
+                    &actor,
+                    &token_hash,
+                    now
+                ],
+            )?;
+            mark_token_used(&tx, &token_hash, now)?;
+            mark_redeemed(&tx, &ctx, &entitlement_id, now, &id)?;
+            tx.commit()?;
+            Ok(Redemption {
+                id,
+                entitlement_id,
+                actor_id: actor,
+                redeemed_at: now,
+            })
         })
+        .await
     }
 
     /// 离线核销未实现：必须联网做服务端原子确认。
     ///
     /// # Errors
     /// 永远返回明确的"需要联网"错误，避免静默双花。
-    pub fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
+    pub async fn redeem_offline(&self, _actor: &str, _token: &str) -> Result<Redemption> {
         if let Some(pg) = &self.pg {
-            return pg.redeem_offline(_actor, _token);
+            return pg.redeem_offline(_actor, _token).await;
         }
         Err(CommerceError::BadInput(
             "offline redemption is not supported; connect to the server".into(),
@@ -413,15 +462,17 @@ impl Commerce {
     ///
     /// # Errors
     /// 无权查看或权益不存在。
-    pub fn ticket_barcode(&self, viewer: &str, entitlement_id: &str) -> Result<Barcode> {
+    pub async fn ticket_barcode(&self, viewer: &str, entitlement_id: &str) -> Result<Barcode> {
         if let Some(pg) = &self.pg {
-            return pg.ticket_barcode(
-                viewer,
-                entitlement_id,
-                self.config.confirmation_secret.as_slice(),
-            );
+            return pg
+                .ticket_barcode(
+                    viewer,
+                    entitlement_id,
+                    self.config.confirmation_secret.as_slice(),
+                )
+                .await;
         }
-        let entitlement = self.entitlement(viewer, entitlement_id)?;
+        let entitlement = self.entitlement(viewer, entitlement_id).await?;
         if entitlement.kind != EntitlementKind::Ticket {
             return Err(CommerceError::BadInput(
                 "barcode is only available for tickets".into(),
@@ -526,7 +577,7 @@ fn mark_token_used(conn: &Connection, token_hash: &str, now: i64) -> Result<()> 
 /// 权益转 redeemed 并发核销事件。
 fn mark_redeemed(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     entitlement_id: &str,
     now: i64,
     redemption_id: &str,
@@ -539,7 +590,7 @@ fn mark_redeemed(
     )?;
     store::emit(
         conn,
-        commerce.entropy(),
+        ctx.entropy(),
         "entitlement.redeemed",
         entitlement_id,
         &serde_json::json!({
@@ -566,7 +617,7 @@ struct InsertEntitlementInput<'a> {
 
 fn insert_entitlement(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     input: &InsertEntitlementInput<'_>,
 ) -> Result<()> {
     let InsertEntitlementInput {
@@ -599,7 +650,7 @@ fn insert_entitlement(
     )?;
     store::emit(
         conn,
-        commerce.entropy(),
+        ctx.entropy(),
         "entitlement.issued",
         id,
         &serde_json::json!({

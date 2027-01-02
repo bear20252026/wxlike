@@ -129,7 +129,7 @@ fn validate(result: &CallbackResult) -> Result<()> {
 ///
 /// 分两层不是为了好看——`ApiError` 的 `From` 只认 `PlatformError`，
 /// 混在一个函数里写 `?` 会同时遇到两种错误类型，编译期就会打架。
-pub(crate) fn store_callback(
+pub(crate) async fn store_callback(
     platform: &Platform,
     headers: &HeaderMap,
     body: CallbackBody,
@@ -159,10 +159,12 @@ pub(crate) fn store_callback(
                 attempts: body.attempts as i64,
                 at,
             },
-        )?;
+        )
+        .await?;
     }
     platform
-        .video_ref(&result.video_id)?
+        .video_ref(&result.video_id)
+        .await?
         .ok_or(PlatformError::NotFound)
 }
 
@@ -215,9 +217,9 @@ fn row_to_view(row: RefRow) -> VideoRefView {
 
 impl Platform {
     /// 读一条视频引用。`None` = 还没收到回调（作业没转完，或根本没提交过）。
-    pub(crate) fn video_ref(&self, video_id: &str) -> Result<Option<VideoRefView>> {
+    pub(crate) async fn video_ref(&self, video_id: &str) -> Result<Option<VideoRefView>> {
         let c = self.db().acquire();
-        let row = load(&c, video_id)?;
+        let row = load(&c, video_id).await?;
         Ok(row.map(row_to_view))
     }
 }

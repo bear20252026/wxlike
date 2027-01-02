@@ -16,90 +16,93 @@
 //! 端口只暴露存活域真正需要的只读事实，不把关系写编排重新拉回 platform。
 
 use crate::error::Result;
+use async_trait::async_trait;
 
 /// 关系只读事实端口。实现方（server 关系挂载）负责复用 `wxlike-relations`
-/// 规则与 `StorageSqlExec` 双后端路径，platform 不重写 SQL。
+/// 规则与 `StorageConnection` 双后端路径，platform 不重写 SQL。
+#[async_trait]
 pub trait RelationFacts: Send + Sync + 'static {
     /// `a` 与 `b` 是否互为好友（双向好友行）。
-    fn are_friends(&self, a: &str, b: &str) -> Result<bool>;
+    async fn are_friends(&self, a: &str, b: &str) -> Result<bool>;
 
     /// `user` 是否被 `by` 拉黑（单向 blocks 行；调用方按需查双向）。
-    fn is_blocked(&self, user: &str, by: &str) -> Result<bool>;
+    async fn is_blocked(&self, user: &str, by: &str) -> Result<bool>;
 
     /// 两人共同所在的未解散群 id 列表（资料页"同群"富化）。
-    fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>>;
+    async fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>>;
 
     /// 群成员缓存快照（带 DB 版本校验）；群不存在 / 非群会话返回 `None`，
     /// 与旧 `Platform::cached_members` 语义一致。
-    fn cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>>;
+    async fn cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>>;
 
     /// `user_id` 是否为 `group_id` 的有效成员（含角色行）。
-    fn is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool>;
+    async fn is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool>;
 
     /// 用户所在的全部群 id（媒体/历史面"我属于哪些群"）。
-    fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>>;
+    async fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>>;
 
     /// 群成员角色（owner/admin/member）；非成员返回 `Forbidden`。
-    fn role_of(&self, group_id: &str, user_id: &str) -> Result<String>;
+    async fn role_of(&self, group_id: &str, user_id: &str) -> Result<String>;
 
     /// 群是否存在（未解散）。
-    fn group_exists(&self, group_id: &str) -> Result<bool>;
+    async fn group_exists(&self, group_id: &str) -> Result<bool>;
 
     /// 群内禁言判定（hub 投递策略）。
-    fn is_muted(&self, group_id: &str, user_id: &str) -> Result<bool>;
+    async fn is_muted(&self, group_id: &str, user_id: &str) -> Result<bool>;
 
     /// 陌生人首条消息是否已被对方接受（hub 投递策略）。
-    fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool>;
+    async fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool>;
 
     /// 好友分组标签（content 可见性按 friend_group 过滤）；无分组返回 `None`。
-    fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>>;
+    async fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>>;
 }
 
 /// `Platform` 自身也实现关系事实端口：委托给其内部 `rel_*` 适配方法，
 /// 供 server 组合根（content / discover / hub 等跨域消费方）经公开 trait
 /// 读取关系事实，而不把 `rel_*` 固有方法提升为公开 API（平台方法面守卫）。
+#[async_trait]
 impl RelationFacts for crate::Platform {
-    fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
-        self.rel_are_friends(a, b)
+    async fn are_friends(&self, a: &str, b: &str) -> Result<bool> {
+        self.rel_are_friends(a, b).await
     }
 
-    fn is_blocked(&self, user: &str, by: &str) -> Result<bool> {
-        self.rel_is_blocked(user, by)
+    async fn is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+        self.rel_is_blocked(user, by).await
     }
 
-    fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
-        self.rel_shared_group_ids(a, b)
+    async fn shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+        self.rel_shared_group_ids(a, b).await
     }
 
-    fn cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
-        self.rel_cached_group_members(group_id)
+    async fn cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
+        self.rel_cached_group_members(group_id).await
     }
 
-    fn is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
-        self.rel_is_group_member(group_id, user_id)
+    async fn is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        self.rel_is_group_member(group_id, user_id).await
     }
 
-    fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
-        self.rel_groups_of_user(user_id)
+    async fn groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
+        self.rel_groups_of_user(user_id).await
     }
 
-    fn role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
-        self.rel_role_of(group_id, user_id)
+    async fn role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
+        self.rel_role_of(group_id, user_id).await
     }
 
-    fn group_exists(&self, group_id: &str) -> Result<bool> {
-        self.rel_group_exists(group_id)
+    async fn group_exists(&self, group_id: &str) -> Result<bool> {
+        self.rel_group_exists(group_id).await
     }
 
-    fn is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
-        self.rel_is_muted(group_id, user_id)
+    async fn is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
+        self.rel_is_muted(group_id, user_id).await
     }
 
-    fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
-        self.rel_stranger_accepted(from, to)
+    async fn stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+        self.rel_stranger_accepted(from, to).await
     }
 
-    fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
-        self.rel_friend_group(owner, friend)
+    async fn friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
+        self.rel_friend_group(owner, friend).await
     }
 }

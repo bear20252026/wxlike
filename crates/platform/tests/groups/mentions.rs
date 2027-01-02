@@ -71,13 +71,14 @@ async fn mention_is_persisted_and_pulled_incrementally() {
     assert!(body["items"].as_array().unwrap().is_empty());
 
     // 审计行：记录操作者 alice 与被操作群，不含消息正文
-    let c = state.db().lock().expect("db lock");
+    let c = state.db().acquire();
     let audit_count: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM audit_log WHERE action = 'group.mention' AND target = ?1",
-            rusqlite::params![id],
+            params![id],
             |r| r.get(0),
         )
+        .await
         .unwrap();
     assert_eq!(audit_count, 1);
 }

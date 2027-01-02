@@ -7,19 +7,19 @@
 //! * 占位符：PG 侧把 `?N` 转成 `$N`；
 //! * `INSERT OR IGNORE`：PG 侧转成 `INSERT ... ON CONFLICT DO NOTHING`；
 //! * 参数：`params!` 产出后端中立的 [`Param`]，SQLite 用 `ToSql`，PG 用 `bind`；
-//! * 行： [`StorageRow`] 同时包装 `rusqlite::Row` 与 `sqlx::PgRow`，repo 的
-//!   `r.get(0)` 不用改。
+//! * 行：[`StorageRow`] 同时包装 SQLite 物化后的 owned 值与 `sqlx::PgRow`，repo
+//!   的 `r.get(0)` 不用改。
 //!
-//! 事务：`PostgresPool::with_tx` 把一条池连接显式 `BEGIN/COMMIT`，闭包里的
-//! 端口语句都走这条连接；`Db::with_tx` 同时覆盖 SQLite 与 PG。
+//! 事务：`Db::with_tx` 是真正的 async 事务——SQLite 在专属 gate 内复用同一连接，
+//! PG 原生 sqlx `BEGIN/COMMIT/ROLLBACK` 跑在同一条池连接上。
 
+use rusqlite::params_from_iter;
 use rusqlite::types::{ToSqlOutput, ValueRef};
-use rusqlite::Connection;
 use sqlx::postgres::PgRow;
 use sqlx::{Postgres, Row as _, ValueRef as _};
 
 use crate::error::{PlatformError, Result};
-use crate::storage::{PostgresPool, StorageConnection};
+use crate::storage::StorageConnection;
 
 /// 一条绑定参数。类型信息要在 PG 上保留，`NULL` 不能一律当文本。
 #[derive(Clone, Debug)]
@@ -35,6 +35,7 @@ pub enum Param {
 }
 
 /// 参数集合。`params!` 产出的就是这个。
+#[derive(Clone, Debug)]
 pub struct Params(Vec<Param>);
 
 impl Params {
@@ -43,7 +44,7 @@ impl Params {
         Self(values)
     }
 
-    fn as_slice(&self) -> &[Param] {
+    pub(crate) fn as_slice(&self) -> &[Param] {
         &self.0
     }
 }
@@ -478,32 +479,38 @@ fn bind_all<'q>(
     query
 }
 
-/// 后端连接视图：repo 只看见它，不直接碰 rusqlite / sqlx。
-#[derive(Clone, Copy)]
-pub(crate) enum PortConn<'a> {
-    Sqlite(&'a Connection),
-    Pg(&'a PostgresPool),
-    PgTx {
-        conn: &'a std::sync::Mutex<sqlx::pool::PoolConnection<sqlx::Postgres>>,
-        pool: &'a PostgresPool,
-    },
+/// SQLite 物化后的一行值（owned，可跨线程回 async 线程）。
+#[derive(Clone, Debug)]
+pub enum SqliteValue {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+pub(crate) fn sqlite_value(v: ValueRef<'_>) -> SqliteValue {
+    match v {
+        ValueRef::Null => SqliteValue::Null,
+        ValueRef::Integer(i) => SqliteValue::Integer(i),
+        ValueRef::Real(f) => SqliteValue::Real(f),
+        ValueRef::Text(t) => SqliteValue::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => SqliteValue::Blob(b.to_vec()),
+    }
+}
+
+/// 物化后的一行：SQLite 列值已复制成 owned；PG 持有取回的 `PgRow`。
+pub enum OwnedRow {
+    Sqlite(Vec<SqliteValue>),
+    Pg(PgRow),
 }
 
 /// 一行。SQLite 与 PG 的行都包在这里，`get` 的位置参数语义一致。
-pub struct StorageRow<'a>(RowRef<'a>);
+pub struct StorageRow(OwnedRow);
 
-enum RowRef<'a> {
-    Sqlite(&'a rusqlite::Row<'a>),
-    Pg(&'a PgRow),
-}
-
-impl<'a> StorageRow<'a> {
-    fn sqlite(row: &'a rusqlite::Row<'a>) -> Self {
-        Self(RowRef::Sqlite(row))
-    }
-
-    fn pg(row: &'a PgRow) -> Self {
-        Self(RowRef::Pg(row))
+impl StorageRow {
+    fn pg(row: PgRow) -> Self {
+        Self(OwnedRow::Pg(row))
     }
 
     /// 按列序号取值。签名保留 `get::<_, T>(i)` 的两个泛型，repo 不用改。
@@ -514,30 +521,30 @@ impl<'a> StorageRow<'a> {
     /// 按**目标列的实际类型**取值并转成 JSON（导出面用）。
     pub fn json_value(&self, idx: usize) -> Result<serde_json::Value> {
         match &self.0 {
-            RowRef::Sqlite(row) => sqlite_json_value(row, idx),
-            RowRef::Pg(row) => pg_json_value(row, idx),
+            OwnedRow::Sqlite(values) => sqlite_json_value(values, idx),
+            OwnedRow::Pg(row) => pg_json_value(row, idx),
         }
     }
 }
 
-fn sqlite_json_value(row: &rusqlite::Row<'_>, idx: usize) -> Result<serde_json::Value> {
-    let v: rusqlite::types::Value = row.get(idx).map_err(PlatformError::from)?;
+fn sqlite_json_value(values: &[SqliteValue], idx: usize) -> Result<serde_json::Value> {
+    let Some(v) = values.get(idx) else {
+        return Err(PlatformError::Storage(
+            "sqlite row column out of range".into(),
+        ));
+    };
     Ok(match v {
-        rusqlite::types::Value::Null => serde_json::Value::Null,
-        rusqlite::types::Value::Integer(i) => serde_json::json!(i),
-        rusqlite::types::Value::Real(f) => serde_json::json!(f),
-        rusqlite::types::Value::Text(s) => serde_json::json!(s),
-        rusqlite::types::Value::Blob(b) => serde_json::json!({ "binary_bytes": b.len() }),
+        SqliteValue::Null => serde_json::Value::Null,
+        SqliteValue::Integer(i) => serde_json::json!(i),
+        SqliteValue::Real(f) => serde_json::json!(f),
+        SqliteValue::Text(s) => serde_json::json!(s),
+        SqliteValue::Blob(b) => serde_json::json!({ "binary_bytes": b.len() }),
     })
 }
 
 fn pg_json_value(row: &PgRow, idx: usize) -> Result<serde_json::Value> {
     use sqlx::{Column as _, TypeInfo};
-    let is_null = row
-        .try_get_raw(idx)
-        .map(|raw| raw.is_null())
-        .map_err(pg_error)?;
-    if is_null {
+    if row.try_get_raw(idx).map_err(pg_error)?.is_null() {
         return Ok(serde_json::Value::Null);
     }
     let name = row.columns()[idx].type_info().name();
@@ -575,25 +582,40 @@ impl RowIndex for i32 {
     }
 }
 
+fn sqlite_type_err() -> PlatformError {
+    PlatformError::Storage("sqlite column type mismatch".into())
+}
+
+fn sqlite_int(values: &[SqliteValue], idx: usize) -> Result<i64> {
+    match values.get(idx) {
+        Some(SqliteValue::Integer(i)) => Ok(*i),
+        Some(SqliteValue::Null) => Err(sqlite_type_err()),
+        _ => Err(sqlite_type_err()),
+    }
+}
+
 /// 行 → 值。PG 的 INT4/INT8 都归到 i64，避免调用点关心 PG 的整数宽度。
 pub trait FromStorage: Sized {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self>;
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self>;
 }
 
 impl FromStorage for String {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         match &row.0 {
-            RowRef::Sqlite(r) => r.get(idx).map_err(PlatformError::from),
-            RowRef::Pg(r) => r.try_get(idx).map_err(pg_error),
+            OwnedRow::Sqlite(values) => match values.get(idx) {
+                Some(SqliteValue::Text(v)) => Ok(v.clone()),
+                _ => Err(sqlite_type_err()),
+            },
+            OwnedRow::Pg(r) => r.try_get(idx).map_err(pg_error),
         }
     }
 }
 
 impl FromStorage for i64 {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         match &row.0 {
-            RowRef::Sqlite(r) => r.get(idx).map_err(PlatformError::from),
-            RowRef::Pg(r) => r
+            OwnedRow::Sqlite(values) => sqlite_int(values, idx),
+            OwnedRow::Pg(r) => r
                 .try_get::<i64, _>(idx)
                 .or_else(|_| r.try_get::<i32, _>(idx).map(i64::from))
                 .map_err(pg_error),
@@ -602,26 +624,23 @@ impl FromStorage for i64 {
 }
 
 impl FromStorage for i32 {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         i64::from_row(row, idx).map(|v| v as i32)
     }
 }
 
 impl FromStorage for u64 {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         // 库内 seq/时间戳均非负；负异常值按 0 处理，避免 `as u64` 回绕成巨大值（#635 P2）。
         i64::from_row(row, idx).map(|v| v.max(0) as u64)
     }
 }
 
 impl FromStorage for bool {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         match &row.0 {
-            RowRef::Sqlite(r) => r
-                .get::<_, i64>(idx)
-                .map(|v| v != 0)
-                .map_err(PlatformError::from),
-            RowRef::Pg(r) => r
+            OwnedRow::Sqlite(values) => Ok(sqlite_int(values, idx)? != 0),
+            OwnedRow::Pg(r) => r
                 .try_get::<bool, _>(idx)
                 .or_else(|_| r.try_get::<i64, _>(idx).map(|v| v != 0))
                 .map_err(pg_error),
@@ -630,31 +649,35 @@ impl FromStorage for bool {
 }
 
 impl FromStorage for f64 {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         match &row.0 {
-            RowRef::Sqlite(r) => r.get(idx).map_err(PlatformError::from),
-            RowRef::Pg(r) => r.try_get(idx).map_err(pg_error),
+            OwnedRow::Sqlite(values) => match values.get(idx) {
+                Some(SqliteValue::Real(f)) => Ok(*f),
+                Some(SqliteValue::Integer(i)) => Ok(*i as f64),
+                _ => Err(sqlite_type_err()),
+            },
+            OwnedRow::Pg(r) => r.try_get(idx).map_err(pg_error),
         }
     }
 }
 
 impl FromStorage for Vec<u8> {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         match &row.0 {
-            RowRef::Sqlite(r) => r.get(idx).map_err(PlatformError::from),
-            RowRef::Pg(r) => r.try_get(idx).map_err(pg_error),
+            OwnedRow::Sqlite(values) => match values.get(idx) {
+                Some(SqliteValue::Blob(b)) => Ok(b.clone()),
+                _ => Err(sqlite_type_err()),
+            },
+            OwnedRow::Pg(r) => r.try_get(idx).map_err(pg_error),
         }
     }
 }
 
 impl<T: FromStorage> FromStorage for Option<T> {
-    fn from_row(row: &StorageRow<'_>, idx: usize) -> Result<Self> {
+    fn from_row(row: &StorageRow, idx: usize) -> Result<Self> {
         let is_null = match &row.0 {
-            RowRef::Sqlite(r) => matches!(
-                r.get_ref(idx).map_err(PlatformError::from)?,
-                rusqlite::types::ValueRef::Null
-            ),
-            RowRef::Pg(r) => r.try_get_raw(idx).map_err(pg_error)?.is_null(),
+            OwnedRow::Sqlite(values) => matches!(values.get(idx), Some(SqliteValue::Null)),
+            OwnedRow::Pg(r) => r.try_get_raw(idx).map_err(pg_error)?.is_null(),
         };
         if is_null {
             Ok(None)
@@ -664,7 +687,7 @@ impl<T: FromStorage> FromStorage for Option<T> {
     }
 }
 
-/// `query_row` 没有命中时用 `NotFound` 表达；`.optional()` 把它折成 `None`。
+/// `query_row` 没有命中时用 `NotFound` 表达；`.await.optional()` 把它折成 `None`。
 pub trait OptionalExt<T> {
     fn optional(self) -> Result<Option<T>>;
 }
@@ -680,140 +703,190 @@ impl<T> OptionalExt<T> for Result<T> {
 }
 
 /// 预编译语句的替代物。SQLite 每次调用重新 prepare；PG 直接执行。
-pub struct StorageStatement<'a> {
-    conn: PortConn<'a>,
+///
+/// 持有 [`StorageConnection`] 的 owned 克隆，可跨 `.await` 移动（future Send）。
+pub struct StorageStatement {
+    conn: StorageConnection,
     sql: String,
 }
 
-impl<'a> StorageStatement<'a> {
-    pub fn query_map<T, F>(
+impl StorageStatement {
+    pub(crate) fn new(conn: StorageConnection, sql: String) -> Self {
+        Self { conn, sql }
+    }
+
+    pub async fn query_map<T, F>(
         &self,
         params: Params,
         mut map: F,
     ) -> Result<std::vec::IntoIter<Result<T>>>
     where
-        F: FnMut(&StorageRow<'_>) -> Result<T>,
+        F: FnMut(&StorageRow) -> Result<T>,
     {
-        match self.conn {
-            PortConn::Sqlite(conn) => {
-                let mut stmt = conn.prepare(&self.sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params.as_slice().iter()))?;
-                let mut out = Vec::new();
-                while let Some(row) = rows.next()? {
-                    let row = StorageRow::sqlite(row);
-                    out.push(map(&row));
-                }
+        match &self.conn {
+            StorageConnection::Sqlite { conn, gate } => {
+                let owned = crate::storage::sqlite_blocking_rows(
+                    conn.clone(),
+                    Some(gate.clone()),
+                    self.sql.clone(),
+                    params,
+                )
+                .await?;
+                let out: Vec<Result<T>> =
+                    owned.into_iter().map(|row| map(&StorageRow(row))).collect();
                 Ok(out.into_iter())
             }
-            PortConn::Pg(pool) => {
-                let sql = pg_sql(&self.sql);
-                let query = bind_all(&sql, params.as_slice());
-                let rows = pool
-                    .block_on(query.fetch_all(pool.pool()))
-                    .map_err(pg_error)?;
+            StorageConnection::SqliteTx { conn } => {
+                let owned = crate::storage::sqlite_blocking_rows(
+                    conn.clone(),
+                    None,
+                    self.sql.clone(),
+                    params,
+                )
+                .await?;
                 let out: Vec<Result<T>> =
-                    rows.iter().map(|row| map(&StorageRow::pg(row))).collect();
+                    owned.into_iter().map(|row| map(&StorageRow(row))).collect();
                 Ok(out.into_iter())
             }
-            PortConn::PgTx { conn, pool } => {
-                let mut guard = conn
-                    .lock()
-                    .map_err(|_| PlatformError::Storage("postgres tx poisoned".into()))?;
+            StorageConnection::Postgres(pool) => {
                 let sql = pg_sql(&self.sql);
                 let query = bind_all(&sql, params.as_slice());
-                let rows = pool
-                    .block_on(query.fetch_all(&mut **guard))
-                    .map_err(pg_error)?;
-                let out: Vec<Result<T>> =
-                    rows.iter().map(|row| map(&StorageRow::pg(row))).collect();
+                let rows = query.fetch_all(pool.pool()).await.map_err(pg_error)?;
+                let out: Vec<Result<T>> = rows
+                    .into_iter()
+                    .map(|row| map(&StorageRow::pg(row)))
+                    .collect();
+                Ok(out.into_iter())
+            }
+            StorageConnection::PostgresTx { conn } => {
+                let mut guard = conn.lock().await;
+                let sql = pg_sql(&self.sql);
+                let query = bind_all(&sql, params.as_slice());
+                let rows = query.fetch_all(&mut **guard).await.map_err(pg_error)?;
+                let out: Vec<Result<T>> = rows
+                    .into_iter()
+                    .map(|row| map(&StorageRow::pg(row)))
+                    .collect();
                 Ok(out.into_iter())
             }
         }
     }
 }
 
-impl StorageConnection<'_> {
-    /// 端口视图：repo 从这里拿 execute / query_row / prepare。
-    pub(crate) fn ops(&self) -> PortConn<'_> {
+impl StorageConnection {
+    /// 当前后端方言：同一份端口 SQL 遇到表名/列名差异时据此分派。
+    pub fn dialect(&self) -> crate::storage::StorageDialect {
         match self {
-            StorageConnection::Sqlite(c) => PortConn::Sqlite(c),
-            StorageConnection::SqliteTx(c) => PortConn::Sqlite(c),
-            StorageConnection::Postgres(p) => PortConn::Pg(p),
-            StorageConnection::PostgresTx { conn, pool } => PortConn::PgTx { conn, pool },
+            Self::Sqlite { .. } | Self::SqliteTx { .. } => crate::storage::StorageDialect::Sqlite,
+            Self::Postgres(_) | Self::PostgresTx { .. } => crate::storage::StorageDialect::Postgres,
         }
     }
 
-    pub fn execute(&self, sql: &str, params: Params) -> Result<usize> {
-        match self.ops() {
-            PortConn::Sqlite(c) => c
-                .execute(sql, rusqlite::params_from_iter(params.as_slice().iter()))
-                .map_err(PlatformError::from),
-            PortConn::Pg(p) => {
-                let sql = pg_sql(sql);
-                let query = bind_all(&sql, params.as_slice());
-                p.block_on(query.execute(p.pool()))
-                    .map(|done| done.rows_affected() as usize)
-                    .map_err(pg_error)
+    pub async fn execute(&self, sql: &str, params: Params) -> Result<usize> {
+        match self {
+            Self::Sqlite { conn, gate } => {
+                let sql = sql.to_string();
+                crate::storage::sqlite_blocking(conn.clone(), Some(gate.clone()), move |c| {
+                    c.execute(&sql, params_from_iter(params.as_slice().iter()))
+                        .map_err(PlatformError::from)
+                })
+                .await
             }
-            PortConn::PgTx { conn, pool } => {
-                let mut guard = conn
-                    .lock()
-                    .map_err(|_| PlatformError::Storage("postgres tx poisoned".into()))?;
+            Self::SqliteTx { conn } => {
+                let sql = sql.to_string();
+                crate::storage::sqlite_blocking(conn.clone(), None, move |c| {
+                    c.execute(&sql, params_from_iter(params.as_slice().iter()))
+                        .map_err(PlatformError::from)
+                })
+                .await
+            }
+            Self::Postgres(pool) => {
                 let sql = pg_sql(sql);
                 let query = bind_all(&sql, params.as_slice());
-                pool.block_on(query.execute(&mut **guard))
-                    .map(|done| done.rows_affected() as usize)
-                    .map_err(pg_error)
+                let done = query.execute(pool.pool()).await.map_err(pg_error)?;
+                Ok(done.rows_affected() as usize)
+            }
+            Self::PostgresTx { conn } => {
+                let mut guard = conn.lock().await;
+                let sql = pg_sql(sql);
+                let query = bind_all(&sql, params.as_slice());
+                let done = query.execute(&mut **guard).await.map_err(pg_error)?;
+                Ok(done.rows_affected() as usize)
             }
         }
     }
 
-    pub fn query_row<T, F>(&self, sql: &str, params: Params, map: F) -> Result<T>
+    /// 组合方法：SQLite 在单次 gate + blocking 任务内完成 INSERT 并取回自增主键，
+    /// 避免两次取 gate 之间被插队；PG 由调用方在 SQL 里带 `RETURNING`。
+    pub(crate) async fn execute_last_rowid(&self, sql: &str, params: Params) -> Result<i64> {
+        match self {
+            Self::Sqlite { conn, gate } => {
+                let sql = sql.to_string();
+                crate::storage::sqlite_blocking(conn.clone(), Some(gate.clone()), move |c| {
+                    c.execute(&sql, params_from_iter(params.as_slice().iter()))
+                        .map_err(PlatformError::from)?;
+                    Ok(c.last_insert_rowid())
+                })
+                .await
+            }
+            Self::SqliteTx { conn } => {
+                let sql = sql.to_string();
+                crate::storage::sqlite_blocking(conn.clone(), None, move |c| {
+                    c.execute(&sql, params_from_iter(params.as_slice().iter()))
+                        .map_err(PlatformError::from)?;
+                    Ok(c.last_insert_rowid())
+                })
+                .await
+            }
+            Self::Postgres(_) | Self::PostgresTx { .. } => Err(PlatformError::Storage(
+                "execute_last_rowid 只用于 SQLite；PG 请走 RETURNING".into(),
+            )),
+        }
+    }
+
+    pub async fn query_row<T, F>(&self, sql: &str, params: Params, map: F) -> Result<T>
     where
-        F: FnOnce(&StorageRow<'_>) -> Result<T>,
+        F: FnOnce(&StorageRow) -> Result<T>,
     {
-        match self.ops() {
-            PortConn::Sqlite(c) => {
-                let mut stmt = c.prepare(sql)?;
-                let mut rows = stmt.query(rusqlite::params_from_iter(params.as_slice().iter()))?;
-                let Some(row) = rows.next()? else {
-                    return Err(PlatformError::NotFound);
-                };
-                map(&StorageRow::sqlite(row))
+        let owned = match self {
+            Self::Sqlite { conn, gate } => {
+                crate::storage::sqlite_query_row(
+                    conn.clone(),
+                    Some(gate.clone()),
+                    sql.to_string(),
+                    params,
+                )
+                .await?
             }
-            PortConn::Pg(p) => {
+            Self::SqliteTx { conn } => {
+                crate::storage::sqlite_query_row(conn.clone(), None, sql.to_string(), params)
+                    .await?
+            }
+            Self::Postgres(pool) => {
                 let sql = pg_sql(sql);
                 let query = bind_all(&sql, params.as_slice());
-                let row = p
-                    .block_on(query.fetch_optional(p.pool()))
-                    .map_err(pg_error)?;
+                let row = query.fetch_optional(pool.pool()).await.map_err(pg_error)?;
                 let Some(row) = row else {
                     return Err(PlatformError::NotFound);
                 };
-                map(&StorageRow::pg(&row))
+                OwnedRow::Pg(row)
             }
-            PortConn::PgTx { conn, pool } => {
-                let mut guard = conn
-                    .lock()
-                    .map_err(|_| PlatformError::Storage("postgres tx poisoned".into()))?;
+            Self::PostgresTx { conn } => {
+                let mut guard = conn.lock().await;
                 let sql = pg_sql(sql);
                 let query = bind_all(&sql, params.as_slice());
-                let row = pool
-                    .block_on(query.fetch_optional(&mut **guard))
-                    .map_err(pg_error)?;
+                let row = query.fetch_optional(&mut **guard).await.map_err(pg_error)?;
                 let Some(row) = row else {
                     return Err(PlatformError::NotFound);
                 };
-                map(&StorageRow::pg(&row))
+                OwnedRow::Pg(row)
             }
-        }
+        };
+        map(&StorageRow(owned))
     }
 
-    pub fn prepare(&self, sql: &str) -> Result<StorageStatement<'_>> {
-        Ok(StorageStatement {
-            conn: self.ops(),
-            sql: sql.to_string(),
-        })
+    pub fn prepare(&self, sql: &str) -> Result<StorageStatement> {
+        Ok(StorageStatement::new(self.clone(), sql.to_string()))
     }
 }
 
@@ -821,8 +894,8 @@ impl StorageConnection<'_> {
 mod pg_sql_tests {
     use super::{pg_sql, Param, ToParam};
 
-    #[test]
-    fn upsert_self_increment_is_qualified_for_pg() {
+    #[tokio::test]
+    async fn upsert_self_increment_is_qualified_for_pg() {
         let sql = "INSERT INTO identity_qr_create_counter(key, bucket_start, count, expires_at) \
                    VALUES(?1, ?2, 1, ?3) \
                    ON CONFLICT(key, bucket_start) DO UPDATE SET \
@@ -839,8 +912,8 @@ mod pg_sql_tests {
         assert!(!out.contains('?'));
     }
 
-    #[test]
-    fn upsert_other_self_increment_qualified() {
+    #[tokio::test]
+    async fn upsert_other_self_increment_qualified() {
         let sql = "INSERT INTO identity_retry(bucket, attempts) VALUES(?1, 1) \
                    ON CONFLICT(bucket) DO UPDATE SET attempts = attempts + 1, updated_at = ?2";
         let out = pg_sql(sql);
@@ -852,8 +925,8 @@ mod pg_sql_tests {
         assert!(out.contains("updated_at = $2"));
     }
 
-    #[test]
-    fn excluded_qualified_assignments_untouched() {
+    #[tokio::test]
+    async fn excluded_qualified_assignments_untouched() {
         let sql = "INSERT INTO identity_pref(seq, user_id) VALUES(?1, ?2) \
                    ON CONFLICT(user_id, key) DO UPDATE SET \
                    seq = excluded.seq, value = excluded.value";
@@ -863,8 +936,8 @@ mod pg_sql_tests {
         assert!(!out.contains("identity_pref.seq"));
     }
 
-    #[test]
-    fn plain_update_without_conflict_unchanged() {
+    #[tokio::test]
+    async fn plain_update_without_conflict_unchanged() {
         let sql = "UPDATE identity_challenge SET attempts = attempts + 1 WHERE id = ?1";
         let out = pg_sql(sql);
         assert_eq!(
@@ -873,16 +946,16 @@ mod pg_sql_tests {
         );
     }
 
-    #[test]
-    fn insert_or_ignore_still_maps_to_do_nothing() {
+    #[tokio::test]
+    async fn insert_or_ignore_still_maps_to_do_nothing() {
         let sql = "INSERT OR IGNORE INTO identity_session_meta(id) VALUES(?1)";
         let out = pg_sql(sql);
         assert!(out.contains("ON CONFLICT DO NOTHING"));
         assert!(out.contains("$1"));
     }
 
-    #[test]
-    fn placeholders_inside_string_literal_are_untouched() {
+    #[tokio::test]
+    async fn placeholders_inside_string_literal_are_untouched() {
         let sql = "SELECT '?1' AS note, ?2 AS id";
         let out = pg_sql(sql);
         assert!(out.contains("'?1'"), "{out}");
@@ -890,8 +963,8 @@ mod pg_sql_tests {
         assert!(!out.contains("'$1'"), "{out}");
     }
 
-    #[test]
-    fn placeholders_inside_comments_are_untouched() {
+    #[tokio::test]
+    async fn placeholders_inside_comments_are_untouched() {
         let sql = "SELECT ?1 -- ?2\nFROM t /* ?3 */ WHERE id = ?4";
         let out = pg_sql(sql);
         assert!(out.contains("$1"), "{out}");
@@ -900,8 +973,8 @@ mod pg_sql_tests {
         assert!(out.contains("$4"), "{out}");
     }
 
-    #[test]
-    fn insert_or_ignore_lowercase_places_conflict_before_returning() {
+    #[tokio::test]
+    async fn insert_or_ignore_lowercase_places_conflict_before_returning() {
         let sql = "insert or ignore into t(a) values(?1) returning id";
         let out = pg_sql(sql);
         let upper = out.to_ascii_uppercase();
@@ -916,8 +989,8 @@ mod pg_sql_tests {
         assert!(out.contains("$1"), "{out}");
     }
 
-    #[test]
-    fn insert_or_ignore_with_trailing_semicolon_inserts_before_it() {
+    #[tokio::test]
+    async fn insert_or_ignore_with_trailing_semicolon_inserts_before_it() {
         let sql = "INSERT OR IGNORE INTO t(a) VALUES(?1);";
         let out = pg_sql(sql);
         let conflict = out.find("ON CONFLICT DO NOTHING").expect("conflict clause");
@@ -926,8 +999,8 @@ mod pg_sql_tests {
         assert!(out.trim_end().ends_with(';'), "{out}");
     }
 
-    #[test]
-    fn option_real_and_blob_nulls_are_typed() {
+    #[tokio::test]
+    async fn option_real_and_blob_nulls_are_typed() {
         assert!(matches!(
             <Option<f64> as ToParam>::null_param(),
             Param::NullReal
@@ -946,8 +1019,8 @@ mod pg_sql_tests {
         ));
     }
 
-    #[test]
-    fn placeholders_inside_dollar_quoted_strings_are_untouched() {
+    #[tokio::test]
+    async fn placeholders_inside_dollar_quoted_strings_are_untouched() {
         let sql = "SELECT $$?1$$ AS a, $tag$?2$tag$ AS b, $x1$?3$x1$ AS c, ?4 AS id";
         let out = pg_sql(sql);
         assert!(out.contains("$$?1$$"), "{out}");
@@ -957,8 +1030,8 @@ mod pg_sql_tests {
         assert!(!out.contains("$$$1"), "{out}");
     }
 
-    #[test]
-    fn placeholders_inside_e_escaped_string_are_untouched() {
+    #[tokio::test]
+    async fn placeholders_inside_e_escaped_string_are_untouched() {
         let sql = "SELECT E'?1 \\'?2' AS note, ?3 AS id";
         let out = pg_sql(sql);
         assert!(out.contains("E'?1 \\'?2'"), "{out}");
@@ -966,16 +1039,16 @@ mod pg_sql_tests {
         assert!(!out.contains("E'$1"), "{out}");
     }
 
-    #[test]
-    fn pg_parameter_dollar_number_is_not_treated_as_quote() {
+    #[tokio::test]
+    async fn pg_parameter_dollar_number_is_not_treated_as_quote() {
         let sql = "SELECT $1 AS id, $$x$$ AS lit";
         let out = pg_sql(sql);
         assert!(out.contains("$1 AS id"), "{out}");
         assert!(out.contains("$$x$$"), "{out}");
     }
 
-    #[test]
-    fn upsert_rewrite_runs_after_dollar_and_e_literals() {
+    #[tokio::test]
+    async fn upsert_rewrite_runs_after_dollar_and_e_literals() {
         // 美元引号/E 串内的 ?N 不转换，且 upsert 自引用重写不得改写字符串内部。
         let sql = "INSERT INTO t(id, note) VALUES(?1, $$a ?2 b$$) \
                    ON CONFLICT (id) DO UPDATE SET note = note || E'?3' RETURNING id";

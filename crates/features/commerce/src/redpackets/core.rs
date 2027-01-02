@@ -120,6 +120,7 @@ struct FundEscrowInput<'a> {
     memo: &'a str,
     cover_id: &'a str,
     scoped_key: &'a str,
+    expires_at: i64,
     now: i64,
 }
 
@@ -128,7 +129,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 参数非法、非群成员、余额不足、幂等键冲突或存储失败。
-    pub fn create_red_packet(
+    pub async fn create_red_packet(
         &self,
         sender: &str,
         conversation: &str,
@@ -146,52 +147,67 @@ impl Commerce {
             count,
             memo,
             cover_id,
-        )?;
+        )
+        .await?;
         let digest = red_packet_digest(sender, conversation, total, count, memo, cover_id);
         let scoped_key = format!("redpacket:{business_key}");
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redpacket_create(
-                self,
-                crate::pg::RedPacketCreate {
-                    sender,
-                    conversation,
-                    total,
-                    count,
-                    memo,
-                    cover_id,
-                    business_key,
-                    digest: &digest,
-                },
-                now,
-            );
-        }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let id = match store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
-            Some(existing) => existing.id,
-            None => self.fund_escrow(
-                &tx,
-                &FundEscrowInput {
-                    sender,
-                    conversation,
-                    total,
-                    count,
-                    memo,
-                    cover_id,
-                    scoped_key: &scoped_key,
+            return pg
+                .redpacket_create(
+                    self,
+                    crate::pg::RedPacketCreate {
+                        sender,
+                        conversation,
+                        total,
+                        count,
+                        memo,
+                        cover_id,
+                        business_key,
+                        digest: &digest,
+                    },
                     now,
-                },
-            )?,
-        };
-        let packet = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(packet)
+                )
+                .await;
+        }
+        let sender = sender.to_string();
+        let conversation = conversation.to_string();
+        let memo = memo.to_string();
+        let cover_id = cover_id.to_string();
+        let scoped_key = scoped_key.clone();
+        let digest = digest.clone();
+        let expires_at = now + self.config.redpacket_ttl_ms;
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let id = match store::replay(load_by_key(&tx, &scoped_key)?, &digest)? {
+                Some(existing) => existing.id,
+                None => fund_escrow(
+                    &tx,
+                    &ctx,
+                    &FundEscrowInput {
+                        sender: &sender,
+                        conversation: &conversation,
+                        total,
+                        count,
+                        memo: &memo,
+                        cover_id: &cover_id,
+                        scoped_key: &scoped_key,
+                        expires_at,
+                        now,
+                    },
+                )?,
+            };
+            let packet = load(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(packet)
+        })
+        .await
     }
 
     /// 发红包前的全部入参/权限校验：id、幂等键、备注、金额上限、份数、
     /// 封面白名单与群成员身份。任一不通过即返回对应 [`CommerceError`]。
-    fn validate_create_inputs(
+    async fn validate_create_inputs(
         &self,
         sender: &str,
         conversation: &str,
@@ -227,141 +243,144 @@ impl Commerce {
         {
             return Err(CommerceError::BadInput("unknown red packet cover".into()));
         }
-        if !self.is_conversation_member(conversation, sender)? {
+        if !self.is_conversation_member(conversation, sender).await? {
             return Err(CommerceError::Forbidden);
         }
         Ok(())
     }
+}
 
-    /// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
-    fn fund_escrow(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        input: &FundEscrowInput<'_>,
-    ) -> Result<String> {
-        let FundEscrowInput {
+/// 建托管、预拆份额、落红包单并记账（钱包 → escrow）。
+fn fund_escrow(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &store::SqliteCtx,
+    input: &FundEscrowInput<'_>,
+) -> Result<String> {
+    let FundEscrowInput {
+        sender,
+        conversation,
+        total,
+        count,
+        memo,
+        cover_id,
+        scoped_key,
+        expires_at,
+        now,
+    } = *input;
+    let id = store::new_id(ctx.entropy());
+    let wallet = store::ensure_wallet(tx, sender, total.currency(), ctx.fund_class, now)?;
+    let escrow = store::ensure_escrow(tx, "redpacket", &id, total.currency(), ctx.fund_class, now)?;
+    fund_wallet_into_escrow(tx, &id, &wallet, &escrow, total, now)?;
+    let shares = split_shares(total.minor(), count, ctx.entropy());
+    insert_packet_and_shares(
+        tx,
+        &InsertPacketAndSharesInput {
+            id: &id,
+            scoped_key,
             sender,
             conversation,
             total,
             count,
             memo,
             cover_id,
-            scoped_key,
+            shares: &shares,
+            expires_at,
             now,
-        } = *input;
-        let id = store::new_id(self.entropy());
-        let wallet = self.ensure_wallet_conn(tx, sender, total.currency(), now)?;
-        let escrow = store::ensure_escrow(
-            tx,
-            "redpacket",
-            &id,
-            total.currency(),
-            self.config.fund_class,
-            now,
-        )?;
-        fund_wallet_into_escrow(tx, &id, &wallet, &escrow, total, now)?;
-        let shares = split_shares(total.minor(), count, self.entropy());
-        let expires_at = now + self.config.redpacket_ttl_ms;
-        insert_packet_and_shares(
-            tx,
-            &InsertPacketAndSharesInput {
-                id: &id,
-                scoped_key,
-                sender,
-                conversation,
-                total,
-                count,
-                memo,
-                cover_id,
-                shares: &shares,
-                expires_at,
-                now,
-            },
-        )?;
-        store::emit(
-            tx,
-            self.entropy(),
-            "redpacket.created",
-            &id,
-            &serde_json::json!({
-                "packet_id": id,
-                "conversation_id": conversation,
-                "count": count,
-            }),
-            now,
-        )?;
-        Ok(id)
-    }
+        },
+    )?;
+    store::emit(
+        tx,
+        ctx.entropy(),
+        "redpacket.created",
+        &id,
+        &serde_json::json!({
+            "packet_id": id,
+            "conversation_id": conversation,
+            "count": count,
+        }),
+        now,
+    )?;
+    Ok(id)
+}
 
+impl Commerce {
     /// 过期未领份额退回发送者。
     ///
     /// # Errors
     /// 不存在、无权操作、尚未到期或状态不允许。
-    pub fn expire_red_packet(&self, actor: &str, packet_id: &str) -> Result<RedPacket> {
+    pub async fn expire_red_packet(&self, actor: &str, packet_id: &str) -> Result<RedPacket> {
         store::validate_id("actor", actor)?;
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.redpacket_expire(actor, packet_id, now);
+            return pg.redpacket_expire(actor, packet_id, now).await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
-        if packet.sender_id != actor {
-            return Err(CommerceError::Forbidden);
-        }
-        match packet.status {
-            RedPacketStatus::Expired => return Ok(packet),
-            RedPacketStatus::Depleted => {
-                return Err(CommerceError::IllegalTransition(
-                    "red packet is fully claimed".into(),
-                ))
+        let actor = actor.to_string();
+        let packet_id = packet_id.to_string();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let packet = load(&tx, &packet_id)?.ok_or(CommerceError::NotFound)?;
+            if packet.sender_id != actor {
+                return Err(CommerceError::Forbidden);
             }
-            RedPacketStatus::Active => {}
-        }
-        if now < packet.expires_at {
-            return Err(CommerceError::Conflict("red packet is not expired".into()));
-        }
-        expire_locked(&tx, &packet, now)?;
-        let updated = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(updated)
+            match packet.status {
+                RedPacketStatus::Expired => return Ok(packet),
+                RedPacketStatus::Depleted => {
+                    return Err(CommerceError::IllegalTransition(
+                        "red packet is fully claimed".into(),
+                    ))
+                }
+                RedPacketStatus::Active => {}
+            }
+            if now < packet.expires_at {
+                return Err(CommerceError::Conflict("red packet is not expired".into()));
+            }
+            expire_locked(&tx, &packet, now)?;
+            let updated = load(&tx, &packet_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 
     /// 查看红包：发送者或已领取者可见。
     ///
     /// # Errors
     /// 不存在或无权查看。
-    pub fn red_packet(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
+    pub async fn red_packet(&self, viewer: &str, packet_id: &str) -> Result<RedPacketView> {
         store::validate_id("viewer", viewer)?;
         if let Some(pg) = &self.pg {
-            return pg.redpacket_get(viewer, packet_id);
+            return pg.redpacket_get(viewer, packet_id).await;
         }
-        let conn = self.lock();
-        let packet = load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?;
-        let mut claims = Vec::new();
-        let mut stmt = conn.prepare(
-            "SELECT user_id, amount_minor, claimed_at FROM commerce_redpacket_claims WHERE packet_id = ?1 ORDER BY claimed_at ASC, user_id ASC",
-        )?;
-        let rows = stmt.query_map(params![packet_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (user, amount, claimed_at) = row?;
-            claims.push(RedPacketClaim {
-                packet_id: packet_id.to_string(),
-                user_id: user,
-                amount: Money::from_minor(amount, packet.total.currency()),
-                claimed_at,
-            });
-        }
-        if packet.sender_id != viewer && !claims.iter().any(|claim| claim.user_id == viewer) {
-            return Err(CommerceError::Forbidden);
-        }
-        Ok(RedPacketView { packet, claims })
+        let viewer = viewer.to_string();
+        let packet_id = packet_id.to_string();
+        self.with_sqlite(move |conn| {
+            let packet = load(conn, &packet_id)?.ok_or(CommerceError::NotFound)?;
+            let mut claims = Vec::new();
+            let mut stmt = conn.prepare(
+                "SELECT user_id, amount_minor, claimed_at FROM commerce_redpacket_claims WHERE packet_id = ?1 ORDER BY claimed_at ASC, user_id ASC",
+            )?;
+            let rows = stmt.query_map(params![&packet_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (user, amount, claimed_at) = row?;
+                claims.push(RedPacketClaim {
+                    packet_id: packet_id.clone(),
+                    user_id: user,
+                    amount: Money::from_minor(amount, packet.total.currency()),
+                    claimed_at,
+                });
+            }
+            if packet.sender_id != viewer && !claims.iter().any(|claim| claim.user_id == viewer) {
+                return Err(CommerceError::Forbidden);
+            }
+            Ok(RedPacketView { packet, claims })
+        })
+        .await
     }
 
     /// 到期红包批量退回未领份额（后台作业 `commerce.redpacket.expire`）。
@@ -373,27 +392,30 @@ impl Commerce {
     ///
     /// # Errors
     /// 选取到期清单时存储失败。
-    pub fn expire_due_red_packets(&self) -> Result<usize> {
+    pub async fn expire_due_red_packets(&self) -> Result<usize> {
         let now = self.now();
         if let Some(pg) = &self.pg {
-            return pg.expire_due_red_packets(now);
+            return pg.expire_due_red_packets(now).await;
         }
-        let due = crate::sweep::due_ids(&self.lock(), "commerce_redpackets", "active", now)?;
-        let mut guard = self.lock();
-        Ok(crate::sweep::expire_due(
-            &mut guard,
-            due,
-            now,
-            load,
-            |p: &RedPacket, now| p.status == RedPacketStatus::Active && now >= p.expires_at,
-            expire_locked,
-        ))
+        self.with_sqlite(move |conn| {
+            let due = crate::sweep::due_ids(conn, "commerce_redpackets", "active", now)?;
+            Ok(crate::sweep::expire_due(
+                conn,
+                due,
+                now,
+                load,
+                |p: &RedPacket, now| p.status == RedPacketStatus::Active && now >= p.expires_at,
+                expire_locked,
+            ))
+        })
+        .await
     }
 
-    fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    async fn is_member(&self, conversation: &str, user: &str) -> Result<bool> {
         self.ports
             .membership
             .is_member(conversation, user)
+            .await
             .map_err(|_| CommerceError::MembershipUnavailable)
     }
 
@@ -402,109 +424,121 @@ impl Commerce {
     ///
     /// 直聊形态但 user 不是双方之一时直接返回 `false`（不回退群端口），避免
     /// 把 `d-` 前缀的会话 id 误当群 id 去查群表而给出错误的"成员"结论。
-    pub(crate) fn is_conversation_member(&self, conversation: &str, user: &str) -> Result<bool> {
+    pub(crate) async fn is_conversation_member(
+        &self,
+        conversation: &str,
+        user: &str,
+    ) -> Result<bool> {
         if let Some(direct) = direct_participant(conversation, user) {
             return Ok(direct);
         }
-        self.is_member(conversation, user)
+        self.is_member(conversation, user).await
     }
+}
 
-    /// `claim_red_packet` 的事务体：幂等命中直接返回；否则在同一 `IMMEDIATE`
-    /// 事务内复核状态、处理过期/抢空、抢占份额、写领取记录并入账，最后提交。
-    ///
-    /// 过期与"抢空"会先把状态落库再以领域错误返回（与历史行为一致）；发送方
-    /// 拦截在进入本事务前由 `claim_red_packet` 完成（`sender_id` 不可变）。
-    pub(super) fn claim_in_tx(
-        &self,
-        tx: rusqlite::Transaction<'_>,
-        packet_id: &str,
-        user: &str,
-        now: i64,
-    ) -> Result<RedPacketClaim> {
-        if let Some(existing) = load_claim(&tx, packet_id, user)? {
-            return Ok(existing);
-        }
-        let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
-        // 状态表驱动：过期/领完直接拒绝，active 才继续走时间与份额校验。
-        match packet.status {
-            RedPacketStatus::Expired => return Err(CommerceError::Expired),
-            RedPacketStatus::Depleted => {
-                return Err(CommerceError::Conflict("red packet is empty".into()));
-            }
-            RedPacketStatus::Active => {}
-        }
-        if now >= packet.expires_at {
-            expire_locked(&tx, &packet, now)?;
-            tx.commit()?;
-            return Err(CommerceError::Expired);
-        }
-        let Some((_slot, amount)) = grab_share(&tx, packet_id, user, now)? else {
-            // 空红包的 depleted 标记也要落库，再以业务冲突告终。
-            tx.commit()?;
+/// `claim_red_packet` 的事务体：幂等命中直接返回；否则在同一 `IMMEDIATE`
+/// 事务内复核状态、处理过期/抢空、抢占份额、写领取记录并入账，最后提交。
+///
+/// 过期与"抢空"会先把状态落库再以领域错误返回（与历史行为一致）；发送方
+/// 拦截在进入本事务前由 `claim_red_packet` 完成（`sender_id` 不可变）。
+pub(super) fn claim_in_tx(
+    ctx: &store::SqliteCtx,
+    tx: rusqlite::Transaction<'_>,
+    packet_id: &str,
+    user: &str,
+    now: i64,
+) -> Result<RedPacketClaim> {
+    if let Some(existing) = load_claim(&tx, packet_id, user)? {
+        return Ok(existing);
+    }
+    let packet = load(&tx, packet_id)?.ok_or(CommerceError::NotFound)?;
+    // 状态表驱动：过期/领完直接拒绝，active 才继续走时间与份额校验。
+    match packet.status {
+        RedPacketStatus::Expired => return Err(CommerceError::Expired),
+        RedPacketStatus::Depleted => {
             return Err(CommerceError::Conflict("red packet is empty".into()));
-        };
-        tx.execute(
-            "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at) VALUES(?1, ?2, ?3, ?4)",
-            params![packet_id, user, amount, now],
-        )?;
-        self.post_claim(&tx, packet_id, user, amount, packet.total.currency(), now)?;
-        tx.commit()?;
-        Ok(RedPacketClaim {
-            packet_id: packet_id.to_string(),
-            user_id: user.to_string(),
-            amount: Money::from_minor(amount, packet.total.currency()),
-            claimed_at: now,
-        })
-    }
-
-    /// 领取入账：escrow → 钱包，随后把最后一次领取标成 depleted 并发事件。
-    pub(super) fn post_claim(
-        &self,
-        tx: &rusqlite::Transaction<'_>,
-        packet_id: &str,
-        user: &str,
-        amount: i64,
-        currency: Currency,
-        now: i64,
-    ) -> Result<()> {
-        let escrow = store::escrow_account("redpacket", packet_id, currency);
-        let wallet = self.ensure_wallet_conn(tx, user, currency, now)?;
-        let posting = PostingRequest::new(
-            format!("redpacket:{packet_id}:claim:{user}"),
-            "redpacket.claimed",
-            currency,
-            vec![
-                PostingLine::debit(escrow, amount),
-                PostingLine::credit(wallet, amount),
-            ],
-        )
-        .with_memo("red packet claim");
-        wxlike_ledger::post_in(tx, &posting, now)?;
-        let remaining: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NULL",
-            params![packet_id],
-            |r| r.get(0),
-        )?;
-        if remaining == 0 {
-            tx.execute(
-                "UPDATE commerce_redpackets SET status = 'depleted' WHERE id = ?1 AND status = 'active'",
-                params![packet_id],
-            )?;
         }
-        store::emit(
-            tx,
-            self.entropy(),
-            "redpacket.claimed",
-            packet_id,
-            &serde_json::json!({
-                "packet_id": packet_id,
-                "user_id": user,
-                "amount_minor": amount.to_string(),
-            }),
-            now,
-        )?;
-        Ok(())
+        RedPacketStatus::Active => {}
     }
+    if now >= packet.expires_at {
+        expire_locked(&tx, &packet, now)?;
+        tx.commit()?;
+        return Err(CommerceError::Expired);
+    }
+    let Some((_slot, amount)) = grab_share(&tx, packet_id, user, now)? else {
+        // 空红包的 depleted 标记也要落库，再以业务冲突告终。
+        tx.commit()?;
+        return Err(CommerceError::Conflict("red packet is empty".into()));
+    };
+    tx.execute(
+        "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at) VALUES(?1, ?2, ?3, ?4)",
+        params![packet_id, user, amount, now],
+    )?;
+    post_claim(
+        &tx,
+        ctx,
+        packet_id,
+        user,
+        amount,
+        packet.total.currency(),
+        now,
+    )?;
+    tx.commit()?;
+    Ok(RedPacketClaim {
+        packet_id: packet_id.to_string(),
+        user_id: user.to_string(),
+        amount: Money::from_minor(amount, packet.total.currency()),
+        claimed_at: now,
+    })
+}
+
+/// 领取入账：escrow → 钱包，随后把最后一次领取标成 depleted 并发事件。
+fn post_claim(
+    tx: &rusqlite::Transaction<'_>,
+    ctx: &store::SqliteCtx,
+    packet_id: &str,
+    user: &str,
+    amount: i64,
+    currency: Currency,
+    now: i64,
+) -> Result<()> {
+    let escrow = store::escrow_account("redpacket", packet_id, currency);
+    let wallet = store::ensure_wallet(tx, user, currency, ctx.fund_class, now)?;
+    let posting = PostingRequest::new(
+        format!("redpacket:{packet_id}:claim:{user}"),
+        "redpacket.claimed",
+        currency,
+        vec![
+            PostingLine::debit(escrow, amount),
+            PostingLine::credit(wallet, amount),
+        ],
+    )
+    .with_memo("red packet claim");
+    wxlike_ledger::post_in(tx, &posting, now)?;
+    let remaining: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM commerce_redpacket_shares WHERE packet_id = ?1 AND claimed_by IS NULL",
+        params![packet_id],
+        |r| r.get(0),
+    )?;
+    if remaining == 0 {
+        tx.execute(
+            "UPDATE commerce_redpackets SET status = 'depleted' WHERE id = ?1 AND status = 'active'",
+            params![packet_id],
+        )?;
+    }
+    store::emit(
+        tx,
+        ctx.entropy(),
+        "redpacket.claimed",
+        packet_id,
+        &serde_json::json!({
+            "packet_id": packet_id,
+            "user_id": user,
+            "amount_minor": amount.to_string(),
+        }),
+        now,
+    )?;
+    Ok(())
 }
 
 /// 落红包单并预写全部份额（份额金额已由服务端拆好）。

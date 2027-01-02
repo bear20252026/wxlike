@@ -20,6 +20,12 @@
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
+    <!-- 后台通知与 VoIP 推送：APNs alert 与 PushKit CallKit 来电。 -->
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>remote-notification</string>
+        <string>voip</string>
+    </array>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>MinimumOSVersion</key>
@@ -28,6 +34,10 @@
     <!-- 相册：选择要发送的图片（PHPicker / PhotosPicker）。文案必须真实说明用途。 -->
     <key>NSPhotoLibraryUsageDescription</key>
     <string>需要访问相册以选择并发送聊天图片。</string>
+
+    <!-- 麦克风：语音消息与 CallKit 通话音频。 -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>需要访问麦克风以录制语音消息和进行通话。</string>
 
     <!-- 相机：拍摄并发送图片。 -->
     <key>NSCameraUsageDescription</key>

@@ -2,7 +2,6 @@ use super::super::*;
 use base64::Engine as _;
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
 use tauri_plugin_dialog::DialogExt as _;
-use tauri_plugin_notification::NotificationExt as _;
 
 // Windows icacls DACL 收紧、AEAD secrets-file 读写、keyring 探针均已在 #685 迁入
 // `wxlike_client_native::secrets`（acl/vault/os 子模块）；ui 侧只保留下面的
@@ -301,20 +300,9 @@ pub fn ensure_platform_caps<R: tauri::Runtime>(app: &tauri::AppHandle<R>, core: 
 pub(crate) fn probe_platform_caps_sync<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
 ) -> PlatformCaps {
-    // 通知：插件调用成功且平台给出可用状态（Granted/Denied/Prompt）才算就绪；
-    // Err 或 PermissionState::Unsupported（平台不支持）都报 false。
-    let notifications = app
-        .notification()
-        .permission_state()
-        .map(|state| {
-            matches!(
-                state,
-                tauri::plugin::PermissionState::Granted
-                    | tauri::plugin::PermissionState::Denied
-                    | tauri::plugin::PermissionState::Prompt
-            )
-        })
-        .unwrap_or(false);
+    // 通知：桌面直连 notify-rust（Linux zbus 6.9+ / macOS mac-notification-sys /
+    // Windows WinRT），编译即具备弹出能力；权限语义与旧插件桌面实现一致为 granted。
+    let notifications = true;
 
     // 开机自启：插件 API 能返回 is_enabled 即视为就绪（无论当前是否已启用）。
     let autostart = app.autolaunch().is_enabled().is_ok();

@@ -27,6 +27,7 @@ pub mod model;
 pub mod platform;
 pub mod processing;
 pub mod store;
+mod store_pg;
 pub mod uploads;
 
 pub use access::{AccessGrant, AudiencePort, SignedAccess};
@@ -52,6 +53,7 @@ pub use processing::{
     TransformRunner,
 };
 pub use store::{LocalObjectStore, ObjectStore};
+pub use store_pg::PgObjectStore;
 pub use uploads::{CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart};
 pub use wxlike_sqlstore::PostgresPool;
 
@@ -137,33 +139,49 @@ pub struct MediaService {
     pub(crate) runner: Arc<dyn processing::TransformRunner>,
     pub(crate) cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Serializes object retirement against new references/uploads/restores.
-    /// The SQLite lock is released before filesystem work, so this guard is
+    /// The DB connection is released before filesystem work, so this guard is
     /// the one that keeps a `deleted` row from being revived or referenced in
-    /// the gap between the metadata commit and the blob unlink.
-    pub(crate) object_lifecycle: Mutex<()>,
+    /// the gap between the metadata commit and the blob unlink. It is a
+    /// `tokio` mutex so the guard can be held across async store/DB work.
+    pub(crate) object_lifecycle: tokio::sync::Mutex<()>,
     pub(crate) config: MediaConfig,
 }
 
 impl MediaService {
-    pub fn open(
+    pub async fn open(
         config: MediaConfig,
         db_path: Option<&str>,
         audience: Arc<dyn AudiencePort>,
     ) -> Result<Self> {
-        Self::from_db(config, MediaDb::open(db_path)?, audience)
+        let db = MediaDb::open(db_path).await?;
+        Self::from_db(config, db, audience)
     }
 
     /// Production backend: metadata on the shared PostgreSQL pool (`media` schema).
-    pub fn open_pg(
+    pub async fn open_pg(
         config: MediaConfig,
         pool: wxlike_sqlstore::PostgresPool,
         audience: Arc<dyn AudiencePort>,
     ) -> Result<Self> {
-        Self::from_db(config, MediaDb::from_pool(pool)?, audience)
+        let db = MediaDb::from_pool(pool.clone()).await?;
+        // PG 模式：对象字节进 `media.media_object_blob`（多实例共享），
+        // 本地上传暂存/转码工作目录仅作节点级 scratch。
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(PgObjectStore::from_pool(pool, config.object_root.clone()).await?);
+        Self::from_parts(config, db, audience, store)
     }
 
     fn from_db(config: MediaConfig, db: MediaDb, audience: Arc<dyn AudiencePort>) -> Result<Self> {
         let store = Arc::new(LocalObjectStore::new(&config.object_root)?);
+        Self::from_parts(config, db, audience, store)
+    }
+
+    fn from_parts(
+        config: MediaConfig,
+        db: MediaDb,
+        audience: Arc<dyn AudiencePort>,
+        store: Arc<dyn ObjectStore>,
+    ) -> Result<Self> {
         Ok(Self {
             db,
             store,
@@ -172,13 +190,16 @@ impl MediaService {
             keys: Arc::new(backup::NoKeyEscrow),
             runner: Arc::new(processing::FfmpegRunner::from_env()),
             cancels: Mutex::new(HashMap::new()),
-            object_lifecycle: Mutex::new(()),
+            object_lifecycle: tokio::sync::Mutex::new(()),
             config,
         })
     }
 
-    pub fn in_memory(root: impl Into<PathBuf>, audience: Arc<dyn AudiencePort>) -> Result<Self> {
-        Self::open(MediaConfig::new(root), None, audience)
+    pub async fn in_memory(
+        root: impl Into<PathBuf>,
+        audience: Arc<dyn AudiencePort>,
+    ) -> Result<Self> {
+        Self::open(MediaConfig::new(root), None, audience).await
     }
 
     pub fn with_store(mut self, store: Arc<dyn ObjectStore>) -> Self {
@@ -211,23 +232,23 @@ impl MediaService {
 
     /// Open a stored object for streaming. Authorization happens in [`access`];
     /// this is the file handle the HTTP layer turns into a bounded stream.
-    pub fn open_object(&self, object_id: &str) -> Result<Option<std::fs::File>> {
+    pub async fn open_object(&self, object_id: &str) -> Result<Option<std::fs::File>> {
         ids::validate_object_id(object_id)?;
-        self.store.open(object_id)
+        self.store.open(object_id).await
     }
 
     /// #683 平台账号导出产物：服务端生成、经 platform 单次能力 token 下载的
     /// 内容寻址字节，复用统一对象根与存储实现。不写 `media_object` 行——导出
     /// 作业元数据归 platform（`account_jobs`），下载授权由 platform 能力 token 把关。
-    pub fn put_server_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64> {
+    pub async fn put_server_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64> {
         ids::validate_object_id(key)?;
-        self.store.put_bytes(key, bytes)
+        self.store.put_bytes(key, bytes).await
     }
 
     /// 读取平台账号导出产物；不存在返回 `Ok(None)`。
-    pub fn get_server_artifact(&self, key: &str) -> Result<Option<Vec<u8>>> {
+    pub async fn get_server_artifact(&self, key: &str) -> Result<Option<Vec<u8>>> {
         ids::validate_object_id(key)?;
-        let Some(mut file) = self.store.open(key)? else {
+        let Some(mut file) = self.store.open(key).await? else {
             return Ok(None);
         };
         let mut buf = Vec::new();
@@ -239,14 +260,16 @@ impl MediaService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
 
     struct DenyAll;
 
+    #[async_trait]
     impl AudiencePort for DenyAll {
-        fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+        async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
             false
         }
-        fn may_read_group(&self, _: &str, _: &str) -> bool {
+        async fn may_read_group(&self, _: &str, _: &str) -> bool {
             false
         }
     }
@@ -263,16 +286,19 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
-    #[test]
-    fn service_opens_with_the_proposal_schema() {
+    #[tokio::test]
+    async fn service_opens_with_the_proposal_schema() {
         let dir = std::env::temp_dir().join(format!("wxlike-media-svc-{}", ids::random_hex(4)));
-        let service = MediaService::in_memory(&dir, Arc::new(DenyAll)).unwrap();
-        let c = service.db.lock();
-        let count: i64 = c
+        let service = MediaService::in_memory(&dir, Arc::new(DenyAll))
+            .await
+            .unwrap();
+        let count: i64 = service
+            .db
+            .conn()
             .query_row("SELECT COUNT(*) FROM media_object", [], |row| row.get(0))
+            .await
             .unwrap();
         assert_eq!(count, 0);
-        drop(c);
         std::fs::remove_dir_all(dir).ok();
     }
 

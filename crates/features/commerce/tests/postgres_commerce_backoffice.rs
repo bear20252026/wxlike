@@ -7,8 +7,8 @@ use wxlike_commerce::infrastructure::sandbox::SandboxProvider;
 use wxlike_commerce::testkit::{FixedEntropy, ManualClock, StaticMembership};
 use wxlike_commerce::{Commerce, CommerceConfig, Currency, Money, Ports};
 
-#[test]
-fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
+#[tokio::test]
+async fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
     let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
         return;
     };
@@ -32,24 +32,29 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
         CommerceConfig::sandbox(b"webhook-secret".to_vec()),
         ports,
     )
+    .await
     .expect("open commerce pg");
 
     let merchant = commerce
         .open_merchant(&merchant_id, "PG 测试商户", "****1234")
+        .await
         .expect("open merchant pg");
     assert_eq!(merchant.id, merchant_id);
     assert!(commerce
         .merchants()
+        .await
         .expect("list merchants pg")
         .iter()
         .any(|m| m.id == merchant_id));
 
     let card = commerce
         .issue_merchant_card(&merchant_id, "满100减10", 1000)
+        .await
         .expect("issue card pg");
     assert_eq!(
         commerce
             .merchant_cards(Some(&merchant_id))
+            .await
             .expect("cards pg")
             .len(),
         1
@@ -63,9 +68,11 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
             Money::from_minor(5_000, Currency::CNY),
             &format!("bk-{suffix}"),
         )
+        .await
         .expect("create order pg");
     commerce
         .pay_order("pg-buyer", &order.id, &format!("pay-{suffix}"))
+        .await
         .expect("pay order pg");
     let page = commerce
         .merchant_orders(&OrderQuery {
@@ -75,6 +82,7 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
             limit: 10,
             offset: 0,
         })
+        .await
         .expect("orders pg");
     assert!(
         page.rows.iter().any(|o| o.id == order.id),
@@ -88,11 +96,13 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
             limit: 10,
             offset: 0,
         })
+        .await
         .expect("scoped orders pg");
     assert!(other.rows.iter().all(|o| o.id != order.id));
 
     let redeem = commerce
         .redeem_merchant_card(&card.id, &order.id)
+        .await
         .expect("redeem card pg");
     assert_eq!(redeem.entitlement_id, card.id);
 
@@ -104,19 +114,22 @@ fn postgres_backoffice_merchant_card_order_refund_and_ledger() {
             "少发一件",
             &format!("idem-{suffix}"),
         )
+        .await
         .expect("request refund pg");
     assert_eq!(req.state, "pending");
     let approval = commerce
         .approve_merchant_refund("pg-fin", &req.id, "同意")
+        .await
         .expect("approve refund pg");
     assert_eq!(approval.request.state, "approved");
     let stored = commerce
         .merchant_refund(&req.id)
+        .await
         .expect("load refund pg")
         .unwrap();
     assert!(
         !stored.apply_ref.is_empty(),
         "退款必须经 Commerce::request_refund 真出账"
     );
-    commerce.verify_books().expect("pg books balance");
+    commerce.verify_books().await.expect("pg books balance");
 }

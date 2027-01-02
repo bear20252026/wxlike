@@ -49,7 +49,7 @@ git ls-files '*.kt' | grep -c '^apps/mobile-android/'         # 260
 # 2) 任务书所述旧路径不存在
 ls -d apps/mobile/android apps/mobile 2>/dev/null             # 均不存在
 
-# 3) 7 个候选文件是否在 HEAD 受跟踪
+# 3) 7 个候选文件是否在 HEAD 受跟踪（B3 收口后，旧壳侧加密会话存储/协调器/编解码已删除）
 git ls-files \
   'apps/mobile-android/app/src/main/java/com/wxlike/mobile/data/CoreRepository.kt' \
   'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionRefreshCoordinator.kt' \
@@ -57,7 +57,7 @@ git ls-files \
   'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionCredentialCodec.kt' \
   'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/AndroidKeyStoreSessionCrypto.kt' \
   'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/HttpSessionRefreshGateway.kt' \
-  'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/EncryptedSessionStore.kt'
+  'apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/AndroidKeystoreSecretStore.kt'
 
 # 4) 起点 commit
 git rev-parse HEAD                                             # 230a187ebc862a7f3a75ec5ed349863f75afc83c
@@ -73,39 +73,26 @@ git rev-parse HEAD                                             # 230a187ebc862a7
 
 ## 2. 七项候选文件台账（230a187 实测）
 
-| # | 任务书候选名 | 任务书声称路径（`apps/mobile/android/...`） | 230a187 实测路径（`apps/mobile-android/...`） | 状态 | 字节 | 行数 |
-|---|---|---|---|---|---:|---:|
-| 1 | `CoreRepository` | `apps/mobile/android/.../CoreRepository.kt` | `app/src/main/java/com/wxlike/mobile/data/CoreRepository.kt` | **存在** | 20,658 | 487 |
-| 2 | `SessionRefreshCoordinator` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionRefreshCoordinator.kt` | **存在** | 13,937 | 271 |
-| 3 | `SessionRestoreCoordinator` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionRestoreCoordinator.kt` | **存在** | 8,616 | 154 |
-| 4 | `SessionCredentialCodec` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionCredentialCodec.kt` | **存在** | 7,014 | 165 |
-| 5 | `AndroidKeyStoreSessionCrypto` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/AndroidKeyStoreSessionCrypto.kt` | **存在** | 6,220 | 138 |
-| 6 | `HttpSessionRefreshGateway` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/HttpSessionRefreshGateway.kt` | **存在** | 5,899 | 130 |
-| 7 | `EncryptedSessionStore` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/EncryptedSessionStore.kt` | **存在** | 5,003 | 116 |
-|  | **合计** |  |  |  | **67,347** | **1,461** |
+| # | 任务书候选名 | 任务书声称路径（`apps/mobile/android/...`） | 230a187 实测路径（`apps/mobile-android/...`） | B3 收口状态 |
+|---|---|---|---|---|
+| 1 | `CoreRepository` | `apps/mobile/android/.../CoreRepository.kt` | `app/src/main/java/com/wxlike/mobile/data/CoreRepository.kt` | 保留（活跃 data 层） |
+| 2 | `SessionRefreshCoordinator` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionRefreshCoordinator.kt` | 此前已下线 |
+| 3 | `SessionRestoreCoordinator` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionRestoreCoordinator.kt` | **B3 已删除**（旧壳侧恢复编排） |
+| 4 | `SessionCredentialCodec` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/SessionCredentialCodec.kt` | **B3 已删除**（旧壳侧凭证编解码） |
+| 5 | `AndroidKeyStoreSessionCrypto` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/AndroidKeyStoreSessionCrypto.kt` | 保留（仅留 Keystore AES-GCM 加密器） |
+| 6 | `HttpSessionRefreshGateway` | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/HttpSessionRefreshGateway.kt` | 此前已下线 |
+| 7 | 旧壳侧加密会话存储 | 同上 | `app/src/main/java/com/wxlike/mobile/core/session/` 下旧加密存储类（已删除） | **B3 已删除**；凭证只经 Rust `Secrets` seam 回调 `AndroidKeystoreSecretStore` 读写 |
 
-复跑统计命令：
-
-```bash
-wc -c -l \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/data/CoreRepository.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionRefreshCoordinator.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionRestoreCoordinator.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/SessionCredentialCodec.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/AndroidKeyStoreSessionCrypto.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/HttpSessionRefreshGateway.kt \
-  apps/mobile-android/app/src/main/java/com/wxlike/mobile/core/session/EncryptedSessionStore.kt
-# 1461 67347 total
-```
+> 230a187 基线实测合计 67,347 字节 / 1,461 行（历史台账数字，不随 B3 删除回改）。
 
 补充事实：
 
 - 这 7 个文件位于 `src/main/java/...`（Kotlin 源码目录为 `java/`，非 `kotlin/`），
   包名 `com.wxlike.mobile`，属于活跃原生壳的 data/core 层。
-- 同目录还有配套测试（`app/src/test/java/com/wxlike/mobile/core/session/` 下
-  `SessionRefreshCoordinatorTest.kt`、`SessionRestoreCoordinatorTest.kt`、
-  `SessionCredentialCodecTest.kt`、`EncryptedSessionStoreTest.kt`、
-  `LoginSessionRefreshEndToEndTest.kt` 等），CI 的 `mobile-android` 作业会真实执行
+- B3 收口后，旧壳侧加密会话存储、恢复协调器与凭证编解码及其配套单测已一并删除；
+  配套测试目录 `app/src/test/java/com/wxlike/mobile/core/session/` 现存
+  `SessionRequestRetryTest.kt`、`SessionExecutorTest.kt`、
+  `ColdStartRetrySingleFlightTest.kt` 等，CI 的 `mobile-android` 作业会真实执行
   `testDebugUnitTest` 并硬断言 `tests>0`。
 - `CoreRepository` 旁有 `CoreRepositorySplitGuardTest.kt`，说明该类已被拆分/守护，
   这可能是任务书旧清单中 `CoreRepository 38.5KB` 与当前 `20,658 字节` 不一致的原因。
@@ -117,7 +104,7 @@ wc -c -l \
 任务书称"Kotlin 逻辑层 196 KB 清单"，并内联：CoreRepository 38.5KB、
 SessionRefreshCoordinator 11.3KB、SessionRestoreCoordinator 7.6KB、
 SessionCredentialCodec 6.8KB、AndroidKeyStoreSessionCrypto 6.2KB、
-HttpSessionRefreshGateway 5.8KB、EncryptedSessionStore 4.9KB。
+HttpSessionRefreshGateway 5.8KB、旧壳侧加密会话存储 4.9KB。
 
 - 这 7 个文件在 `230a187` 的实测合计为 **67,347 字节（≈65.8 KiB / 67.3 KB 十进制）**，
   **不是 196 KB**；本台账不沿用、不编造 196 KB 这一无法在当前 main 复现的数字。

@@ -7,6 +7,7 @@
 //!
 //! 笔记走乐观锁版本；表情包走许可白名单 + 每用户安装序。
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -104,8 +105,9 @@ pub enum MessageAuthorityError {
 /// 权威仓储/依赖故障返回 `Err(MessageAuthorityError::Storage)`（服务层 → 500）。
 /// 真实实现由服务端挂载层注入（复用 history 消息读端口 + `Platform::may_read_conv`）；
 /// 未注入时默认 [`DenyMessage`]——**拒绝**消息收藏，而不是信任客户端字段。
+#[async_trait]
 pub trait MessageAuthority: Send + Sync {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,
@@ -115,8 +117,9 @@ pub trait MessageAuthority: Send + Sync {
 
 /// 默认拒绝所有消息收藏（消息权威端口未接入时的诚实降级）。
 pub struct DenyMessage;
+#[async_trait]
 impl MessageAuthority for DenyMessage {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         _viewer: &str,
         _conv: &str,
@@ -141,8 +144,9 @@ impl InMemoryMessage {
     }
 }
 
+#[async_trait]
 impl MessageAuthority for InMemoryMessage {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         viewer: &str,
         conv: &str,
@@ -261,20 +265,22 @@ pub const STICKER_MAX_PER_PACK: usize = 100;
 ///
 /// 真实实现由 G04 媒体域在服务端挂载层注入（查 `media`/`video_refs` 表）；
 /// 未注入时默认 [`DenyMedia`]——**拒绝**而非放行，避免引用他人媒体。
+#[async_trait]
 pub trait MediaAuthority: Send + Sync {
     /// 该 media 是否为 `user` 本人上传的图片。
-    fn owns_image(&self, user: &str, media_id: &str) -> bool;
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool;
     /// 媒体字节数（用于 5MiB 上限）；查不到返回 `None`。
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64>;
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64>;
 }
 
 /// 默认拒绝所有媒体引用（G04 未接入时的诚实降级）。
 pub struct DenyMedia;
+#[async_trait]
 impl MediaAuthority for DenyMedia {
-    fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
-    fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         None
     }
 }
@@ -285,11 +291,12 @@ pub struct InMemoryMedia {
     pub owned: std::collections::HashMap<String, String>,
     pub sizes: std::collections::HashMap<String, u64>,
 }
+#[async_trait]
 impl MediaAuthority for InMemoryMedia {
-    fn owns_image(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool {
         self.owned.get(media_id).map(String::as_str) == Some(user)
     }
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
         self.sizes.get(media_id).copied()
     }
 }

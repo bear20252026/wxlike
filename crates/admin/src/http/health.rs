@@ -6,8 +6,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
-use crate::offload::offload;
-
 use super::Shared;
 
 #[derive(Serialize)]
@@ -27,17 +25,11 @@ struct Health {
 pub(super) async fn health(State(app): State<Shared>) -> Response {
     // 缺表查询失败本身就是必须暴露的事实，不能当"没有缺表"。
     // 查库段进阻塞池（ADR-28）；健康面不抛错，失败折成可见文案。
-    let probe = app.clone();
-    let (missing, accounts_present) = offload(move || {
-        let missing = match probe.read.missing_tables() {
-            Ok(v) => v,
-            Err(err) => vec![format!("<查询失败: {err}>")],
-        };
-        let accounts_present = probe.accounts.has_any_account().unwrap_or(false);
-        Ok((missing, accounts_present))
-    })
-    .await
-    .unwrap_or_else(|_| (vec!["<阻塞池任务异常结束>".to_string()], false));
+    let missing = match app.read.missing_tables().await {
+        Ok(v) => v,
+        Err(err) => vec![format!("<查询失败: {err}>")],
+    };
+    let accounts_present = app.accounts.has_any_account().await.unwrap_or(false);
     let body = Health {
         ok: missing.is_empty(),
         version: env!("CARGO_PKG_VERSION"),

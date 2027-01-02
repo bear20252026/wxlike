@@ -12,15 +12,15 @@ use crate::Platform;
 /// async（频道 append / 话题 head_seq 走 `MessageStorePort`）；其余八条仍同步。
 #[async_trait::async_trait]
 pub trait CommunityOps {
-    fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool>;
-    fn effective_channel_role(
+    async fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool>;
+    async fn effective_channel_role(
         &self,
         channel: &str,
         user: &str,
     ) -> Result<Option<crate::ChannelRole>>;
-    fn create_community(&self, owner: &str, name: &str, member_limit: i64) -> Result<String>;
-    fn join_community(&self, community: &str, user: &str) -> Result<&'static str>;
-    fn create_channel(
+    async fn create_community(&self, owner: &str, name: &str, member_limit: i64) -> Result<String>;
+    async fn join_community(&self, community: &str, user: &str) -> Result<&'static str>;
+    async fn create_channel(
         &self,
         community: &str,
         actor: &str,
@@ -34,8 +34,9 @@ pub trait CommunityOps {
         type_id: &str,
         text: &str,
     ) -> Result<(u64, String)>;
-    fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<crate::ChannelRoleRow>>;
-    fn set_channel_role(
+    async fn channel_roles(&self, channel: &str, actor: &str)
+        -> Result<Vec<crate::ChannelRoleRow>>;
+    async fn set_channel_role(
         &self,
         channel: &str,
         actor: &str,
@@ -49,39 +50,39 @@ pub trait CommunityOps {
         root_seq: i64,
         title: &str,
     ) -> Result<String>;
-    fn thread_fanout(&self, thread: &str) -> Result<Vec<String>>;
+    async fn thread_fanout(&self, thread: &str) -> Result<Vec<String>>;
 }
 
 #[async_trait::async_trait]
 impl CommunityOps for Platform {
-    fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool> {
-        Platform::channel_send_allowed(self, channel, user)
+    async fn channel_send_allowed(&self, channel: &str, user: &str) -> Result<bool> {
+        Platform::channel_send_allowed(self, channel, user).await
     }
 
-    fn effective_channel_role(
+    async fn effective_channel_role(
         &self,
         channel: &str,
         user: &str,
     ) -> Result<Option<crate::ChannelRole>> {
-        Platform::effective_channel_role(self, channel, user)
+        Platform::effective_channel_role(self, channel, user).await
     }
 
-    fn create_community(&self, owner: &str, name: &str, member_limit: i64) -> Result<String> {
-        Platform::create_community(self, owner, name, member_limit)
+    async fn create_community(&self, owner: &str, name: &str, member_limit: i64) -> Result<String> {
+        Platform::create_community(self, owner, name, member_limit).await
     }
 
-    fn join_community(&self, community: &str, user: &str) -> Result<&'static str> {
-        Platform::join_community(self, community, user)
+    async fn join_community(&self, community: &str, user: &str) -> Result<&'static str> {
+        Platform::join_community(self, community, user).await
     }
 
-    fn create_channel(
+    async fn create_channel(
         &self,
         community: &str,
         actor: &str,
         name: &str,
         kind: &str,
     ) -> Result<String> {
-        Platform::create_channel(self, community, actor, name, kind)
+        Platform::create_channel(self, community, actor, name, kind).await
     }
 
     async fn send_channel_message(
@@ -94,18 +95,22 @@ impl CommunityOps for Platform {
         Platform::send_channel_message(self, channel, actor, type_id, text).await
     }
 
-    fn channel_roles(&self, channel: &str, actor: &str) -> Result<Vec<crate::ChannelRoleRow>> {
-        Platform::channel_roles(self, channel, actor)
+    async fn channel_roles(
+        &self,
+        channel: &str,
+        actor: &str,
+    ) -> Result<Vec<crate::ChannelRoleRow>> {
+        Platform::channel_roles(self, channel, actor).await
     }
 
-    fn set_channel_role(
+    async fn set_channel_role(
         &self,
         channel: &str,
         actor: &str,
         target: &str,
         role: &str,
     ) -> Result<crate::ChannelRole> {
-        Platform::set_channel_role(self, channel, actor, target, role)
+        Platform::set_channel_role(self, channel, actor, target, role).await
     }
 
     async fn create_thread(
@@ -118,8 +123,8 @@ impl CommunityOps for Platform {
         Platform::create_thread(self, channel, actor, root_seq, title).await
     }
 
-    fn thread_fanout(&self, thread: &str) -> Result<Vec<String>> {
-        Platform::thread_fanout(self, thread)
+    async fn thread_fanout(&self, thread: &str) -> Result<Vec<String>> {
+        Platform::thread_fanout(self, thread).await
     }
 }
 

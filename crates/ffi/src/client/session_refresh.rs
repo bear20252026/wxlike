@@ -388,10 +388,13 @@ impl WxlikeClient {
             } else {
                 None
             });
+            // 注入 OS 密钥端口时自动覆盖落盘轮换后的新三元组；失败只记录原因不阻断内存会话。
+            self.persist_session_secret_locked();
         }
         if outcome.requires_logout() {
             // 服务端明确拒绝：与 clear_token 同口径清 access/refresh/expires 并置离线。
             self.clear_access_credentials_locked();
+            self.delete_session_secret_locked();
         }
         self.map_outcome(outcome)
     }
@@ -413,9 +416,13 @@ impl WxlikeClient {
     /// std::sync::Mutex 不可重入导致的同线程二次加锁自死锁。
     ///
     /// 锁序（单向，无反向加锁环）：gate → token/refresh/expires/my_id/wake 字段锁、
-    /// gate → send_lock（outbox 清理）、gate → cache/outbox 内部连接锁。发送路径持有
-    /// send_lock 时不获取 gate，故 gate→send_lock 不会与发送路径形成死锁环。
-    fn commit_session_change_locked(&self, change: &SessionMutation) -> Result<(), WxlikeError> {
+    /// gate → send_sessions 写屏障（outbox 清理）、gate → cache/outbox 内部连接锁。
+    /// 发送路径先持 send_sessions 读屏障、再拿按任务发送闸，全程不获取 gate；
+    /// 故 gate→写屏障不会与发送路径形成死锁环。
+    pub(super) fn commit_session_change_locked(
+        &self,
+        change: &SessionMutation,
+    ) -> Result<(), WxlikeError> {
         // 1) 内核状态转换：会话代数 +1，并按变更类型中止在途续期、唤醒 follower
         //    （begin_session_change_locked 内部 notify_all）。旧 leader 写回前会复核 epoch/所有权。
         let _receipt = self.refresh.begin_session_change_locked(change);
@@ -438,6 +445,7 @@ impl WxlikeClient {
                     *expires_at_ms,
                     user_id.as_deref(),
                 );
+                self.persist_session_secret_locked();
             }
             SessionMutation::InjectAccess { access } => {
                 // 既有 set_token 语义：仅覆盖 access；refresh/expires/my_id/online 不动。
@@ -454,11 +462,13 @@ impl WxlikeClient {
                 self.set_token_memory(Some(access.clone()));
                 self.set_refresh_token_memory(refresh.clone());
                 self.set_expires_at_memory(*expires_at_ms);
+                self.persist_session_secret_locked();
             }
             SessionMutation::ClearAccess => {
                 // 与登出同口径中止在途 refresh；清掉不应残留的 refresh/expires/online，
                 // 但审慎保留 my_id（clear_token 既有契约不清身份，session() 仍以 token 判定 signed_in）。
                 self.clear_access_credentials_locked();
+                self.delete_session_secret_locked();
             }
             SessionMutation::Logout => {
                 // 3a) 内存凭证 + my_id 先清（与 leader 写回 apply_refresh_outcome 互斥）。
@@ -467,10 +477,11 @@ impl WxlikeClient {
                 // 3b) 本地 DB 与发件箱清理收敛进同一临界区：与 Login 的 set_meta 被 gate 串行，
                 // 不会出现"wipe 之后 Login 才提交内存"或"Login 写 meta 后被 wipe 删掉"的交错。
                 self.cache.wipe()?;
-                // 持发送锁全量清空：与补发/用户发送互斥，避免 clear_all 与发送并发。
+                // 持会话写屏障全量清空：等待在飞发送/补发结束并挡住新发送，
+                // 避免 clear_all 与发送并发；不同会话的正常发送只持读屏障可并发。
                 let _sending = self
-                    .send_lock
-                    .lock()
+                    .send_sessions
+                    .write()
                     .unwrap_or_else(PoisonError::into_inner);
                 self.outbox
                     .clear_all()
@@ -479,6 +490,7 @@ impl WxlikeClient {
                 // （等价原 logout 尾部 set_my_id("") 的落盘部分；此处直接写 cache，
                 // 不再调用 set_my_id，避免在已持 my_id 字段锁语义下重复加锁）。
                 self.cache.set_meta("user_id", "")?;
+                self.delete_session_secret_locked();
             }
         }
         Ok(())

@@ -62,7 +62,7 @@ pub struct ConsentRecordInput<'a> {
 }
 
 /// 端口版 `record`：`ON CONFLICT DO NOTHING` 在 SQLite / PG 上同一语义。
-pub fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
+pub async fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
     input: &ConsentRecordInput<'_>,
 ) -> Result<ConsentReceipt> {
@@ -91,12 +91,15 @@ pub fn record_with<E: crate::sqlport::SqlExec + ?Sized>(
             SqlParam::Int(now),
             SqlParam::Text(ip_hash.to_string()),
         ],
-    )?;
-    latest_of_with(exec, user_id, doc, Some(version))?.ok_or(IdError::NotFound("consent receipt"))
+    )
+    .await?;
+    latest_of_with(exec, user_id, doc, Some(version))
+        .await?
+        .ok_or(IdError::NotFound("consent receipt"))
 }
 
 /// 端口版 `latest`。
-pub fn latest_with<E: crate::sqlport::SqlExec + ?Sized>(
+pub async fn latest_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     doc: &str,
@@ -104,10 +107,10 @@ pub fn latest_with<E: crate::sqlport::SqlExec + ?Sized>(
     if !DOCS.contains(&doc) {
         return Err(IdError::BadInput("doc"));
     }
-    latest_of_with(exec, user_id, doc, None)
+    latest_of_with(exec, user_id, doc, None).await
 }
 
-fn latest_of_with<E: crate::sqlport::SqlExec + ?Sized>(
+async fn latest_of_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     doc: &str,
@@ -133,19 +136,21 @@ fn latest_of_with<E: crate::sqlport::SqlExec + ?Sized>(
             ],
         ),
     };
-    let Some(row) = exec.query(
-        sql,
-        &params,
-        &[
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Text,
-            ColKind::Int,
-        ],
-    )?
+    let Some(row) = exec
+        .query(
+            sql,
+            &params,
+            &[
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Text,
+                ColKind::Int,
+            ],
+        )
+        .await?
     else {
         return Ok(None);
     };
@@ -176,21 +181,23 @@ fn int(value: Option<crate::sqlport::SqlValue>) -> Result<i64> {
 }
 
 /// 端口版 `has_accepted`。
-pub fn has_accepted_with<E: crate::sqlport::SqlExec + ?Sized>(
+pub async fn has_accepted_with<E: crate::sqlport::SqlExec + ?Sized>(
     exec: &E,
     user_id: &str,
     doc: &str,
     required: &str,
 ) -> Result<bool> {
     use crate::sqlport::{ColKind, SqlParam};
-    let rows = exec.query_many(
-        "SELECT version FROM identity_consent WHERE user_id = ?1 AND doc = ?2",
-        &[
-            SqlParam::Text(user_id.to_string()),
-            SqlParam::Text(doc.to_string()),
-        ],
-        &[ColKind::Text],
-    )?;
+    let rows = exec
+        .query_many(
+            "SELECT version FROM identity_consent WHERE user_id = ?1 AND doc = ?2",
+            &[
+                SqlParam::Text(user_id.to_string()),
+                SqlParam::Text(doc.to_string()),
+            ],
+            &[ColKind::Text],
+        )
+        .await?;
     let mut accepted = false;
     for row in rows {
         let mut it = row.into_iter();
@@ -236,8 +243,8 @@ mod tests {
     use super::*;
     use crate::testing::db;
 
-    #[test]
-    fn record_is_idempotent() {
+    #[tokio::test]
+    async fn record_is_idempotent() {
         let conn = db();
         let a = record_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -251,6 +258,7 @@ mod tests {
                 now: 1_000,
             },
         )
+        .await
         .unwrap();
         let b = record_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -264,11 +272,13 @@ mod tests {
                 now: 2_000,
             },
         )
+        .await
         .unwrap();
         assert_eq!(a.id, b.id, "同一版本重复提交必须返回同一条");
         assert_eq!(a.agreed_at, 1_000, "首次同意时间不被覆盖");
         assert_eq!(
             latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "terms")
+                .await
                 .unwrap()
                 .unwrap()
                 .id,
@@ -276,8 +286,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn version_upgrade_keeps_history_and_gates() {
+    #[tokio::test]
+    async fn version_upgrade_keeps_history_and_gates() {
         let conn = db();
         record_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -291,12 +301,17 @@ mod tests {
                 now: 1_000,
             },
         )
+        .await
         .unwrap();
         assert!(
-            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.0").unwrap()
+            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.0")
+                .await
+                .unwrap()
         );
         assert!(
-            !has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1").unwrap()
+            !has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1")
+                .await
+                .unwrap()
         );
         record_with(
             &crate::sqlport::SqliteExec(&conn),
@@ -310,9 +325,12 @@ mod tests {
                 now: 2_000,
             },
         )
+        .await
         .unwrap();
         assert!(
-            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1").unwrap()
+            has_accepted_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy", "1.1")
+                .await
+                .unwrap()
         );
         let rows: i64 = conn
             .query_row("SELECT COUNT(*) FROM identity_consent", [], |r| r.get(0))
@@ -320,6 +338,7 @@ mod tests {
         assert_eq!(rows, 2, "历史版本必须保留");
         assert!(
             latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "privacy")
+                .await
                 .unwrap()
                 .unwrap()
                 .version
@@ -327,19 +346,20 @@ mod tests {
         );
     }
 
-    #[test]
-    fn dotted_compare_is_numeric_not_lexicographic() {
+    #[tokio::test]
+    async fn dotted_compare_is_numeric_not_lexicographic() {
         assert!(version_at_least("1.10", "1.9").unwrap());
         assert!(!version_at_least("1.9", "1.10").unwrap());
         assert!(version_at_least("2", "1.99").unwrap());
         assert!(version_at_least("1.0.0", "1").unwrap());
     }
 
-    #[test]
-    fn empty_and_bad_input() {
+    #[tokio::test]
+    async fn empty_and_bad_input() {
         let conn = db();
         assert!(
             latest_with(&crate::sqlport::SqliteExec(&conn), "u1", "terms")
+                .await
                 .unwrap()
                 .is_none()
         );
@@ -355,7 +375,8 @@ mod tests {
                     ip_hash: "",
                     now: 1,
                 },
-            ),
+            )
+            .await,
             Err(IdError::BadInput("doc"))
         ));
         assert!(matches!(
@@ -370,7 +391,8 @@ mod tests {
                     ip_hash: "",
                     now: 1,
                 },
-            ),
+            )
+            .await,
             Err(IdError::BadInput("version"))
         ));
         assert!(matches!(
@@ -385,7 +407,8 @@ mod tests {
                     ip_hash: "",
                     now: 1,
                 },
-            ),
+            )
+            .await,
             Err(IdError::BadInput("purpose"))
         ));
     }

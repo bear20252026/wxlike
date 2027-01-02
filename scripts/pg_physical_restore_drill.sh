@@ -162,14 +162,14 @@ RTO_SECONDS=$(( (REC_READY_MS - REC_START_MS) / 1000 ))
 log "restored instance ready on $REC_PORT in RTO=${RTO_SECONDS}s"
 
 # 6. 恢复实例一致性查询
-rec_psql() { "$PSQL" -X -At -h 127.0.0.1 -p "$REC_PORT" -U "$PGUSER" -d "$SRC_DB" "$@"; }
-REC_TABLE_COUNT="$(rec_psql -c "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
-REC_DEMO_COUNT="$(rec_psql -c 'SELECT count(*) FROM restore_demo;')"
-REC_WALLET_SUM="$(rec_psql -c 'SELECT COALESCE(sum(balance),0) FROM restore_wallet;')"
-REC_ENTRY_SUM="$(rec_psql -c 'SELECT COALESCE(sum(amount_minor),0) FROM restore_entry;')"
-REC_ENTRY_COUNT="$(rec_psql -c 'SELECT count(*) FROM restore_entry;')"
+rec_psql() { "$PSQL" -X -At -h 127.0.0.1 -p "$REC_PORT" -U "$PGUSER" -d "$SRC_DB" -c "$1"; }
+REC_TABLE_COUNT="$(rec_psql "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")"
+REC_DEMO_COUNT="$(rec_psql 'SELECT count(*) FROM restore_demo;')"
+REC_WALLET_SUM="$(rec_psql 'SELECT COALESCE(sum(balance),0) FROM restore_wallet;')"
+REC_ENTRY_SUM="$(rec_psql 'SELECT COALESCE(sum(amount_minor),0) FROM restore_entry;')"
+REC_ENTRY_COUNT="$(rec_psql 'SELECT count(*) FROM restore_entry;')"
 REC_UNBALANCED="$(rec_psql "SELECT count(*) FROM (SELECT (id-1)/2 AS j FROM restore_entry GROUP BY (id-1)/2 HAVING sum(amount_minor)<>0) z;")"
-REC_TAIL_PRESENT="$(rec_psql -c "SELECT count(*) FROM restore_demo WHERE id=9999;")"
+REC_TAIL_PRESENT="$(rec_psql "SELECT count(*) FROM restore_demo WHERE id=9999;")"
 log "restored: tables=$REC_TABLE_COUNT demo=$REC_DEMO_COUNT wallet_sum=$REC_WALLET_SUM entry_sum=$REC_ENTRY_SUM unbalanced=$REC_UNBALANCED tail_present=$REC_TAIL_PRESENT"
 
 # 7. 停恢复实例

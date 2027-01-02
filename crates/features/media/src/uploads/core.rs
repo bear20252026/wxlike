@@ -196,14 +196,14 @@ struct InsertUploadRowInput<'a> {
 }
 
 impl MediaService {
-    pub fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
+    pub async fn upload_start(&self, owner_id: &str, req: UploadStart) -> Result<UploadSession> {
         let name = ids::validate_name(&req.name)?;
         let mime = ids::validate_mime(&req.mime)?;
         ids::validate_declared_digest(&req.digest)?;
         validate_voice_upload_meta(req.purpose, req.duration_ms, req.waveform.as_deref())?;
         let cap = purpose_cap(req.purpose, self.config.max_object_bytes);
         validate_start_size(req.size, cap, self.config.max_user_bytes)?;
-        self.check_upload_quota(owner_id, req.size)?;
+        self.check_upload_quota(owner_id, req.size).await?;
         let now = now_ms();
         let upload_id = ids::opaque_id("up");
         let chunk_size = self.config.max_chunk_bytes.max(1);
@@ -220,13 +220,15 @@ impl MediaService {
             chunk_size,
             expires_at,
             now,
-        })?;
-        self.attach_if_instant(owner_id, &upload_id, &declared, req.size)?;
-        self.upload_status(owner_id, &upload_id)
+        })
+        .await?;
+        self.attach_if_instant(owner_id, &upload_id, &declared, req.size)
+            .await?;
+        self.upload_status(owner_id, &upload_id).await
     }
 
     /// 落一条 `open` 状态的上传会话行；`offset` 初始为 0、`object_id` 为 NULL。
-    fn insert_upload_row(&self, input: &InsertUploadRowInput<'_>) -> Result<()> {
+    async fn insert_upload_row(&self, input: &InsertUploadRowInput<'_>) -> Result<()> {
         let InsertUploadRowInput {
             owner_id,
             upload_id,
@@ -239,22 +241,24 @@ impl MediaService {
             expires_at,
             now,
         } = *input;
-        let c = self.db.lock();
-        c.execute(
-            "INSERT INTO media_upload (upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", chunk_size, status, object_id, expires_at, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
-            params![
-                upload_id,
-                owner_id,
-                purpose,
-                name,
-                mime,
-                size as i64,
-                declared_digest,
-                chunk_size as i64,
-                expires_at,
-                now
-            ],
-        )?;
+        self.db
+            .conn()
+            .execute(
+                "INSERT INTO media_upload (upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", chunk_size, status, object_id, expires_at, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
+                params![
+                    upload_id,
+                    owner_id,
+                    purpose,
+                    name,
+                    mime,
+                    size as i64,
+                    declared_digest,
+                    chunk_size as i64,
+                    expires_at,
+                    now
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -266,21 +270,21 @@ impl MediaService {
     /// 这个对象。任何一条不满足就退回正常上传路径——宁可多传一次，也不能把引用挂到
     /// 取不出字节的行上。第二个上传者不会新增 `media_object` 行（`ON CONFLICT DO NOTHING`
     /// 保留首次的 owner 与 mime），只多一条 `media_ref` 与一行 `media_file`。
-    fn attach_if_instant(
+    async fn attach_if_instant(
         &self,
         owner_id: &str,
         upload_id: &str,
         digest: &str,
         size: u64,
     ) -> Result<()> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let Some(record) = object_by_id_conn(&self.db.lock(), digest)? else {
+        let record = object_by_id_conn(&self.db.conn(), digest).await?;
+        let Some(record) = record else {
             return Ok(());
         };
-        if record.status != "ready" || record.size != size || self.store.size(digest)?.is_none() {
+        if record.status != "ready"
+            || record.size != size
+            || self.store.size(digest).await?.is_none()
+        {
             return Ok(());
         }
         // 秒传不能仅凭 sha256+size 就给新上传者挂可读引用：摘要与大小是可被
@@ -288,24 +292,28 @@ impl MediaService {
         // 该既有对象有读权限（属主，或既有 audience 引用授权）。未授权的跨用户
         // 命中退回正常分片上传，由调用方实际上传字节完成持有证明；授权判定本身的
         // 意外错误（如 DB 故障）继续上抛，绝不静默当成"无权限"。
-        match self.authorize_read(owner_id, digest) {
+        match self.authorize_read(owner_id, digest).await {
             Ok(_grant) => {}
             Err(MediaError::Forbidden) | Err(MediaError::NotFound) => return Ok(()),
             Err(other) => return Err(other),
         }
-        let row = self.upload_row(owner_id, upload_id)?;
-        self.finish_upload_locked(&row, digest, size).map(|_| ())
+        let _lifecycle = self.object_lifecycle.lock().await;
+        let row = self.upload_row(owner_id, upload_id).await?;
+        self.finish_upload_locked(&row, digest, size)
+            .await
+            .map(|_| ())
     }
 
-    fn check_upload_quota(&self, owner_id: &str, incoming: u64) -> Result<()> {
-        let used: i64 = {
-            let c = self.db.lock();
-            c.query_row(
+    async fn check_upload_quota(&self, owner_id: &str, incoming: u64) -> Result<()> {
+        let used: i64 = self
+            .db
+            .conn()
+            .query_row(
                 "SELECT CAST((SELECT COALESCE(SUM(size), 0) FROM media_object WHERE owner = ?1 AND status = 'ready') + (SELECT COALESCE(SUM(declared_size), 0) FROM media_upload WHERE owner = ?1 AND status = 'open') AS BIGINT)",
                 params![owner_id],
                 |row| row.get(0),
-            )?
-        };
+            )
+            .await?;
         let total = (used.max(0) as u64).saturating_add(incoming);
         if total > self.config.max_user_bytes {
             return Err(MediaError::QuotaExceeded);
@@ -313,49 +321,51 @@ impl MediaService {
         Ok(())
     }
 
-    fn upload_row(&self, owner_id: &str, upload_id: &str) -> Result<UploadRow> {
-        let row = {
-            let c = self.db.lock();
-            c.query_row(
+    async fn upload_row(&self, owner_id: &str, upload_id: &str) -> Result<UploadRow> {
+        let row = self
+            .db
+            .conn()
+            .query_row(
                 "SELECT upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", chunk_size, status, object_id, expires_at FROM media_upload WHERE upload_id = ?1",
                 params![upload_id],
                 row_from_sql,
             )
-            .optional()?
-        };
+            .await
+            .optional()?;
         match row {
             Some(row) if row.owner == owner_id => Ok(row),
             _ => Err(MediaError::NotFound),
         }
     }
 
-    pub fn upload_status(&self, owner_id: &str, upload_id: &str) -> Result<UploadSession> {
-        let mut row = self.upload_row(owner_id, upload_id)?;
-        self.expire_if_needed(&mut row, now_ms())?;
+    pub async fn upload_status(&self, owner_id: &str, upload_id: &str) -> Result<UploadSession> {
+        let mut row = self.upload_row(owner_id, upload_id).await?;
+        self.expire_if_needed(&mut row, now_ms()).await?;
         Ok(session_of(row))
     }
 
-    fn expire_if_needed(&self, row: &mut UploadRow, now: i64) -> Result<()> {
+    async fn expire_if_needed(&self, row: &mut UploadRow, now: i64) -> Result<()> {
         if row.status == UploadStatus::Open && row.expires_at < now {
-            self.mark_closed(&row.upload_id, UploadStatus::Expired, now)?;
+            self.mark_closed(&row.upload_id, UploadStatus::Expired, now)
+                .await?;
             row.status = UploadStatus::Expired;
         }
         Ok(())
     }
 
-    fn mark_closed(&self, upload_id: &str, status: UploadStatus, now: i64) -> Result<()> {
-        {
-            let c = self.db.lock();
-            c.execute(
+    async fn mark_closed(&self, upload_id: &str, status: UploadStatus, now: i64) -> Result<()> {
+        self.db
+            .conn()
+            .execute(
                 "UPDATE media_upload SET status = ?1, updated_at = ?2 WHERE upload_id = ?3",
                 params![status.as_str(), now, upload_id],
-            )?;
-        }
+            )
+            .await?;
         std::fs::remove_file(self.store.upload_path(upload_id)).ok();
         Ok(())
     }
 
-    pub fn upload_chunk(
+    pub async fn upload_chunk(
         &self,
         owner_id: &str,
         upload_id: &str,
@@ -363,9 +373,9 @@ impl MediaService {
         bytes: &[u8],
         declared_digest: Option<&str>,
     ) -> Result<UploadProgress> {
-        let mut row = self.upload_row(owner_id, upload_id)?;
+        let mut row = self.upload_row(owner_id, upload_id).await?;
         let now = now_ms();
-        self.expire_if_needed(&mut row, now)?;
+        self.expire_if_needed(&mut row, now).await?;
         if row.status != UploadStatus::Open {
             return Err(MediaError::Gone("upload is no longer open".into()));
         }
@@ -375,12 +385,16 @@ impl MediaService {
                 return Err(MediaError::Tampered("chunk digest mismatch".into()));
             }
         }
-        if let Some(progress) = self.replay_chunk(&row, offset, bytes.len() as u64, &digest)? {
+        if let Some(progress) = self
+            .replay_chunk(&row, offset, bytes.len() as u64, &digest)
+            .await?
+        {
             return Ok(progress);
         }
         self.validate_chunk_span(&row, offset, bytes.len() as u64)?;
         self.write_chunk(&row.upload_id, offset, bytes)?;
-        self.record_chunk(&row, offset, bytes.len() as u64, &digest, now)?;
+        self.record_chunk(&row, offset, bytes.len() as u64, &digest, now)
+            .await?;
         Ok(UploadProgress {
             upload_id: row.upload_id,
             offset: offset + bytes.len() as u64,
@@ -389,7 +403,7 @@ impl MediaService {
         })
     }
 
-    fn replay_chunk(
+    async fn replay_chunk(
         &self,
         row: &UploadRow,
         offset: u64,
@@ -399,15 +413,16 @@ impl MediaService {
         if offset >= row.offset {
             return Ok(None);
         }
-        let existing: Option<(i64, String)> = {
-            let c = self.db.lock();
-            c.query_row(
+        let existing: Option<(i64, String)> = self
+            .db
+            .conn()
+            .query_row(
                 "SELECT len, digest FROM media_upload_chunk WHERE upload_id = ?1 AND chunk_off = ?2",
                 params![row.upload_id, offset as i64],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?
-        };
+            .await
+            .optional()?;
         match existing {
             Some((stored_len, stored_digest))
                 if stored_len.max(0) as u64 == len && stored_digest == digest =>
@@ -457,7 +472,7 @@ impl MediaService {
         Ok(())
     }
 
-    fn record_chunk(
+    async fn record_chunk(
         &self,
         row: &UploadRow,
         offset: u64,
@@ -465,45 +480,50 @@ impl MediaService {
         digest: &str,
         now: i64,
     ) -> Result<()> {
-        let c = self.db.lock();
-        let inserted = c.execute(
-            "INSERT OR IGNORE INTO media_upload_chunk
+        let conn = self.db.conn();
+        let inserted = conn
+            .execute(
+                "INSERT OR IGNORE INTO media_upload_chunk
              (upload_id, chunk_off, len, digest, received_at) VALUES(?1, ?2, ?3, ?4, ?5)",
-            params![row.upload_id, offset as i64, len as i64, digest, now],
-        )?;
+                params![row.upload_id, offset as i64, len as i64, digest, now],
+            )
+            .await?;
         if inserted == 0 {
             return Err(MediaError::conflict("chunk already recorded"));
         }
-        let moved = c.execute(
-            "UPDATE media_upload SET \"offset\" = ?1, updated_at = ?2 WHERE upload_id = ?3 AND \"offset\" = ?4 AND status = 'open'",
-            params![(offset + len) as i64, now, row.upload_id, row.offset as i64],
-        )?;
+        let moved = conn
+            .execute(
+                "UPDATE media_upload SET \"offset\" = ?1, updated_at = ?2 WHERE upload_id = ?3 AND \"offset\" = ?4 AND status = 'open'",
+                params![(offset + len) as i64, now, row.upload_id, row.offset as i64],
+            )
+            .await?;
         if moved == 0 {
             return Err(MediaError::conflict("upload offset moved concurrently"));
         }
         Ok(())
     }
 
-    pub fn upload_cancel(&self, owner_id: &str, upload_id: &str) -> Result<UploadSession> {
-        let mut row = self.upload_row(owner_id, upload_id)?;
+    pub async fn upload_cancel(&self, owner_id: &str, upload_id: &str) -> Result<UploadSession> {
+        let mut row = self.upload_row(owner_id, upload_id).await?;
         let now = now_ms();
         if row.status == UploadStatus::Open {
-            self.mark_closed(upload_id, UploadStatus::Canceled, now)?;
+            self.mark_closed(upload_id, UploadStatus::Canceled, now)
+                .await?;
             row.status = UploadStatus::Canceled;
         }
         Ok(session_of(row))
     }
 
-    pub fn upload_complete(
+    pub async fn upload_complete(
         &self,
         owner_id: &str,
         upload_id: &str,
         declared_digest: Option<&str>,
     ) -> Result<CompletedUpload> {
-        let mut row = self.upload_row(owner_id, upload_id)?;
-        self.expire_if_needed(&mut row, now_ms())?;
+        let mut row = self.upload_row(owner_id, upload_id).await?;
+        self.expire_if_needed(&mut row, now_ms()).await?;
         if row.status == UploadStatus::Completed {
-            return self.completed_upload(&row);
+            return self.completed_upload(&row).await;
         }
         if row.status != UploadStatus::Open {
             return Err(MediaError::Gone("upload is no longer open".into()));
@@ -527,17 +547,18 @@ impl MediaService {
         if size != row.declared_size {
             return Err(MediaError::Tampered("staged size mismatch".into()));
         }
-        let existed = self.store.size(&computed)?.is_some() && self.object_exists(&computed)?;
-        self.store.put_file(&computed, &temp)?;
-        let file_id = self.finish_upload(&row, &computed, size)?;
+        let existed =
+            self.store.size(&computed).await?.is_some() && self.object_exists(&computed).await?;
+        self.store.put_file(&computed, &temp).await?;
+        let file_id = self.finish_upload(&row, &computed, size).await?;
         std::fs::remove_file(&temp).ok();
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "DELETE FROM media_upload_chunk WHERE upload_id = ?1",
                 params![upload_id],
-            )?;
-        }
+            )
+            .await?;
         Ok(CompletedUpload {
             object_id: computed.clone(),
             file_id,
@@ -559,24 +580,23 @@ impl MediaService {
         Ok(value)
     }
 
-    pub(crate) fn object_exists(&self, object_id: &str) -> Result<bool> {
-        Ok(object_by_id_conn(&self.db.lock(), object_id)?.is_some_and(|object| object.ready()))
+    pub(crate) async fn object_exists(&self, object_id: &str) -> Result<bool> {
+        Ok(object_by_id_conn(&self.db.conn(), object_id)
+            .await?
+            .is_some_and(|object| object.ready()))
     }
 
-    fn finish_upload(&self, row: &UploadRow, object_id: &str, size: u64) -> Result<String> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        self.finish_upload_locked(row, object_id, size)
+    async fn finish_upload(&self, row: &UploadRow, object_id: &str, size: u64) -> Result<String> {
+        let _lifecycle = self.object_lifecycle.lock().await;
+        self.finish_upload_locked(row, object_id, size).await
     }
 
-    fn completed_upload(&self, row: &UploadRow) -> Result<CompletedUpload> {
+    async fn completed_upload(&self, row: &UploadRow) -> Result<CompletedUpload> {
         let object_id = row
             .object_id
             .clone()
             .ok_or_else(|| MediaError::internal("completed upload lacks object"))?;
-        let object = self.object(&object_id)?;
+        let object = self.object(&object_id).await?;
         Ok(CompletedUpload {
             object_id,
             file_id: format!("file_{}", row.upload_id),
@@ -589,17 +609,16 @@ impl MediaService {
 
     /// Expire open sessions and delete their staging files. Returns how many
     /// sessions were closed; call from a periodic sweeper.
-    pub fn cleanup_expired_uploads(&self, now: i64) -> Result<usize> {
+    pub async fn cleanup_expired_uploads(&self, now: i64) -> Result<usize> {
         let ids: Vec<String> = {
-            let c = self.db.lock();
-            let mut stmt = c.prepare(
+            let mut stmt = self.db.conn().prepare(
                 "SELECT upload_id FROM media_upload WHERE status = 'open' AND expires_at < ?1",
             )?;
-            let rows = stmt.query_map(params![now], |r| r.get(0))?;
+            let rows = stmt.query_map(params![now], |r| r.get(0)).await?;
             rows.collect::<std::result::Result<_, _>>()?
         };
         for id in &ids {
-            self.mark_closed(id, UploadStatus::Expired, now)?;
+            self.mark_closed(id, UploadStatus::Expired, now).await?;
         }
         Ok(ids.len())
     }

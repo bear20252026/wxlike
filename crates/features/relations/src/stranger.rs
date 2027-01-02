@@ -4,7 +4,7 @@
 //! decide/accepted 判定与 `user_settings.allow_strangers` 的 get/set（含 UPSERT）
 //! 原本是平台手写 SQL。本模块把**SQL 文本、参数顺序、状态机谓词与排序**逐字下沉到
 //! 后端中立的 [`RelExec`] 薄端口（`*_via`），SQLite 直连测试与平台
-//! `StorageSqlExec`（SQLite/PG 双后端）共用同一份。
+//! 平台异步 RelExec 适配器（SQLite/PG 双后端）共用同一份。
 //!
 //! # 等价性锚点（逐字保持平台原 SQL 语义）
 //!
@@ -86,8 +86,8 @@ const UPSERT_MESSAGE_REQUEST_SQL: &str =
      WHERE message_requests.status = 'pending'";
 
 /// 经 [`RelExec`] 幂等写入/覆盖一条 pending 陌生人请求；`exec` 由调用方提供
-/// （rusqlite `Connection` 或平台 `StorageSqlExec`）。
-pub fn upsert_message_request_via<E: RelExec + ?Sized>(
+/// （rusqlite `Connection` 或平台 平台异步 RelExec 适配器）。
+pub async fn upsert_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     id: &str,
     from_uid: &str,
@@ -105,6 +105,7 @@ pub fn upsert_message_request_via<E: RelExec + ?Sized>(
             RelParam::Int(now),
         ],
     )
+    .await
 }
 
 /// 收件箱：发给 `user` 的 pending 请求，按创建时间倒序（最近在前）。
@@ -114,22 +115,24 @@ const INCOMING_MESSAGE_REQUESTS_SQL: &str =
      WHERE to_uid = ?1 AND status = 'pending' ORDER BY created_at DESC";
 
 /// 经 [`RelExec`] 列出 `user` 收到的 pending 陌生人请求（`created_at DESC`）。
-pub fn incoming_message_requests_via<E: RelExec + ?Sized>(
+pub async fn incoming_message_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
 ) -> Result<Vec<MessageRequest>> {
-    let rows = exec.query_many(
-        INCOMING_MESSAGE_REQUESTS_SQL,
-        &[RelParam::Text(user.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    )?;
+    let rows = exec
+        .query_many(
+            INCOMING_MESSAGE_REQUESTS_SQL,
+            &[RelParam::Text(user.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     rows.into_iter().map(read_request_row).collect()
 }
 
@@ -141,22 +144,24 @@ const OUTGOING_MESSAGE_REQUESTS_SQL: &str =
      WHERE from_uid = ?1 ORDER BY created_at DESC LIMIT 50";
 
 /// 经 [`RelExec`] 列出 `user` 发出的陌生人请求（全状态、`created_at DESC LIMIT 50`）。
-pub fn outgoing_message_requests_via<E: RelExec + ?Sized>(
+pub async fn outgoing_message_requests_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
 ) -> Result<Vec<MessageRequest>> {
-    let rows = exec.query_many(
-        OUTGOING_MESSAGE_REQUESTS_SQL,
-        &[RelParam::Text(user.to_string())],
-        &[
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Text,
-            RelKind::Int,
-        ],
-    )?;
+    let rows = exec
+        .query_many(
+            OUTGOING_MESSAGE_REQUESTS_SQL,
+            &[RelParam::Text(user.to_string())],
+            &[
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Text,
+                RelKind::Int,
+            ],
+        )
+        .await?;
     rows.into_iter().map(read_request_row).collect()
 }
 
@@ -168,7 +173,7 @@ const DECIDE_MESSAGE_REQUEST_SQL: &str = "UPDATE message_requests SET status = ?
      WHERE id = ?2 AND to_uid = ?3 AND status = 'pending'";
 
 /// 经 [`RelExec`] 条件更新陌生人请求状态，返回受影响行数。
-pub fn decide_message_request_via<E: RelExec + ?Sized>(
+pub async fn decide_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     status: &str,
     id: &str,
@@ -182,6 +187,7 @@ pub fn decide_message_request_via<E: RelExec + ?Sized>(
             RelParam::Text(user.to_string()),
         ],
     )
+    .await
 }
 
 /// 直发许可：存在 `from_uid → to_uid` 的 accepted 请求（单向，不做双向合并）。
@@ -189,19 +195,21 @@ const ACCEPTED_MESSAGE_REQUEST_SQL: &str = "SELECT 1 FROM message_requests \
      WHERE from_uid = ?1 AND to_uid = ?2 AND status = 'accepted'";
 
 /// 经 [`RelExec`] 判断 `from` 是否曾被 `to` 接受过陌生人请求。
-pub fn accepted_message_request_via<E: RelExec + ?Sized>(
+pub async fn accepted_message_request_via<E: RelExec + ?Sized>(
     exec: &E,
     from_uid: &str,
     to_uid: &str,
 ) -> Result<bool> {
-    let row = exec.query(
-        ACCEPTED_MESSAGE_REQUEST_SQL,
-        &[
-            RelParam::Text(from_uid.to_string()),
-            RelParam::Text(to_uid.to_string()),
-        ],
-        &[RelKind::Int],
-    )?;
+    let row = exec
+        .query(
+            ACCEPTED_MESSAGE_REQUEST_SQL,
+            &[
+                RelParam::Text(from_uid.to_string()),
+                RelParam::Text(to_uid.to_string()),
+            ],
+            &[RelKind::Int],
+        )
+        .await?;
     Ok(row.is_some())
 }
 
@@ -210,12 +218,14 @@ pub fn accepted_message_request_via<E: RelExec + ?Sized>(
 const ALLOW_STRANGERS_SQL: &str = "SELECT allow_strangers FROM user_settings WHERE user_id = ?1";
 
 /// 经 [`RelExec`] 读取 `user` 的 `allow_strangers`（无设置行 = `None`）。
-pub fn allow_strangers_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Option<i64>> {
-    let row = exec.query(
-        ALLOW_STRANGERS_SQL,
-        &[RelParam::Text(user.to_string())],
-        &[RelKind::Int],
-    )?;
+pub async fn allow_strangers_via<E: RelExec + ?Sized>(exec: &E, user: &str) -> Result<Option<i64>> {
+    let row = exec
+        .query(
+            ALLOW_STRANGERS_SQL,
+            &[RelParam::Text(user.to_string())],
+            &[RelKind::Int],
+        )
+        .await?;
     match row {
         Some(values) => {
             let value = values
@@ -234,7 +244,7 @@ const SET_ALLOW_STRANGERS_SQL: &str =
      ON CONFLICT(user_id) DO UPDATE SET allow_strangers = excluded.allow_strangers";
 
 /// 经 [`RelExec`] UPSERT `user` 的陌生人开关，返回受影响行数（正常为 1）。
-pub fn set_allow_strangers_via<E: RelExec + ?Sized>(
+pub async fn set_allow_strangers_via<E: RelExec + ?Sized>(
     exec: &E,
     user: &str,
     allow: bool,
@@ -246,6 +256,7 @@ pub fn set_allow_strangers_via<E: RelExec + ?Sized>(
             RelParam::Int(i64::from(allow)),
         ],
     )
+    .await
 }
 
 #[cfg(test)]
@@ -276,20 +287,25 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn upsert_pending_is_idempotent_and_supersedes_text_and_time() {
+    #[tokio::test]
+    async fn upsert_pending_is_idempotent_and_supersedes_text_and_time() {
         let conn = db();
         assert_eq!(
-            upsert_message_request_via(&conn, "r1", "u1", "u2", "在吗", 1_000).unwrap(),
+            upsert_message_request_via(&conn, "r1", "u1", "u2", "在吗", 1_000)
+                .await
+                .unwrap(),
             1
         );
         // 同 from→to→pending 再次写入：不新增行，文本与时间被覆盖。
         assert_eq!(
-            upsert_message_request_via(&conn, "r1-new", "u1", "u2", "再问一次", 2_000).unwrap(),
+            upsert_message_request_via(&conn, "r1-new", "u1", "u2", "再问一次", 2_000)
+                .await
+                .unwrap(),
             1
         );
         assert_eq!(count_requests(&conn), 1);
         let row = incoming_message_requests_via(&conn, "u2")
+            .await
             .unwrap()
             .pop()
             .unwrap();
@@ -301,13 +317,15 @@ mod tests {
         assert_eq!(row.status, "pending");
     }
 
-    #[test]
-    fn upsert_keeps_decided_row_untouched_and_inserts_new_pending_when_status_differs() {
+    #[tokio::test]
+    async fn upsert_keeps_decided_row_untouched_and_inserts_new_pending_when_status_differs() {
         let conn = db();
         insert_request(&conn, "r1", "u1", "u2", "hi", "accepted", 1_000);
         // 唯一键是 (from_uid, to_uid, status)：accepted 行与新写入的 pending 行
         // 状态键不同，不构成冲突，故新增一条 pending；已决定的 r1 文本/状态/时间不变。
-        let n = upsert_message_request_via(&conn, "r2", "u1", "u2", "new", 2_000).unwrap();
+        let n = upsert_message_request_via(&conn, "r2", "u1", "u2", "new", 2_000)
+            .await
+            .unwrap();
         assert_eq!(n, 1, "状态键不同 → 走 INSERT");
         assert_eq!(count_requests(&conn), 2);
         let (text, status, created_at): (String, String, i64) = conn
@@ -320,42 +338,52 @@ mod tests {
         assert_eq!(text, "hi");
         assert_eq!(status, "accepted");
         assert_eq!(created_at, 1_000);
-        let pending = incoming_message_requests_via(&conn, "u2").unwrap();
+        let pending = incoming_message_requests_via(&conn, "u2").await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].id, "r2");
         assert_eq!(pending[0].text, "new");
         assert_eq!(pending[0].created_at, 2_000);
     }
 
-    #[test]
-    fn decide_flips_pending_once_and_respects_recipient_and_state() {
+    #[tokio::test]
+    async fn decide_flips_pending_once_and_respects_recipient_and_state() {
         let conn = db();
         insert_request(&conn, "r1", "u1", "u2", "hi", "pending", 1_000);
         insert_request(&conn, "r2", "u1", "u3", "hi", "pending", 1_000);
 
         // 收件人 u2 接受 r1：命中 1 行。
         assert_eq!(
-            decide_message_request_via(&conn, "accepted", "r1", "u2").unwrap(),
+            decide_message_request_via(&conn, "accepted", "r1", "u2")
+                .await
+                .unwrap(),
             1
         );
         // 重复决定：pending 已被抢占，0 行。
         assert_eq!(
-            decide_message_request_via(&conn, "declined", "r1", "u2").unwrap(),
+            decide_message_request_via(&conn, "declined", "r1", "u2")
+                .await
+                .unwrap(),
             0
         );
         // 非收件人 u3 不能决定 r1（to_uid 谓词）。
         assert_eq!(
-            decide_message_request_via(&conn, "declined", "r1", "u3").unwrap(),
+            decide_message_request_via(&conn, "declined", "r1", "u3")
+                .await
+                .unwrap(),
             0
         );
         // 决定不存在的 id：0 行。
         assert_eq!(
-            decide_message_request_via(&conn, "declined", "nope", "u2").unwrap(),
+            decide_message_request_via(&conn, "declined", "nope", "u2")
+                .await
+                .unwrap(),
             0
         );
         // r2 仍可被 u3 拒绝。
         assert_eq!(
-            decide_message_request_via(&conn, "declined", "r2", "u3").unwrap(),
+            decide_message_request_via(&conn, "declined", "r2", "u3")
+                .await
+                .unwrap(),
             1
         );
 
@@ -371,28 +399,36 @@ mod tests {
         assert_eq!(status_of("r2"), "declined");
     }
 
-    #[test]
-    fn accepted_permission_is_directional() {
+    #[tokio::test]
+    async fn accepted_permission_is_directional() {
         let conn = db();
         insert_request(&conn, "r1", "u1", "u2", "hi", "accepted", 1_000);
-        assert!(accepted_message_request_via(&conn, "u1", "u2").unwrap());
+        assert!(accepted_message_request_via(&conn, "u1", "u2")
+            .await
+            .unwrap());
         // 反向不成立（单向许可，不做双向合并）。
-        assert!(!accepted_message_request_via(&conn, "u2", "u1").unwrap());
+        assert!(!accepted_message_request_via(&conn, "u2", "u1")
+            .await
+            .unwrap());
         // pending / declined 不算直发许可。
         insert_request(&conn, "r2", "u3", "u2", "hi", "pending", 1_100);
-        assert!(!accepted_message_request_via(&conn, "u3", "u2").unwrap());
+        assert!(!accepted_message_request_via(&conn, "u3", "u2")
+            .await
+            .unwrap());
         insert_request(&conn, "r3", "u4", "u2", "hi", "declined", 1_200);
-        assert!(!accepted_message_request_via(&conn, "u4", "u2").unwrap());
+        assert!(!accepted_message_request_via(&conn, "u4", "u2")
+            .await
+            .unwrap());
     }
 
-    #[test]
-    fn incoming_only_pending_desc_and_outgoing_all_statuses_limited() {
+    #[tokio::test]
+    async fn incoming_only_pending_desc_and_outgoing_all_statuses_limited() {
         let conn = db();
         // u2 收到：两条 pending（时间乱序）+ 一条 accepted（不应进收件箱）。
         insert_request(&conn, "r1", "u1", "u2", "a", "pending", 1_000);
         insert_request(&conn, "r2", "u3", "u2", "b", "pending", 2_000);
         insert_request(&conn, "r3", "u4", "u2", "c", "accepted", 3_000);
-        let incoming = incoming_message_requests_via(&conn, "u2").unwrap();
+        let incoming = incoming_message_requests_via(&conn, "u2").await.unwrap();
         assert_eq!(incoming.len(), 2);
         assert_eq!(incoming[0].id, "r2", "created_at DESC，最近在前");
         assert_eq!(incoming[1].id, "r1");
@@ -400,7 +436,7 @@ mod tests {
         // u1 发出：含 pending/accepted/declined 全部状态，倒序。
         insert_request(&conn, "r4", "u1", "u5", "d", "accepted", 4_000);
         insert_request(&conn, "r5", "u1", "u6", "e", "declined", 5_000);
-        let outgoing = outgoing_message_requests_via(&conn, "u1").unwrap();
+        let outgoing = outgoing_message_requests_via(&conn, "u1").await.unwrap();
         assert_eq!(outgoing.len(), 3, "发件箱不过滤状态");
         assert_eq!(outgoing[0].id, "r5");
         assert_eq!(outgoing[1].id, "r4");
@@ -418,24 +454,27 @@ mod tests {
                 10_000 + i,
             );
         }
-        let bulk = outgoing_message_requests_via(&conn, "u9").unwrap();
+        let bulk = outgoing_message_requests_via(&conn, "u9").await.unwrap();
         assert_eq!(bulk.len(), 50);
         assert_eq!(bulk[0].id, "bulk50", "倒序后第一条是最大时间戳");
     }
 
-    #[test]
-    fn allow_strangers_defaults_absent_then_upserts_and_updates() {
+    #[tokio::test]
+    async fn allow_strangers_defaults_absent_then_upserts_and_updates() {
         let conn = db();
         // 无设置行：None（平台域层据此默认 true）。
-        assert_eq!(allow_strangers_via(&conn, "u1").unwrap(), None);
+        assert_eq!(allow_strangers_via(&conn, "u1").await.unwrap(), None);
 
         // 首次写入 false：UPSERT 命中 1 行，读回 0。
-        assert_eq!(set_allow_strangers_via(&conn, "u1", false).unwrap(), 1);
-        assert_eq!(allow_strangers_via(&conn, "u1").unwrap(), Some(0));
+        assert_eq!(
+            set_allow_strangers_via(&conn, "u1", false).await.unwrap(),
+            1
+        );
+        assert_eq!(allow_strangers_via(&conn, "u1").await.unwrap(), Some(0));
 
         // 重复写入 true：更新同一行（不新增），读回 1。
-        assert_eq!(set_allow_strangers_via(&conn, "u1", true).unwrap(), 1);
-        assert_eq!(allow_strangers_via(&conn, "u1").unwrap(), Some(1));
+        assert_eq!(set_allow_strangers_via(&conn, "u1", true).await.unwrap(), 1);
+        assert_eq!(allow_strangers_via(&conn, "u1").await.unwrap(), Some(1));
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM user_settings WHERE user_id = 'u1'",
@@ -446,9 +485,9 @@ mod tests {
         assert_eq!(n, 1, "UPSERT 不产生第二行");
 
         // 用户隔离：u2 仍无设置行。
-        assert_eq!(allow_strangers_via(&conn, "u2").unwrap(), None);
-        set_allow_strangers_via(&conn, "u2", false).unwrap();
-        assert_eq!(allow_strangers_via(&conn, "u2").unwrap(), Some(0));
-        assert_eq!(allow_strangers_via(&conn, "u1").unwrap(), Some(1));
+        assert_eq!(allow_strangers_via(&conn, "u2").await.unwrap(), None);
+        set_allow_strangers_via(&conn, "u2", false).await.unwrap();
+        assert_eq!(allow_strangers_via(&conn, "u2").await.unwrap(), Some(0));
+        assert_eq!(allow_strangers_via(&conn, "u1").await.unwrap(), Some(1));
     }
 }

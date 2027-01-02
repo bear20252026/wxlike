@@ -4,8 +4,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["sqlite-tests"]
+sqlite-tests = ["wxlike-sqlstore/sqlite-tests"]
+
 [dependencies]
+wxlike-pg-runtime = { path = "../pg-runtime" }
 wxlike-core = { path = "../core" }
+# 统一 async SQL 存储端口（与 media/admin 同一后端）：SQLite 仅本地/测试夹具，
+# 生产 PG 走 sqlx；本 crate 不再直接持有 rusqlite 连接锁。
+wxlike-sqlstore = { path = "../sqlstore", default-features = false }
 # 退避策略（runtime::Backoff）与作业失败类型（outbox_kernel::SendFailure）
 # 与客户端共用一份；默认特性即可（纯类型 + 纯 std，不启用 sqlite）。
 wxlike-client-core = { path = "../client-core" }
@@ -17,13 +25,12 @@ tokio = { workspace = true }
 tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 axum = { version = "0.8", features = ["macros", "multipart"] }
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 tracing = "0.1"
-# E1 播放统计 + E3 转码作业队列（rusqlite 已由 wxlike-core 引入，不新增锁版本）
-rusqlite = { workspace = true }
 # #684 3B-3c：video.db 三表（watch_events/video_jobs/video_owners）的原生 async PG 仓储。
 # 与 crates/features/security 同一 sqlx 0.9 feature 集（纯 async、rustls，不启用 macros）。
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }

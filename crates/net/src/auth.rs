@@ -50,9 +50,10 @@ pub struct HubIdentity {
 }
 
 /// 把凭据换成身份。实现方通常是装配层（`wxlike-server`）对 session 表的一层包装。
+#[async_trait::async_trait]
 pub trait HubAuthenticator: Send + Sync {
     /// `None` = 拒绝：凭据缺失、无效、过期，或已被吊销。
-    fn authenticate(&self, token: &str) -> Option<HubIdentity>;
+    async fn authenticate(&self, token: &str) -> Option<HubIdentity>;
 
     /// 长连接存续期间复查凭据是否仍然有效。
     ///
@@ -62,7 +63,7 @@ pub trait HubAuthenticator: Send + Sync {
     /// 默认 `false`（不主动踢）。实现了它，hub 就能在心跳时把"HTTP 已退出登录
     /// 但 QUIC 还连着"的连接关掉；否则吊销只对下一次 HTTP 请求生效，
     /// 而长连接可以一直收消息。
-    fn is_revoked(&self, _token: &str) -> bool {
+    async fn is_revoked(&self, _token: &str) -> bool {
         false
     }
 }
@@ -73,8 +74,9 @@ pub trait HubAuthenticator: Send + Sync {
 /// 生产装配必须用基于 session 表的实现（见模块文档）。
 pub struct StaticAuth;
 
+#[async_trait::async_trait]
 impl HubAuthenticator for StaticAuth {
-    fn authenticate(&self, token: &str) -> Option<HubIdentity> {
+    async fn authenticate(&self, token: &str) -> Option<HubIdentity> {
         if token.is_empty() {
             return None;
         }
@@ -88,18 +90,20 @@ impl HubAuthenticator for StaticAuth {
 /// 拒绝一切。用于"这个 hub 不该被外部连"的场景（比如只跑内部 MQ 的节点）。
 pub struct DenyAll;
 
+#[async_trait::async_trait]
 impl HubAuthenticator for DenyAll {
-    fn authenticate(&self, _token: &str) -> Option<HubIdentity> {
+    async fn authenticate(&self, _token: &str) -> Option<HubIdentity> {
         None
     }
 }
 
 /// 便于装配层把闭包直接当认证器用（测试里尤其省事）。
+#[async_trait::async_trait]
 impl<F> HubAuthenticator for F
 where
     F: Fn(&str) -> Option<HubIdentity> + Send + Sync,
 {
-    fn authenticate(&self, token: &str) -> Option<HubIdentity> {
+    async fn authenticate(&self, token: &str) -> Option<HubIdentity> {
         self(token)
     }
 }
@@ -113,30 +117,30 @@ pub fn shared<A: HubAuthenticator + 'static>(auth: A) -> Arc<dyn HubAuthenticato
 mod tests {
     use super::*;
 
-    #[test]
-    fn static_auth_rejects_empty_token() {
-        assert!(StaticAuth.authenticate("").is_none());
+    #[tokio::test]
+    async fn static_auth_rejects_empty_token() {
+        assert!(StaticAuth.authenticate("").await.is_none());
         assert_eq!(
-            StaticAuth.authenticate("u1").map(|i| i.user_id),
+            StaticAuth.authenticate("u1").await.map(|i| i.user_id),
             Some("u1".to_string())
         );
     }
 
-    #[test]
-    fn deny_all_rejects_everything() {
-        assert!(DenyAll.authenticate("u1").is_none());
-        assert!(DenyAll.authenticate("").is_none());
+    #[tokio::test]
+    async fn deny_all_rejects_everything() {
+        assert!(DenyAll.authenticate("u1").await.is_none());
+        assert!(DenyAll.authenticate("").await.is_none());
     }
 
-    #[test]
-    fn closures_are_authenticators() {
+    #[tokio::test]
+    async fn closures_are_authenticators() {
         let auth = |token: &str| {
             (token == "good").then(|| HubIdentity {
                 user_id: "u1".into(),
                 session_id: "s1".into(),
             })
         };
-        assert!(auth.authenticate("good").is_some());
-        assert!(auth.authenticate("bad").is_none());
+        assert!(auth.authenticate("good").await.is_some());
+        assert!(auth.authenticate("bad").await.is_none());
     }
 }

@@ -9,7 +9,6 @@ use crate::audit::{Draft, Outcome};
 use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use crate::read::{now_ms, page_limit, Bind, Clause, Paged};
 use crate::store::Store;
 
@@ -20,7 +19,6 @@ use super::model::{
 use super::*;
 
 /// [`IdentityService::danger_prepare`] 的结论：要么只发预览，要么放行执行。
-/// 私有类型——它只是"同步前段 → 端口 await → 同步后段"之间的搬运形状。
 enum DangerPrep {
     Preview(Preview),
     Execute {
@@ -54,8 +52,6 @@ struct RecordDangerInput<'a> {
     target: &'a str,
     reason: &'a str,
     confirmed_current: &'a serde_json::Value,
-    // 原函数按值接收 outcome 并 move 进 offload 闭包；Result 非 Clone（AdminError
-    // 含不可 Clone 的底层错误），无法从借用克隆，故按值拥有、调用点直接 move 进来。
     outcome: Result<Effect>,
 }
 
@@ -79,7 +75,7 @@ impl IdentityService {
     ///
     /// 单目标 `danger_prepare` 已有同样的门；批量以前只有角色检查，等于
     /// 用一次请求绕过了 step-up 和二次确认。
-    pub fn batch_prepare(
+    pub async fn batch_prepare(
         &self,
         actor: &str,
         role: Role,
@@ -102,7 +98,7 @@ impl IdentityService {
         }
 
         auth::require(role, Resource::Identity, Action::Destructive)?;
-        self.stepup.require(actor, Action::Destructive)?;
+        self.stepup.require(actor, Action::Destructive).await?;
 
         let target_hash = batch_target_hash(&normalized);
         let fingerprint_want = fingerprint("batch_suspend", &target_hash, &reason, None);
@@ -133,7 +129,13 @@ impl IdentityService {
 
     // -- 工单 ---------------------------------------------------------------
 
-    pub fn create_case(&self, actor: &str, role: Role, trace: &str, req: NewCase) -> Result<Case> {
+    pub async fn create_case(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        req: NewCase,
+    ) -> Result<Case> {
         auth::require(role, Resource::Case, Action::Write)?;
         let reason = required_reason(&req.reason)?;
         if req.kind.trim().is_empty() || req.subject_id.trim().is_empty() {
@@ -158,7 +160,7 @@ impl IdentityService {
             created_at: now,
             updated_at: now,
         };
-        self.store.lock().execute(
+        self.store.conn().execute(
             "INSERT INTO g14_case (id, kind, subject_kind, subject_id, state, reporter, assignee, \
              reason, decision_reason, appeal_of, created_at, updated_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, '', ?8, ?9, ?9)",
@@ -173,18 +175,20 @@ impl IdentityService {
                 case.appeal_of,
                 now
             ],
-        )?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "case.create", "case", &case.id)
-                .reason(&case.reason)
-                .trace(trace)
-                .after(serde_json::json!({"kind": case.kind, "state": case.state}))
-                .detail(serde_json::json!({"subject_id": case.subject_id})),
-        )?;
+        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "case.create", "case", &case.id)
+                    .reason(&case.reason)
+                    .trace(trace)
+                    .after(serde_json::json!({"kind": case.kind, "state": case.state}))
+                    .detail(serde_json::json!({"subject_id": case.subject_id})),
+            )
+            .await?;
         Ok(case)
     }
 
-    pub fn cases(&self, filter: &CaseFilter) -> Result<Paged<Case>> {
+    pub async fn cases(&self, filter: &CaseFilter) -> Result<Paged<Case>> {
         let limit = page_limit(filter.limit);
         let offset = filter.offset.unwrap_or(0).max(0);
         let mut clause = Clause::new();
@@ -197,7 +201,7 @@ impl IdentityService {
         if let Some(subject) = &filter.subject_id {
             clause.add(" subject_id = ?", Bind::Text(subject.clone()));
         }
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         Paged::query(
             &conn,
             &mut clause,
@@ -208,23 +212,25 @@ impl IdentityService {
             offset,
             row_to_case,
         )
+        .await
     }
 
-    pub fn case(&self, id: &str) -> Result<Option<Case>> {
+    pub async fn case(&self, id: &str) -> Result<Option<Case>> {
         crate::target::check_target(id)?;
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 &format!("SELECT {CASE_COLS} FROM g14_case WHERE id = ?1"),
                 [id],
                 row_to_case,
             )
+            .await
             .ok();
         Ok(row)
     }
 
     /// 流转。`reason` 必填：处置与驳回都要能复核。
-    pub fn transition(
+    pub async fn transition(
         &self,
         actor: &str,
         role: Role,
@@ -240,7 +246,7 @@ impl IdentityService {
         };
         auth::require(role, Resource::Case, action)?;
         let reason = required_reason(reason)?;
-        let current = self.case(id)?.ok_or(AdminError::NotFound)?;
+        let current = self.case(id).await?.ok_or(AdminError::NotFound)?;
         let from = CaseState::parse(&current.state).ok_or_else(|| {
             AdminError::bad_input(format!("库里的工单状态 {:?} 认不出", current.state))
         })?;
@@ -254,23 +260,28 @@ impl IdentityService {
         }
         // 状态机先判、步进验证后要：非法流转的结论比"再验一次码"更该先说。
         if action.needs_step_up() {
-            self.stepup.require(actor, action)?;
+            self.stepup.require(actor, action).await?;
         }
         let now = now_ms();
         let assignee = assignee.map(str::trim).filter(|s| !s.is_empty());
-        self.store.lock().execute(
-            "UPDATE g14_case SET state = ?2, decision_reason = ?3, updated_at = ?4, \
+        self.store
+            .conn()
+            .execute(
+                "UPDATE g14_case SET state = ?2, decision_reason = ?3, updated_at = ?4, \
              assignee = COALESCE(?5, assignee) WHERE id = ?1",
-            params![id, next.as_str(), reason, now, assignee],
-        )?;
-        let updated = self.case(id)?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "case.transition", "case", id)
-                .reason(&reason)
-                .trace(trace)
-                .before(serde_json::json!({"state": from.as_str()}))
-                .after(serde_json::json!({"state": next.as_str()})),
-        )?;
+                params![id, next.as_str(), reason, now, assignee],
+            )
+            .await?;
+        let updated = self.case(id).await?.ok_or(AdminError::NotFound)?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "case.transition", "case", id)
+                    .reason(&reason)
+                    .trace(trace)
+                    .before(serde_json::json!({"state": from.as_str()}))
+                    .after(serde_json::json!({"state": next.as_str()})),
+            )
+            .await?;
         Ok(updated)
     }
 
@@ -323,8 +334,7 @@ impl IdentityService {
         .await
     }
 
-    /// ADR-28：三段式——准入/确认（碰库）进阻塞池，端口 await 留在 async，
-    /// 结果留痕（碰库）再进阻塞池。锁与审计哈希链都不跨 await。
+    /// 准入/确认（碰库）→ 端口 await → 结果留痕（碰库），全部走原生 async 端口。
     async fn danger<F, Fut>(
         &self,
         req: DangerRequest,
@@ -347,7 +357,7 @@ impl IdentityService {
             } => (target, reason, cmd, current),
         };
 
-        // 执行并留痕。失败也留痕（含上游 5xx / 传输失败）；留痕段整段进池。
+        // 执行并留痕。失败也留痕（含上游 5xx / 传输失败）。
         let outcome = run(cmd).await;
         self.record_danger(RecordDangerInput {
             req: &req,
@@ -374,11 +384,8 @@ impl IdentityService {
             .port
             .current_state(object_kind, &target, &req.actor)
             .await?;
-        let svc = self.clone();
-        let req = req.clone();
-        let (op, kind) = (op.to_string(), object_kind.to_string());
-        let (target, current) = (target.clone(), current.clone());
-        offload(move || svc.danger_prepare(&req, &op, &kind, &target, &current)).await
+        self.danger_prepare(req, op, object_kind, &target, &current)
+            .await
     }
 
     async fn record_danger(&self, input: RecordDangerInput<'_>) -> Result<Dangerous> {
@@ -391,29 +398,20 @@ impl IdentityService {
             confirmed_current,
             outcome,
         } = input;
-        let svc = self.clone();
-        let req = req.clone();
-        let (op, kind) = (op.to_string(), object_kind.to_string());
-        // offload 闭包要求 'static：把借用字段物化成拥有值，闭包体保持原样。
-        let target = target.to_string();
-        let reason = reason.to_string();
-        let confirmed_current = confirmed_current.clone();
-        offload(move || {
-            svc.record_effect(
-                &req,
-                &op,
-                &kind,
-                &target,
-                &reason,
-                &confirmed_current,
-                outcome,
-            )
-        })
+        self.record_effect(
+            req,
+            op,
+            object_kind,
+            target,
+            reason,
+            confirmed_current,
+            outcome,
+        )
         .await
     }
 
-    /// [`Self::danger`] 的同步前段：准入 + 两阶段确认。整段在阻塞池里跑。
-    fn danger_prepare(
+    /// 准入 + 两阶段确认。
+    async fn danger_prepare(
         &self,
         req: &DangerRequest,
         op: &str,
@@ -426,10 +424,11 @@ impl IdentityService {
         let current = current_view(object_kind, current);
 
         // 1) 准入：角色 + 步进验证。被拒也留痕——"谁试过封号"是运维要看的。
-        let gate = auth::require(req.role, resource_for(object_kind), Action::Destructive)
-            .and_then(|()| self.stepup.require(&req.actor, Action::Destructive));
+        auth::require(req.role, resource_for(object_kind), Action::Destructive)?;
+        let gate = self.stepup.require(&req.actor, Action::Destructive).await;
         if let Err(err) = gate {
-            self.audit_denied(req, op, object_kind, &target, &reason, &err)?;
+            self.audit_denied(req, op, object_kind, &target, &reason, &err)
+                .await?;
             return Err(err);
         }
 
@@ -454,7 +453,8 @@ impl IdentityService {
             }));
         };
         if let Err(err) = self.confirmer.consume(token, &want) {
-            self.audit_denied(req, op, object_kind, &target, &reason, &err)?;
+            self.audit_denied(req, op, object_kind, &target, &reason, &err)
+                .await?;
             return Err(err);
         }
 
@@ -473,7 +473,7 @@ impl IdentityService {
         })
     }
 
-    fn audit_denied(
+    async fn audit_denied(
         &self,
         req: &DangerRequest,
         op: &str,
@@ -482,17 +482,19 @@ impl IdentityService {
         reason: &str,
         err: &AdminError,
     ) -> Result<()> {
-        self.audit.append(
-            Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                .reason(reason)
-                .trace(&req.trace)
-                .outcome(Outcome::Denied)
-                .detail(serde_json::json!({"denied": err.to_string()})),
-        )?;
+        self.audit
+            .append(
+                Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                    .reason(reason)
+                    .trace(&req.trace)
+                    .outcome(Outcome::Denied)
+                    .detail(serde_json::json!({"denied": err.to_string()})),
+            )
+            .await?;
         Ok(())
     }
 
-    fn record_effect(
+    async fn record_effect(
         &self,
         req: &DangerRequest,
         op: &str,
@@ -504,35 +506,39 @@ impl IdentityService {
     ) -> Result<Dangerous> {
         match outcome {
             Ok(effect) => {
-                self.audit.append(
-                    Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                        .reason(reason)
-                        .trace(&req.trace)
-                        // 审计的 before 是操作人确认过的服务端预览，不是上游
-                        // 回执里可能已经变化的状态；上游 before 放 detail 对照。
-                        .before(confirmed_current.clone())
-                        .after(effect.after.clone())
-                        .detail(serde_json::json!({
-                            "reference": effect.reference,
-                            "sessions_revoked": effect.sessions_revoked,
-                            "already": effect.already,
-                            "confirmed_current": confirmed_current,
-                            "upstream_before": effect.before,
-                        })),
-                )?;
+                self.audit
+                    .append(
+                        Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                            .reason(reason)
+                            .trace(&req.trace)
+                            // 审计的 before 是操作人确认过的服务端预览，不是上游
+                            // 回执里可能已经变化的状态；上游 before 放 detail 对照。
+                            .before(confirmed_current.clone())
+                            .after(effect.after.clone())
+                            .detail(serde_json::json!({
+                                "reference": effect.reference,
+                                "sessions_revoked": effect.sessions_revoked,
+                                "already": effect.already,
+                                "confirmed_current": confirmed_current,
+                                "upstream_before": effect.before,
+                            })),
+                    )
+                    .await?;
                 Ok(Dangerous::Done(effect))
             }
             Err(err) => {
-                self.audit.append(
-                    Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                        .reason(reason)
-                        .trace(&req.trace)
-                        .outcome(Outcome::Failed)
-                        .detail(serde_json::json!({
-                            "error": err.to_string(),
-                            "confirmed_current": confirmed_current,
-                        })),
-                )?;
+                self.audit
+                    .append(
+                        Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                            .reason(reason)
+                            .trace(&req.trace)
+                            .outcome(Outcome::Failed)
+                            .detail(serde_json::json!({
+                                "error": err.to_string(),
+                                "confirmed_current": confirmed_current,
+                            })),
+                    )
+                    .await?;
                 Err(err)
             }
         }

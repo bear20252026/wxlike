@@ -464,3 +464,48 @@ fn text_envelope_still_emits_message_created() {
     assert!(types.contains(&"message.created".to_string()), "{types:?}");
     assert!(!types.contains(&"message.updated".to_string()), "{types:?}");
 }
+
+/// 通话信令（`call.signal`）是瞬态控制帧：只发 `call.signal` 事件给 UI 刷新
+/// 通话面板，绝不能伪装成 `message.created` / `conversation.upsert` 气泡或未读。
+#[test]
+fn call_signal_envelope_emits_transient_event_without_message_bubble() {
+    let (_app, handle) = boot();
+    let capture = Capture::default();
+    let _id = capture.attach(&handle);
+
+    let mut env = wxlike_core::Envelope::direct("d-a~b", "b", vec!["a".into()], 0, "");
+    env.body = wxlike_core::MsgBody::Custom {
+        kind: wxlike_core::custom_kind::CALL_SIGNAL.into(),
+        payload: json!({
+            "id": "cs_1", "conv_id": "d-a~b", "caller_id": "b",
+            "callee_id": "a", "kind": "audio", "state": "ringing",
+            "created_at": 1, "ended_at": 0
+        }),
+    };
+    let payload = json!({
+        "conv_id": "d-a~b", "kind": "call.signal", "seq": 0,
+        "sent_at_ms": 1_700_000_000_000i64, "msg_id": "m-call",
+        "sender": "b", "text": ""
+    });
+    forward_inbound(&handle, &env, &payload, Some("a"));
+
+    let events = capture.tail_from(0);
+    let types: Vec<&str> = events
+        .iter()
+        .map(|e| e["event_type"].as_str().unwrap_or_default())
+        .collect();
+    assert!(
+        types.contains(&"call.signal"),
+        "应发 call.signal，实际: {types:?}"
+    );
+    assert!(
+        !types.contains(&"message.created") && !types.contains(&"conversation.upsert"),
+        "通话信令不得进入消息时间线/会话未读，实际: {types:?}"
+    );
+    let call = events
+        .iter()
+        .find(|e| e["event_type"] == "call.signal")
+        .expect("call.signal event");
+    assert_eq!(call["payload"]["call"]["id"], json!("cs_1"));
+    assert_eq!(call["payload"]["call"]["state"], json!("ringing"));
+}

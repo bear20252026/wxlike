@@ -238,8 +238,8 @@ mod tests {
     use crate::Platform;
 
     /// 矩阵本身要能被钉住：加一个权限点、动一档角色，先在这里红。
-    #[test]
-    fn channel_role_matrix_tiers_are_strictly_separated() {
+    #[tokio::test]
+    async fn channel_role_matrix_tiers_are_strictly_separated() {
         let guest = channel_role_perms(ChannelRole::Guest);
         assert!(guest.contains(&Perm::PostMessage));
         assert!(!guest.contains(&Perm::PostMedia), "guest 不能发附件");
@@ -270,8 +270,8 @@ mod tests {
 
     /// 类型 → 权限点。注册表外的类型不给放行（包括 high_priority/ephemeral：
     /// 它们本来就不该从频道时间线口进来）。
-    #[test]
-    fn message_type_maps_to_one_perm_point() {
+    #[tokio::test]
+    async fn message_type_maps_to_one_perm_point() {
         assert_eq!(perm_for_type("text"), Some(Perm::PostMessage));
         assert_eq!(perm_for_type("system"), Some(Perm::PostMessage));
         assert_eq!(perm_for_type("image"), Some(Perm::PostMedia));
@@ -283,8 +283,8 @@ mod tests {
         assert_eq!(perm_for_type("no.such.type"), None, "未注册的类型不放行");
     }
 
-    #[test]
-    fn channel_role_names_round_trip_and_inherit() {
+    #[tokio::test]
+    async fn channel_role_names_round_trip_and_inherit() {
         for role in [
             ChannelRole::Owner,
             ChannelRole::Moderator,
@@ -310,39 +310,47 @@ mod tests {
     #[tokio::test]
     async fn sync_channel_members_tracks_the_community_roster() {
         let p = Platform::in_memory().unwrap();
-        let owner = p.register("owner", "pw").unwrap();
-        let bob = p.register("bob", "pw").unwrap();
-        let community = p.create_community(&owner, "社群", 10).unwrap();
-        p.join_community(&community, &bob).unwrap();
+        let owner = p.register("owner", "pw").await.unwrap();
+        let bob = p.register("bob", "pw").await.unwrap();
+        let community = p.create_community(&owner, "社群", 10).await.unwrap();
+        p.join_community(&community, &bob).await.unwrap();
         let channel = p
             .create_channel(&community, &owner, "综合", "text")
+            .await
             .unwrap();
-        let roster = || {
-            p.message_store()
+        let roster = || async {
+            p.message_port()
                 .unwrap()
                 .members((wxlike_message::OwnerType::Channel, &channel))
+                .await
                 .unwrap()
         };
-        let mut got = roster();
+        let mut got = roster().await;
         got.sort();
         let mut want = vec![owner.clone(), bob.clone()];
         want.sort();
         assert_eq!(got, want, "建频道就把社区成员写进信箱快照");
 
-        let carol = p.register("carol", "pw").unwrap();
-        p.join_community(&community, &carol).unwrap();
-        assert_eq!(roster().len(), 3, "入社区要刷新该社区下所有频道的快照");
+        let carol = p.register("carol", "pw").await.unwrap();
+        p.join_community(&community, &carol).await.unwrap();
+        assert_eq!(
+            roster().await.len(),
+            3,
+            "入社区要刷新该社区下所有频道的快照"
+        );
 
         // 频道不存在时报错，不静默过去（静默降级是本项目明令禁止的）
         let other = p
             .create_channel(&community, &owner, "招聘", "text")
+            .await
             .unwrap();
-        assert!(p.sync_channel_members("deadbeef").is_err());
-        assert_eq!(roster().len(), 3, "另一个频道不受影响");
+        assert!(p.sync_channel_members("deadbeef").await.is_err());
+        assert_eq!(roster().await.len(), 3, "另一个频道不受影响");
         assert_eq!(
-            p.message_store()
+            p.message_port()
                 .unwrap()
                 .members((wxlike_message::OwnerType::Channel, &other))
+                .await
                 .unwrap()
                 .len(),
             3

@@ -37,9 +37,10 @@ struct PlatformAuth {
     resolver: Arc<dyn SessionResolver>,
 }
 
+#[async_trait::async_trait]
 impl Authenticator for PlatformAuth {
-    fn authenticate(&self, session_token: &str) -> wxlike_service_catalog::Result<String> {
-        match self.resolver.resolve(session_token) {
+    async fn authenticate(&self, session_token: &str) -> wxlike_service_catalog::Result<String> {
+        match self.resolver.resolve(session_token).await {
             Ok(Some(info)) if info.audience == Audience::User => Ok(info.user_id),
             Ok(Some(_)) => Err(wxlike_service_catalog::ServiceError::new(
                 wxlike_service_catalog::ServiceErrorCode::Unauthorized,
@@ -157,10 +158,11 @@ impl ServiceDirectory for PublishingDirectory {
 /// 以及显式拒绝的支付端口。订单事实按后端落库：PG 走原生 [`PgOrderStore`]
 /// （M036 共享表、多节点一致、幂等并发唯一赢）；SQLite/本地走 [`FileStore`]
 /// JSON 文档到 sidecar 目录（重启可恢复）。
-pub async fn assemble(
+/// 组合根显式注入共享 PG 句柄的装配（不按 DSN 另建池）。
+pub async fn assemble_with_shared_pg(
     platform: &PlatformState,
     db_path: Option<&str>,
-    pg_url: Option<&str>,
+    pg: Option<&wxlike_pg_runtime::SharedPg>,
     publishing: Option<Arc<wxlike_publishing::PublishingDomain>>,
 ) -> anyhow::Result<Router> {
     let catalog = Arc::new(Catalog::new());
@@ -169,13 +171,8 @@ pub async fn assemble(
 
     // #684 3B-3e：组合根唯一的后端分派点。两个后端都实现同一个 OrderStore trait，
     // OrderService 与 HTTP 层不感知后端；PG 分支不打开任何本地 sidecar 目录。
-    let store: Arc<dyn OrderStore> = match pg_url {
-        Some(url) => {
-            let pg = PgOrderStore::open(url)
-                .await
-                .map_err(|err| anyhow::anyhow!("discover pg store open failed: {err}"))?;
-            pg as Arc<dyn OrderStore>
-        }
+    let store: Arc<dyn OrderStore> = match pg {
+        Some(shared) => PgOrderStore::from_shared(shared.clone()) as Arc<dyn OrderStore>,
         None => {
             let file =
                 wxlike_service_catalog::FileStore::open(crate::sidecar_dir(db_path, "discover"))
@@ -218,8 +215,8 @@ pub async fn assemble(
 mod tests {
     use super::*;
 
-    #[test]
-    fn production_has_no_external_provider() {
+    #[tokio::test]
+    async fn production_has_no_external_provider() {
         // C-03：生产必须保持空供应商；一旦有人往这里塞 provider，
         // “先履约后付款”的条件路径就重新可达，必须红。
         assert!(production_providers().is_empty());

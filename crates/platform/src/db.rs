@@ -1,37 +1,21 @@
 //! SQLite access for the platform data plane.
 //!
 //! 连接生命周期（打开/pragma/慢查询日志/探活/迁移）已抽到 `storage` 端口
-//! （G00-04 S2）；`Db` 仍是平台侧句柄，`lock()` / `blocking()` 签名不变。
+//! （G00-04 S2）；`Db` 仍是平台侧句柄。
 //!
-//! One `Connection` behind a `Mutex` (the task book's required shape): callers
-//! lock, run fully-synchronous SQL, and drop the guard before any `await`, so
-//! the guard is never held across a suspension point. Every statement is
-//! parameterized — string-built SQL is banned by the architecture rules.
-//!
-//! ADR-28 (#326) adds the second half of that rule: an `async fn` must not run
-//! the synchronous SQL at all — not even without holding the guard across an
-//! `await`, because `self.db().lock()?` inside an axum handler occupies a tokio
-//! worker for the whole transaction. Two entry points exist for that:
-//!
-//! * [`Db::blocking`] — for code that already has a `Db`: the closure gets
-//!   `&mut Connection` **on a blocking thread**, and the whole transaction has
-//!   to fit inside it;
-//! * `offload`（本模块内）— for handlers that call an existing synchronous `Platform`
-//!   method: the *call* moves to the blocking pool, the transaction boundary
-//!   does not move at all. `offload_api` is the same thing for methods that
-//!   return `ApiError` (their HTTP statuses are not expressible as
-//!   `PlatformError`).
-//!
-//! Both deliberately hand the caller a *connection*, never a guard, so nothing
-//! can escape the blocking task and no transaction can be split across two of
-//! them.
+//! A2 共享存储 async 端口：`Db::acquire()` 返回 owned、Clone、Send + Sync 的
+//! [`StorageConnection`]；`Db::with_tx` 是真正的 async 事务——SQLite 在专属
+//! gate 内复用同一连接，PG 原生 sqlx `BEGIN/COMMIT/ROLLBACK` 跑在同一条池连接上。
+//! SQLite 单条语句由端口内部收进 `spawn_blocking`，不会占住 tokio worker。
 
-use std::sync::{Arc, MutexGuard};
+use std::future::Future;
+use std::sync::Arc;
 
 use rusqlite::Connection;
+use tokio::sync::Mutex as TokioMutex;
 
-use crate::error::{ApiError, PlatformError, Result};
-use crate::storage::{PgStorage, SqliteStorage, StorageConnection, StorageProfile};
+use crate::error::{PlatformError, Result};
+use crate::storage::{PgStorage, SqliteStorage, Storage, StorageConnection, StorageProfile};
 
 #[derive(Clone)]
 pub struct Db {
@@ -58,7 +42,7 @@ impl Db {
         Self::open_profile(profile, path)
     }
 
-    /// 按显式 profile 打开。env 解析留给 [`Db::open`]，测试与组合根可以直接传。
+    /// 按显式 profile 打开。env 解析留给 [`Self::open`]，测试与组合根可以直接传。
     pub fn open_profile(profile: StorageProfile, path: Option<&str>) -> Result<Self> {
         let storage = match profile {
             p @ StorageProfile::Sqlite { .. } => DbStorage::Sqlite(SqliteStorage::open(p, path)?),
@@ -69,59 +53,65 @@ impl Db {
         Ok(Self { storage })
     }
 
+    /// 按组合根显式注入的 PostgreSQL 共享池打开（不按 DSN 再建第二份池）。
+    pub fn open_postgres_shared(shared: wxlike_pg_runtime::SharedPg) -> Result<Self> {
+        let profile = StorageProfile::Postgres {
+            url: shared.url().unwrap_or_default().to_owned(),
+        };
+        let storage = DbStorage::Postgres(Arc::new(PgStorage::with_shared(profile, shared)?));
+        Ok(Self { storage })
+    }
+
+    /// 后端探活：SQLite 跑 `SELECT 1`，PG 走共享池健康检查。
+    pub fn health(&self) -> Result<()> {
+        match &self.storage {
+            DbStorage::Sqlite(s) => <SqliteStorage as crate::storage::Storage>::health(s),
+            DbStorage::Postgres(s) => <PgStorage as crate::storage::Storage>::health(s.as_ref()),
+        }
+    }
+
     /// 当前后端是否是 PostgreSQL。迁移期只给明确的 PG 分支用。
     #[cfg(test)]
     pub(crate) fn is_postgres(&self) -> bool {
         matches!(&self.storage, DbStorage::Postgres(_))
     }
 
-    /// A poisoned lock only happens if SQL panicked mid-statement; SQLite
-    /// connections survive that, so recovering the guard beats crashing.
+    /// SQLite 维护段（仅启动迁移 / 停机 checkpoint）：闭包在存储层内部取守卫，
+    /// 守卫在闭包返回后立即释放、不离开存储层，调用方拿不到跨 `.await` 的
+    /// `MutexGuard`。业务请求路径一律走 [`Self::acquire`] 异步端口，不用本方法。
     ///
-    /// SQLite 专用入口：直接取 SQLite 守卫，不经过 PG 端口。
-    /// PG 后端没有 `MutexGuard<Connection>` 可交，调用点必须
-    /// 改走 [`Db::acquire`]；这里返回受控错误，不 panic、不静默降级。
-    pub fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
+    /// PG 后端没有 SQLite 连接守卫；非 SQLite 维护段这里返回受控错误，
+    /// 不 panic、不静默降级。
+    pub fn sqlite_maintain<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
         match &self.storage {
-            DbStorage::Sqlite(s) => Ok(s.lock()),
+            DbStorage::Sqlite(s) => s.with_conn(f),
             DbStorage::Postgres(_) => Err(PlatformError::Storage(
-                "postgres 后端没有 SQLite 互斥守卫；调用点须改用 Db::acquire".into(),
+                "postgres 后端无 SQLite 连接守卫；该维护段须改用 Db::acquire".into(),
             )),
         }
     }
 
-    /// 端口入口：repo 从这里拿 `StorageConnection`，不再直接依赖
-    /// `MutexGuard<Connection>`。当前 `Db` 只持有 SQLite，PG 入口仍走
-    /// `PgStorage`；等 `Db` 支持 PG profile 时，repo 签名不用再改。
-    pub fn acquire(&self) -> StorageConnection<'_> {
+    /// 停机 WAL checkpoint：守卫与重试循环都在存储层内部；PG 后端跳过。
+    /// 失败只记录，不上抛阻塞关闭流程。
+    pub fn checkpoint_wal(&self) -> Result<()> {
         match &self.storage {
-            DbStorage::Sqlite(s) => StorageConnection::Sqlite(s.lock()),
-            DbStorage::Postgres(s) => StorageConnection::Postgres(s.pool()),
+            DbStorage::Sqlite(s) => s.checkpoint_wal(),
+            DbStorage::Postgres(_) => Ok(()),
         }
     }
 
-    /// 把当前后端的 [`StorageConnection`] 适配成 identity 域后端无关执行器
-    /// （[`wxlike_identity::sqlport::SqlExec`]），供 server `identity_mount`
-    /// 在 SQLite 与 PG 上复用同一份 identity 域 SQL。
-    ///
-    /// 适配器 `StorageSqlExec` 是 platform crate 内部类型，这里通过闭包把
-    /// `&dyn SqlExec` 交给调用方，不把内部适配器暴露成 pub API；连接守卫
-    /// （SQLite 互斥锁 / PG 池连接）在闭包返回时释放，不跨 await。
-    pub fn with_identity_exec<T>(
-        &self,
-        f: impl for<'a> FnOnce(&'a (dyn wxlike_identity::sqlport::SqlExec + 'a)) -> T,
-    ) -> T {
-        let conn = self.acquire();
-        let exec = crate::storage::sql_port::StorageSqlExec(&conn);
-        f(&exec)
+    /// 端口入口：返回 owned、可克隆、跨 `.await` 安全的 [`StorageConnection`]。
+    pub fn acquire(&self) -> StorageConnection {
+        match &self.storage {
+            DbStorage::Sqlite(s) => s.acquire(),
+            DbStorage::Postgres(s) => s.acquire(),
+        }
     }
 
-    /// 双后端事务入口：闭包拿到 `StorageConnection`，成功才提交。
-    ///
-    /// SQLite 走 `ConnectionTx::with_tx`；PG 由 `PgStorage::with_tx` 在一条池
-    /// 连接上显式 `BEGIN/COMMIT`，闭包里的端口语句都在同一事务内。
-    /// 当前后端的 PG 连接池句柄（SQLite 返回 `None`）。异步 handler 用它判断
-    /// 后端并直接 `await` 原生 PG 实现，避免在 async 上下文调用 `acquire()` 持同步锁。
+    /// 当前后端的 PG 连接池句柄（SQLite 返回 `None`）。
     pub fn postgres_pool(&self) -> Option<Arc<crate::storage::PostgresPool>> {
         match &self.storage {
             DbStorage::Sqlite(_) => None,
@@ -129,18 +119,69 @@ impl Db {
         }
     }
 
-    pub fn with_tx<T>(
-        &self,
-        body: impl for<'b> FnOnce(&StorageConnection<'b>) -> Result<T>,
-    ) -> Result<T> {
+    /// 双后端 async 事务入口：闭包拿到 owned [`StorageConnection`]，成功才提交。
+    ///
+    /// * SQLite：先取异步 gate 独占，`BEGIN IMMEDIATE` 与 COMMIT/ROLLBACK 都在
+    ///   同一阻塞任务上复用同一 `Connection`；gate guard 活到事务结束。
+    /// * PG：在一条池连接上原生 `BEGIN`，闭包内语句走同一句柄，结束显式
+    ///   COMMIT/ROLLBACK。
+    pub async fn with_tx<T, F, Fut>(&self, body: F) -> Result<T>
+    where
+        F: FnOnce(StorageConnection) -> Fut,
+        Fut: Future<Output = Result<T>>,
+        T: Send,
+    {
         match &self.storage {
             DbStorage::Sqlite(s) => {
-                let mut guard = s.lock();
-                wxlike_core::tx::ConnectionTx::with_tx(&mut *guard, |tx| {
-                    body(&StorageConnection::SqliteTx(tx))
+                let gate = s.gate();
+                let conn = s.inner();
+                let _guard = gate.lock_owned().await;
+                crate::storage::sqlite_blocking(conn.clone(), None, |c| {
+                    c.execute_batch("BEGIN IMMEDIATE")
+                        .map_err(PlatformError::from)
                 })
+                .await?;
+                let outcome = body(StorageConnection::SqliteTx { conn: conn.clone() }).await;
+                let commit = outcome.is_ok();
+                crate::storage::sqlite_blocking(conn.clone(), None, move |c| {
+                    if commit {
+                        c.execute_batch("COMMIT")
+                    } else {
+                        c.execute_batch("ROLLBACK")
+                    }
+                    .map_err(PlatformError::from)
+                })
+                .await?;
+                outcome
             }
-            DbStorage::Postgres(s) => s.with_tx(body),
+            DbStorage::Postgres(s) => {
+                let pool = s.pool_arc();
+                let mut c = pool
+                    .pool()
+                    .acquire()
+                    .await
+                    .map_err(|e| PlatformError::Storage(format!("postgres: {e}")))?;
+                if let Err(e) = sqlx::query("BEGIN").execute(&mut *c).await {
+                    return Err(PlatformError::Storage(format!("postgres: {e}")));
+                }
+                let arc = Arc::new(TokioMutex::new(c));
+                let outcome = body(StorageConnection::PostgresTx { conn: arc.clone() }).await;
+                {
+                    let mut guard = arc.lock().await;
+                    match &outcome {
+                        Ok(_) => {
+                            if let Err(e) = sqlx::query("COMMIT").execute(&mut **guard).await {
+                                let _ = sqlx::query("ROLLBACK").execute(&mut **guard).await;
+                                return Err(PlatformError::Storage(format!("postgres: {e}")));
+                            }
+                        }
+                        Err(_) => {
+                            let _ = sqlx::query("ROLLBACK").execute(&mut **guard).await;
+                        }
+                    }
+                }
+                outcome
+            }
         }
     }
 
@@ -163,82 +204,16 @@ impl Db {
         }
     }
 
-    /// 端口版 blocking：闭包在阻塞线程上拿到 [`StorageConnection`]，SQLite 与
-    /// PG 走同一个入口。SQLite 用 `SqliteTx` 借用（没有真事务，语义等同
-    /// `blocking(&mut Connection)`）；PG 把池 `Arc` 移进任务，事务仍由
-    /// 调用方用 `with_tx` 显式包。
-    pub async fn offload_port<T, F>(&self, f: F) -> Result<T>
+    /// 端口版 offload：闭包在 async 上下文里拿 owned [`StorageConnection`]，
+    /// 内部 SQL 由端口各自收进阻塞池（SQLite）或原生 await（PG）。
+    pub async fn offload_port<T, F, Fut>(&self, f: F) -> Result<T>
     where
-        F: for<'b> FnOnce(&StorageConnection<'b>) -> Result<T> + Send + 'static,
-        T: Send + 'static,
+        F: FnOnce(StorageConnection) -> Fut,
+        Fut: Future<Output = Result<T>>,
+        T: Send,
     {
-        match &self.storage {
-            DbStorage::Sqlite(s) => {
-                s.blocking(move |conn| f(&StorageConnection::SqliteTx(conn)))
-                    .await
-            }
-            DbStorage::Postgres(s) => {
-                let pool = s.pool_arc();
-                let ran =
-                    tokio::task::spawn_blocking(move || f(&StorageConnection::Postgres(&pool)))
-                        .await;
-                crate::storage::join_blocking(ran)
-            }
-        }
-    }
-}
-
-/// ADR-28 offload for handlers: move an existing synchronous `Platform` call
-/// onto the blocking pool.
-///
-/// Deliberately coarse — the *call* crosses the thread boundary, the
-/// transaction inside it does not. `f` may use every synchronous method of the
-/// platform unchanged (`db().lock()`, `with_tx`, the same ordering), so
-/// converting a handler cannot split a transaction in half or reorder its
-/// statements; it only stops the await context from owning the wait.
-///
-/// The `platform` argument is the shared handle the handler already holds: a
-/// `&Platform` cannot be moved into a `'static` task, an `Arc<Platform>` can.
-pub(crate) async fn offload<T, F>(platform: &crate::PlatformState, f: F) -> Result<T>
-where
-    F: FnOnce(&crate::Platform) -> Result<T> + Send + 'static,
-    T: Send + 'static,
-{
-    let state = Arc::clone(platform);
-    let ran = tokio::task::spawn_blocking(move || f(&state)).await;
-    crate::storage::join_blocking(ran)
-}
-
-/// [`offload`]，给返回 `ApiError` 的同步方法用。
-///
-/// 为什么单独一个而不是把 `offload` 改成泛型 `<T, E, F>`：`E` 一旦由调用点
-/// 推断，每个以 `Ok(..)` 收尾的闭包都定不下来（`From<PlatformError>` 有
-/// `PlatformError` / `DomainError` / `ApiError` 三个实现）——本 crate 里有 60
-/// 处会当场编译失败。把 `E` 在签名里钉成 `ApiError` 就没这个问题：调用点
-/// 一个字不用改，类型由函数自己确定。
-///
-/// 谁需要它：`qr_login` 的领域方法返回 `ApiError`，因为票过期要回 410 GONE，
-/// 而 `PlatformError` 没有对应变体。若把它塞进 `PlatformError`，要么把 410
-/// 降级成 500，要么同一个「票已过期」在 scan（410）与 exchange（410）之外
-/// 再分裂出第三种口径。
-///
-/// 语义与 `offload` 逐字一致：只有「阻塞任务本身没跑起来」（panic / 取消）
-/// 才折成 500，闭包里的业务错误原样透传。
-pub(crate) async fn offload_api<T, F>(
-    platform: &crate::PlatformState,
-    f: F,
-) -> std::result::Result<T, ApiError>
-where
-    F: FnOnce(&crate::Platform) -> std::result::Result<T, ApiError> + Send + 'static,
-    T: Send + 'static,
-{
-    let state = Arc::clone(platform);
-    let ran = tokio::task::spawn_blocking(move || f(&state)).await;
-    match ran {
-        Ok(inner) => inner,
-        Err(err) => Err(ApiError::from(PlatformError::Internal(format!(
-            "blocking db task failed: {err}"
-        )))),
+        let conn = self.acquire();
+        f(conn).await
     }
 }
 
@@ -249,13 +224,13 @@ where
 /// 分开回（403 vs 404）就等于告诉对方"这个 id 存在，只是不属于你"——
 /// 一个可枚举的账号/内容id 列表就这么送出去了。
 ///
-/// 这条规则原来是 `page::ensure_updated`，但它是**任何写操作**共用的，
-/// 不是列表语义（`page` 里另外四件才是一回事）。搬到这里，
+/// 这条规则原来是 `page::ensure_updated`，但它是任何写操作共用的
+/// 列表语义（`page` 只讲列表，写路径的判定只有一处）。搬到这里，
 /// 让 `page` 只讲列表，写路径的判定只有一处。
 ///
 /// 各 feature 里曾各自手抄一遍 `if changed == 0 { NotFound }`（17 处），
 /// 抄错的形式不是编译失败而是**语义漂移**：把 0 行当成"冲突"或"禁止"，
-/// 于是同一张表上出现两种 404/409 口径，客户端分流跟着分叉。
+/// 于是同一张表出现两种 404/409 口径，客户端分流跟着分叉。
 pub fn ensure_updated(changed: usize) -> Result<()> {
     if changed == 0 {
         return Err(PlatformError::NotFound);
@@ -333,10 +308,10 @@ mod adr28_evidence {
         ///
         /// 关键改动：窗口**不再**从"计时任务开工"算起，而是从 handler 自己报到的
         /// 那一刻算起。旧写法里 worker 被占死，计时任务在窗口内一次都排不上；等它
-        /// 醒来窗口已经关掉 ⇒ `ticks == 0` 是**构造出来的**，不是调出来的阈值。
+        /// 醒来窗口已经关掉 ⇒ `ticks == 0` 是**构造出来的**，不是调出来的。
         ///
         /// 原实现把 deadline 取在计时任务自己开工时，于是它与 handler 抢同一个
-        /// worker，谁先被调度是竞态——慢一点的 runner 上它能先攒 4~7 跳，
+        /// worker，谁先被调度是个竞态——慢一点的 runner 上它能先攒 4~7 跳，
         /// `old_ticks <= 3` 就无端红了（main 的 ci run 42409122864，windows job）。
         /// 那类"把等时间改成等事件"的修法只能用注入延迟验证，加压复跑验不出来。
         fn start_driver(&self) -> tokio::task::JoinHandle<()> {
@@ -374,12 +349,16 @@ mod adr28_evidence {
         let arm = window.arm();
         let handler = tokio::spawn(async move {
             arm.now();
-            let c = db.lock().expect("db lock");
-            std::thread::sleep(HOLD);
-            c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).unwrap()
+            // 旧基线：同步守卫闭包直接占住 worker 线程（守卫不离开存储层）。
+            db.sqlite_maintain(|c| -> Result<i64, PlatformError> {
+                std::thread::sleep(HOLD);
+                c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))
+                    .map_err(PlatformError::from)
+            })
+            .unwrap()
         });
         let value = handler.await.unwrap();
-        driver.await.unwrap();
+        let _ = driver.await;
         (value, window.ticks())
     }
 
@@ -398,7 +377,7 @@ mod adr28_evidence {
             .unwrap()
         });
         let value = handler.await.unwrap();
-        driver.await.unwrap();
+        let _ = driver.await;
         (value, window.ticks())
     }
 
@@ -472,27 +451,22 @@ mod adr28_evidence {
 mod zero_rows_rule {
     //! [`super::ensure_updated`] 的规则钉桩：**0 行只能有一种解释**。
     //!
-    //! 这条规则的价值全在"统一"上——调用方的 `WHERE ... AND owner = ?` 让
-    //! "没这行"和"不是你的"落进同一个 0，所以 0 必须**无条件**回 `NotFound`。
-    //! 一旦某个 feature 改成 `Conflict` / `Forbidden`，同一张表上就出现了两种
-    //! 口径，客户端分流跟着分叉，而 id 存在与否也随之可枚举。
-    //!
-    //! 这里只守映射本身；"两种情况确实都返回 0"由调用方的 SQL 与各 feature
-    //! 的端到端用例覆盖。
+    //! 这条规则的价值全在"统一"上——`ensure_updated` 是任何写操作共用的
+    //! 列表语义（`page` 只讲列表，写路径的判定只有一处）。
 
     use super::ensure_updated;
     use crate::error::PlatformError;
 
-    #[test]
-    fn zero_rows_is_always_not_found() {
+    #[tokio::test]
+    async fn zero_rows_is_always_not_found() {
         assert!(
             matches!(ensure_updated(0), Err(PlatformError::NotFound)),
             "0 行必须回 NotFound；回 Conflict/Forbidden 等于承认这个 id 存在"
         );
     }
 
-    #[test]
-    fn non_zero_rows_passes() {
+    #[tokio::test]
+    async fn non_zero_rows_passes() {
         assert!(ensure_updated(1).is_ok(), "影响 1 行是成功");
         assert!(ensure_updated(7).is_ok(), "影响多行同样是成功，不是错误");
     }
@@ -500,96 +474,112 @@ mod zero_rows_rule {
 
 #[cfg(test)]
 mod pg_profile_tests {
-    use super::{Db, StorageConnection, StorageProfile};
+    use super::Db;
+    use crate::storage::params;
+    use crate::storage::{StorageConnection, StorageProfile};
 
-    /// PG profile 必须真的打开、`acquire` 交出 PG 句柄，而 `lock()` 返回受控
-    /// 错误而不是 panic。只有 `WXLIKE_TEST_PG_URL` 存在时跑。
-    #[test]
-    fn with_tx_commits_on_success_and_rolls_back_on_error() {
+    /// SQLite 事务：成功提交、错误回滚。
+    #[tokio::test]
+    async fn with_tx_commits_on_success_and_rolls_back_on_error() {
         let db = Db::open(None).expect("db");
-        db.with_tx(|port| {
+        db.with_tx(|port| async move {
             port.execute(
                 "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)",
-                crate::storage::params!["k1", "r1", 1_i64],
-            )?;
-            Ok(())
+                params!["k1", "r1", 1_i64],
+            )
+            .await?;
+            Ok::<(), crate::error::PlatformError>(())
         })
+        .await
         .expect("commit");
         let rows: i64 = db
             .acquire()
             .query_row(
                 "SELECT COUNT(*) FROM idempotency WHERE key = ?1",
-                crate::storage::params!["k1"],
+                params!["k1"],
                 |r| r.get(0),
             )
+            .await
             .expect("count");
         assert_eq!(rows, 1);
 
-        let out: crate::error::Result<()> = db.with_tx(|port| {
-            port.execute(
-                "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)",
-                crate::storage::params!["k2", "r2", 2_i64],
-            )?;
-            Err(crate::error::PlatformError::Storage("boom".into()))
-        });
+        let out: crate::error::Result<()> = db
+            .with_tx(|port| async move {
+                port.execute(
+                    "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)",
+                    params!["k2", "r2", 2_i64],
+                )
+                .await?;
+                Err(crate::error::PlatformError::Storage("boom".into()))
+            })
+            .await;
         assert!(out.is_err());
         let rows: i64 = db
             .acquire()
             .query_row(
                 "SELECT COUNT(*) FROM idempotency WHERE key = ?1",
-                crate::storage::params!["k2"],
+                params!["k2"],
                 |r| r.get(0),
             )
+            .await
             .expect("count");
         assert_eq!(rows, 0);
     }
 
-    #[test]
-    fn pg_with_tx_commits_and_rolls_back() {
+    /// PG 事务：成功提交、错误回滚。只有 `WXLIKE_TEST_PG_URL` 存在时跑。
+    #[tokio::test]
+    async fn pg_with_tx_commits_and_rolls_back() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
         let db = Db::open_profile(StorageProfile::Postgres { url }, None).expect("pg db");
-        db.with_tx(|port| {
+        db.with_tx(|port| async move {
             port.execute(
                 "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3) \
                  ON CONFLICT(user_id, key) DO UPDATE SET response = excluded.response",
-                crate::storage::params!["tx_commit", "ok", 1_i64],
-            )?;
-            Ok(())
+                params!["tx_commit", "ok", 1_i64],
+            )
+            .await?;
+            Ok::<(), crate::error::PlatformError>(())
         })
+        .await
         .expect("commit");
         let count: i64 = db
             .acquire()
             .query_row(
                 "SELECT COUNT(*) FROM idempotency WHERE key = ?1",
-                crate::storage::params!["tx_commit"],
+                params!["tx_commit"],
                 |r| r.get(0),
             )
+            .await
             .expect("count");
         assert_eq!(count, 1);
 
-        let out: crate::error::Result<()> = db.with_tx(|port| {
-            port.execute(
-                "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)",
-                crate::storage::params!["tx_rollback", "no", 2_i64],
-            )?;
-            Err(crate::error::PlatformError::Storage("boom".into()))
-        });
+        let out: crate::error::Result<()> = db
+            .with_tx(|port| async move {
+                port.execute(
+                    "INSERT INTO idempotency(key, response, created_at) VALUES(?1, ?2, ?3)",
+                    params!["tx_rollback", "no", 2_i64],
+                )
+                .await?;
+                Err(crate::error::PlatformError::Storage("boom".into()))
+            })
+            .await;
         assert!(out.is_err());
         let count: i64 = db
             .acquire()
             .query_row(
                 "SELECT COUNT(*) FROM idempotency WHERE key = ?1",
-                crate::storage::params!["tx_rollback"],
+                params!["tx_rollback"],
                 |r| r.get(0),
             )
+            .await
             .expect("count");
         assert_eq!(count, 0);
     }
 
-    #[test]
-    fn pg_profile_opens_and_hands_out_postgres() {
+    #[tokio::test]
+    async fn pg_profile_opens_and_hands_out_postgres() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
@@ -599,7 +589,5 @@ mod pg_profile_tests {
             StorageConnection::Postgres(pool) => pool.health().expect("pg health"),
             _ => panic!("PG profile 必须交出 Postgres 端口"),
         }
-        let err = db.lock().expect_err("PG 下 lock 必须报错");
-        assert!(err.to_string().contains("Db::acquire"), "{err}");
     }
 }

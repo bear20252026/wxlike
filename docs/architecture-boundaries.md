@@ -12,7 +12,7 @@
 
 ## 当前真实缺口（详见 current-state.md）
 
-- 服务端：SQLite/PG 双栈、12 处生产独立建池、`PostgresPool` 同步桥与 55 处 `server/src` `spawn_blocking`、节点本地媒体/`GovernanceLinks`。
+- 服务端：SQLite/PG 双栈、进程级共享 `SharedPg`（单池单 runtime，2026-12-25）、同步 `block_on` 桥与 `server/src` `spawn_blocking`、节点本地媒体/`GovernanceLinks`。
 - 客户端：4 套实时路径、v1/v2 与 v3 两套握手、`desktop-core` 绕过 `client-core::Session`/`EventSource`、iOS 双 FFI 核心双库、Android 单核未接实时。
 - 通话：300ms HTTP 轮询 + `call.rs`/`call_signaling.rs` 双 API + LiveKit 未接线。
 - 运维：缺 `/ready`、`trace_id`、MqHub 优雅排空，默认 `FileSecrets`。

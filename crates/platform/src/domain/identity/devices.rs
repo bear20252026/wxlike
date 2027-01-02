@@ -17,3 +17,4 @@ mod types;
 mod views;
 
 pub use types::{DeviceReg, DeviceRow, DeviceView};
+pub(crate) use views::device_views_from;

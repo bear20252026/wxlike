@@ -44,7 +44,7 @@ struct ConnectionStatusBar: View {
     }
 }
 
-/// 连接页：展示权威 liveInfo、CoreHandle 最近事件与手动重连。
+/// 连接页：展示权威 liveInfo、WxlikeClient 实时事件与手动重连。
 struct ConnectionView: View {
     @EnvironmentObject private var app: AppState
 
@@ -66,12 +66,15 @@ struct ConnectionView: View {
                         Text("尚未取得 liveInfo（点击下方“立即探测”）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    if let error = app.sessionPersistenceError {
+                        row("会话持久化", value: error)
+                    }
                 }
-                Section("CoreHandle 事件通道（EventSink）") {
-                    Text(store.lastCoreEvent)
+                Section("实时事件通道（WxlikeClient EventSink）") {
+                    Text(store.lastRealtimeEvent)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Text("说明：CoreHandle 当前无 token 注入导出，JSON 通道鉴权动作可能返回 unauthorized；登录态与可达性以 WxlikeClient 为准。")
+                    Text("说明：实时连接走唯一的 WxlikeClient（protocol v3 WS）；断线自动退避重连，liveInfo 作为周期权威校验。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

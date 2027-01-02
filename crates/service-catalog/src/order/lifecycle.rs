@@ -9,7 +9,7 @@ use crate::provider::{
 
 impl OrderService {
     pub async fn fulfill(&self, session: &str, order_id: &str) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         let mut order = self.owned_order(&actor, order_id).await?;
         if order.state == OrderState::Fulfilled {
             return Ok(order);
@@ -41,7 +41,7 @@ impl OrderService {
     }
 
     pub async fn cancel(&self, session: &str, order_id: &str, reason: &str) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         let mut order = self.owned_order(&actor, order_id).await?;
         match order.state {
             OrderState::Cancelled | OrderState::Refunded => return Ok(order),
@@ -81,7 +81,7 @@ impl OrderService {
     }
 
     pub async fn refund(&self, session: &str, order_id: &str, reason: &str) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         let mut order = self.owned_order(&actor, order_id).await?;
         if order.state == OrderState::Refunded {
             return Ok(order);
@@ -124,7 +124,7 @@ impl OrderService {
     }
 
     pub async fn query(&self, session: &str, order_id: &str) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         let mut order = self.owned_order(&actor, order_id).await?;
         if matches!(
             order.state,
@@ -144,7 +144,7 @@ impl OrderService {
     }
 
     pub async fn order(&self, session: &str, order_id: &str) -> Result<Order> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         self.owned_order(&actor, order_id).await
     }
 

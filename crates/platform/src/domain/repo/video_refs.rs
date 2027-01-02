@@ -17,8 +17,8 @@ pub(in crate::domain) struct VideoRefStoreInput<'a> {
 }
 
 /// 转码回调的幂等落库：`video_id` 是主键，后到的覆盖先到的。
-pub(in crate::domain) fn store(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn store(
+    conn: &StorageConnection,
     input: &VideoRefStoreInput<'_>,
 ) -> Result<()> {
     let VideoRefStoreInput { result, job_id, state, renditions, attempts, at } = *input;
@@ -55,12 +55,12 @@ pub(in crate::domain) fn store(
             attempts,
             at,
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
-pub(in crate::domain) fn load(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn load(
+    conn: &StorageConnection,
     video_id: &str,
 ) -> Result<Option<RefRow>> {
     conn
@@ -73,5 +73,5 @@ pub(in crate::domain) fn load(
             params![video_id],
             |r| wxlike_core::row_tuple!(r; 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
         )
-        .optional()
+        .await.optional()
 }

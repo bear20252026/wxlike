@@ -1,6 +1,7 @@
 //! HTTP contract tests: authentication, error shape, signed/revocable
 //! downloads, range reads and the platform fixture.
 
+use async_trait::async_trait;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -13,17 +14,22 @@ use wxlike_media::http::{fixture_resolver, MediaApp};
 use wxlike_media::*;
 
 struct Port;
+#[async_trait]
 impl AudiencePort for Port {
-    fn may_read_conversation(&self, _: &str, _: &str) -> bool {
+    async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
         false
     }
-    fn may_read_group(&self, _: &str, _: &str) -> bool {
+    async fn may_read_group(&self, _: &str, _: &str) -> bool {
         false
     }
 }
 
-fn service(root: &std::path::Path) -> Arc<MediaService> {
-    Arc::new(MediaService::open(MediaConfig::new(root), None, Arc::new(Port)).unwrap())
+async fn service(root: &std::path::Path) -> Arc<MediaService> {
+    Arc::new(
+        MediaService::open(MediaConfig::new(root), None, Arc::new(Port))
+            .await
+            .unwrap(),
+    )
 }
 
 fn app(service: Arc<MediaService>) -> Router {
@@ -63,7 +69,7 @@ fn json(bytes: &[u8]) -> serde_json::Value {
 #[tokio::test]
 async fn http_upload_access_download_and_revoke() {
     let dir = tempfile::tempdir().unwrap();
-    let app = app(service(dir.path()));
+    let app = app(service(dir.path()).await);
     let (status, _, body) = send(
         &app,
         authed("GET", "/api/v1/media/capabilities", "tok-a", None),
@@ -172,7 +178,7 @@ async fn http_upload_access_download_and_revoke() {
 #[tokio::test]
 async fn http_directed_share_requires_the_audience() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
+    let service = service(dir.path()).await;
     let start = service
         .upload_start(
             "u1",
@@ -186,12 +192,15 @@ async fn http_directed_share_requires_the_audience() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"directed", None)
+        .await
         .unwrap();
     let done = service
         .upload_complete("u1", &start.upload_id, Some(&ids::sha256_hex(b"directed")))
+        .await
         .unwrap();
     let grant = service
         .create_share(
@@ -200,6 +209,7 @@ async fn http_directed_share_requires_the_audience() {
             60_000,
             Some(Audience::User { id: "u2".into() }),
         )
+        .await
         .unwrap();
     let app = app(service);
     let url = format!("/api/v1/objects/{}?share={}", done.object_id, grant.token);
@@ -222,7 +232,7 @@ async fn http_directed_share_requires_the_audience() {
 #[tokio::test]
 async fn http_denies_foreign_and_forged_objects() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
+    let service = service(dir.path()).await;
     let app = app(Arc::clone(&service));
     let start = service
         .upload_start(
@@ -237,12 +247,15 @@ async fn http_denies_foreign_and_forged_objects() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"a", None)
+        .await
         .unwrap();
     let done = service
         .upload_complete("u1", &start.upload_id, Some(&ids::sha256_hex(b"a")))
+        .await
         .unwrap();
     let (status, _, body) = send(
         &app,
@@ -273,7 +286,7 @@ async fn http_denies_foreign_and_forged_objects() {
 #[tokio::test]
 async fn http_file_center_and_platform_contracts() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
+    let service = service(dir.path()).await;
     let start = service
         .upload_start(
             "u1",
@@ -287,12 +300,15 @@ async fn http_file_center_and_platform_contracts() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, b"doc", None)
+        .await
         .unwrap();
     let done = service
         .upload_complete("u1", &start.upload_id, Some(&ids::sha256_hex(b"doc")))
+        .await
         .unwrap();
     let app = app(service);
     let (status, _, body) = send(
@@ -356,7 +372,7 @@ async fn http_file_center_and_platform_contracts() {
 #[tokio::test]
 async fn http_backup_plan_and_rollback_contract() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
+    let service = service(dir.path()).await;
     let app = app(Arc::clone(&service));
 
     // 真仓储造一个可备份的对象（域调用，HTTP 上传链路由上面用例覆盖）。
@@ -374,12 +390,15 @@ async fn http_backup_plan_and_rollback_contract() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &start.upload_id, 0, payload, None)
+        .await
         .unwrap();
     let done = service
         .upload_complete("u1", &start.upload_id, Some(&ids::sha256_hex(payload)))
+        .await
         .unwrap();
 
     let (status, _, body) = send(
@@ -475,12 +494,15 @@ async fn http_backup_plan_and_rollback_contract() {
                 waveform: None,
             },
         )
+        .await
         .unwrap();
     service
         .upload_chunk("u1", &pkg_start.upload_id, 0, &package, None)
+        .await
         .unwrap();
     let pkg_done = service
         .upload_complete("u1", &pkg_start.upload_id, Some(&ids::sha256_hex(&package)))
+        .await
         .unwrap();
     let (status, _, body) = send(
         &app,
@@ -540,7 +562,7 @@ async fn http_backup_plan_and_rollback_contract() {
     let (status, _, _) = send(&app, unsigned).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // 对象仍在（回滚被拒后不得有物理副作用）。
-    assert!(service.authorize_read("u1", &done.object_id).is_ok());
+    assert!(service.authorize_read("u1", &done.object_id).await.is_ok());
 }
 
 /// #680：download 的可选会话解析必须 fail-closed——resolver 后端故障时返回 503，
@@ -548,7 +570,7 @@ async fn http_backup_plan_and_rollback_contract() {
 #[tokio::test]
 async fn http_download_backend_error_is_503_not_anonymous() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path());
+    let service = service(dir.path()).await;
     let resolver: Arc<dyn wxlike_api::SessionResolver> = Arc::new(FnResolver(|_: &str| {
         Err::<Option<wxlike_api::SessionInfo>, AuthError>(AuthError::Backend(
             "sqlite disk I/O failure".to_owned(),

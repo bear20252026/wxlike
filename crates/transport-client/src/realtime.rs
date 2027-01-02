@@ -1,22 +1,25 @@
-//! 纯客户端实时长连接：WebSocket + `Hello` 握手 + 心跳 + 断线重连。
+//! 纯客户端实时长连接：WebSocket + protocol v3 握手 + 心跳 + 断线续传。
 //!
 //! 给 FFI / 原生壳用：连接态与入站消息通过回调事件推给上层，上层无需轮询。
+//! 与浏览器一致：先发 `ClientHello{device_id, protocol:3, caps:Resume}`，
+//! 再发 `Hello{token}`；收到 `Auth` 后 `Subscribe` 并按每会话游标 `Resume`。
 //! 本模块不依赖任何服务端 crate。
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::task::JoinHandle;
 use wxlike_core::Envelope;
-use wxlike_wire::WireFrame;
+use wxlike_wire::{WireFrame, CAP_RESUME, PROTOCOL_V3};
 
 use crate::ws::{ws_url, WsClient};
 
 /// 实时连接事件。
 #[derive(Debug, Clone)]
 pub enum RealtimeEvent {
-    /// 握手成功，服务端确认了身份（`HelloAck`）。
+    /// v3 握手成功，服务端通过 `Auth` 确认了身份与协议世代。
     Connected { user_id: String, session_id: String },
     /// 入站消息（服务端推送的 `Msg(Envelope)`）；装箱以压低枚举体积。
     Message(Box<Envelope>),
@@ -37,6 +40,10 @@ pub struct RealtimeConfig {
     pub ws_path: String,
     /// 凭据（HTTP 登录得到的 Bearer token）。
     pub token: String,
+    /// 设备 id（v3 `ClientHello` 认领；由宿主提供并跨重启稳定）。
+    pub device_id: String,
+    /// 订阅范围，默认 `conv:*`（服务端把 scope 当 opaque，授权仍按成员检查）。
+    pub scopes: Vec<String>,
     /// 重连退避下限。
     pub reconnect_min: Duration,
     /// 重连退避上限。
@@ -59,6 +66,8 @@ impl RealtimeConfig {
             base_url: base_url.into(),
             ws_path: "/ws".to_string(),
             token: token.into(),
+            device_id: default_device_id(),
+            scopes: vec!["conv:*".to_string()],
             reconnect_min: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(30),
             connect_timeout: Duration::from_secs(10),
@@ -74,6 +83,33 @@ impl RealtimeConfig {
         self.ws_path = path.into();
         self
     }
+
+    /// 覆盖设备 id（FFI 传持久化在本地库中的稳定 id）。
+    pub fn with_device_id(mut self, device_id: impl Into<String>) -> Self {
+        self.device_id = device_id.into();
+        self
+    }
+
+    /// 覆盖订阅范围（测试或按会话订阅时使用）。
+    pub fn with_scopes(mut self, scopes: Vec<String>) -> Self {
+        self.scopes = scopes;
+        self
+    }
+}
+
+/// 无宿主设备 id 时的进程级兜底：仅保证同一进程内稳定，正式宿主应调用
+/// [`RealtimeConfig::with_device_id`] 传入持久化的设备 id。
+fn default_device_id() -> String {
+    use std::sync::OnceLock;
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        format!("native-{}-{nanos:x}", std::process::id())
+    })
+    .clone()
 }
 
 /// 实时连接状态快照。
@@ -214,10 +250,11 @@ async fn run_loop(
     let callback: &(dyn Fn(RealtimeEvent) + Send + Sync) = cb.as_ref();
     let mut attempt: u32 = 0;
     let mut backoff = config.reconnect_min;
+    let mut cursors: HashMap<String, u64> = HashMap::new();
     while !stop.load(Ordering::SeqCst) {
         attempt = attempt.saturating_add(1);
         status.attempts.store(attempt, Ordering::SeqCst);
-        match run_once(&config, &stop, &status, callback).await {
+        match run_once(&config, &stop, &status, &mut cursors, callback).await {
             AttemptEnd::Stopped => break,
             AttemptEnd::Rejected(reason) => {
                 status.connected.store(false, Ordering::SeqCst);
@@ -277,44 +314,85 @@ async fn connect_and_hello(
             Ok(Err(err)) => return Err(disconnected(format!("connect failed: {err}"), false)),
             Err(_) => return Err(disconnected("connect timed out".to_string(), false)),
         };
-    let hello = WireFrame::Hello {
-        token: config.token.clone(),
-    };
-    match tokio::time::timeout(config.send_timeout, client.send_frame(&hello)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(send_err)) => {
-            return Err(disconnected(
-                format!("send hello failed: {send_err}"),
-                false,
-            ))
+    let frames = [
+        WireFrame::ClientHello {
+            device_id: config.device_id.clone(),
+            protocol: PROTOCOL_V3,
+            caps: CAP_RESUME,
+        },
+        WireFrame::Hello {
+            token: config.token.clone(),
+        },
+    ];
+    for frame in &frames {
+        match tokio::time::timeout(config.send_timeout, client.send_frame(frame)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(send_err)) => {
+                return Err(disconnected(
+                    format!("send handshake failed: {send_err}"),
+                    false,
+                ))
+            }
+            Err(_) => return Err(disconnected("send handshake timed out".to_string(), false)),
         }
-        Err(_) => return Err(disconnected("send hello timed out".to_string(), false)),
     }
-    match tokio::time::timeout(config.connect_timeout, client.read_frame()).await {
-        Ok(Ok(WireFrame::HelloAck {
-            user_id,
-            session_id,
-        })) => Ok((client, user_id, session_id)),
-        Ok(Ok(WireFrame::HelloReject { reason })) => Err(AttemptEnd::Rejected(reason)),
-        Ok(Ok(other)) => Err(disconnected(
-            format!("expected HelloAck, got {other:?}"),
-            false,
-        )),
-        Ok(Err(err)) => Err(disconnected(format!("hello failed: {err}"), false)),
-        Err(_) => Err(disconnected("hello ack timed out".to_string(), false)),
+    // 服务端在 v3 下先回 HelloAck，再回 Auth；只有 Auth 才确认协议世代与设备。
+    let (user_id, session_id) = loop {
+        match tokio::time::timeout(config.connect_timeout, client.read_frame()).await {
+            Ok(Ok(WireFrame::HelloAck { .. })) => continue,
+            Ok(Ok(WireFrame::Auth {
+                user_id,
+                session_id,
+                ..
+            })) => break (user_id, session_id),
+            Ok(Ok(WireFrame::HelloReject { reason })) => return Err(AttemptEnd::Rejected(reason)),
+            Ok(Ok(other)) => {
+                return Err(disconnected(format!("expected Auth, got {other:?}"), false))
+            }
+            Ok(Err(err)) => return Err(disconnected(format!("auth failed: {err}"), false)),
+            Err(_) => return Err(disconnected("auth timed out".to_string(), false)),
+        }
+    };
+    match tokio::time::timeout(
+        config.send_timeout,
+        client.send_frame(&WireFrame::Subscribe {
+            scopes: config.scopes.clone(),
+        }),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return Err(disconnected(format!("subscribe failed: {err}"), false)),
+        Err(_) => return Err(disconnected("subscribe timed out".to_string(), false)),
     }
+    Ok((client, user_id, session_id))
 }
 
 async fn run_once(
     config: &RealtimeConfig,
     stop: &AtomicBool,
     status: &SharedStatus,
+    cursors: &mut HashMap<String, u64>,
     cb: &(dyn Fn(RealtimeEvent) + Send + Sync),
 ) -> AttemptEnd {
     let (mut client, user_id, session_id) = match connect_and_hello(config).await {
         Ok(parts) => parts,
         Err(end) => return end,
     };
+    // v3 断线续传：重连后按本地已见的最大 seq 逐会话 Resume。
+    for (conv_id, cursor) in cursors.iter() {
+        if let Err(err) = tokio::time::timeout(
+            config.send_timeout,
+            client.send_frame(&WireFrame::Resume {
+                conv_id: conv_id.clone(),
+                cursor: *cursor,
+            }),
+        )
+        .await
+        {
+            return disconnected(format!("resume {conv_id} failed: {err}"), true);
+        }
+    }
     status.connected.store(true, Ordering::SeqCst);
     status.attempts.store(0, Ordering::SeqCst);
     status.clear_error();
@@ -359,7 +437,10 @@ async fn run_once(
             Ok(Ok(frame)) => {
                 last_recv = std::time::Instant::now();
                 match frame {
-                    WireFrame::Msg(env) => cb(RealtimeEvent::Message(Box::new(env))),
+                    WireFrame::Msg(env) => {
+                        cursors.insert(env.conv_id.clone(), env.seq);
+                        cb(RealtimeEvent::Message(Box::new(env)));
+                    }
                     WireFrame::HelloReject { reason } => return AttemptEnd::Rejected(reason),
                     _ => {}
                 }

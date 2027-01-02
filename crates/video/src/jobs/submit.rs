@@ -1,6 +1,10 @@
 //! 作业提交与入库：幂等提交、回调地址白名单、已可播内容补账、源文件落 pending。
+//!
+//! DB 写入走统一 async SQL 端口：PG 分支由 `PgVideo` 承接，SQLite 分支由
+//! sqlstore 端口承接；本地文件操作（哈希/rename/落 pending）保持同步，纯 IO。
 
 use super::*;
+use wxlike_sqlstore::{params, Connection};
 
 impl VideoStore {
     /// 回调地址：客户端给的过白名单，服务端默认地址只做 trim。
@@ -35,9 +39,9 @@ impl VideoStore {
     }
 
     /// 已可播的内容：补一条 succeeded 作业行，回调状态只升不降。
-    fn record_ready_job(
+    async fn record_ready_job(
         &self,
-        conn: &rusqlite::Connection,
+        conn: &Connection,
         job_id: &str,
         owner: &str,
         size: u64,
@@ -70,7 +74,8 @@ impl VideoStore {
                 url,
                 owner
             ],
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -89,13 +94,13 @@ impl VideoStore {
         Ok(())
     }
 
-    fn submit_reply(
+    async fn submit_reply(
         &self,
         job_id: &str,
         caller: &str,
         newly_queued: bool,
     ) -> anyhow::Result<JobSubmit> {
-        let job = self.job(job_id)?.context("job row vanished")?;
+        let job = self.job(job_id).await?.context("job row vanished")?;
         // 同一份内容可能先被别人提交；作业行只有一个。对非 owner 只回公共
         // 字段，不把对方的 callback/错误/owner 随 submit 响应带出去。
         let job = if job.owner == caller {
@@ -113,7 +118,7 @@ impl VideoStore {
     ///
     /// `owner` 是提交者（issue #7）：作业归属于他，别人查不到也重试不了。
     /// 配额与回调地址在**这里**就判掉，别等 worker 转完才发现不该收。
-    pub fn submit_job(
+    pub async fn submit_job(
         &self,
         bytes: &[u8],
         owner: &str,
@@ -125,11 +130,12 @@ impl VideoStore {
         let source = UploadTemp::new(self.root(), "job")?;
         source.write_bytes(bytes)?;
         self.submit_job_file(source.path(), owner, callback_url)
+            .await
     }
 
     /// 文件版提交：哈希流式读文件，源文件直接 rename 到 pending，不读成 Vec。
     /// `source` 的生命周期由调用方持有；提交成功后这里只做移动。
-    pub fn submit_job_file(
+    pub async fn submit_job_file(
         &self,
         source: &Path,
         owner: &str,
@@ -139,95 +145,97 @@ impl VideoStore {
         let (job_id, size) = self.hash_file(source)?;
         anyhow::ensure!(size > 0, "empty upload");
         let url = self.resolve_callback(callback_url)?;
-        self.check_quota(owner, size)?;
-        let now = wxlike_core::types::now_ms() as i64;
-        let db = self.db()?;
-
-        if self.contains(&job_id) {
-            self.record_ready_job(&db.c(), &job_id, owner, size, &url, now)?;
-            return self.submit_reply(&job_id, owner, false);
+        if let Some(pg) = self.pg() {
+            self.submit_job_file_pg(pg, source, &job_id, owner, size, &url)
+                .await
+        } else {
+            self.submit_job_file_sqlite(source, &job_id, owner, size, &url)
+                .await
         }
-
-        self.write_pending_source_from_file(&job_id, source)?;
-        let inserted = db.c().execute(
-            "INSERT INTO video_jobs(job_id, owner, state, attempts, next_retry_at, created_at,
-                                    updated_at, source_size, callback_state, callback_url)
-             VALUES(?1, ?6, 'pending', 0, ?2, ?2, ?2, ?3, ?4, ?5)
-             ON CONFLICT(job_id) DO NOTHING",
-            params![
-                job_id,
-                now,
-                size as i64,
-                CallbackState::for_url(&url).as_str(),
-                url,
-                owner
-            ],
-        )?;
-        self.submit_reply(&job_id, owner, inserted == 1)
     }
 
-    /// 文件版提交（PG 后端）：哈希/rename 等本地文件操作与 SQLite 路径一致，
-    /// 只有配额闸门与 `video_jobs` 写入走 `PgVideo`。源字节仍落本地 pending 目录，
-    /// 转码产物也仍在本地对象目录——本切片只迁三表元数据，不迁二进制对象。
-    pub async fn submit_job_file_pg(
+    /// SQLite 分支：配额闸门与 `video_jobs` 写入走本地 sqlstore 端口。
+    async fn submit_job_file_sqlite(
         &self,
         source: &Path,
+        job_id: &str,
         owner: &str,
-        callback_url: Option<&str>,
+        size: u64,
+        url: &Option<String>,
     ) -> anyhow::Result<JobSubmit> {
-        anyhow::ensure!(source.is_file(), "staged upload is missing");
-        let (job_id, size) = self.hash_file(source)?;
-        anyhow::ensure!(size > 0, "empty upload");
-        let url = self.resolve_callback(callback_url)?;
+        self.check_quota(owner, size).await?;
+        let now = wxlike_core::types::now_ms() as i64;
+        let db = self.db().await?;
+
+        if self.contains(job_id) {
+            self.record_ready_job(&db.conn(), job_id, owner, size, url, now)
+                .await?;
+            return self.submit_reply(job_id, owner, false).await;
+        }
+
+        self.write_pending_source_from_file(job_id, source)?;
+        let inserted = db
+            .conn()
+            .execute(
+                "INSERT INTO video_jobs(job_id, owner, state, attempts, next_retry_at, created_at,
+                                        updated_at, source_size, callback_state, callback_url)
+                 VALUES(?1, ?6, 'pending', 0, ?2, ?2, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(job_id) DO NOTHING",
+                params![
+                    job_id,
+                    now,
+                    size as i64,
+                    CallbackState::for_url(url).as_str(),
+                    url,
+                    owner
+                ],
+            )
+            .await?;
+        self.submit_reply(job_id, owner, inserted == 1).await
+    }
+
+    /// PG 分支：哈希/rename 等本地文件操作与 SQLite 路径一致，
+    /// 只有配额闸门与 `video_jobs` 写入走 `PgVideo`。源字节仍落本地 pending 目录，
+    /// 转码产物也仍在本地对象目录——本切片只迁三表元数据，不迁二进制对象。
+    async fn submit_job_file_pg(
+        &self,
+        pg: &crate::PgVideo,
+        source: &Path,
+        job_id: &str,
+        owner: &str,
+        size: u64,
+        url: &Option<String>,
+    ) -> anyhow::Result<JobSubmit> {
         self.check_quota_pg(owner, size).await?;
         let now = wxlike_core::types::now_ms() as i64;
-        let pg = self
-            .pg()
-            .ok_or_else(|| anyhow::anyhow!("PG 仓储未注入，无法走 PG 提交路径"))?;
 
-        if self.contains(&job_id) {
-            let result = self.ingested_from_meta(&job_id)?;
+        if self.contains(job_id) {
+            let result = self.ingested_from_meta(job_id)?;
             let result_json = serde_json::to_string(&result)?;
             pg.record_ready_job(
-                &job_id,
+                job_id,
                 owner,
                 size,
                 &result_json,
-                CallbackState::for_url(&url).as_str(),
+                CallbackState::for_url(url).as_str(),
                 url.as_deref(),
                 now,
             )
             .await?;
-            return self.submit_reply_pg(&job_id, owner, false).await;
+            return self.submit_reply(job_id, owner, false).await;
         }
 
-        self.write_pending_source_from_file(&job_id, source)?;
+        self.write_pending_source_from_file(job_id, source)?;
         let inserted = pg
             .enqueue_job(
-                &job_id,
+                job_id,
                 owner,
                 size,
-                CallbackState::for_url(&url).as_str(),
+                CallbackState::for_url(url).as_str(),
                 url.as_deref(),
                 now,
             )
             .await?;
-        self.submit_reply_pg(&job_id, owner, inserted).await
-    }
-
-    /// PG 提交后的回读与公共视图裁剪，口径与同步 [`Self::submit_reply`] 一致。
-    async fn submit_reply_pg(
-        &self,
-        job_id: &str,
-        caller: &str,
-        newly_queued: bool,
-    ) -> anyhow::Result<JobSubmit> {
-        let job = self.job_async(job_id).await?.context("job row vanished")?;
-        let job = if job.owner == caller {
-            job
-        } else {
-            job.public_view_for(caller)
-        };
-        Ok(JobSubmit { job, newly_queued })
+        self.submit_reply(job_id, owner, inserted).await
     }
 }

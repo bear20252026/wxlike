@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use wxlike_message::{
     ConversationCursor, ConversationFilter, ConversationScope, MailError, MessageStore,
-    MessageStorePort, MessageStorePortError, OwnerType,
+    MessageStorePort, MessageStorePortError, OwnerType, SyncDirective,
 };
 
 #[tokio::test]
@@ -250,4 +250,57 @@ async fn sqlite_port_clear_local_history_monotonic_and_unread() {
         missing,
         MessageStorePortError::Sqlite(MailError::BadOwner(_))
     ));
+}
+
+#[tokio::test]
+async fn sqlite_port_sender_snapshot_and_sync_plan() {
+    let store = MessageStore::open(None).unwrap();
+    let owner = (OwnerType::Group, "rest-snap");
+    store.append(owner, "alice", "text", "m1", "{}").unwrap();
+    let port: Arc<dyn MessageStorePort> = Arc::new(store);
+
+    assert_eq!(
+        port.sender_of(owner, "m1").await.unwrap(),
+        Some("alice".to_string())
+    );
+    assert_eq!(port.sender_of(owner, "missing").await.unwrap(), None);
+
+    // 全量重建：重复输入幂等、覆盖旧名单。
+    port.reset_member_snapshot(owner, &["carol".into(), "bob".into(), "carol".into()])
+        .await
+        .unwrap();
+    let mut members = port.members(owner).await.unwrap();
+    members.sort();
+    assert_eq!(members, vec!["bob".to_string(), "carol".to_string()]);
+    port.reset_member_snapshot(owner, &["alice".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        port.members(owner).await.unwrap(),
+        vec!["alice".to_string()]
+    );
+
+    // 五层同步：无日志 UpToDate；有日志按摘要版本给增量；反向版本断裂全量。
+    assert_eq!(
+        port.sync_plan(owner, 0).await.unwrap(),
+        SyncDirective::UpToDate
+    );
+    port.append_member_change(owner, "join", "bob", "{}")
+        .await
+        .unwrap();
+    port.append_member_change(owner, "role_change", "bob", "{}")
+        .await
+        .unwrap();
+    assert_eq!(
+        port.sync_plan(owner, 1).await.unwrap(),
+        SyncDirective::Delta { since_version: 1 }
+    );
+    assert_eq!(
+        port.sync_plan(owner, 2).await.unwrap(),
+        SyncDirective::UpToDate
+    );
+    assert_eq!(
+        port.sync_plan(owner, 5).await.unwrap(),
+        SyncDirective::FullResync
+    );
 }

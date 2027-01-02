@@ -8,7 +8,7 @@
 //! * 桌面播放器缺失：[`Content::video_play`] 在授权后返回 NOT_IMPLEMENTED，
 //!   不返回假播放地址。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::error::{ContentError, Result};
@@ -18,7 +18,7 @@ use crate::Content;
 
 impl Content {
     /// 发布视频（转码门禁 + 幂等）。
-    pub fn video_publish(
+    pub async fn video_publish(
         &self,
         viewer: &str,
         media_id: &str,
@@ -28,10 +28,10 @@ impl Content {
         if media_id.trim().is_empty() {
             return Err(ContentError::BadInput("media_id 必填".into()));
         }
-        if !self.media.owns_uploaded(viewer, media_id) {
+        if !self.media.owns_uploaded(viewer, media_id).await {
             return Err(ContentError::Forbidden("视频媒体必须是本人上传".into()));
         }
-        if !self.media.transcode_succeeded(media_id) {
+        if !self.media.transcode_succeeded(media_id).await {
             return Err(ContentError::Forbidden(
                 "视频尚未转码成功（video_refs.state != succeeded），禁止发布".into(),
             ));
@@ -68,7 +68,7 @@ impl Content {
     }
 
     /// 创作者信息流（游标分页）。
-    pub fn video_feed(
+    pub async fn video_feed(
         &self,
         viewer: &str,
         mode: &str,
@@ -82,70 +82,32 @@ impl Content {
         }
         let limit = limit.clamp(1, 30);
         let (cur_ts, cur_id) = parse_cursor(cursor);
-        let conn = self.lock();
-        let items = if mode == "follow" {
-            self.feed_follow(&conn, viewer, cur_ts, cur_id, limit)?
-        } else {
-            self.feed_discover(&conn, viewer, mode, cur_ts, cur_id, limit)?
-        };
-        let next_cursor = next_cursor_from_items(&items);
-        Ok(json!({
-            "mode": mode,
-            "items": items,
-            "next_cursor": next_cursor,
-            "has_more": items.len() as i64 == limit,
-            "ranking": if mode == "recommend" { "rule_time_desc_v1" } else { mode },
-        }))
-    }
-
-    /// follow 流：仅取已关注创作者的已发布视频，播放前做拉黑可见性过滤。
-    fn feed_follow(
-        &self,
-        conn: &Connection,
-        viewer: &str,
-        cur_ts: Option<i64>,
-        cur_id: Option<String>,
-        limit: i64,
-    ) -> Result<Vec<Value>> {
-        let mut stmt = conn.prepare(
-            "SELECT v.id,v.author_id,v.media_id,v.caption,v.duration_ms,v.like_count,v.comment_count,v.published_at
-             FROM video_posts v JOIN video_follows f ON f.creator_id=v.author_id AND f.user_id=?1
-             WHERE v.state='published' AND (?2 IS NULL OR v.published_at < ?2 OR (v.published_at=?2 AND v.id < ?3))
-             ORDER BY v.published_at DESC, v.id DESC LIMIT ?4",
-        )?;
-        let rows = stmt.query_map(params![viewer, cur_ts, cur_id, limit], map_video)?;
-        let mut items = Vec::new();
-        for r in rows {
-            let v = r?;
-            if self.visible(viewer, &v) {
-                items.push(v);
+        let rows: Vec<Value> = {
+            let conn = self.lock();
+            if mode == "follow" {
+                let mut stmt = conn.prepare(
+                    "SELECT v.id,v.author_id,v.media_id,v.caption,v.duration_ms,v.like_count,v.comment_count,v.published_at
+                     FROM video_posts v JOIN video_follows f ON f.creator_id=v.author_id AND f.user_id=?1
+                     WHERE v.state='published' AND (?2 IS NULL OR v.published_at < ?2 OR (v.published_at=?2 AND v.id < ?3))
+                     ORDER BY v.published_at DESC, v.id DESC LIMIT ?4",
+                )?;
+                let mapped = stmt.query_map(params![viewer, cur_ts, cur_id, limit], map_video)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            } else {
+                let batch = (limit * 4).min(120);
+                let mut stmt = conn.prepare(
+                    "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at
+                     FROM video_posts WHERE state='published'
+                     AND (?1 IS NULL OR published_at < ?1 OR (published_at=?1 AND id < ?2))
+                     ORDER BY published_at DESC, id DESC LIMIT ?3",
+                )?;
+                let mapped = stmt.query_map(params![cur_ts, cur_id, batch], map_video)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
             }
-        }
-        Ok(items)
-    }
-
-    /// hot/recommend 流：先取一批，在 Rust 侧做拉黑过滤与排序（首版规则排序）。
-    fn feed_discover(
-        &self,
-        conn: &Connection,
-        viewer: &str,
-        mode: &str,
-        cur_ts: Option<i64>,
-        cur_id: Option<String>,
-        limit: i64,
-    ) -> Result<Vec<Value>> {
-        let batch = (limit * 4).min(120);
-        let mut stmt = conn.prepare(
-            "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at
-             FROM video_posts WHERE state='published'
-             AND (?1 IS NULL OR published_at < ?1 OR (published_at=?1 AND id < ?2))
-             ORDER BY published_at DESC, id DESC LIMIT ?3",
-        )?;
-        let rows = stmt.query_map(params![cur_ts, cur_id, batch], map_video)?;
+        };
         let mut candidates = Vec::new();
-        for r in rows {
-            let v = r?;
-            if self.visible(viewer, &v) {
+        for v in rows {
+            if self.visible(viewer, &v).await {
                 candidates.push(v);
             }
         }
@@ -163,18 +125,29 @@ impl Content {
                 })
             });
         }
-        Ok(candidates.into_iter().take(limit as usize).collect())
+        let items: Vec<Value> = candidates.into_iter().take(limit as usize).collect();
+        let next_cursor = next_cursor_from_items(&items);
+        Ok(json!({
+            "mode": mode,
+            "items": items,
+            "next_cursor": next_cursor,
+            "has_more": items.len() as i64 == limit,
+            "ranking": if mode == "recommend" { "rule_time_desc_v1" } else { mode },
+        }))
     }
 
-    pub fn video_detail(&self, viewer: &str, video_id: &str) -> Result<Value> {
-        let conn = self.lock();
-        let v = conn.query_row(
-            "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at FROM video_posts WHERE id=?1 AND state='published'",
-            params![video_id], map_video,
-        ).optional()?.ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
-        if !self.visible(viewer, &v) {
+    pub async fn video_detail(&self, viewer: &str, video_id: &str) -> Result<Value> {
+        let v = {
+            let conn = self.lock();
+            conn.query_row(
+                "SELECT id,author_id,media_id,caption,duration_ms,like_count,comment_count,published_at FROM video_posts WHERE id=?1 AND state='published'",
+                params![video_id], map_video,
+            ).optional()?.ok_or_else(|| ContentError::NotFound("视频不存在".into()))?
+        };
+        if !self.visible(viewer, &v).await {
             return Err(ContentError::NotFound("视频不存在".into()));
         }
+        let conn = self.lock();
         let liked = conn
             .query_row(
                 "SELECT 1 FROM video_likes WHERE video_id=?1 AND user_id=?2",
@@ -198,10 +171,10 @@ impl Content {
     }
 
     /// 播放权裁决 + 播放器缺失明确 NOT_IMPLEMENTED（不返回假地址）。
-    pub fn video_play(&self, viewer: &str, video_id: &str) -> Result<Value> {
-        let conn = self.lock();
-        let v = conn
-            .query_row(
+    pub async fn video_play(&self, viewer: &str, video_id: &str) -> Result<Value> {
+        let v = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT id,author_id,media_id,state FROM video_posts WHERE id=?1",
                 params![video_id],
                 |r| {
@@ -214,8 +187,9 @@ impl Content {
                 },
             )
             .optional()?
-            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
-        if v.3 != "published" || !public_content_visible(viewer, &v.1, &*self.relations) {
+            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?
+        };
+        if v.3 != "published" || !public_content_visible(viewer, &v.1, &*self.relations).await {
             return Err(ContentError::NotFound("视频不存在或无权播放".into()));
         }
         // 播放权已通过；桌面播放器/转码流由 G04 播放器承担，当前未接入。
@@ -224,10 +198,14 @@ impl Content {
         ))
     }
 
-    pub fn video_like(&self, viewer: &str, video_id: &str) -> Result<Value> {
+    pub async fn video_like(&self, viewer: &str, video_id: &str) -> Result<Value> {
+        self.assert_video_visible(viewer, video_id).await?;
+        self.video_like_tx(viewer, video_id)
+    }
+
+    fn video_like_tx(&self, viewer: &str, video_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_video_visible(&tx, viewer, video_id)?;
         tx.execute(
             "INSERT OR IGNORE INTO video_likes(video_id,user_id,created_at) VALUES(?1,?2,?3)",
             params![video_id, viewer, self.now()],
@@ -237,10 +215,14 @@ impl Content {
         Ok(json!({ "liked": true, "like_count": count }))
     }
 
-    pub fn video_unlike(&self, viewer: &str, video_id: &str) -> Result<Value> {
+    pub async fn video_unlike(&self, viewer: &str, video_id: &str) -> Result<Value> {
+        self.assert_video_visible(viewer, video_id).await?;
+        self.video_unlike_tx(viewer, video_id)
+    }
+
+    fn video_unlike_tx(&self, viewer: &str, video_id: &str) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_video_visible(&tx, viewer, video_id)?;
         tx.execute(
             "DELETE FROM video_likes WHERE video_id=?1 AND user_id=?2",
             params![video_id, viewer],
@@ -250,7 +232,7 @@ impl Content {
         Ok(json!({ "liked": false, "like_count": count }))
     }
 
-    pub fn video_comment(
+    pub async fn video_comment(
         &self,
         viewer: &str,
         video_id: &str,
@@ -261,9 +243,19 @@ impl Content {
         if text.is_empty() || text.chars().count() > 1000 {
             return Err(ContentError::BadInput("评论长度需在 1..=1000".into()));
         }
+        self.assert_video_visible(viewer, video_id).await?;
+        self.video_comment_tx(viewer, video_id, text, reply_to)
+    }
+
+    fn video_comment_tx(
+        &self,
+        viewer: &str,
+        video_id: &str,
+        text: &str,
+        reply_to: Option<&str>,
+    ) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        self.assert_video_visible(&tx, viewer, video_id)?;
         let (parent_id, depth) = match reply_to {
             Some(pid) if !pid.is_empty() => {
                 let (pvid, pdepth): (String, i64) = tx
@@ -301,15 +293,15 @@ impl Content {
     /// 的 `created_at:id`（可还原，同毫秒跨页不丢/不重），空页返回 `next_cursor=null`。
     /// 每条评论投影 `author_name`（经注入的 [`crate::AuthorNamePort`]，未注入为空串）。
     /// 存储错误经 `?` 上抛为 500，不折叠成空页/404。
-    pub fn video_comments_list(
+    pub async fn video_comments_list(
         &self,
         viewer: &str,
         video_id: &str,
         cursor: Option<&str>,
         limit: i64,
     ) -> Result<Value> {
+        self.assert_video_visible(viewer, video_id).await?;
         let conn = self.lock();
-        self.assert_video_visible(&conn, viewer, video_id)?;
         let limit = limit.clamp(1, 100);
         let (cur_ts, cur_id) = parse_cursor(cursor);
         let names = &self.author_names;
@@ -449,29 +441,30 @@ impl Content {
         Ok(())
     }
 
-    fn visible(&self, viewer: &str, v: &Value) -> bool {
+    async fn visible(&self, viewer: &str, v: &Value) -> bool {
         public_content_visible(
             viewer,
             v["author_id"].as_str().unwrap_or_default(),
             &*self.relations,
         )
+        .await
     }
 
-    fn assert_video_visible(
-        &self,
-        conn: &rusqlite::Connection,
-        viewer: &str,
-        video_id: &str,
-    ) -> Result<()> {
-        let (author, state) = conn
-            .query_row(
+    async fn assert_video_visible(&self, viewer: &str, video_id: &str) -> Result<()> {
+        let row = {
+            let conn = self.lock();
+            conn.query_row(
                 "SELECT author_id,state FROM video_posts WHERE id=?1",
                 params![video_id],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
             .optional()?
-            .ok_or_else(|| ContentError::NotFound("视频不存在".into()))?;
-        if state != "published" || !public_content_visible(viewer, &author, &*self.relations) {
+        };
+        let Some((author, state)) = row else {
+            return Err(ContentError::NotFound("视频不存在".into()));
+        };
+        if state != "published" || !public_content_visible(viewer, &author, &*self.relations).await
+        {
             return Err(ContentError::NotFound("视频不存在".into()));
         }
         Ok(())
@@ -584,8 +577,8 @@ mod comment_cursor_tests {
 
     /// 同毫秒（created_at 相同）的多条评论必须靠 `(created_at,id)` 复合游标跨页，
     /// 不丢、不重，且顺序为 created_at DESC, id DESC。
-    #[test]
-    fn same_millisecond_comments_page_without_loss_or_duplication() {
+    #[tokio::test]
+    async fn same_millisecond_comments_page_without_loss_or_duplication() {
         let c = test_content();
         seed_published_video(&c, "vid1", "alice");
         // 五条评论全部落在同一毫秒 1000，id 字典序 c1..c5；期望 DESC 顺序 c5..c1。
@@ -599,6 +592,7 @@ mod comment_cursor_tests {
         loop {
             let page = c
                 .video_comments_list("carol", "vid1", cursor.as_deref(), 2)
+                .await
                 .expect("list page");
             let items = page["items"].as_array().expect("items array");
             if items.is_empty() {
@@ -621,20 +615,24 @@ mod comment_cursor_tests {
     }
 
     /// 复合游标可还原：用第一页末条 `created_at:id` 作为下一页游标，不重复末条。
-    #[test]
-    fn composite_cursor_resumes_after_last_item() {
+    #[tokio::test]
+    async fn composite_cursor_resumes_after_last_item() {
         let c = test_content();
         seed_published_video(&c, "vid2", "alice");
         for i in 1..=3 {
             seed_comment(&c, &format!("d{i}"), "vid2", "alice", 2000);
         }
-        let first = c.video_comments_list("carol", "vid2", None, 2).unwrap();
+        let first = c
+            .video_comments_list("carol", "vid2", None, 2)
+            .await
+            .unwrap();
         let last_id = first["items"][1]["id"].as_str().unwrap().to_string();
         let cursor = first["next_cursor"].as_str().unwrap().to_string();
         assert!(cursor.ends_with(&format!(":{last_id}")));
 
         let second = c
             .video_comments_list("carol", "vid2", Some(&cursor), 2)
+            .await
             .unwrap();
         let ids: Vec<&str> = second["items"]
             .as_array()

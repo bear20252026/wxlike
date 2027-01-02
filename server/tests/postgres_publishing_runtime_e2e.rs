@@ -74,16 +74,12 @@ fn service_ids(body: &Value) -> Vec<String> {
 }
 
 async fn clear_step_up(store: &Store, actor: &str) {
-    let actor = actor.to_string();
     store
-        .blocking(move |conn| {
-            conn.execute(
-                "DELETE FROM g14_stepup WHERE account_id = ?1",
-                wxlike_sqlstore::params![actor],
-            )
-            .map_err(|err| wxlike_admin::error::AdminError::bad_input(err.to_string()))?;
-            Ok(())
-        })
+        .conn()
+        .execute(
+            "DELETE FROM g14_stepup WHERE account_id = ?1",
+            wxlike_sqlstore::params![actor],
+        )
         .await
         .expect("clear admin step-up window");
 }
@@ -93,19 +89,15 @@ async fn seed_step_up(store: &Store, actor: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_millis() as i64;
-    let actor = actor.to_string();
     store
-        .blocking(move |conn| {
-            conn.execute(
-                "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
-                 VALUES (?1, ?2, ?3, 'totp') \
-                 ON CONFLICT(account_id) DO UPDATE SET session_key=excluded.session_key, \
-                    verified_at_ms=excluded.verified_at_ms, method=excluded.method",
-                wxlike_sqlstore::params![actor, "e2e-session", now],
-            )
-            .map_err(|err| wxlike_admin::error::AdminError::bad_input(err.to_string()))?;
-            Ok(())
-        })
+        .conn()
+        .execute(
+            "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+             VALUES (?1, ?2, ?3, 'totp') \
+             ON CONFLICT(account_id) DO UPDATE SET session_key=excluded.session_key, \
+                verified_at_ms=excluded.verified_at_ms, method=excluded.method",
+            wxlike_sqlstore::params![actor, "e2e-session", now],
+        )
         .await
         .expect("seed admin step-up window");
 }
@@ -169,7 +161,7 @@ async fn postgres_publishing_drives_miniapps_and_services_runtime_reads() {
     let token = register(&app, &format!("pub-e2e-{suffix}")).await;
 
     // 经真实 admin PublishingService（RBAC/step-up/审计台账）驱动控制面。
-    let admin_store = Store::open_memory().expect("admin sqlite store");
+    let admin_store = Store::open_memory().await.expect("admin sqlite store");
     let actor = "e2e-ops";
     seed_step_up(&admin_store, actor).await;
     let audit = AuditLog::new(admin_store.clone());

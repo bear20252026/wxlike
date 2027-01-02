@@ -31,6 +31,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use axum::body::{Body, Bytes};
 use axum::extract::{FromRef, Path, Query, State};
 use axum::http::StatusCode;
@@ -67,20 +68,22 @@ impl PlatformAudience {
     }
 }
 
+#[async_trait]
 impl AudiencePort for PlatformAudience {
-    fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
+    async fn may_read_conversation(&self, user_id: &str, conv_id: &str) -> bool {
         // 规则只有一份（审计第 5 轮的挂账就是"两处各写一遍迟早漂移"）。
-        self.0.may_read_conv(user_id, conv_id)
+        self.0.may_read_conv(user_id, conv_id).await
     }
 
-    fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
+    async fn may_read_group(&self, user_id: &str, group_id: &str) -> bool {
         self.0
             .rel_is_group_member(group_id, user_id)
+            .await
             .unwrap_or(false)
     }
 
-    fn visible_groups(&self, user_id: &str) -> Vec<String> {
-        self.0.rel_groups_of_user(user_id).unwrap_or_default()
+    async fn visible_groups(&self, user_id: &str) -> Vec<String> {
+        self.0.rel_groups_of_user(user_id).await.unwrap_or_default()
     }
     // `visible_conversations` 故意留 trait 默认（空集）：直聊成员关系没有按用户
     // 索引，只能全表扫 `store.list_conversations()`（server 侧已有
@@ -117,8 +120,9 @@ impl PlatformMediaAssets {
     }
 }
 
+#[async_trait]
 impl MediaAssetPort for PlatformMediaAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         owner: &str,
         object_id: &str,
@@ -126,6 +130,7 @@ impl MediaAssetPort for PlatformMediaAssets {
     ) -> Result<AvatarAsset, MediaAssetError> {
         self.media
             .verify_owned_object(owner, object_id, require_image)
+            .await
             .map(|(object_id, mime, size)| AvatarAsset {
                 object_id,
                 mime,
@@ -134,9 +139,14 @@ impl MediaAssetPort for PlatformMediaAssets {
             .map_err(Self::map_error)
     }
 
-    fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+    async fn verify_avatar(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
         self.media
             .verify_avatar_object(owner, object_id)
+            .await
             .map(|(object_id, mime, size)| AvatarAsset {
                 object_id,
                 mime,
@@ -145,14 +155,18 @@ impl MediaAssetPort for PlatformMediaAssets {
             .map_err(Self::map_error)
     }
 
-    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
         self.media
             .put_server_artifact(key, bytes)
+            .await
             .map_err(Self::map_error)
     }
 
-    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
-        self.media.get_server_artifact(key).map_err(Self::map_error)
+    async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        self.media
+            .get_server_artifact(key)
+            .await
+            .map_err(Self::map_error)
     }
 }
 
@@ -171,7 +185,7 @@ impl MediaAssetPort for PlatformMediaAssets {
 /// 留在组合根**，与 `spawn_redpacket_sweeper` / `spawn_reconciler` 同一个口径
 /// （见 `server/src/lib.rs`）。不把句柄交出去是为了避免这里偷偷常驻一条任务：
 /// 本仓对"裸 `mem::forget` 起的常驻"是有记录的（M-11 补的就是停机钩子）。
-pub fn assemble(
+pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
 ) -> anyhow::Result<(Router, Arc<MediaService>)> {
@@ -188,8 +202,8 @@ pub fn assemble(
     let config = MediaConfig::new(object_root(db_path)).with_signing_key(secret.as_bytes());
     let audience: Arc<dyn AudiencePort> = Arc::new(PlatformAudience::new(platform.clone()));
     let service = Arc::new(match platform.postgres_pool() {
-        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience)?,
-        None => MediaService::open(config, db_path, audience)?,
+        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience).await?,
+        None => MediaService::open(config, db_path, audience).await?,
     });
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     // #683：platform 域的头像校验 / 账号导出产物经端口接到同一个 MediaService
@@ -402,23 +416,20 @@ async fn upload_part(
     let media = state.media.clone();
     let parts_map = state.parts.clone();
     let id = upload_id.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        upload_part_blocking(UploadPartInput {
-            media: &media,
-            parts: &parts_map,
-            upload_id: &id,
-            actor: &actor,
-            part_no,
-            total,
-            bytes: &bytes,
-            sha256: sha256.as_deref(),
-        })
+    let ran = upload_part_inner(UploadPartInput {
+        media: &media,
+        parts: &parts_map,
+        upload_id: &id,
+        actor: &actor,
+        part_no,
+        total,
+        bytes: &bytes,
+        sha256: sha256.as_deref(),
     })
     .await;
     match ran {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err(r)) => r,
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(r) => r,
     }
 }
 
@@ -435,7 +446,7 @@ struct UploadPartInput<'a> {
     sha256: Option<&'a str>,
 }
 
-fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
+async fn upload_part_inner(input: UploadPartInput<'_>) -> Result<Value, Response> {
     let UploadPartInput {
         media,
         parts,
@@ -447,7 +458,7 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
         sha256,
     } = input;
     // 权威归属校验：media 服务按 owner 过滤；foreign/missing 均报 NotFound。
-    let status = match media.upload_status(actor, upload_id) {
+    let status = match media.upload_status(actor, upload_id).await {
         Ok(s) => s,
         Err(MediaError::NotFound) => {
             // MediaService::upload_status 已按 owner 过滤：他人/不存在的上传会话统一
@@ -477,7 +488,10 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
         offset
     };
 
-    let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256) {
+    let progress = match media
+        .upload_chunk(actor, upload_id, offset, bytes, sha256)
+        .await
+    {
         Ok(p) => p,
         Err(e) => return Err(media_part_error(e)),
     };
@@ -524,8 +538,8 @@ async fn complete_parts(
     let media = state.media.clone();
     let parts = state.parts.clone();
     let id = upload_id.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        match media.upload_complete(&actor, &id, digest.as_deref()) {
+    let ran = async {
+        match media.upload_complete(&actor, &id, digest.as_deref()).await {
             Ok(done) => {
                 // 完成即释放该 upload_id 的整个进程内 parts 会话（外层条目连同 parts）。
                 remove_completed_session(&parts, &id);
@@ -556,12 +570,11 @@ async fn complete_parts(
             )),
             Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
         }
-    })
+    }
     .await;
     match ran {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err(r)) => r,
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(r) => r,
     }
 }
 
@@ -609,26 +622,30 @@ mod tests {
 
     /// 解析器认的就是平台 `sessions` 表：issued → 通过、吊销 → 立刻不通过。
     /// 这条是“没有第二套鉴权、也没有放行分支”的直接证据。
-    #[test]
-    fn resolver_follows_the_platform_session_table() {
+    #[tokio::test]
+    async fn resolver_follows_the_platform_session_table() {
         let platform = platform();
-        let user_id = platform.register("resolver", "pw").unwrap();
+        let user_id = platform.register("resolver", "pw").await.unwrap();
         let resolver = PlatformSessions::new(platform.clone());
 
         // 查无此 token → Ok(None)（匿名），不是 Err。
-        assert_eq!(resolver.resolve("not-a-token").unwrap(), None);
+        assert_eq!(resolver.resolve("not-a-token").await.unwrap(), None);
 
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
         let info = resolver
             .resolve(&token)
+            .await
             .unwrap()
             .expect("有效会话应解析出主体");
         assert_eq!(info.user_id, user_id);
         assert_eq!(info.audience, wxlike_api::Audience::User);
 
-        platform.revoke_session(&token).unwrap();
+        platform.revoke_session(&token).await.unwrap();
         assert_eq!(
-            resolver.resolve(&token).unwrap(),
+            resolver.resolve(&token).await.unwrap(),
             None,
             "退出登录后同一 token 必须立刻失效"
         );
@@ -636,8 +653,8 @@ mod tests {
 
     /// P2-4：media 分片写入的存储类错误必须映射成 5xx（fail-closed），
     /// 不能像旧的 platform.db 回退那样把查询错误 `.ok()` 吞成 None 再落 404。
-    #[test]
-    fn media_part_error_maps_storage_failure_to_5xx() {
+    #[tokio::test]
+    async fn media_part_error_maps_storage_failure_to_5xx() {
         assert_eq!(
             media_part_error(MediaError::Internal("storage down".into())).status(),
             StatusCode::INTERNAL_SERVER_ERROR
@@ -654,8 +671,8 @@ mod tests {
 
     /// complete 成功后必须移除整个 upload_id 会话（含其 parts 映射），且不影响其它
     /// 会话；重复 complete / 未知 id 的清理幂等不报错。
-    #[test]
-    fn complete_removes_the_whole_parts_session() {
+    #[tokio::test]
+    async fn complete_removes_the_whole_parts_session() {
         let parts = Mutex::new(HashMap::new());
         {
             let mut map = parts.lock().unwrap();
@@ -689,8 +706,8 @@ mod tests {
 
     /// 未完成上传超过 TTL 后惰性淘汰必须删掉整个会话（含已收分片记录）；恰好等于
     /// TTL 的边界不算过期（`>` 语义），未超时会话不得误删。
-    #[test]
-    fn stale_incomplete_sessions_are_evicted_by_ttl() {
+    #[tokio::test]
+    async fn stale_incomplete_sessions_are_evicted_by_ttl() {
         let ttl_ms = 1_000i64;
         let mut sessions = HashMap::new();
         let mut stale = PartSession::new(1_000);
@@ -712,8 +729,8 @@ mod tests {
 
     /// 外层会话数超上限时按最旧 last_touched 驱逐；受保护的当前会话与未超限会话不得
     /// 被误删；未超限时不驱逐。
-    #[test]
-    fn over_capacity_evicts_oldest_and_keeps_protected_and_fresh() {
+    #[tokio::test]
+    async fn over_capacity_evicts_oldest_and_keeps_protected_and_fresh() {
         let max_sessions = 3usize;
 
         // 未超限：一个都不删。
@@ -762,9 +779,12 @@ mod tests {
     #[tokio::test]
     async fn mounted_router_gates_anonymous_and_serves_the_session_owner() {
         let platform = platform();
-        let (app, _service) = assemble(&platform, None).unwrap();
-        let user_id = platform.register("mounted", "pw").unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let (app, _service) = assemble(&platform, None).await.unwrap();
+        let user_id = platform.register("mounted", "pw").await.unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
 
         let anonymous = app
             .clone()
@@ -819,9 +839,12 @@ mod tests {
     #[tokio::test]
     async fn parts_routes_default_deny_without_valid_session() {
         let platform = platform();
-        let (app, _service) = assemble(&platform, None).unwrap();
-        let user_id = platform.register("parts", "pw").unwrap();
-        let token = platform.create_session(&user_id, TEST_TTL_MS).unwrap();
+        let (app, _service) = assemble(&platform, None).await.unwrap();
+        let user_id = platform.register("parts", "pw").await.unwrap();
+        let token = platform
+            .create_session(&user_id, TEST_TTL_MS)
+            .await
+            .unwrap();
 
         for uri in [
             "/api/v1/uploads/up-missing/parts?part_no=1&total=1",
@@ -890,8 +913,8 @@ mod tests {
 
     /// 密钥太短 = 装配失败，不降级继续跑。`normalize_options` 只把**空**密钥
     /// 换成随机值，"abc" 这种 3 字符密钥会原样留下——正是部署方手滑的样子。
-    #[test]
-    fn weak_or_absent_secret_refuses_to_assemble() {
+    #[tokio::test]
+    async fn weak_or_absent_secret_refuses_to_assemble() {
         let weak = Platform::in_memory_with(PlatformOptions {
             media_signing_key: "abc".into(),
             ..Default::default()
@@ -900,6 +923,7 @@ mod tests {
         .shared();
         assert_eq!(weak.options().media_signing_key, "abc", "非空即原样保留");
         let err = assemble(&weak, None)
+            .await
             .map(|(router, _service)| router)
             .expect_err("3 字节密钥不该装出 media 域");
         assert!(
@@ -920,6 +944,6 @@ mod tests {
             empty.options().media_signing_key.len(),
             MIN_SECRET_BYTES * 2
         );
-        assert!(assemble(&empty, None).is_ok());
+        assert!(assemble(&empty, None).await.is_ok());
     }
 }

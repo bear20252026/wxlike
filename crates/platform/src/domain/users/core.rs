@@ -12,7 +12,7 @@ use crate::domain::repo::users::{self as users_repo, BackendUsersRepo};
 use crate::error::{PlatformError, Result};
 use crate::validate;
 use crate::Platform;
-use wxlike_persistence::{NewUser, UsersRepo};
+use wxlike_persistence::NewUser;
 
 impl Credentials {
     pub(crate) fn captcha(&self) -> Option<(&str, &str)> {
@@ -116,9 +116,11 @@ impl Platform {
     ///
     /// 保留旧语义：**包含已注销账号**（历史调用点依赖"名字仍能解析到 id"）；
     /// 是否允许继续操作由各自的授权路径判断。
-    pub fn user_id_by_name(&self, name: &str) -> Result<Option<String>> {
+    pub async fn user_id_by_name(&self, name: &str) -> Result<Option<String>> {
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c)?.find_id_by_name(name, true, None)
+        BackendUsersRepo::new(&c)
+            .find_id_by_name(name, true, None)
+            .await
     }
 
     /// 只读判断用户是否存在（不区分注销状态）。
@@ -126,9 +128,9 @@ impl Platform {
     /// #684 3B-1b：dev 水龙头切到 commerce 沙箱注资后，`sandbox_credit` 会为
     /// 任意合法 owner 自动建钱包；入账前必须先确认平台用户存在，否则未知
     /// `user_id` 会被凭空注成余额（ops_gating 要求未知用户 422）。
-    pub fn user_exists(&self, user_id: &str) -> Result<bool> {
+    pub async fn user_exists(&self, user_id: &str) -> Result<bool> {
         let c = self.db().acquire();
-        users_repo::user_exists(&c, user_id)
+        users_repo::user_exists(&c, user_id).await
     }
 
     /// Creates the user row. All SQL for one logical operation runs under a
@@ -139,7 +141,7 @@ impl Platform {
     /// the documented design ("新注册一律 argon2id") — registration was the
     /// last password-creation path still on PBKDF2, which left every fresh
     /// account on the weaker algorithm until its first login upgraded it.
-    pub fn register(&self, name: &str, password: &str) -> Result<String> {
+    pub async fn register(&self, name: &str, password: &str) -> Result<String> {
         let name = validate::name(name)?;
         validate::password(password)?;
         let phc = super::super::security::hash_argon2id(password)?;
@@ -147,8 +149,8 @@ impl Platform {
         let now = wxlike_core::types::now_ms();
         {
             let c = self.db().acquire();
-            let repo = BackendUsersRepo::new(&c)?;
-            if repo.find_id_by_name(name, true, None)?.is_some() {
+            let repo = BackendUsersRepo::new(&c);
+            if repo.find_id_by_name(name, true, None).await?.is_some() {
                 return Err(PlatformError::Conflict("name".into()));
             }
             repo.insert(&NewUser {
@@ -162,6 +164,7 @@ impl Platform {
                 signature: "",
                 created_at: now as i64,
             })
+            .await
             .map_err(|e| match e {
                 PlatformError::Sqlite(err) if wxlike_core::sql::is_unique_violation(&err) => {
                     PlatformError::Conflict("name".into())
@@ -170,7 +173,7 @@ impl Platform {
             })?;
         }
         // 审计会重新锁同一个非重入 mutex，所以连接守卫已经在上面的块里释放。
-        self.audit(&user_id, "user.register", &user_id, "");
+        self.audit(&user_id, "user.register", &user_id, "").await;
         Ok(user_id)
     }
 
@@ -178,11 +181,11 @@ impl Platform {
     /// distinguishing the two, so accounts cannot be enumerated by timing).
     /// P4：登录校验按 `pw_algo` 分派（pbkdf2 存量 / argon2id 新户），成功后
     /// 透明升级到 argon2id（用户无感）。
-    pub fn verify_credentials(&self, name: &str, password: &str) -> Result<Option<String>> {
+    pub async fn verify_credentials(&self, name: &str, password: &str) -> Result<Option<String>> {
         let name = validate::name(name)?;
         let creds = {
             let c = self.db().acquire();
-            BackendUsersRepo::new(&c)?.load_credentials(name)?
+            BackendUsersRepo::new(&c).load_credentials(name).await?
         };
         let Some(creds) = creds else {
             return Ok(None);
@@ -206,19 +209,22 @@ impl Platform {
         }
         // 透明升级：老算法成功一次即重哈希（失败不阻断登录）
         if creds.pw_algo != "argon2id" {
-            if let Err(err) = self.upgrade_password_to_argon2id(&creds.user_id, password) {
+            if let Err(err) = self
+                .upgrade_password_to_argon2id(&creds.user_id, password)
+                .await
+            {
                 tracing::warn!(user = %creds.user_id, "argon2 upgrade failed: {err}");
             }
         }
         Ok(Some(creds.user_id))
     }
 
-    pub fn profile_of(&self, user_id: &str) -> Result<Profile> {
+    pub async fn profile_of(&self, user_id: &str) -> Result<Profile> {
         let (row, ext) = {
             let c = self.db().acquire();
-            let repo = BackendUsersRepo::new(&c)?;
-            let row = repo.load_profile(user_id)?;
-            let ext = users_repo::load_profile_ext(&c, user_id)?;
+            let repo = BackendUsersRepo::new(&c);
+            let row = repo.load_profile(user_id).await?;
+            let ext = users_repo::load_profile_ext(&c, user_id).await?;
             (row, ext)
         };
         let row = row.ok_or(PlatformError::NotFound)?;
@@ -249,11 +255,11 @@ impl Platform {
     /// * **先验全部字段、再在一个事务里写**：旧写法逐字段边验边写，`signature`
     ///   畸形时 `name` 已经落库——一次"参数错误"的失败请求留下半套资料；
     /// * 重名检查跳过已注销行，与 `verify_credentials` 的口径一致。
-    pub fn update_profile(&self, user_id: &str, patch: &ProfilePatch) -> Result<Profile> {
+    pub async fn update_profile(&self, user_id: &str, patch: &ProfilePatch) -> Result<Profile> {
         {
             let c = self.db().acquire();
-            let repo = BackendUsersRepo::new(&c)?;
-            if !repo.active_exists(user_id)? {
+            let repo = BackendUsersRepo::new(&c);
+            if !repo.active_exists(user_id).await? {
                 return Err(PlatformError::NotFound);
             }
             let name = patch.name.as_ref().map(|v| validate::name(v)).transpose()?;
@@ -286,17 +292,22 @@ impl Platform {
                 .map(|v| validate::normalize_phone(v))
                 .transpose()?;
             if let Some(name) = name {
-                if repo.find_id_by_name(name, false, Some(user_id))?.is_some() {
+                if repo
+                    .find_id_by_name(name, false, Some(user_id))
+                    .await?
+                    .is_some()
+                {
                     return Err(PlatformError::Conflict("name".into()));
                 }
             }
             // 先验完再写：仓储层用一个事务写三条 UPDATE，避免畸形 signature
             // 留下已经改掉的 name。
-            repo.update_profile(user_id, name, avatar, signature)?;
+            repo.update_profile(user_id, name, avatar, signature)
+                .await?;
             // 扩展列走 platform 自有仓储（UsersRepo 端口不含这三列）。
-            users_repo::update_profile_ext(&c, user_id, gender, region, phone.as_deref())?;
+            users_repo::update_profile_ext(&c, user_id, gender, region, phone.as_deref()).await?;
         }
-        self.profile_of(user_id)
+        self.profile_of(user_id).await
     }
 
     /// 把本人已上传完成的图片对象设为头像（`POST /api/profile/avatar`）。
@@ -312,18 +323,21 @@ impl Platform {
     ///   `media.public=1` + `GET /api/media/{id}`）。
     ///
     /// 端口未装配时 fail-closed（`Unavailable`），不静默接受未校验 id。
-    pub fn set_avatar(&self, user_id: &str, media_id: &str) -> Result<Profile> {
+    pub async fn set_avatar(&self, user_id: &str, media_id: &str) -> Result<Profile> {
         validate::id(media_id)?;
         let port = self
             .media_asset()
             .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
         // 存在 / 属主 / MIME / 公开头像引用由 media 适配层一次完成。
         port.verify_avatar(user_id, media_id)
+            .await
             .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
         let c = self.db().acquire();
-        BackendUsersRepo::new(&c)?.update_avatar(user_id, media_id)?;
+        BackendUsersRepo::new(&c)
+            .update_avatar(user_id, media_id)
+            .await?;
         drop(c);
-        self.profile_of(user_id)
+        self.profile_of(user_id).await
     }
 }
 
@@ -331,13 +345,13 @@ impl Platform {
 ///
 /// 刷新链签发失败只记日志——登录本身已经成功，客户端可以退回到
 /// "过期重新登录"，不该因为刷新链的问题让登录失败。
-pub(crate) fn auth_reply(
+pub(crate) async fn auth_reply(
     platform: &Platform,
     user_id: String,
     token: String,
     device_id: &str,
 ) -> AuthReply {
-    let refresh_token = mint_refresh(platform, &user_id, &token, device_id);
+    let refresh_token = mint_refresh(platform, &user_id, &token, device_id).await;
     AuthReply {
         user_id,
         token,
@@ -347,17 +361,17 @@ pub(crate) fn auth_reply(
 
 /// 为刚建立的访问会话挂一条刷新链（G02-01）。失败只记日志：登录本身已经
 /// 成功，客户端可以退回到"过期重新登录"。
-fn mint_refresh(
+async fn mint_refresh(
     platform: &Platform,
     user_id: &str,
     token: &str,
     device_id: &str,
 ) -> Option<String> {
-    let sid = match platform.session_sid(token) {
+    let sid = match platform.session_sid(token).await {
         Ok(Some(sid)) => sid,
         _ => return None,
     };
-    match platform.issue_refresh(user_id, &sid, device_id) {
+    match platform.issue_refresh(user_id, &sid, device_id).await {
         Ok(raw) => Some(raw),
         Err(err) => {
             eprintln!("[platform] refresh chain not issued: {err:#}");
@@ -419,8 +433,8 @@ mod client_key_tests {
     ///
     /// 直连部署下 `x-forwarded-for` 是客户端自己填的，信它等于"换个头 = 换个
     /// 限流桶"。这条在函数层次断言，比走 HTTP 撞阈值直接得多。
-    #[test]
-    fn forwarded_headers_are_ignored_unless_trusted() {
+    #[tokio::test]
+    async fn forwarded_headers_are_ignored_unless_trusted() {
         let h = headers(&[
             ("x-forwarded-for", "203.0.113.7, 10.0.0.1"),
             ("x-real-ip", "203.0.113.8"),
@@ -442,8 +456,8 @@ mod client_key_tests {
         );
     }
 
-    #[test]
-    fn xff_leftmost_forgery_cannot_choose_rate_limit_bucket() {
+    #[tokio::test]
+    async fn xff_leftmost_forgery_cannot_choose_rate_limit_bucket() {
         // 攻击者在最左塞 9.9.9.9，受信代理在最右追加真实客户端 203.0.113.7。
         let h = headers(&[("x-forwarded-for", "9.9.9.9, 203.0.113.7")]);
         let peer: std::net::SocketAddr = "10.0.0.1:5555".parse().unwrap();
@@ -468,8 +482,8 @@ mod client_key_tests {
 
     /// 没有 peer 时返回 `None`（调用方退化为按账号名计数），
     /// **不**伪造一个 "local" 键把所有直连客户端塞进同一个桶。
-    #[test]
-    fn no_peer_means_no_source_key() {
+    #[tokio::test]
+    async fn no_peer_means_no_source_key() {
         let h = headers(&[("x-real-ip", "203.0.113.8")]);
         assert_eq!(client_key(None, &h, false), None);
         // 即使带了别的转发头，没有 peer 也不认

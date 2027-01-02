@@ -19,6 +19,7 @@
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use wxlike_content::favorites::pg_dispatch::PgFavoritesDispatcher;
 use wxlike_content::favorites::{
@@ -99,28 +100,30 @@ async fn cleanup(content: &PgContentStore, tag: &str) {
 
 /// 全放行关系图（公开内容/作者本人可见；拉黑永不触发）。
 struct AllowRelations;
+#[async_trait]
 impl RelationGraph for AllowRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         true
     }
-    fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
+    async fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, _a: &str, _b: &str) -> bool {
+    async fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
     }
 }
 
 /// 非好友关系图（用于私密内容对陌生人拒绝；未拉黑）。
 struct DenyRelations;
+#[async_trait]
 impl RelationGraph for DenyRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         false
     }
-    fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
+    async fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, _a: &str, _b: &str) -> bool {
+    async fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
     }
 }
@@ -131,35 +134,38 @@ struct BlockRelations {
     blocked_viewer: String,
     blocked_author: String,
 }
+#[async_trait]
 impl RelationGraph for BlockRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         false
     }
-    fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
+    async fn friend_group(&self, _a: &str, _b: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, a: &str, b: &str) -> bool {
+    async fn blocked_either(&self, a: &str, b: &str) -> bool {
         (a == self.blocked_viewer && b == self.blocked_author)
             || (a == self.blocked_author && b == self.blocked_viewer)
     }
 }
 
 struct AllowMedia;
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }
 
 struct NoopReports;
+#[async_trait]
 impl ContentReportPort for NoopReports {
-    fn create_report(
+    async fn create_report(
         &self,
         _reporter: &str,
         _target_kind: &str,
@@ -181,8 +187,9 @@ enum MsgMode {
 struct StubMessages {
     mode: MsgMode,
 }
+#[async_trait]
 impl MessageAuthority for StubMessages {
-    fn authoritative_message(
+    async fn authoritative_message(
         &self,
         _viewer: &str,
         _conv: &str,
@@ -203,11 +210,12 @@ impl MessageAuthority for StubMessages {
 }
 
 struct AllowFavMedia;
+#[async_trait]
 impl MediaAuthority for AllowFavMedia {
-    fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         Some(1024)
     }
 }

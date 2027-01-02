@@ -119,12 +119,19 @@ async fn hub_crash_restart_reconnect_and_nothing_lost() {
         .send(&text("alice", "bob", "before crash", 1))
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        offline.depth("bob").await.unwrap(),
-        1,
-        "parked before crash"
-    );
+    // 写入 offline 落盘是异步的：轮询等它真正可见（Windows 慢 runner 上
+    // 固定 200ms sleep 会偶发读不到，不代表语义失败）。
+    let park_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if offline.depth("bob").await.unwrap() == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < park_deadline,
+            "parked before crash: offline depth never reached 1"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     // ---- crash: the hub process dies from the clients' point of view ----
     drop(hub1);
@@ -163,10 +170,16 @@ async fn hub_crash_restart_reconnect_and_nothing_lost() {
     // 重连路径比首次连接更容易被中间人利用
     let pins = std::env::temp_dir().join(format!("wxlike-pins-{}.json", std::process::id()));
     let _ = std::fs::remove_file(&pins);
-    let alice2 =
-        Client::connect_retry_verified(addr, "localhost", "alice", &pins, Duration::from_secs(30))
-            .await
-            .expect("reconnect inside the deadline");
+    let alice2 = Client::connect_retry_verified(
+        addr,
+        "localhost",
+        "alice",
+        "ops-test-device",
+        &pins,
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("reconnect inside the deadline");
     assert!(
         started.elapsed() < Duration::from_secs(30),
         "reconnect took {:?}",

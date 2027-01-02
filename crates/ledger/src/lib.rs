@@ -25,8 +25,8 @@ mod store;
 /// 表在同一事务内原子提交。详见模块文档。
 pub mod pg_tx;
 
-/// G00-04 双后端仓储：`SqliteLedgerRepo` / `PgLedgerRepo` / `LedgerBackend`。
-pub use repo::{LedgerBackend, PgLedgerRepo, SqliteLedgerRepo};
+/// G00-04 仓储：单一异步端口 [`LedgerRepo`]，`SqliteLedgerRepo` / `PgLedgerRepo` 为其两个后端。
+pub use repo::{LedgerRepo, PgLedgerRepo, SqliteLedgerRepo};
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

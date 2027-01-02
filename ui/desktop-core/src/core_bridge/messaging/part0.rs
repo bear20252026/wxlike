@@ -37,13 +37,16 @@ pub(crate) fn act_messaging_send<R: tauri::Runtime>(
         .get("client_msg_id")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // 请求级幂等键（契约 §4.2，形如 messaging.send:${convId}:${clientMsgId}）；
-    // 空白键视为缺失，回退到 client_msg_id 组合去重。
-    let idempotency_key = req
-        .idempotency_key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty());
+    // 请求级幂等键（契约 §4.2，形如 messaging.send:${convId}:${clientMsgId}）是
+    // 发送硬前提：缺失时用 conv_id + client_msg_id 派生，仍缺失则拒绝——绝不再走
+    // 无幂等键 QUIC 直发（无键无法在 HTTP 重放 / QUIC 回退 / 服务端间共享消息身份）。
+    let Some(idempotency_key) =
+        messaging_effective_key(conv_id, client_msg_id, req.idempotency_key.as_deref())
+    else {
+        return Err(BridgeError::Validation(
+            "messaging.send 缺少幂等键（idempotency_key 与 client_msg_id 均为空）".into(),
+        ));
+    };
     message_send(
         app,
         state,
@@ -51,7 +54,7 @@ pub(crate) fn act_messaging_send<R: tauri::Runtime>(
         params,
         conv_id,
         client_msg_id,
-        idempotency_key,
+        &idempotency_key,
     )
 }
 
@@ -67,10 +70,10 @@ pub(crate) fn act_messaging_retry<R: tauri::Runtime>(
     if msg_id.is_empty() {
         return Err(BridgeError::Validation("消息不存在".into()));
     }
-    let ob = state
-        .outbox()
-        .ok_or_else(|| BridgeError::Other("本地库未打开".into()))?;
-    ob.requeue(&msg_id, wxlike_core::types::now_ms() as i64)
+    let session = state
+        .require_client_core_session()
+        .map_err(BridgeError::Other)?;
+    let _ = crate::util::wait(session.retry_outbox(&msg_id))
         .map_err(|e| BridgeError::Other(e.to_string()))?;
     Ok(json!({ "msg_id": msg_id, "state": "LOCAL_QUEUED" }))
 }
@@ -213,7 +216,7 @@ pub(crate) fn act_messaging_conversation_read_all<R: tauri::Runtime>(
     _req: &CoreRequest,
 ) -> Result<Value, BridgeError> {
     let _ = (app, core);
-    let convs = with_local(state, |s| s.conversations())?;
+    let convs = with_local(state, |s| s.local_messages_conversations())?;
     for (conv, _, _) in convs {
         let unread = state
             .http()
@@ -301,9 +304,11 @@ pub(crate) fn act_messaging_draft_clear<R: tauri::Runtime>(
 }
 
 pub(crate) fn outbox_pending(state: &AppState) -> i64 {
-    state
-        .outbox()
-        .and_then(|ob| ob.pending_count().ok())
+    let slot = state.local_arc();
+    let guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .as_ref()
+        .and_then(|store| store.outbox_pending_count().ok())
         .map(|n| n as i64)
         .unwrap_or(0)
 }
@@ -371,7 +376,7 @@ pub(crate) fn conversations_list(state: &AppState, params: &Value) -> Result<Val
 
     let me = current_user_id(state)?;
     let mut rows = Vec::new();
-    for (conv, max_seq, max_at) in with_local(state, |s| s.conversations())? {
+    for (conv, max_seq, max_at) in with_local(state, |s| s.local_messages_conversations())? {
         rows.push(conversation_summary_parts(
             state, &conv, &me, max_seq, max_at,
         ));
@@ -417,7 +422,7 @@ pub(crate) fn conversation_matches_query(conversation: &Value, query: &str) -> b
 pub(crate) fn conversation_summary(state: &AppState, conv_id: &str) -> Result<Value, BridgeError> {
     let me = current_user_id(state)?;
     let last = with_local(state, |s| {
-        Ok(s.page(conv_id, 0, 1)
+        Ok(s.local_messages_page(conv_id, 0, 1)
             .map(|mut rows| rows.pop())
             .unwrap_or(None))
     })?;
@@ -541,7 +546,7 @@ pub(crate) fn merge_server_history(state: &AppState, conv_id: &str, before: i64,
     };
     let _ = with_local(state, |s| {
         for row in rows {
-            let _ = s.append(row);
+            let _ = s.local_messages_append(row);
         }
         Ok(())
     });

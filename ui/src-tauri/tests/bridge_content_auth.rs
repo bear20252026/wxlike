@@ -299,11 +299,7 @@ async fn favorite_lifecycle_round_trip() {
     );
 
     // 删后列表不再含该收藏（增 → 列表含 id → 读 → 改备注 → 删 → 列表空 完整闭环）。
-    let after = ok_data(
-        &call(&handle, "favorite.list", json!({})),
-        "删后收藏列表",
-    )
-    .clone();
+    let after = ok_data(&call(&handle, "favorite.list", json!({})), "删后收藏列表").clone();
     let after_favs = after["favorites"].as_array().cloned().unwrap_or_default();
     assert!(
         !after_favs.iter().any(|f| f["id"] == json!(fav_id)),

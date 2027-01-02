@@ -46,18 +46,20 @@ pub fn cny(minor: i64) -> Money {
     Money::from_minor(minor, Currency::CNY)
 }
 
-pub fn fund(h: &Harness, user: &str, minor: i64) {
+pub async fn fund(h: &Harness, user: &str, minor: i64) {
     h.commerce
         .sandbox_credit(user, cny(minor), &format!("fund:{user}:{minor}"))
+        .await
         .expect("sandbox credit");
 }
 
 /// 任意 `Commerce`（含文件库夹具）的演示资金注入。
 ///
 /// 这是一条**沙箱**通道：只用来给账户建立来源资金，不代表真实供应商入账。
-pub fn credit(commerce: &Commerce, user: &str, minor: i64, key: &str) {
+pub async fn credit(commerce: &Commerce, user: &str, minor: i64, key: &str) {
     commerce
         .sandbox_credit(user, cny(minor), key)
+        .await
         .expect("sandbox credit");
 }
 

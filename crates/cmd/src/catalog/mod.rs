@@ -429,7 +429,7 @@ mod tests {
 
     #[test]
     fn catalog_is_well_formed() {
-        assert_eq!(CATALOG.len(), 51, "命令数变了：快照测试要一起加 id");
+        assert_eq!(CATALOG.len(), 55, "命令数变了：快照测试要一起加 id");
         let mut ids = HashSet::new();
         let mut tools = HashSet::new();
         for spec in CATALOG {
@@ -515,6 +515,10 @@ mod tests {
                 "media.object.revoke",
                 "group.kick",
                 "msg.recall",
+                "msg.secret.send",
+                "msg.typing",
+                "msg.receipt.read",
+                "msg.forward.merge",
             ]
         );
         // action_id 与 MCP 工具名也一并钉住：改任何一个都要过这条测试

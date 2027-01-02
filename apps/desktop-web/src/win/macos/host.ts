@@ -4,6 +4,7 @@
  * invokeHost 返回 null，调用方必须优雅降级，绝不伪造成功。
  */
 import { invokeHost, onHostEvent } from "../platform";
+import { callPlatformAction, winControl } from "../bridge";
 
 export interface DragDropPayload {
   type?: "enter" | "over" | "drop" | "leave" | string;
@@ -49,22 +50,22 @@ export async function hostNotify(title: string, body: string): Promise<boolean> 
   return res != null;
 }
 
-/** Dock badge；M1 命令 mac_set_badge 不存在时 invokeHost 静默返回 null。 */
+/** Dock badge：走 core_dispatch 的 platform.mac.set_badge；宿主不可用时静默跳过。 */
 export async function hostSetBadge(count: number): Promise<void> {
-  await invokeHost("mac_set_badge", { count });
+  await callPlatformAction("platform.mac.set_badge", { count });
 }
 
-/** 通知点击后聚焦主窗。 */
+/** 通知点击后聚焦主窗（platform.mac.focus_window）。 */
 export async function hostFocusWindow(): Promise<void> {
-  await invokeHost("mac_focus_window");
+  await callPlatformAction("platform.mac.focus_window", {});
 }
 
 /**
- * Cmd+W 关窗不退出：走 win_control close，经 CloseRequested 拦截为隐藏（双保险）。
- * 宿主不可用 / 命令缺失时 invokeHost 返回 null，静默降级，不伪造关闭成功。
+ * Cmd+W 关窗不退出：走 platform.window.control 的 close，经 CloseRequested
+ * 拦截为隐藏（双保险）。失败时静默降级，不伪造关闭成功。
  */
 export async function hostCloseWindow(): Promise<void> {
-  await invokeHost("win_control", { action: "close" });
+  await winControl("close");
 }
 
 /** 拖拽附件事件（tauri://drag-drop），返回解绑函数。 */

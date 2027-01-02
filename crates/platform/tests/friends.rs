@@ -18,6 +18,14 @@ async fn scene() -> (PlatformState, Recorder) {
     (state, rec)
 }
 
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("rt")
+        .block_on(f)
+}
+
 #[tokio::test]
 async fn request_lands_in_the_recipients_inbox() {
     let (state, rec) = scene().await;
@@ -205,13 +213,13 @@ async fn accept_makes_the_friendship_mutual() {
 /// the scenario repeats: on the fixed code the conditional UPDATE
 /// makes the invariant hold every round; on the old unconditional
 /// UPDATE a double log shows up within a few rounds.
-#[test]
-fn concurrent_declines_write_one_log_pair() {
+#[tokio::test]
+async fn concurrent_declines_write_one_log_pair() {
     for round in 0..30 {
         let state = Platform::in_memory().unwrap().shared();
-        let alice = state.register("a", "pw").unwrap();
-        let bob = state.register("b", "pw").unwrap();
-        let (rid, _) = state.send_friend_request(&alice, &bob, "").unwrap();
+        let alice = state.register("a", "pw").await.unwrap();
+        let bob = state.register("b", "pw").await.unwrap();
+        let (rid, _) = state.send_friend_request(&alice, &bob, "").await.unwrap();
 
         const RACERS: usize = 8;
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(RACERS));
@@ -222,7 +230,7 @@ fn concurrent_declines_write_one_log_pair() {
                 let (me, id) = (bob.clone(), rid.clone());
                 std::thread::spawn(move || {
                     b.wait();
-                    st.decline_request(&me, &id)
+                    block_on(st.decline_request(&me, &id))
                 })
             })
             .collect();
@@ -238,6 +246,7 @@ fn concurrent_declines_write_one_log_pair() {
         for user in [&alice, &bob] {
             let declined = state
                 .changes(user, 0, 100)
+                .await
                 .unwrap()
                 .iter()
                 .filter(|c| c.kind == "declined")
@@ -248,8 +257,8 @@ fn concurrent_declines_write_one_log_pair() {
             );
         }
         // the request left the inbox and kept its final state
-        assert!(state.incoming_requests(&bob).unwrap().is_empty());
-        let outgoing = state.outgoing_requests(&alice).unwrap();
+        assert!(state.incoming_requests(&bob).await.unwrap().is_empty());
+        let outgoing = state.outgoing_requests(&alice).await.unwrap();
         assert_eq!(outgoing.len(), 1);
         assert_eq!(outgoing[0].status, "declined");
     }
@@ -760,26 +769,37 @@ async fn re_request_after_decline_is_allowed_again() {
 async fn domain_api_directly_persists_without_a_sink() {
     // A platform with no hub wired still stores relationships (single-node dev).
     let state = Platform::in_memory().unwrap().shared();
-    let alice = state.register("a", "pw").unwrap();
-    let bob = state.register("b", "pw").unwrap();
-    let (rid, _) = state.send_friend_request(&alice, &bob, "").unwrap();
-    state.accept_request(&bob, &rid).unwrap();
-    assert!(state.are_friends(&alice, &bob).unwrap());
-    assert!(state.are_friends(&bob, &alice).unwrap());
-    assert_eq!(state.friends(&alice).unwrap().len(), 1);
+    let alice = state.register("a", "pw").await.unwrap();
+    let bob = state.register("b", "pw").await.unwrap();
+    let (rid, _) = state.send_friend_request(&alice, &bob, "").await.unwrap();
+    state.accept_request(&bob, &rid).await.unwrap();
+    assert!(state.are_friends(&alice, &bob).await.unwrap());
+    assert!(state.are_friends(&bob, &alice).await.unwrap());
+    assert_eq!(state.friends(&alice).await.unwrap().len(), 1);
     // seq is a global log position, not a per-user counter
-    let entries = state.changes(&alice, 0, 10).unwrap();
+    let entries = state.changes(&alice, 0, 10).await.unwrap();
     assert_eq!(
         entries.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(),
         vec!["request", "accepted"]
     );
-    assert_eq!(state.changes_head(&alice).unwrap(), entries[1].seq);
-    assert_eq!(state.changes(&alice, entries[0].seq, 10).unwrap().len(), 1);
+    assert_eq!(state.changes_head(&alice).await.unwrap(), entries[1].seq);
+    assert_eq!(
+        state
+            .changes(&alice, entries[0].seq, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
     // self, unknown target and malformed ids are refused at the domain layer too
-    assert!(state.send_friend_request(&alice, &alice, "").is_err());
-    assert!(state.send_friend_request(&alice, "zz!", "").is_err());
+    assert!(state.send_friend_request(&alice, &alice, "").await.is_err());
+    assert!(state.send_friend_request(&alice, "zz!", "").await.is_err());
     assert!(state
         .send_friend_request(&alice, "ffffffffffffffff", "")
+        .await
         .is_err());
-    assert!(state.accept_request(&alice, "0000000000000000").is_err());
+    assert!(state
+        .accept_request(&alice, "0000000000000000")
+        .await
+        .is_err());
 }

@@ -51,7 +51,7 @@ fn register(base: &str, name: &str) -> (String, String) {
 }
 
 /// 在平台库里直接签发一个 Admin audience 会话（管理端登录的测试等价物）。
-fn admin_token(db: &std::path::Path, operator: &str) -> String {
+async fn admin_token(db: &std::path::Path, operator: &str) -> String {
     let conn = Connection::open(db).unwrap();
     conn.execute_batch("PRAGMA busy_timeout = 5000;").unwrap();
     let reg = device::Registration {
@@ -68,6 +68,7 @@ fn admin_token(db: &std::path::Path, operator: &str) -> String {
         &reg,
         now_ms() as i64,
     )
+    .await
     .unwrap();
     session::open(
         &conn,
@@ -78,6 +79,7 @@ fn admin_token(db: &std::path::Path, operator: &str) -> String {
         "127.0.0.1",
         now_ms() as i64,
     )
+    .await
     .unwrap()
     .access_token
 }
@@ -101,7 +103,7 @@ async fn admin_suspend_closes_an_idle_live_quic_connection() {
 
     let (victim, victim_token) = register(&base, "m36-victim");
     let (operator, _operator_user_token) = register(&base, "m36-operator");
-    let admin = admin_token(&db, &operator);
+    let admin = admin_token(&db, &operator).await;
 
     // 受害者只握手，不说话：这正是旧实现漏掉的 idle registered connection。
     let client = Client::connect(stack.quic_addr, "localhost", &victim_token)
@@ -112,6 +114,7 @@ async fn admin_suspend_closes_an_idle_live_quic_connection() {
     let reply = stack
         .platform
         .admin_suspend_direct(&admin, &victim, "M-36 live revoke", None, "m36-test", "m36")
+        .await
         .expect("embedded admin suspended through direct desk");
     assert!(
         reply["sessions_revoked"].as_u64().unwrap_or(0) >= 1,

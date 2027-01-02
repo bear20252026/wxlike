@@ -10,11 +10,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use wxlike_platform::{AccountDevices, ApiError, Authed, DeviceReg, DeviceView};
+use wxlike_platform::{
+    AccountDevices, AccountSessionsAsync, ApiError, Authed, DeviceReg, DeviceView,
+};
 
 use crate::mount_common::actor_or_response;
 
-use super::super::support::{platform_call_api, IdentityState};
+use super::super::support::IdentityState;
 
 pub(super) fn routes() -> Router<IdentityState> {
     Router::new()
@@ -31,22 +33,22 @@ async fn register(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
     let reg: DeviceReg = serde_json::from_slice(&body)
         .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid device registration body"))?;
-    platform_call_api(&s.platform, move |p| {
-        p.register_device(&me, &reg).map_err(ApiError::from)
-    })
-    .await?;
+    s.platform
+        .register_device(&me, &reg)
+        .await
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// 列出本人设备（脱敏：不含推送 token 明文）。
 async fn list(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
@@ -55,10 +57,7 @@ async fn list(State(s): State<IdentityState>, headers: HeaderMap) -> Result<Resp
     let token = Authed::bearer_from(&headers)
         .unwrap_or_default()
         .to_string();
-    let views: Vec<DeviceView> = platform_call_api(&s.platform, move |p| {
-        p.device_views(&me, &token).map_err(ApiError::from)
-    })
-    .await?;
+    let views: Vec<DeviceView> = s.platform.clone().device_views_async(&me, &token).await?;
     Ok(Json(views).into_response())
 }
 
@@ -68,15 +67,16 @@ async fn remove(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Result<Response, ApiError> {
-    let me = match actor_or_response(&s.platform, &headers) {
+    let me = match actor_or_response(&s.platform, &headers).await {
         Ok(me) => me,
         Err(resp) => return Ok(*resp),
     };
     let id = device_id;
-    let n = platform_call_api(&s.platform, move |p| {
-        p.revoke_device(&me, &id).map_err(ApiError::from)
-    })
-    .await?;
+    let n = s
+        .platform
+        .revoke_device(&me, &id)
+        .await
+        .map_err(ApiError::from)?;
     if n == 0 {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "device not found"));
     }

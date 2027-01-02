@@ -1,8 +1,10 @@
 //! 账号身份与会话：凭据换 token、会话吊销/签发、推送设备目录、密码找回。
 
+use std::sync::Arc;
+
 use crate::error::{PlatformError, Result};
-use crate::storage::sql_port::StorageSqlExec;
 use crate::Platform;
+use sqlx::Row as _;
 
 /// 平台会话凭据对：access（平台 `sessions` 表 bearer）+ refresh
 /// （`identity_refresh` 刷新链，一次性轮换）。
@@ -64,32 +66,75 @@ impl SessionDevice {
     }
 }
 
+/// 会话认证的 async 门面：PostgreSQL 后端直接 `await sqlx::PgPool`，不经过
+/// `spawn_blocking`/`block_on`；SQLite 后端仍由平台投到 blocking pool（SQLite
+/// 驱动本身同步）。提取器与 history/mini 等 async 入口使用这一份，不再各自
+/// 手写 `spawn_blocking(lookup_token)`。
+#[async_trait::async_trait]
+pub trait AccountSessionsAsync {
+    /// 凭据 → 用户 id；`None` 表示无效、过期、已吊销或治理状态不允许。
+    async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>>;
+
+    /// 会话设备页一次取齐：刷新当前会话活跃时间、清过期行、列出会话与推送设备。
+    async fn sessions_page_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<(Vec<crate::SessionRow>, Vec<crate::DeviceRow>)>;
+
+    /// 按 sid 吊销会话并作废刷新链（命中后才写审计）；`false` = 未命中。
+    async fn revoke_session_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        sid: &str,
+    ) -> Result<bool>;
+
+    /// 吊销除当前会话外全部会话并写审计，返回吊销条数。
+    async fn revoke_other_sessions_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize>;
+
+    /// 脱敏设备视图（登录会话 + 推送注册聚合）。
+    async fn device_views_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>>;
+}
+
 /// Account 门面的会话切片：凭据换身份、退出登录。
+#[async_trait::async_trait]
 pub trait AccountSessions {
     /// 凭据 → 用户 id。`None` 表示凭据无效、过期或已吊销。
-    fn lookup_token(&self, token: &str) -> Result<Option<String>>;
+    async fn lookup_token(&self, token: &str) -> Result<Option<String>>;
 
     /// 按归一化手机号解析活跃用户 id（短信登录校验通过后、签发会话前的账号解析）。
     /// `None` 表示手机号未注册或已注销；调用方据此 fail-closed 回 401，不自动建号。
-    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>>;
+    async fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>>;
 
     /// 吊销一条会话（按原始 token）。
-    fn revoke_session(&self, token: &str) -> Result<()>;
+    async fn revoke_session(&self, token: &str) -> Result<()>;
 
     /// 列出该用户的会话；`current_token` 标出“当前会话”。
-    fn sessions_of(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::SessionRow>>;
+    async fn sessions_of(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::SessionRow>>;
 
     /// 按 `sid` 吊销一条会话；`false` = 本来就不存在/已吊销。
-    fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool>;
+    async fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool>;
 
     /// 吊销除当前 token 外的全部会话，返回吊销条数。
-    fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize>;
+    async fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize>;
 
     /// 签发一条会话（登录/内部签发共用），返回原始 token。
-    fn create_session(&self, user_id: &str, ttl_ms: u64) -> Result<String>;
+    async fn create_session(&self, user_id: &str, ttl_ms: u64) -> Result<String>;
 
     /// 带设备信息的会话签发：设备目录与「当前设备」标记由这一层落。
-    fn create_session_for_device(
+    async fn create_session_for_device(
         &self,
         user_id: &str,
         ttl_ms: u64,
@@ -101,18 +146,19 @@ pub trait AccountSessions {
     /// 签发一对平台会话凭据（access + 独立 refresh），内部复用既有
     /// `create_session_for_device` + `issue_refresh` 链（同一 sid 归组）。
     /// 不带设备明细（等价于 [`Self::issue_session_pair_with_device`] 传 `None`）。
-    fn issue_session_pair(
+    async fn issue_session_pair(
         &self,
         user_id: &str,
         audience: &str,
         ttl_ms: u64,
     ) -> Result<SessionPair> {
         self.issue_session_pair_with_device(user_id, audience, ttl_ms, None)
+            .await
     }
 
     /// 同 [`Self::issue_session_pair`]，额外落设备明细到平台 `sessions` 行；
     /// `device` 为 `None` 或字段为空时如实写 `"unknown"`，不编造。
-    fn issue_session_pair_with_device(
+    async fn issue_session_pair_with_device(
         &self,
         user_id: &str,
         audience: &str,
@@ -123,13 +169,14 @@ pub trait AccountSessions {
     /// 显式签发 **admin audience** 的平台 session pair（access + admin refresh）。
     /// 供 adminx 管理面下一轮接线使用；`/api/auth/refresh` 仍只接受 user 链，
     /// admin refresh 不能经该端点旋转。
-    fn issue_admin_session_pair(
+    async fn issue_admin_session_pair(
         &self,
         user_id: &str,
         ttl_ms: u64,
         device: Option<&SessionDevice>,
     ) -> Result<SessionPair> {
         self.issue_session_pair_with_device(user_id, "admin", ttl_ms, device)
+            .await
     }
 
     /// 用 refresh token 旋转签发新的 access + refresh：旧 refresh 立即失效
@@ -137,7 +184,7 @@ pub trait AccountSessions {
     /// 输家按重放处理并作废整条链）。仅服务 user audience 链；admin 链在本
     /// 门面拒绝，user/admin 不互通。无效/过期/已消费/已撤销统一返回
     /// [`PlatformError::Unauthorized`]，由 server 映射为 401 `REFRESH_INVALID`。
-    fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair>;
+    async fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair>;
 
     /// 作用域刷新旋转（adminx 管理面用）：按 refresh 行的**真实 audience** 与
     /// `expected_audience`（`"user"` / `"admin"`）校验，一致才原子一次性消费；
@@ -153,43 +200,393 @@ pub trait AccountSessions {
     ///
     /// 旧 [`Self::rotate_session_refresh`]（user-only）行为不变；`/api/auth/refresh`
     /// 仍只接受 user。adminx 的 `/api/admin/auth/refresh` 应改用本方法并传 `"admin"`。
-    fn rotate_session_refresh_scoped(
+    async fn rotate_session_refresh_scoped(
         &self,
         refresh_token: &str,
         expected_audience: &str,
     ) -> Result<SessionPair>;
 }
 
+#[async_trait::async_trait]
+impl AccountSessionsAsync for Platform {
+    async fn lookup_token_async(self: Arc<Self>, token: &str) -> Result<Option<String>> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let token = token.to_string();
+            return self.lookup_token(&token).await;
+        };
+        let digest = crate::auth::token_digest(token);
+        let now = wxlike_core::types::now_ms() as i64;
+        let row: Option<(String, i64)> = sqlx::query_as(
+            "SELECT s.user_id, s.expires_at FROM sessions s \
+             JOIN users u ON u.id = s.user_id \
+             WHERE s.token = $1 AND u.deleted_at IS NULL AND s.audience = 'user'",
+        )
+        .bind(&digest)
+        .fetch_optional(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres session lookup: {e}")))?;
+        match row {
+            Some((user_id, expires)) if expires > now => {
+                let gov: Option<(i32, i32, Option<i64>)> = sqlx::query_as(
+                    "SELECT suspended, disabled, suspended_until_ms \
+                     FROM identity_user_governance WHERE user_id = $1",
+                )
+                .bind(&user_id)
+                .fetch_optional(pool.pool())
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres governance lookup: {e}")))?;
+                let allows = match gov {
+                    None => true,
+                    Some((suspended, disabled, until)) => {
+                        disabled == 0
+                            && (suspended == 0 || until.is_some_and(|until_ms| now >= until_ms))
+                    }
+                };
+                Ok(if allows { Some(user_id) } else { None })
+            }
+            Some(_) => {
+                sqlx::query("DELETE FROM identity_session_token WHERE token = $1")
+                    .bind(&digest)
+                    .execute(pool.pool())
+                    .await
+                    .map_err(|e| {
+                        PlatformError::Storage(format!("postgres session expiry delete: {e}"))
+                    })?;
+                Ok(None)
+            }
+            None => Ok(None),
+        }
+    }
+
+    async fn sessions_page_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<(Vec<crate::SessionRow>, Vec<crate::DeviceRow>)> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = current_token.to_string();
+            return async {
+                let p = &self;
+                p.touch_session(&token).await?;
+                let sessions = p.sessions_of(&user, &token).await?;
+                let devices = p.devices_of(&user).await?;
+                Ok((sessions, devices))
+            }
+            .await;
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let digest = crate::auth::token_digest(current_token);
+        let mut tx = pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres sessions tx: {e}")))?;
+        sqlx::query("UPDATE identity_session_token SET last_seen = $2 WHERE token = $1")
+            .bind(&digest)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session touch: {e}")))?;
+        sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND expires_at <= $2")
+            .bind(user_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session expiry: {e}")))?;
+        let rows = sqlx::query(
+            "SELECT token, sid, device_id, device_name, ip, created_at, last_seen \
+             FROM identity_session_token WHERE user_id = $1 \
+             ORDER BY last_seen DESC, created_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres session list: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres session commit: {e}")))?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sid: Option<String> = row
+                .try_get("sid")
+                .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?;
+            sessions.push(crate::SessionRow {
+                sid: sid.unwrap_or_default(),
+                device_id: row
+                    .try_get("device_id")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                device_name: row
+                    .try_get("device_name")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                ip: row
+                    .try_get("ip")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                created_at: row
+                    .try_get("created_at")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?,
+                current: row
+                    .try_get::<String, _>("token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres session row: {e}")))?
+                    == digest,
+            });
+        }
+        let devices = sqlx::query(
+            "SELECT platform, device_token, last_seen FROM devices \
+             WHERE user_id = $1 ORDER BY last_seen DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres devices list: {e}")))?;
+        let mut push = Vec::with_capacity(devices.len());
+        for row in devices {
+            push.push(crate::DeviceRow {
+                platform: row
+                    .try_get("platform")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                device_token: row
+                    .try_get("device_token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+            });
+        }
+        Ok((sessions, push))
+    }
+
+    async fn revoke_session_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        sid: &str,
+    ) -> Result<bool> {
+        if sid.is_empty() || sid.len() > 32 {
+            return Err(PlatformError::BadInput("sid malformed"));
+        }
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let sid = sid.to_string();
+            let hit = self.revoke_session_by_sid(&user, &sid).await?;
+            if !hit {
+                return Ok(false);
+            }
+            self.revoke_refresh_of_sid(&sid).await?;
+            self.audit(&user, "session.revoke", &sid, "").await;
+            return Ok(true);
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let mut tx = pool
+            .pool()
+            .begin()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres revoke tx: {e}")))?;
+        let done =
+            sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND sid = $2")
+                .bind(user_id)
+                .bind(sid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres session revoke: {e}")))?;
+        let hit = done.rows_affected() > 0;
+        if !hit {
+            tx.commit()
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres revoke commit: {e}")))?;
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE identity_refresh SET revoked_at = $2 WHERE sid = $1 AND revoked_at IS NULL",
+        )
+        .bind(sid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres refresh revoke: {e}")))?;
+        tx.commit()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres revoke commit: {e}")))?;
+        if let Err(err) = sqlx::query(
+            "INSERT INTO audit_log(at_ms, actor, action, target, detail) VALUES($1, $2, 'session.revoke', $3, '')",
+        )
+        .bind(now)
+        .bind(user_id)
+        .bind(sid)
+        .execute(pool.pool())
+        .await
+        {
+            eprintln!("[platform] audit write failed: {err}");
+        }
+        Ok(true)
+    }
+
+    async fn revoke_other_sessions_with_audit_async(
+        self: Arc<Self>,
+        user_id: &str,
+        keep_token: &str,
+    ) -> Result<usize> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = keep_token.to_string();
+            return async {
+                let p = &self;
+                let n = p.revoke_other_sessions(&user, &token).await?;
+                p.audit(&user, "session.revoke_others", "", &n.to_string())
+                    .await;
+                Ok(n)
+            }
+            .await;
+        };
+        let keep = crate::auth::token_digest(keep_token);
+        let done =
+            sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND token <> $2")
+                .bind(user_id)
+                .bind(&keep)
+                .execute(pool.pool())
+                .await
+                .map_err(|e| PlatformError::Storage(format!("postgres revoke others: {e}")))?;
+        let n = done.rows_affected() as usize;
+        let now = wxlike_core::types::now_ms() as i64;
+        if let Err(err) = sqlx::query(
+            "INSERT INTO audit_log(at_ms, actor, action, target, detail) VALUES($1, $2, 'session.revoke_others', '', $3)",
+        )
+        .bind(now)
+        .bind(user_id)
+        .bind(n.to_string())
+        .execute(pool.pool())
+        .await
+        {
+            eprintln!("[platform] audit write failed: {err}");
+        }
+        Ok(n)
+    }
+
+    async fn device_views_async(
+        self: Arc<Self>,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>> {
+        let Some(pool) = self.db().postgres_pool() else {
+            let user = user_id.to_string();
+            let token = current_token.to_string();
+            return async {
+                let p = &self;
+                p.device_views(&user, &token)
+            }
+            .await
+            .await;
+        };
+        let now = wxlike_core::types::now_ms() as i64;
+        let digest = crate::auth::token_digest(current_token);
+        sqlx::query("DELETE FROM identity_session_token WHERE user_id = $1 AND expires_at <= $2")
+            .bind(user_id)
+            .bind(now)
+            .execute(pool.pool())
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres device expiry: {e}")))?;
+        let rows = sqlx::query(
+            "SELECT token, sid, device_id, device_name, ip, created_at, last_seen \
+             FROM identity_session_token WHERE user_id = $1 \
+             ORDER BY last_seen DESC, created_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres device sessions: {e}")))?;
+        let mut sessions = Vec::with_capacity(rows.len());
+        for row in rows {
+            let sid: Option<String> = row
+                .try_get("sid")
+                .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?;
+            sessions.push(crate::SessionRow {
+                sid: sid.unwrap_or_default(),
+                device_id: row
+                    .try_get("device_id")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                device_name: row
+                    .try_get("device_name")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                ip: row
+                    .try_get("ip")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                created_at: row
+                    .try_get("created_at")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?,
+                current: row
+                    .try_get::<String, _>("token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device row: {e}")))?
+                    == digest,
+            });
+        }
+        let devices = sqlx::query(
+            "SELECT platform, device_token, last_seen FROM devices \
+             WHERE user_id = $1 ORDER BY last_seen DESC",
+        )
+        .bind(user_id)
+        .fetch_all(pool.pool())
+        .await
+        .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?;
+        let mut push = Vec::with_capacity(devices.len());
+        for row in devices {
+            push.push(crate::DeviceRow {
+                platform: row
+                    .try_get("platform")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+                device_token: row
+                    .try_get("device_token")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+                last_seen: row
+                    .try_get("last_seen")
+                    .map_err(|e| PlatformError::Storage(format!("postgres device push: {e}")))?,
+            });
+        }
+        Ok(crate::domain::identity::devices::device_views_from(
+            &sessions, &push,
+        ))
+    }
+}
+
+#[async_trait::async_trait]
 impl AccountSessions for Platform {
-    fn lookup_token(&self, token: &str) -> Result<Option<String>> {
-        Platform::lookup_token(self, token)
+    async fn lookup_token(&self, token: &str) -> Result<Option<String>> {
+        Platform::lookup_token(self, token).await
     }
 
-    fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
-        Platform::find_user_id_by_phone(self, phone)
+    async fn find_user_id_by_phone(&self, phone: &str) -> Result<Option<String>> {
+        Platform::find_user_id_by_phone(self, phone).await
     }
 
-    fn revoke_session(&self, token: &str) -> Result<()> {
-        Platform::revoke_session(self, token)
+    async fn revoke_session(&self, token: &str) -> Result<()> {
+        Platform::revoke_session(self, token).await
     }
 
-    fn sessions_of(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::SessionRow>> {
-        Platform::sessions_of(self, user_id, current_token)
+    async fn sessions_of(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::SessionRow>> {
+        Platform::sessions_of(self, user_id, current_token).await
     }
 
-    fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool> {
-        Platform::revoke_session_by_sid(self, user_id, sid)
+    async fn revoke_session_by_sid(&self, user_id: &str, sid: &str) -> Result<bool> {
+        Platform::revoke_session_by_sid(self, user_id, sid).await
     }
 
-    fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize> {
-        Platform::revoke_other_sessions(self, user_id, keep_token)
+    async fn revoke_other_sessions(&self, user_id: &str, keep_token: &str) -> Result<usize> {
+        Platform::revoke_other_sessions(self, user_id, keep_token).await
     }
 
-    fn create_session(&self, user_id: &str, ttl_ms: u64) -> Result<String> {
-        Platform::create_session(self, user_id, ttl_ms)
+    async fn create_session(&self, user_id: &str, ttl_ms: u64) -> Result<String> {
+        Platform::create_session(self, user_id, ttl_ms).await
     }
 
-    fn create_session_for_device(
+    async fn create_session_for_device(
         &self,
         user_id: &str,
         ttl_ms: u64,
@@ -197,10 +594,10 @@ impl AccountSessions for Platform {
         device_name: &str,
         ip: &str,
     ) -> Result<String> {
-        Platform::create_session_for_device(self, user_id, ttl_ms, device_id, device_name, ip)
+        Platform::create_session_for_device(self, user_id, ttl_ms, device_id, device_name, ip).await
     }
 
-    fn issue_session_pair_with_device(
+    async fn issue_session_pair_with_device(
         &self,
         user_id: &str,
         audience: &str,
@@ -222,7 +619,8 @@ impl AccountSessions for Platform {
             &device_name,
             &ip,
             aud,
-        )?;
+        )
+        .await?;
         let expires_at = wxlike_core::types::now_ms() as i64 + ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
@@ -234,14 +632,16 @@ impl AccountSessions for Platform {
         })
     }
 
-    fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair> {
+    async fn rotate_session_refresh(&self, refresh_token: &str) -> Result<SessionPair> {
         // audience 隔离（SQL 读链行，不靠内存）：本门面只服务 user 刷新链。
         // admin 链不得在这里被旋转成 user 平台会话；未知令牌直接按无效处理。
         let audience = {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
-            let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
+            let exec = &c;
+            wxlike_identity::refresh::find_with(exec, refresh_token)
+                .await?
+                .map(|row| row.audience)
         };
         let Some(audience) = audience else {
             return Err(PlatformError::Unauthorized);
@@ -251,7 +651,7 @@ impl AccountSessions for Platform {
         }
         // 复用既有旋转链：条件 UPDATE 消费旧 refresh（一次性）、重放吊销整条链、
         // 过期/会话消失/临时认证拒绝，随后签发新平台 access 会话与新 refresh。
-        let (rotated, access) = Platform::rotate_refresh(self, refresh_token, "")?;
+        let (rotated, access) = Platform::rotate_refresh(self, refresh_token, "").await?;
         let expires_at = wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
@@ -263,7 +663,7 @@ impl AccountSessions for Platform {
         })
     }
 
-    fn rotate_session_refresh_scoped(
+    async fn rotate_session_refresh_scoped(
         &self,
         refresh_token: &str,
         expected_audience: &str,
@@ -275,8 +675,10 @@ impl AccountSessions for Platform {
         let row_audience = {
             // 走 storage 端口：SQLite 与 PG 共用同一份 identity 域 SQL（P1-2）。
             let c = self.db().acquire();
-            let exec = StorageSqlExec(&c);
-            wxlike_identity::refresh::find_with(&exec, refresh_token)?.map(|row| row.audience)
+            let exec = &c;
+            wxlike_identity::refresh::find_with(exec, refresh_token)
+                .await?
+                .map(|row| row.audience)
         };
         let Some(row_audience) = row_audience else {
             return Err(PlatformError::Unauthorized);
@@ -286,7 +688,7 @@ impl AccountSessions for Platform {
         }
         // 复用同一套旋转链：条件 UPDATE 一次性消费、重放吊销整链、同 sid 续链；
         // domain 层按 rotated.audience 签新 access（admin 链 → admin access）。
-        let (rotated, access) = Platform::rotate_refresh_audience(self, refresh_token, "")?;
+        let (rotated, access) = Platform::rotate_refresh_audience(self, refresh_token, "").await?;
         let expires_at = wxlike_core::types::now_ms() as i64 + self.options().session_ttl_ms as i64;
         Ok(SessionPair {
             access_token: access,
@@ -300,34 +702,44 @@ impl AccountSessions for Platform {
 }
 
 /// Account 门面的设备目录切片：推送面要知道"这个人有哪些设备"。
+#[async_trait::async_trait]
 pub trait AccountDevices {
-    fn devices_of(&self, user_id: &str) -> Result<Vec<crate::DeviceRow>>;
+    async fn devices_of(&self, user_id: &str) -> Result<Vec<crate::DeviceRow>>;
 
     /// 注册/刷新一台推送设备；`true` 表示替换了同 id 的旧记录。
-    fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool>;
+    async fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool>;
 
     /// 下线该用户的一台设备，返回撤销的会话数。
-    fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize>;
+    async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize>;
 
     /// 该用户的脱敏设备列表（`current_token` 用于标记当前设备）。
-    fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>>;
+    async fn device_views(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>>;
 }
 
+#[async_trait::async_trait]
 impl AccountDevices for Platform {
-    fn devices_of(&self, user_id: &str) -> Result<Vec<crate::DeviceRow>> {
-        Platform::devices_of(self, user_id)
+    async fn devices_of(&self, user_id: &str) -> Result<Vec<crate::DeviceRow>> {
+        Platform::devices_of(self, user_id).await
     }
 
-    fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool> {
-        Platform::register_device(self, user_id, reg)
+    async fn register_device(&self, user_id: &str, reg: &crate::DeviceReg) -> Result<bool> {
+        Platform::register_device(self, user_id, reg).await
     }
 
-    fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
-        Platform::revoke_device(self, user_id, device_id)
+    async fn revoke_device(&self, user_id: &str, device_id: &str) -> Result<usize> {
+        Platform::revoke_device(self, user_id, device_id).await
     }
 
-    fn device_views(&self, user_id: &str, current_token: &str) -> Result<Vec<crate::DeviceView>> {
-        Platform::device_views(self, user_id, current_token)
+    async fn device_views(
+        &self,
+        user_id: &str,
+        current_token: &str,
+    ) -> Result<Vec<crate::DeviceView>> {
+        Platform::device_views(self, user_id, current_token).await
     }
 }
 
@@ -335,21 +747,22 @@ impl AccountDevices for Platform {
 ///
 /// 这五条都是"账号丢了怎么回来"的路径，和登录后的 TOTP 管理分开：
 /// 找回面必须能在未登录状态调用，TOTP 面必须在已登录状态调用。
+#[async_trait::async_trait]
 pub trait AccountRecovery {
     /// 发一道算术验证码，返回 `(id, question)`；答案只存服务端。
-    fn issue_captcha(&self) -> Result<(String, String)>;
+    async fn issue_captcha(&self) -> Result<(String, String)>;
 
     /// 核销验证码；一次性，过期或已用都报 `BadInput`。
-    fn solve_captcha(&self, id: &str, answer: &str) -> Result<()>;
+    async fn solve_captcha(&self, id: &str, answer: &str) -> Result<()>;
 
     /// 生成一组一次性恢复码，返回本次新增的那一条（旧码继续有效）。
-    fn issue_recovery_code(&self, user_id: &str) -> Result<String>;
+    async fn issue_recovery_code(&self, user_id: &str) -> Result<String>;
 
     /// 该用户是否还有未使用的恢复码。
-    fn has_recovery_code(&self, user_id: &str) -> Result<bool>;
+    async fn has_recovery_code(&self, user_id: &str) -> Result<bool>;
 
     /// 用恢复码重置密码，返回新会话 token（旧会话全部吊销）。
-    fn reset_password_with_code(
+    async fn reset_password_with_code(
         &self,
         name: &str,
         code: &str,
@@ -357,7 +770,7 @@ pub trait AccountRecovery {
     ) -> Result<String>;
 
     /// 风控闸门（供 server identity/relations 挂载复用）。
-    fn risk_gate(
+    async fn risk_gate(
         &self,
         action: wxlike_risk::Action,
         key: &str,
@@ -365,52 +778,53 @@ pub trait AccountRecovery {
     ) -> Result<()>;
 
     /// 记一次风控命中。
-    fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
+    async fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
 
     /// 清除某风控键的计数（成功路径）。
-    fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
+    async fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()>;
 }
 
+#[async_trait::async_trait]
 impl AccountRecovery for Platform {
-    fn issue_captcha(&self) -> Result<(String, String)> {
-        Platform::issue_captcha(self)
+    async fn issue_captcha(&self) -> Result<(String, String)> {
+        Platform::issue_captcha(self).await
     }
 
-    fn solve_captcha(&self, id: &str, answer: &str) -> Result<()> {
-        Platform::solve_captcha(self, id, answer)
+    async fn solve_captcha(&self, id: &str, answer: &str) -> Result<()> {
+        Platform::solve_captcha(self, id, answer).await
     }
 
-    fn issue_recovery_code(&self, user_id: &str) -> Result<String> {
-        Platform::issue_recovery_code(self, user_id)
+    async fn issue_recovery_code(&self, user_id: &str) -> Result<String> {
+        Platform::issue_recovery_code(self, user_id).await
     }
 
-    fn has_recovery_code(&self, user_id: &str) -> Result<bool> {
-        Platform::has_recovery_code(self, user_id)
+    async fn has_recovery_code(&self, user_id: &str) -> Result<bool> {
+        Platform::has_recovery_code(self, user_id).await
     }
 
-    fn reset_password_with_code(
+    async fn reset_password_with_code(
         &self,
         name: &str,
         code: &str,
         new_password: &str,
     ) -> Result<String> {
-        Platform::reset_password_with_code(self, name, code, new_password)
+        Platform::reset_password_with_code(self, name, code, new_password).await
     }
 
-    fn risk_gate(
+    async fn risk_gate(
         &self,
         action: wxlike_risk::Action,
         key: &str,
         captcha: Option<(&str, &str)>,
     ) -> Result<()> {
-        Platform::risk_gate(self, action, key, captcha)
+        Platform::risk_gate(self, action, key, captcha).await
     }
 
-    fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+    async fn risk_record(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
         Platform::risk_record(self, action, key)
     }
 
-    fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
+    async fn risk_clear(&self, action: wxlike_risk::Action, key: &str) -> Result<()> {
         Platform::risk_clear(self, action, key)
     }
 }

@@ -2,7 +2,6 @@
 //! 不碰 SQL——`crate::domain::repo` 对本模块不可见。
 
 use crate::auth::Authed;
-use crate::db::offload;
 use crate::error::{ApiError, PlatformError};
 use crate::extract::ApiJson;
 use crate::PlatformState;
@@ -59,9 +58,10 @@ async fn create_community(
     let actor = authed.user_id.clone();
     let name = body.name;
     let member_limit = body.member_limit;
-    let id = offload(&platform, move |p| {
-        p.create_community(&actor, &name, member_limit)
-    })
+    let id = async {
+        let p = &platform;
+        p.create_community(&actor, &name, member_limit).await
+    }
     .await?;
     Ok((
         StatusCode::CREATED,
@@ -74,7 +74,11 @@ async fn my_communities(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.my_communities(&actor)).await?;
+    let rows = async {
+        let p = &platform;
+        p.my_communities(&actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({
         "communities": rows.into_iter().map(|(c, role)| serde_json::json!({
             "id": c.id, "name": c.name, "owner_uid": c.owner_uid,
@@ -89,7 +93,22 @@ async fn join_community(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let state = offload(&platform, move |p| p.join_community(&id, &actor)).await?;
+    // 写事务在阻塞池完成；频道成员快照任务回到 async 上下文直接 await 信箱端口，
+    // 不再在阻塞池里经 `block_on_message_port` 二次同步等待。
+    let (state, snapshots) = async {
+        let p = &platform;
+        let state = p.join_community_without_snapshot(&id, &actor).await?;
+        let snapshots = if state == "joined" {
+            p.community_snapshot_jobs(&id).await?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, crate::PlatformError>((state, snapshots))
+    }
+    .await?;
+    for snapshot in snapshots {
+        snapshot.apply().await?;
+    }
     Ok(Json(serde_json::json!({ "state": state })))
 }
 
@@ -99,7 +118,11 @@ async fn community_members(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.community_members(&id, &actor)).await?;
+    let rows = async {
+        let p = &platform;
+        p.community_members(&id, &actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({
         "members": rows.into_iter().map(|(user, role)| serde_json::json!({
             "user_id": user, "role": role
@@ -122,10 +145,18 @@ async fn create_channel(
     let actor = authed.user_id.clone();
     let name = body.name;
     let kind = body.kind;
-    let channel = offload(&platform, move |p| {
-        p.create_channel(&id, &actor, &name, &kind)
-    })
+    let (channel, snapshot) = async {
+        let p = &platform;
+        let channel = p
+            .create_channel_without_snapshot(&id, &actor, &name, &kind)
+            .await?;
+        let snapshot = p.channel_snapshot_job(&channel).await?;
+        Ok::<_, crate::PlatformError>((channel, snapshot))
+    }
     .await?;
+    if let Some(snapshot) = snapshot {
+        snapshot.apply().await?;
+    }
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({ "channel_id": channel })),
@@ -138,7 +169,11 @@ async fn list_channels(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.list_channels(&id, &actor)).await?;
+    let rows = async {
+        let p = &platform;
+        p.list_channels(&id, &actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({ "channels": rows })))
 }
 
@@ -185,10 +220,9 @@ async fn recall_channel_message(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let msg_id = body.msg_id;
-    offload(&platform, move |p| {
-        p.recall_channel_message(&id, &actor, &msg_id)
-    })
-    .await?;
+    platform
+        .recall_channel_message(&id, &actor, &msg_id)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -233,7 +267,11 @@ async fn community_threads(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let limit = q.limit.unwrap_or(50);
-    let rows = offload(&platform, move |p| p.community_threads(&id, &actor, limit)).await?;
+    let rows = async {
+        let p = &platform;
+        p.community_threads(&id, &actor, limit).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({ "threads": rows })))
 }
 
@@ -289,7 +327,11 @@ async fn create_thread_in_community(
     // ADR-28：频道归属鉴权是同步读库，走 blocking pool；随后再 await async
     // 的 create_thread（信箱 head_seq 端口），不把 async 方法塞进 sync offload。
     let channel_for_check = channel.clone();
-    let belongs = offload(&platform, move |p| p.channel_community(&channel_for_check)).await?;
+    let belongs = async {
+        let p = &platform;
+        p.channel_community(&channel_for_check).await
+    }
+    .await?;
     if belongs.as_deref() != Some(id.as_str()) {
         return Err(ApiError::from(PlatformError::NotFound));
     }
@@ -308,7 +350,11 @@ async fn list_threads(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = offload(&platform, move |p| p.list_threads(&id, &actor)).await?;
+    let rows = async {
+        let p = &platform;
+        p.list_threads(&id, &actor).await
+    }
+    .await?;
     Ok(Json(serde_json::json!({ "threads": rows })))
 }
 
@@ -325,13 +371,15 @@ async fn list_channel_roles(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let id_for_task = id.clone();
-    let (rows, me) = offload(&platform, move |p| {
-        let rows = p.channel_roles(&id_for_task, &actor)?;
+    let (rows, me) = async {
+        let p = &platform;
+        let rows = p.channel_roles(&id_for_task, &actor).await?;
         let me = p
-            .effective_channel_role(&id_for_task, &actor)?
+            .effective_channel_role(&id_for_task, &actor)
+            .await?
             .map(|r| r.as_str().to_string());
-        Ok((rows, me))
-    })
+        Ok::<_, crate::PlatformError>((rows, me))
+    }
     .await?;
     Ok(Json(serde_json::json!({
         "channel_id": id, "my_role": me, "roles": rows
@@ -348,9 +396,10 @@ async fn set_channel_role(
     let user_id = body.user_id;
     let user_id_for_response = user_id.clone();
     let role_arg = body.role;
-    let role = offload(&platform, move |p| {
-        p.set_channel_role(&id, &actor, &user_id, &role_arg)
-    })
+    let role = async {
+        let p = &platform;
+        p.set_channel_role(&id, &actor, &user_id, &role_arg).await
+    }
     .await?;
     Ok(Json(
         serde_json::json!({ "user_id": user_id_for_response, "role": role.as_str() }),
@@ -363,7 +412,11 @@ async fn reset_channel_role(
     Path((id, user)): Path<(String, String)>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload(&platform, move |p| p.reset_channel_role(&id, &actor, &user)).await?;
+    async {
+        let p = &platform;
+        p.reset_channel_role(&id, &actor, &user).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -385,9 +438,10 @@ async fn send_thread_reply(
     let text = body.text.clone();
     let channel_arg = id.clone();
     let text_arg = text.clone();
-    let (seq, channel, to) = offload(&platform, move |p| {
-        p.post_thread_reply(&channel_arg, &actor, &text_arg)
-    })
+    let (seq, channel, to) = async {
+        let p = &platform;
+        p.post_thread_reply(&channel_arg, &actor, &text_arg).await
+    }
     .await?;
     if !to.is_empty() {
         let mut env = crate::system_envelope(&channel, &authed.user_id, to, "");
@@ -420,9 +474,11 @@ async fn fetch_thread_messages(
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
     let limit = q.limit.unwrap_or(100);
-    let rows = offload(&platform, move |p| {
+    let rows = async {
+        let p = &platform;
         p.fetch_thread_messages(&id, &actor, q.after_seq, limit)
-    })
+            .await
+    }
     .await?;
     Ok(Json(serde_json::json!({
         "messages": rows.into_iter().map(|(seq, sender, text, _)| serde_json::json!({
@@ -437,7 +493,11 @@ async fn subscribe_thread(
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload(&platform, move |p| p.subscribe_thread(&id, &actor)).await?;
+    async {
+        let p = &platform;
+        p.subscribe_thread(&id, &actor).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -447,7 +507,11 @@ async fn unsubscribe_thread(
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
-    offload(&platform, move |p| p.unsubscribe_thread(&id, &actor)).await?;
+    async {
+        let p = &platform;
+        p.unsubscribe_thread(&id, &actor).await
+    }
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -457,11 +521,12 @@ async fn thread_subscribers(
     Path(id): Path<String>,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let (rows, fanout) = offload(&platform, move |p| {
-        let rows = p.thread_subscribers(&id, &actor)?;
-        let fanout = p.thread_fanout(&id)?;
-        Ok((rows, fanout))
-    })
+    let (rows, fanout) = async {
+        let p = &platform;
+        let rows = p.thread_subscribers(&id, &actor).await?;
+        let fanout = p.thread_fanout(&id).await?;
+        Ok::<_, crate::PlatformError>((rows, fanout))
+    }
     .await?;
     Ok(Json(serde_json::json!({
         "subscribers": rows,
@@ -484,9 +549,10 @@ async fn set_thread_subscription(
 ) -> std::result::Result<StatusCode, ApiError> {
     let actor = authed.user_id.clone();
     let muted = body.muted;
-    offload(&platform, move |p| {
-        p.set_thread_subscription(&id, &actor, muted)
-    })
+    async {
+        let p = &platform;
+        p.set_thread_subscription(&id, &actor, muted).await
+    }
     .await?;
     Ok(StatusCode::NO_CONTENT)
 }

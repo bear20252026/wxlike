@@ -23,7 +23,7 @@
 //! 库同文件）；内存库没有第二条连接可开——联动显式跳过并落日志，内存平台
 //! 是测试/单进程演示形态，治理镜像本就没有跨进程读者。
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
 use tracing::warn;
@@ -60,9 +60,9 @@ pub trait GovernanceDeviceSink: Send + Sync {
 /// tokio::spawn(async move {
 ///     while let Some(cmd) = cmds.recv().await {
 ///         match cmd {
-///             GovernanceDisconnect::User(u) => hub.disconnect_user(&u).await,
+///             GovernanceDisconnect::User(u) => hub.disconnect_user(&u),
 ///             GovernanceDisconnect::Device { user_id, device_id } => {
-///                 hub.disconnect_device(&user_id, &device_id).await;
+///                 hub.disconnect_device(&user_id, &device_id);
 ///             }
 ///         };
 ///     }
@@ -123,7 +123,7 @@ type GroupCacheClearHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// 平台联动端口的连接与缓存句柄。由 [`crate::Platform::open_with`] 装配。
 pub(crate) struct GovernanceLinks {
     /// 独立连接（文件库才有）。`None` = 内存库或 PG profile。
-    sidecar: Option<Mutex<Connection>>,
+    sidecar: Option<Arc<Mutex<Connection>>>,
     /// PG 后端共享的池。PG profile 下治理镜像/跨域计数走池上的一条连接。
     pg: Option<Arc<crate::storage::PostgresPool>>,
     /// 群成员缓存清理钩子（#684 3B-2f 后缓存归 server `relations_mount` 持有）。
@@ -149,7 +149,7 @@ impl GovernanceLinks {
                      PRAGMA foreign_keys = ON;
                      PRAGMA busy_timeout = 5000;",
                 )?;
-                Some(Mutex::new(conn))
+                Some(Arc::new(Mutex::new(conn)))
             }
             None => None,
         };
@@ -183,17 +183,20 @@ impl GovernanceLinks {
             .clone()
     }
 
-    fn conn(&self) -> Option<MutexGuard<'_, Connection>> {
+    fn sidecar_conn(&self) -> Option<crate::storage::StorageConnection> {
         self.sidecar
             .as_ref()
-            .map(|m| m.lock().unwrap_or_else(PoisonError::into_inner))
+            .map(|m| crate::storage::StorageConnection::SqliteTx {
+                conn: Arc::clone(m),
+            })
     }
 }
 
+#[async_trait::async_trait]
 impl PlatformGovernancePort for GovernanceLinks {
     /// 治理状态镜像到 `users` 补列。域表（`identity_user_governance`）是
     /// 权威；镜像失败不影响命令本身（返回 Err 让域留痕）。
-    fn mirror_user_state(
+    async fn mirror_user_state(
         &self,
         user_id: &str,
         suspended: bool,
@@ -202,21 +205,22 @@ impl PlatformGovernancePort for GovernanceLinks {
     ) -> wxlike_identity::Result<()> {
         if let Some(pg) = &self.pg {
             governance_repo::mirror_user_state(
-                &crate::storage::StorageConnection::Postgres(pg),
+                &crate::storage::StorageConnection::Postgres(std::sync::Arc::clone(pg)),
                 user_id,
                 suspended,
                 disabled,
                 until_ms,
             )
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
             return Ok(());
         }
-        let Some(guard) = self.conn() else {
+        let Some(port) = self.sidecar_conn() else {
             warn!(%user_id, "内存平台无第二条连接，治理镜像跳过（域表仍为权威）");
             return Ok(());
         };
-        let port = crate::storage::StorageConnection::sqlite_borrow(&guard);
         governance_repo::mirror_user_state(&port, user_id, suspended, disabled, until_ms)
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -296,42 +300,45 @@ impl GovernanceLinks {
     }
 }
 
+#[async_trait::async_trait]
 impl UserMetadataPort for GovernanceLinks {
     /// 参与的未解散群数（relations 域自有表，与平台同库）。
-    fn group_count(&self, user_id: &str) -> wxlike_identity::Result<i64> {
+    async fn group_count(&self, user_id: &str) -> wxlike_identity::Result<i64> {
         if let Some(pg) = &self.pg {
             return governance_repo::group_count(
-                &crate::storage::StorageConnection::Postgres(pg),
+                &crate::storage::StorageConnection::Postgres(std::sync::Arc::clone(pg)),
                 user_id,
             )
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
         }
-        let Some(guard) = self.conn() else {
+        let Some(port) = self.sidecar_conn() else {
             return Err(wxlike_identity::IdError::Storage(
                 "no governance connection".into(),
             ));
         };
-        let port = crate::storage::StorageConnection::sqlite_borrow(&guard);
         governance_repo::group_count(&port, user_id)
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
     }
 
     /// 针对该用户的举报工单数（平台 `reports` 表，按 target_kind='user'）。
-    fn report_count(&self, user_id: &str) -> wxlike_identity::Result<i64> {
+    async fn report_count(&self, user_id: &str) -> wxlike_identity::Result<i64> {
         if let Some(pg) = &self.pg {
             return governance_repo::report_count(
-                &crate::storage::StorageConnection::Postgres(pg),
+                &crate::storage::StorageConnection::Postgres(std::sync::Arc::clone(pg)),
                 user_id,
             )
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()));
         }
-        let Some(guard) = self.conn() else {
+        let Some(port) = self.sidecar_conn() else {
             return Err(wxlike_identity::IdError::Storage(
                 "no governance connection".into(),
             ));
         };
-        let port = crate::storage::StorageConnection::sqlite_borrow(&guard);
         governance_repo::report_count(&port, user_id)
+            .await
             .map_err(|e| wxlike_identity::IdError::Storage(e.to_string()))
     }
 }

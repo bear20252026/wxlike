@@ -4,6 +4,7 @@
 //! 的关系与双向拉黑判定。关系/媒体/时钟/事件/推送均为端口，由服务端挂载层注入
 //! G02/G04/G09 的真实实现；未注入时默认实现诚实降级（拒绝/未实现），不伪造。
 
+use async_trait::async_trait;
 use serde_json::Value;
 
 /// 朋友圈可见性枚举（契约 content-v1）。
@@ -27,23 +28,25 @@ pub const TREND_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const TREND_MAX_PER_AUTHOR: usize = 3;
 
 /// 关系图端口（G02 好友/分组/拉黑）。
+#[async_trait]
 pub trait RelationGraph: Send + Sync {
     /// 双向好友（不含自己）。
-    fn is_friend(&self, a: &str, b: &str) -> bool;
+    async fn is_friend(&self, a: &str, b: &str) -> bool;
     /// 作者好友分组名（friends.friend_group）；非好友返回 None。
-    fn friend_group(&self, owner: &str, friend: &str) -> Option<String>;
+    async fn friend_group(&self, owner: &str, friend: &str) -> Option<String>;
     /// 双向拉黑：任一方向拉黑即 true（拉黑后内容立即不可见）。
-    fn blocked_either(&self, a: &str, b: &str) -> bool;
+    async fn blocked_either(&self, a: &str, b: &str) -> bool;
 }
 
 /// 媒体/转码端口（G04 上传与 video_refs 转码状态）。
+#[async_trait]
 pub trait MediaGate: Send + Sync {
     /// 媒体是否本人上传（防引用他人对象）。
-    fn owns_uploaded(&self, user: &str, media_id: &str) -> bool;
+    async fn owns_uploaded(&self, user: &str, media_id: &str) -> bool;
     /// 视频媒体是否转码 succeeded（视频发布唯一门禁）。
-    fn transcode_succeeded(&self, media_id: &str) -> bool;
+    async fn transcode_succeeded(&self, media_id: &str) -> bool;
     /// 图片媒体是否本人上传（状态背景/朋友圈相册）。
-    fn image_owned(&self, user: &str, media_id: &str) -> bool;
+    async fn image_owned(&self, user: &str, media_id: &str) -> bool;
 }
 
 /// 服务端时钟（到期/窗口一律以它为准）。
@@ -83,28 +86,30 @@ impl AuthorNamePort for DenyAuthorNames {
 
 /// 默认关系图：全部拒绝（G02 未接入时不放行任何好友可见内容）。
 pub struct DenyRelations;
+#[async_trait]
 impl RelationGraph for DenyRelations {
-    fn is_friend(&self, _a: &str, _b: &str) -> bool {
+    async fn is_friend(&self, _a: &str, _b: &str) -> bool {
         false
     }
-    fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
+    async fn friend_group(&self, _owner: &str, _friend: &str) -> Option<String> {
         None
     }
-    fn blocked_either(&self, _a: &str, _b: &str) -> bool {
+    async fn blocked_either(&self, _a: &str, _b: &str) -> bool {
         false
     }
 }
 
 /// 默认媒体闸：全部拒绝（G04 未接入时发布/背景一律不放行）。
 pub struct DenyMedia;
+#[async_trait]
 impl MediaGate for DenyMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         false
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
 }

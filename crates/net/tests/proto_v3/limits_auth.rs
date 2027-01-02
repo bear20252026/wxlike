@@ -11,9 +11,16 @@ async fn the_connection_ceiling_is_enforced_per_user() {
     };
     let hub = hub_with(limits, false).await;
     let mut first = Peer::attach(&hub);
-    hello_v2(&mut first, "bob").await;
+    hello_v3(&mut first, "bob", "dev-bob", &[]).await;
 
     let mut second = Peer::attach(&hub);
+    second
+        .send(&WireFrame::ClientHello {
+            device_id: "dev-second".into(),
+            protocol: wxlike_net::proto::PROTOCOL_V3,
+            caps: 0,
+        })
+        .await;
     second
         .send(&WireFrame::Hello {
             token: "bob".into(),
@@ -38,7 +45,13 @@ async fn simultaneous_handshakes_cannot_exceed_the_per_user_ceiling() {
     };
     let hub = hub_with(limits, false).await;
     let mut peers: Vec<Peer> = (0..8).map(|_| Peer::attach(&hub)).collect();
-    for peer in peers.iter_mut() {
+    for (idx, peer) in peers.iter_mut().enumerate() {
+        peer.send(&WireFrame::ClientHello {
+            device_id: format!("dev-eve-{idx}"),
+            protocol: wxlike_net::proto::PROTOCOL_V3,
+            caps: 0,
+        })
+        .await;
         peer.send(&WireFrame::Hello {
             token: "eve".into(),
         })
@@ -123,10 +136,10 @@ async fn preauth_budget_is_per_ip_and_released_after_auth() {
     }
     // The first peer was never blocked; once it authenticates it releases its
     // slot and a new connection from the same IP is admitted.
-    hello_v2(&mut first, "alice").await;
+    hello_v3(&mut first, "alice", "dev-alice", &[]).await;
     tokio::time::sleep(Duration::from_millis(30)).await;
     let mut third = Peer::attach_from(&hub, ip);
-    hello_v2(&mut third, "bob").await;
+    hello_v3(&mut third, "bob", "dev-bob", &[]).await;
     hub.shutdown().await;
 }
 
@@ -148,7 +161,7 @@ async fn preauth_global_budget_is_not_per_ip_only() {
         }
         other => panic!("expected a pre-auth rejection, got {other:?}"),
     }
-    hello_v2(&mut first, "alice").await;
+    hello_v3(&mut first, "alice", "dev-alice", &[]).await;
     hub.shutdown().await;
 }
 
@@ -160,9 +173,9 @@ async fn the_per_user_message_rate_ceiling_drops_and_meters() {
     };
     let hub = hub_with(limits, false).await;
     let mut sender = Peer::attach(&hub);
-    hello_v2(&mut sender, "alice").await;
+    hello_v3(&mut sender, "alice", "dev-alice", &[]).await;
     let mut sink = Peer::attach(&hub);
-    hello_v2(&mut sink, "bob").await;
+    hello_v3(&mut sink, "bob", "dev-bob", &[]).await;
 
     let mut received = 0usize;
     for i in 0..6u64 {

@@ -55,14 +55,39 @@ admin 不再是独立容器/镜像，而是 **server 进程内的独立回环监
 | `prometheus-alerts.yml` | 告警规则 |
 | `grafana-dashboard.json` | 看板 |
 | `observability.md` | 指标/日志/脱敏/缺口 |
-| `backup.sh` / `restore-drill.sh` | 备份与恢复演练（实测 RPO/RTO） |
+| `backup.sh` / `restore-drill.sh` | 备份与恢复演练（SQLite 实测 RPO/RTO；`backup.sh` 已支持 PG 逻辑备份） |
+| `pg-backup.sh` / `pg-restore-drill.sh` | PG 物理备份（`pg_basebackup`+`pg_verifybackup`）与离线恢复产物校验（需真实 PG 工具链实跑签收） |
+| `pg-topology.example.json` / `check-pg-topology.sh` | 生产 PG 主从/备份窗口/保留/owner 声明式清单与只读预检（不代替生产签收） |
 | `check-image-ref.sh` / `up.sh` | 启动前拒绝 tag/CHANGE_ME 镜像，再调用 Compose |
 | `../runbooks/` | 事故、发布、回滚、备份恢复手册 |
 
+## 数据库选择与健康探针
+
+- 默认仍是 SQLite（`WXLIKE_STORAGE=sqlite`），单机写入；多节点共享同一 SQLite 文件不受支持。
+- 生产目标 PostgreSQL：`WXLIKE_STORAGE=postgres` + `WXLIKE_PG_URL`。当前 `pg_stack_blockers()` 仍保留 1 条外部验证项（真实多实例部署/故障切换/回滚演练未签收），因此 PG 启动仍需显式 `WXLIKE_PG_PARTIAL_OPT_IN=1`，在演练签收前不要将其作为生产唯一数据库。
+- `containers/server/compose.prod.yml` 已带 `postgres` profile（`postgres:19.0`，未 digest-pin；生产请使用已签名的受管 PG 或显式锁定 digest），并带 `wxlike-pgdata` 卷。
+- 备份：`backup.sh --db ...` 仍支持 SQLite；PG 模式用 `backup.sh --pg-url-file ...`（`pg_dump --format=custom` + `pg_restore --list` 校验）；物理备份/恢复产物校验用 `pg-backup.sh` / `pg-restore-drill.sh`（需要本机安装 PG 客户端工具，脚本已通过语法检查但尚未在真实 PG 环境实跑）。
+- 健康探针：`/health` 仅存活；`GET /ready` 检查数据库与 MQ hub（任一失败 503，分项 `database`/`mq`），compose healthcheck 已指向 `/ready`。
+- 请求级 `trace_id`：入口接受/生成 `x-request-id`（或 `x-trace-id`）并写入日志 span、响应头 `x-request-id` 与错误信封 `trace_id`（`OBS-TRACE-ID` 已关闭）。
+
+## PG 拓扑与 RTC/NAT 生产预检
+
+- PG 生产拓扑用 `deploy/production/pg-topology.example.json` 填写：`topology`（`single-primary` / `primary-replica`）、主备地址、`max_connections`/池大小、UTC 备份窗口、WAL 归档目录/异地桶/加密/保留天数、RPO/RTO、ops/DBA owner 与签收 ticket。填完后运行：
+  ```bash
+  deploy/production/check-pg-topology.sh --manifest deploy/production/pg-topology.json
+  # 割接时在真实主库上追加只读探针并归档 JSON：
+  deploy/production/check-pg-topology.sh --manifest deploy/production/pg-topology.json \
+    --pg-url "postgresql://..." --json-out /var/backups/wxlike/pg-topology.json
+  ```
+  预检只验证清单形状与 PG 只读观测（`archive_mode=on`、`wal_level=replica|logical`、主从流复制）；**不代替** DBA/ops 生产签收，输出 JSON 明确 `production_signoff: false`。
+- RTC 公网 profile：
+  - 在 `wxlike.env` 设置 `WXLIKE_LIVEKIT_CONFIG=../../deploy/rtc/livekit.prod.yaml`（其中 `rtc.use_external_ip: true`），`WXLIKE_LIVEKIT_URL=wss://...`，`WXLIKE_TURN_URL=turns:...:5349`。
+  - 把证书放到宿主机 `deploy/rtc/certs/turn.crt|turn.key`（或设 `WXLIKE_TURN_CERT_DIR`），并设 `WXLIKE_TURN_CERT=/etc/coturn/certs/turn.crt`、`WXLIKE_TURN_KEY=/etc/coturn/certs/turn.key`；`WXLIKE_TURN_EXTERNAL_IP` 填公网 IP（1:1 NAT 可用 `PUBLIC_IP/PRIVATE_IP`）。
+  - 防火墙/NAT 映射：`7880/tcp`（wss 反代）、`7881/tcp`、`50000-50100/udp`、`3478/tcp+udp`、`5349/tcp`（`turns:443 -> 5349` 由 LB 转发）、`49160-49200/udp`。
+  - 启动前运行 `deploy/rtc/check-prod-rtc.sh` 检查配置与证书；它仍是配置预检，公网 `wss://`/`turns://`/NAT 连通性仍需部署签收（见 `docs/ops/rtc-weaknet-drill.md` 与 `deploy/rtc/README.md`）。
+
 ## 未闭环的硬限制
 
-- 数据库仍是 SQLite（G00-04 未合入 PG），单机写入；多节点共享同一 SQLite 文件
-  不受支持。
-- `/health` 只是存活探针；没有就绪探针（`READINESS-ENDPOINT`）。
-- 日志没有统一 request id（`OBS-TRACE-ID`）。
+- PG 真实多实例部署/故障切换/回滚演练尚未签收（`G00-04-PG` open）；演练完成前 PG 只能 opt-in，SQLite 仍是默认。
 - 移动端没有真机证据（`MOBILE-DEVICE-EVIDENCE`）：缺口仍 open，但 2026-11-05 起不再拦发布，需要时给 `make_release_manifest.py` 传 `--require-device-evidence` 恢复硬门槛。
+- 真实 macOS/Windows/Android/iOS OS 钥匙串实机证据仍缺（`SECRETS-OS-BACKED` open）；桌面默认已改用 `OsSecrets`（keyring 优先 + AEAD 加密文件兜底，不再写明文 `secrets.tsv`）。

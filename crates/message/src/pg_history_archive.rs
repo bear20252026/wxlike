@@ -21,16 +21,13 @@
 
 use std::collections::HashMap;
 
-use sqlx::postgres::{PgPool, PgPoolOptions, PgRow};
+use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
 
 use wxlike_core::store::{Conversation, StoredMessage};
 use wxlike_core::types::{Envelope, MsgBody, MsgId, MsgKind, NO_MSG_ID, PROTOCOL_VERSION};
 
 use crate::pg_store::{now_i64, saturating_i64};
-
-/// 连接池上限：归档读多写少，池容量兜底避免无限建连。
-const MAX_POOL_CONNECTIONS: u32 = 8;
 
 /// `page_messages` 单次拉取上限（对齐 SQLite `Store::page_messages` 的 clamp 1..=200）。
 const PAGE_LIMIT_MAX: i64 = 200;
@@ -75,22 +72,26 @@ pub type PgHistoryArchiveResult<T> = Result<T, PgHistoryArchiveError>;
 #[derive(Clone)]
 pub struct PgHistoryArchive {
     pool: PgPool,
+    _shared: Option<wxlike_pg_runtime::SharedPg>,
 }
 
 impl PgHistoryArchive {
     /// 建立连接池并执行 `SELECT 1` 探活。`url` 为 sqlx 风格 DSN。
     pub async fn open(url: &str) -> PgHistoryArchiveResult<Self> {
-        let pool = PgPoolOptions::new()
-            .max_connections(MAX_POOL_CONNECTIONS)
-            .connect(url)
-            .await?;
-        sqlx::query("SELECT 1").execute(&pool).await?;
-        Ok(Self { pool })
+        let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;
+        let pool = shared.pool().clone();
+        Ok(Self {
+            pool,
+            _shared: Some(shared),
+        })
     }
 
     /// 从已有连接池构造（测试共享池 / 服务端注入，避免重复建池）。
     pub fn from_pool(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            _shared: None,
+        }
     }
 
     /// 暴露底层池，供测试做断言与清理。

@@ -10,20 +10,21 @@ async fn worker_round_drives_a_job_to_terminal_without_ffmpeg() {
     let st = store("round");
     let job = st
         .submit_job(&bytes_of("round"), "tester", None)
+        .await
         .unwrap()
         .job;
     let mut states = Vec::new();
     for _ in 0..MAX_JOB_ATTEMPTS {
         // 手工把到点时间拉到"现在"，否则要真等 1/2/4/8/16 秒
-        let mut due = st.due_jobs(i64::MAX, 1).unwrap();
+        let mut due = st.due_jobs(i64::MAX, 1).await.unwrap();
         assert_eq!(due.len(), 1, "退避中的作业也在 i64::MAX 这个假现在里到点");
         let id = due.pop().unwrap().job_id;
         let _ = st.run_job(&id).await.unwrap();
-        states.push(st.job(&id).unwrap().unwrap().state);
+        states.push(st.job(&id).await.unwrap().unwrap().state);
     }
     assert_eq!(states.last(), Some(&JobState::Failed));
     assert_eq!(
-        st.job(&job.job_id).unwrap().unwrap().attempts,
+        st.job(&job.job_id).await.unwrap().unwrap().attempts,
         MAX_JOB_ATTEMPTS
     );
 }
@@ -112,6 +113,7 @@ async fn retry_route_distinguishes_unknown_and_not_failed() {
     let app = routes(VideoState { store: st.clone() });
     let job = st
         .submit_job(&bytes_of("retry-route"), "tester", None)
+        .await
         .unwrap()
         .job;
 
@@ -146,6 +148,7 @@ async fn retry_route_distinguishes_unknown_and_not_failed() {
 
     // 置为终态后重试 → 200 + 回到 pending
     st.fail_job(&job.job_id, &JobFailure::permanent("no ffmpeg"))
+        .await
         .unwrap();
     let res = app
         .clone()

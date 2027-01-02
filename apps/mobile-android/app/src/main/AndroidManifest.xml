@@ -5,7 +5,7 @@
   权限口径（任务要求：相机/相册/定位只声明真正需要的）：
   * INTERNET：访问 Rust core 经 HTTP 调用的服务端（必需）。
   * ACCESS_NETWORK_STATE：连接状态条读取系统网络变化作为辅助信号；
-    权威在线/离线状态仍以 CoreHandle 事件帧（result/error）为准，不用定时器假装。
+    权威在线/离线状态以 WxlikeClient.liveInfo() 与实时 EventSink 事件（protocol v3 WS）为准，不用定时器假装。
   * CAMERA：发现线「扫一扫」真实相机预览/手电（Camera2，运行时动态申请）；
     相册仍走 Photo Picker（ActivityResultContracts.PickVisualMedia），无需存储权限。
   * ACCESS_FINE/COARSE_LOCATION：发现线「附近的人」真实定位（运行时动态申请）；
@@ -18,6 +18,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 13+ 通知权限：FCM 高优先级 data 消息在壳内展示本地通知前动态申请。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- 语音消息：录音（运行时动态申请）与扬声器/听筒音频路由切换。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -39,6 +41,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WxlikeMobile"
         android:usesCleartextTraffic="true">
+
+        <!-- FCM：token 刷新与新消息到达统一交给 AppContainer 注册/展示。 -->
+        <service
+            android:name=".push.WxlikeFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <activity
             android:name=".MainActivity"

@@ -6,7 +6,7 @@ use crate::error::Result;
 use crate::storage::{params, OptionalExt as _, StorageConnection};
 use wxlike_report::{Ticket, TicketRecord};
 
-pub(in crate::domain) fn load(conn: &StorageConnection<'_>, id: &str) -> Result<Option<ReportRow>> {
+pub(in crate::domain) async fn load(conn: &StorageConnection, id: &str) -> Result<Option<ReportRow>> {
     conn
         .query_row(
             "SELECT id, reporter, target_kind, target_id, reason, detail, state, action_json,
@@ -18,43 +18,43 @@ pub(in crate::domain) fn load(conn: &StorageConnection<'_>, id: &str) -> Result<
                     .map(TicketRecord::from)
             },
         )
-        .optional()
+        .await.optional()
 }
 
-pub(in crate::domain) fn ids_by_reporter(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn ids_by_reporter(
+    conn: &StorageConnection,
     reporter: &str,
     limit: i64,
 ) -> Result<Vec<String>> {
     let stmt = conn
         .prepare("SELECT id FROM reports WHERE reporter = ?1 ORDER BY created_at DESC LIMIT ?2")?;
-    let rows = stmt.query_map(params![reporter, limit], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![reporter, limit], |r| r.get::<_, String>(0)).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
-pub(in crate::domain) fn ids_by_state(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn ids_by_state(
+    conn: &StorageConnection,
     state: &str,
     limit: i64,
 ) -> Result<Vec<String>> {
     let stmt =
         conn.prepare("SELECT id FROM reports WHERE state = ?1 ORDER BY created_at ASC LIMIT ?2")?;
-    let rows = stmt.query_map(params![state, limit], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![state, limit], |r| r.get::<_, String>(0)).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
 /// 未终结工单：open / triaged / actioned 都还在处置队列里。
-pub(in crate::domain) fn open_ids(conn: &StorageConnection<'_>, limit: i64) -> Result<Vec<String>> {
+pub(in crate::domain) async fn open_ids(conn: &StorageConnection, limit: i64) -> Result<Vec<String>> {
     let stmt = conn.prepare(
         "SELECT id FROM reports WHERE state IN ('open','triaged','actioned')
          ORDER BY created_at ASC LIMIT ?1",
     )?;
-    let rows = stmt.query_map(params![limit], |r| r.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![limit], |r| r.get::<_, String>(0)).await?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
 }
 
-pub(in crate::domain) fn save(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn save(
+    conn: &StorageConnection,
     t: &Ticket,
     action: Option<String>,
     history: String,
@@ -85,7 +85,7 @@ pub(in crate::domain) fn save(
             t.updated_at as i64,
             history
         ],
-    )?;
+    ).await?;
     Ok(())
 }
 
@@ -93,24 +93,21 @@ pub(in crate::domain) fn save(
 mod pg_tests {
     use super::{ids_by_reporter, ids_by_state, load, open_ids, save};
     use crate::storage::{PostgresPool, StorageConnection};
+    use std::sync::Arc;
     use wxlike_report::{Reason, State, Ticket};
 
     /// `reports` 在 PG 上走同一份 SQL：占位符转换 + 行适配。
     /// 依赖 M014 已执行；只有 `WXLIKE_TEST_PG_URL` 存在时跑。
-    #[test]
-    fn postgres_report_roundtrip() {
+    #[tokio::test]
+    async fn postgres_report_roundtrip() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
-        let pg = PostgresPool::open(&url).expect("postgres pool");
-        let cleanup = || {
-            pg.block_on(
-                sqlx::query("DELETE FROM reports WHERE id LIKE 'pg14-report-%'")
-                    .execute(pg.pool()),
-            )
+        let pg = Arc::new(PostgresPool::open(&url).expect("postgres pool"));
+        sqlx::query("DELETE FROM reports WHERE id LIKE 'pg14-report-%'")
+            .execute(pg.pool())
+            .await
             .expect("cleanup");
-        };
-        cleanup();
 
         let id = "pg14-report-1";
         let ticket = Ticket {
@@ -127,18 +124,21 @@ mod pg_tests {
             handler: None,
             history: Vec::new(),
         };
-        let port = StorageConnection::Postgres(&pg);
-        save(&port, &ticket, None, "[]".into()).expect("pg save");
+        let port = StorageConnection::Postgres(Arc::clone(&pg));
+        save(&port, &ticket, None, "[]".into()).await.expect("pg save");
 
-        let loaded = load(&port, id).expect("pg load").expect("row");
+        let loaded = load(&port, id).await.expect("pg load").expect("row");
         assert_eq!(loaded.reporter, "pg14-user");
         assert_eq!(loaded.state, "open");
         assert_eq!(loaded.created_at, 11);
-        assert_eq!(ids_by_reporter(&port, "pg14-user", 10).unwrap(), vec![id]);
-        let open = ids_by_state(&port, "open", 10).unwrap();
+        assert_eq!(ids_by_reporter(&port, "pg14-user", 10).await.unwrap(), vec![id]);
+        let open = ids_by_state(&port, "open", 10).await.unwrap();
         assert!(open.contains(&id.to_string()), "open ids: {open:?}");
-        assert!(open_ids(&port, 10).unwrap().contains(&id.to_string()));
+        assert!(open_ids(&port, 10).await.unwrap().contains(&id.to_string()));
 
-        cleanup();
+        sqlx::query("DELETE FROM reports WHERE id LIKE 'pg14-report-%'")
+            .execute(pg.pool())
+            .await
+            .expect("cleanup end");
     }
 }

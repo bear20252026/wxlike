@@ -2,6 +2,14 @@
 //!
 //! 与 identity 的 `SqlExec` 分开定义，是为了不让 relations 依赖 identity；
 //! 两边形状一致（参数/列类型/值），平台适配器分别实现即可。
+//!
+//! 端口为**原生 async**：PG 后端由平台适配器在 `sqlx::PgPool` 上 `.await`；
+//! SQLite 后端把 rusqlite 调用放进适配器内部的 `spawn_blocking` 边界。本 crate
+//! 自带的 [`Connection`] 适配器仅用于域内 SQLite 直连测试，同步调用在 async
+//! 方法体内就地返回 ready future，不跨 `.await` 持有连接。
+
+use std::future::Future;
+use std::pin::Pin;
 
 use rusqlite::Connection;
 
@@ -78,75 +86,111 @@ impl RelValue {
     }
 }
 
-/// 同步 SQL 端口：关系治理的全部 SQL 都走这里。
+/// 异步 SQL 端口：关系治理的全部 SQL 都走这里。
+///
+/// 返回的 future 必须是 `Send`。平台适配器走 owned `StorageConnection`
+/// （PG 原生 `sqlx` `.await`、SQLite `spawn_blocking`）；域内测试的
+/// [`Connection`] 适配器在方法调用当下同步完成查询，再返回不捕获连接的
+/// ready future，不给生产执行器引入阻塞路径。
+pub type RelFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
 pub trait RelExec {
-    fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize>;
-    fn query(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Option<Vec<RelValue>>>;
-    fn query_many(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Vec<Vec<RelValue>>>;
+    fn exec<'a>(&'a self, sql: &'a str, params: &'a [RelParam]) -> RelFuture<'a, usize>;
+
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> RelFuture<'a, Option<Vec<RelValue>>>;
+
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> RelFuture<'a, Vec<Vec<RelValue>>>;
+
     /// INSERT 一行并返回自增 id（审计 seq）。`returning_col` 为该表自增主键列名，
     /// 由调用方显式给出，PG 适配器据此补 `RETURNING`（#635 P2）。
-    fn insert_returning(&self, sql: &str, params: &[RelParam], returning_col: &str) -> Result<i64>;
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        returning_col: &'a str,
+    ) -> RelFuture<'a, i64>;
 }
 
 impl RelExec for Connection {
-    fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        Ok(Connection::execute(
-            self,
-            sql,
-            rusqlite::params_from_iter(values.iter()),
-        )?)
+    fn exec<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+    ) -> Pin<Box<dyn Future<Output = Result<usize>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            Ok(Connection::execute(
+                self,
+                sql,
+                rusqlite::params_from_iter(values.iter()),
+            )?)
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    fn query(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Option<Vec<RelValue>>> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        let mut stmt = self.prepare(sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
-        let Some(row) = rows.next()? else {
-            return Ok(None);
-        };
-        Ok(Some(read_row(row, kinds)?))
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Vec<RelValue>>>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            let mut stmt = self.prepare(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
+            let Some(row) = rows.next()? else {
+                return Ok(None);
+            };
+            Ok(Some(read_row(row, kinds)?))
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    fn query_many(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Vec<Vec<RelValue>>> {
-        let values: Vec<rusqlite::types::Value> = params.iter().cloned().map(Into::into).collect();
-        let mut stmt = self.prepare(sql)?;
-        let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(read_row(row, kinds)?);
-        }
-        Ok(out)
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<RelValue>>>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            let mut stmt = self.prepare(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(read_row(row, kinds)?);
+            }
+            Ok(out)
+        })();
+        Box::pin(std::future::ready(res))
     }
 
-    fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        _returning_col: &str,
-    ) -> Result<i64> {
-        self.exec(sql, params)?;
-        Ok(self.last_insert_rowid())
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        _returning_col: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
+        let res = (|| {
+            let values: Vec<rusqlite::types::Value> =
+                params.iter().cloned().map(Into::into).collect();
+            Connection::execute(self, sql, rusqlite::params_from_iter(values.iter()))?;
+            Ok(self.last_insert_rowid())
+        })();
+        Box::pin(std::future::ready(res))
     }
 }
 

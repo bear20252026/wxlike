@@ -23,7 +23,6 @@ mod account;
 mod audit_mw;
 pub mod auth;
 mod call;
-mod call_signaling;
 mod communities;
 mod conversations;
 pub mod db;
@@ -81,7 +80,7 @@ pub use crate::domain::live::{LiveSession, LiveState};
 pub use crate::domain::media_port::{AvatarAsset, MediaAssetError, MediaAssetPort};
 pub use crate::domain::notification::NotificationRule;
 pub use crate::domain::perms::Perm;
-pub use crate::domain::read::{SyncView, UnreadView};
+pub use crate::domain::read::{PendingMemberSnapshot, SyncView, UnreadView};
 pub use crate::domain::secret::SecretState;
 pub use crate::domain::security::{
     hash_argon2id, totp_generate_secret, totp_verify, totp_verify_step,
@@ -96,10 +95,10 @@ pub use crate::relation_facts::RelationFacts;
 // #684 3B-2f：FriendRequests / SocialRelations / GroupMembership / SocialGraph /
 // GroupModeration 五个关系门面 trait 随关系域迁入 server `relations_mount::facade`。
 pub use crate::facade::{
-    AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AdminAccess, AdminOpsDesk,
-    AuditTrail, CallInspector, CommunityOps, ConversationAccess, GovernanceGate, LiveOps,
-    MailboxRead, MediaOps, MessagingPrefs, ModerationDesk, RealtimeCalls, ReportDesk,
-    SessionDevice, SessionPair, StatusOps,
+    AccountDevices, AccountRecovery, AccountSecurity, AccountSessions, AccountSessionsAsync,
+    AdminAccess, AdminOpsDesk, AuditTrail, CallInspector, CommunityOps, ConversationAccess,
+    GovernanceGate, LiveOps, MailboxRead, MediaOps, MessagingPrefs, ModerationDesk, RealtimeCalls,
+    ReportDesk, SessionDevice, SessionPair, StatusOps,
 };
 pub use crate::facade::{
     AdminRead, AdminReadError, AuditFilter as AdminAuditFilter, AuditQuery as AdminAuditQuery,
@@ -198,9 +197,12 @@ async fn audit_self(
     authed: Authed,
 ) -> std::result::Result<Json<serde_json::Value>, ApiError> {
     let actor = authed.user_id.clone();
-    let rows = crate::db::offload(&platform, move |p| p.audit_of(&actor, 100))
-        .await
-        .unwrap_or_default();
+    let rows = async {
+        let p = &platform;
+        p.audit_of(&actor, 100).await
+    }
+    .await
+    .unwrap_or_default();
     Ok(Json(serde_json::json!({
         "entries": rows.into_iter().map(|(at, action, target, detail)| {
             serde_json::json!({
@@ -270,38 +272,23 @@ pub struct Platform {
     /// `wxlike_media::MediaService` 适配后经 [`Platform::set_media_asset_port`]
     /// 注入；`None` 时头像设置与导出产物读写 fail-closed，不静默降级到旧目录。
     media_asset: std::sync::Mutex<Option<Arc<dyn crate::domain::media_port::MediaAssetPort>>>,
-    /// W1c 方向 2：后端中立信箱端口（async）。平台投影中已端口化的读/写
-    /// （未读、已读回执、频道 append/fetch、话题 head_seq）走它。
+    /// 后端中立信箱端口（async），也是平台访问消息信箱的唯一入口。
     ///
     /// 必须是**同一个实例**：`MessageStore::open(None)` 每次都给一份独立的内存库，
     /// 于是"归档/已读/未读"这类写在信箱里的状态，会在 platform 自开的那份里
     /// 找不到投影（`POST /api/conv/{conv}/archive` 直接 404）。起栈时由
-    /// [`Platform::with_message_port`]（过渡期也可用 [`Platform::with_message_store`]
-    /// shim）把 hub 用的那个信箱包成端口注入进来。
+    /// [`Platform::with_message_port`] 把共享信箱包成端口注入进来。
     message_store: Option<std::sync::Arc<dyn wxlike_message::MessageStorePort>>,
-    /// W1c 过渡桥：尚未进入 [`wxlike_message::MessageStorePort`] 的 SQLite
-    /// 专属操作——`append_ephemeral`（红包卡片）、`reset_member_snapshot`
-    /// （频道/群成员快照重置）、`set_conversation_pref`（会话归档偏好写）、
-    /// `sync_plan`（五层同步指令）、`sender_of`/`withdraw_as`（管理员撤回）——
-    /// 仍需具体 [`wxlike_message::MessageStore`]。
-    ///
-    /// 仅 SQLite 默认路径存在：由 `in_memory_with`/`open_with` 默认创建，
-    /// [`Platform::with_message_store`] shim 注入同一 `Arc`。待 `crates/message`
-    /// 补齐上述端口方法后，本字段与 [`Platform::message_store`] 具体访问器一并移除。
-    ///
-    /// PG 装配走 [`Platform::with_message_port`] 注入后端中立端口时，本字段必须被
-    /// 显式置为 `None`：PG 模式不得再保留 platform 私开的 SQLite 句柄，否则桥接方法
-    /// 会写进一份与 PG 端口无关的本地 SQLite 造成裂脑。置空后剩余桥接方法经
-    /// [`Platform::message_store`] 得到 `None`，返回受控 `Mail` 不可用错误或按控制面
-    /// 语义跳过；server 组合根守卫默认对 PG fail-closed（见
-    /// `server/src/message_backend.rs`），显式 opt-in 仅允许受控部分 PG 联调。
-    sqlite_mailbox: Option<std::sync::Arc<wxlike_message::MessageStore>>,
     /// P4 风控前置层（ADR-20 第一层）：进程内滑动窗口，不落库。
     risk: wxlike_risk::RiskEngine,
     /// P4 审核能力层（ADR-20 第二层）：模式可热切换。
     moderation: std::sync::Mutex<wxlike_moderation::Pipeline>,
     /// P4/P5 通话房间注册表（进程内，重启即散）。
     calls: CallRegistry,
+    /// ADR-25 单一在线媒体引擎闸；房间创建与 LiveKit 凭证签发共用。
+    rtc_gate: wxlike_rtc::room::EngineGate,
+    /// LiveKit 签发配置（仅 `WXLIKE_RTC_ENGINE=livekit` 或测试装配时存在）。
+    livekit: Option<crate::domain::call::LiveKitAccess>,
     // #684 3B-2f：建群提交前故障注入开关随关系域迁入 server
     // `relations_mount::RelationsService::fault_inject_group_create`。
     /// 账户注销资金闸（#684 三账本合一）：由 server 组合根用 `Arc<Commerce>`
@@ -339,20 +326,28 @@ impl Platform {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
         let governance = crate::domain::governance::GovernanceLinks::open(None, None)?;
-        let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(None)?);
+        let db = Db::open(None)?;
+        let message_store: Option<std::sync::Arc<dyn wxlike_message::MessageStorePort>> =
+            if db.postgres_pool().is_some() {
+                None
+            } else {
+                Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
+                    None,
+                )?))
+            };
+        let (rtc_gate, livekit) = crate::domain::call::rtc_runtime_from_env()?;
         Ok(Self {
-            db: Db::open(None)?,
+            db,
             options,
             sink: std::sync::Mutex::new(None),
             governance,
             relation_facts: std::sync::Mutex::new(None),
             // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
             media_asset: std::sync::Mutex::new(None),
-            message_store: Some(
-                sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
-            ),
-            sqlite_mailbox: Some(sqlite_mailbox),
+            message_store,
             calls: CallRegistry::default(),
+            rtc_gate,
+            livekit,
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
                 moderation_mode,
@@ -369,42 +364,11 @@ impl Platform {
     /// 检查点的页；下次启动要重放，慢且容易在异常掉电时留下半截状态。
     /// 这里在关闭路径上主动 checkpoint，失败只记日志——关闭不该因为磁盘问题卡住。
     pub fn checkpoint_wal(&self) {
-        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件，acquire
-        // 命中非 Sqlite 变体时直接跳过（不再依赖 Db::lock 在 PG 下返回 Err）。
-        let crate::storage::StorageConnection::Sqlite(conn) = self.db().acquire() else {
-            eprintln!("[wxlike] WAL checkpoint 跳过（非 SQLite 后端）");
-            return;
-        };
-        // #654 HIGH 9：停机时 worker 循环内可能仍有 detached `spawn_blocking` 短写段
-        // 在途。`wal_checkpoint(TRUNCATE)` 遇写者占用会返回 busy=1；这里有限重试
-        // 等待写者释放（等价于等在途写落盘后再截断），避免 checkpoint 与写事务抢锁/
-        // 写半截。超时仍忙则记录并继续关闭（WAL 下次启动重放，不阻塞停机）。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            match conn.query_row(
-                "PRAGMA wal_checkpoint(TRUNCATE)",
-                rusqlite::params![],
-                |r| r.get::<_, i64>(0),
-            ) {
-                Ok(0) => return, // busy=0：checkpoint 成功
-                Ok(1) => {
-                    if std::time::Instant::now() >= deadline {
-                        eprintln!(
-                            "[wxlike] WAL checkpoint 等待写者超时（继续关闭，WAL 下次启动重放）"
-                        );
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-                Ok(other) => {
-                    eprintln!("[wxlike] WAL checkpoint 异常 busy={other}（继续关闭）");
-                    return;
-                }
-                Err(err) => {
-                    eprintln!("[wxlike] WAL checkpoint 失败（继续关闭）: {err}");
-                    return;
-                }
-            }
+        // WAL checkpoint 是 SQLite 专有维护操作；PG 没有 WAL 文件。守卫与有限重试
+        // 循环都在存储层内部完成，平台门面不持有跨调用的同步锁守卫；失败只记日志，
+        // 关闭路径不该因磁盘问题卡住。
+        if let Err(err) = self.db().checkpoint_wal() {
+            tracing::warn!(%err, "WAL checkpoint 失败（继续关闭）");
         }
     }
 
@@ -413,12 +377,34 @@ impl Platform {
     }
 
     pub fn open_with(path: Option<&str>, options: PlatformOptions) -> Result<Self> {
+        let db = Db::open(path)?;
+        Self::from_db(path, options, db)
+    }
+
+    /// 组合根显式注入 PostgreSQL 共享池打开平台（不按 DSN 再建第二份池）。
+    pub fn open_with_postgres_shared(
+        path: Option<&str>,
+        options: PlatformOptions,
+        shared: wxlike_pg_runtime::SharedPg,
+    ) -> Result<Self> {
+        let db = Db::open_postgres_shared(shared)?;
+        Self::from_db(path, options, db)
+    }
+
+    fn from_db(path: Option<&str>, options: PlatformOptions, db: Db) -> Result<Self> {
         let options = normalize_options(options);
         let moderation_mode = options.moderation_mode;
-        let db = Db::open(path)?;
         let governance =
             crate::domain::governance::GovernanceLinks::open(path, db.postgres_pool())?;
-        let sqlite_mailbox = std::sync::Arc::new(wxlike_message::MessageStore::open(path)?);
+        let message_store: Option<std::sync::Arc<dyn wxlike_message::MessageStorePort>> =
+            if db.postgres_pool().is_some() {
+                None
+            } else {
+                Some(std::sync::Arc::new(wxlike_message::MessageStore::open(
+                    path,
+                )?))
+            };
+        let (rtc_gate, livekit) = crate::domain::call::rtc_runtime_from_env()?;
         Ok(Self {
             db,
             options,
@@ -427,11 +413,10 @@ impl Platform {
             relation_facts: std::sync::Mutex::new(None),
             // #683：媒体资产端口默认未装配；server 起栈时注入 wxlike-media 适配。
             media_asset: std::sync::Mutex::new(None),
-            message_store: Some(
-                sqlite_mailbox.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>
-            ),
-            sqlite_mailbox: Some(sqlite_mailbox),
+            message_store,
             calls: CallRegistry::default(),
+            rtc_gate,
+            livekit,
             risk: wxlike_risk::RiskEngine::with_defaults(),
             moderation: std::sync::Mutex::new(wxlike_moderation::Pipeline::new(
                 moderation_mode,
@@ -441,50 +426,16 @@ impl Platform {
         })
     }
 
-    /// 注入起栈时**唯一**的信箱实例（hub / history / platform 共用一份）。
+    /// 注入后端中立信箱端口（SQLite 或 PG）。
     ///
-    /// 不注入时 platform 自开一份：文件库模式下两边指向同一文件、行为一致；
-    /// 内存模式（`MessageStore::open(None)`）下两份内存库互不可见，
-    /// 归档/已读这类写在信箱里的状态会查不到投影。起栈必须注入。
-    ///
-    /// W1c 兼容 shim（**仅 SQLite 装配使用**）：具体 SQLite 信箱同时包成端口注入
-    /// [`Self::message_store`]，并保留具体句柄到 `sqlite_mailbox`，供尚未端口化的
-    /// SQLite 专属操作（成员快照 / 会话偏好 / ephemeral / 管理员撤回 / 五层 sync）使用。
-    /// 两个字段必须同时设置为同一实例，SQLite 共享实例语义不变。
-    ///
-    /// 装配选择（勿混用）：PG / 后端中立的新装配使用 [`Self::with_message_port`]
-    /// （它会把 `sqlite_mailbox` 清零）；**SQLite 装配必须继续使用本方法**以保留
-    /// 共享具体句柄——若 SQLite 改用 `with_message_port`，`sqlite_mailbox` 会被清空，
-    /// 桥接方法将拿不到具体 SQLite 句柄。
-    pub fn with_message_store(
-        mut self,
-        store: std::sync::Arc<wxlike_message::MessageStore>,
-    ) -> Self {
-        self.message_store =
-            Some(store.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>);
-        self.sqlite_mailbox = Some(store);
-        self
-    }
-
-    /// W1c 方向 2：注入后端中立信箱端口（SQLite 或 PG）。
-    ///
-    /// 端口用于已 async 化的平台投影（未读 / 已读回执 / 频道 append·fetch /
-    /// 话题 head_seq）。**注入端口时必须把 `sqlite_mailbox` 清零**：PG 模式下
-    /// platform 不得再持有/写入 `open_with` 私开的 SQLite 句柄，否则桥接方法会
-    /// 写进与 PG 端口无关的本地库形成裂脑（#652 CRITICAL 1）。
-    ///
-    /// 清零后，尚未进入 [`wxlike_message::MessageStorePort`] 的 SQLite 专属桥接方法
-    /// （`recall_channel_message` / `conv_sync` / 成员快照同步 / 红包 ephemeral 等）
-    /// 经 [`Self::message_store`] 得到 `None`：需要信箱的路径返回受控 `Mail` 不可用
-    /// 错误，控制面语义允许跳过的路径安全跳过；server 组合根启动守卫默认对 PG
-    /// fail-closed（见 `server/src/message_backend.rs`），显式 opt-in 仅用于受控的
-    /// 部分 PG 联调。SQLite 装配请走 [`Self::with_message_store`] 以保留共享具体句柄。
+    /// 平台的消息读写、会话投影、成员快照与五层同步全部只经此端口，不再持有
+    /// 具体 SQLite 句柄；SQLite 装配把共享 `MessageStore` 包成
+    /// `Arc<dyn MessageStorePort>` 注入，PG 装配注入 `PgMessageStore`，语义一致。
     pub fn with_message_port(
         mut self,
         store: std::sync::Arc<dyn wxlike_message::MessageStorePort>,
     ) -> Self {
         self.message_store = Some(store);
-        self.sqlite_mailbox = None;
         self
     }
 
@@ -555,89 +506,92 @@ impl Platform {
     }
 
     /// 好友判定；端口未装配时 fail-closed 为 `false`（生产由 server 注入）。
-    pub(crate) fn rel_are_friends(&self, a: &str, b: &str) -> Result<bool> {
+    pub(crate) async fn rel_are_friends(&self, a: &str, b: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.are_friends(a, b),
+            Some(facts) => facts.are_friends(a, b).await,
             None => Ok(false),
         }
     }
 
     /// 拉黑判定；端口未装配时按"已拉黑"fail-closed（密钥认领等安全闸门）。
-    pub(crate) fn rel_is_blocked(&self, user: &str, by: &str) -> Result<bool> {
+    pub(crate) async fn rel_is_blocked(&self, user: &str, by: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_blocked(user, by),
+            Some(facts) => facts.is_blocked(user, by).await,
             None => Ok(true),
         }
     }
 
     /// 共同群 id；端口未装配时返回空列表（资料页同群富化降级为无同群）。
-    pub(crate) fn rel_shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
+    pub(crate) async fn rel_shared_group_ids(&self, a: &str, b: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.shared_group_ids(a, b),
+            Some(facts) => facts.shared_group_ids(a, b).await,
             None => Ok(Vec::new()),
         }
     }
 
     /// 群成员缓存快照；端口未装配时返回 `None`（调用方回退到频道/NotFound 路径）。
-    pub(crate) fn rel_cached_group_members(&self, group_id: &str) -> Result<Option<Vec<String>>> {
+    pub(crate) async fn rel_cached_group_members(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<Vec<String>>> {
         match self.relation_facts() {
-            Some(facts) => facts.cached_group_members(group_id),
+            Some(facts) => facts.cached_group_members(group_id).await,
             None => Ok(None),
         }
     }
 
     /// 群成员判定；端口未装配时 fail-closed 为 `false`（会话参与者闸门）。
-    pub fn rel_is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_group_member(&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_group_member(group_id, user_id),
+            Some(facts) => facts.is_group_member(group_id, user_id).await,
             None => Ok(false),
         }
     }
 
     /// 用户所在群 id 列表；端口未装配时返回空列表。
-    pub fn rel_groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
+    pub async fn rel_groups_of_user(&self, user_id: &str) -> Result<Vec<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.groups_of_user(user_id),
+            Some(facts) => facts.groups_of_user(user_id).await,
             None => Ok(Vec::new()),
         }
     }
 
     /// 群成员角色；端口未装配时按非成员返回 `Forbidden`（调用方 `.ok()` 降级）。
-    pub fn rel_role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
+    pub async fn rel_role_of(&self, group_id: &str, user_id: &str) -> Result<String> {
         match self.relation_facts() {
-            Some(facts) => facts.role_of(group_id, user_id),
+            Some(facts) => facts.role_of(group_id, user_id).await,
             None => Err(PlatformError::Forbidden),
         }
     }
 
     /// 群是否存在；端口未装配时返回 `false`。
-    pub fn rel_group_exists(&self, group_id: &str) -> Result<bool> {
+    pub async fn rel_group_exists(&self, group_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.group_exists(group_id),
+            Some(facts) => facts.group_exists(group_id).await,
             None => Ok(false),
         }
     }
 
     /// 群禁言判定；端口未装配时 fail-open 为 `false`（hub 投递策略自身再兜底）。
-    pub fn rel_is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
+    pub async fn rel_is_muted(&self, group_id: &str, user_id: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.is_muted(group_id, user_id),
+            Some(facts) => facts.is_muted(group_id, user_id).await,
             None => Ok(false),
         }
     }
 
     /// 陌生人请求是否已接受；端口未装配时返回 `false`。
-    pub fn rel_stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
+    pub async fn rel_stranger_accepted(&self, from: &str, to: &str) -> Result<bool> {
         match self.relation_facts() {
-            Some(facts) => facts.stranger_accepted(from, to),
+            Some(facts) => facts.stranger_accepted(from, to).await,
             None => Ok(false),
         }
     }
 
     /// 好友分组标签；端口未装配时返回 `None`。
-    pub fn rel_friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
+    pub async fn rel_friend_group(&self, owner: &str, friend: &str) -> Result<Option<String>> {
         match self.relation_facts() {
-            Some(facts) => facts.friend_group(owner, friend),
+            Some(facts) => facts.friend_group(owner, friend).await,
             None => Ok(None),
         }
     }
@@ -665,22 +619,7 @@ impl Platform {
             .clone()
     }
 
-    /// 读扩散信箱的**具体 SQLite** 句柄（频道时间线 / 弹幕不进时间线的断言面，
-    /// 以及尚未进入 `MessageStorePort` 的 SQLite 专属操作）。
-    ///
-    /// 仅 SQLite 装配返回 `Some`：`open_with`/`in_memory_with` 默认创建，或经
-    /// [`Self::with_message_store`] 注入共享实例。经 [`Self::with_message_port`]
-    /// 注入后端中立端口（PG 装配）后本访问器返回 `None`——此时剩余桥接方法必须把
-    /// `None` 当作受控不可用处理（返回 `Mail` 错误或按控制面语义跳过），由 server
-    /// 启动守卫默认 fail-closed 兜底，不得在此处重新打开 SQLite。
-    ///
-    /// W1c 起新的 async 投影请用 [`Self::message_port`]；本访问器保留给
-    /// 既有集成测试与 server 测试（`server/tests/mailbox_mirror.rs`）。
-    pub fn message_store(&self) -> Option<&wxlike_message::MessageStore> {
-        self.sqlite_mailbox.as_deref()
-    }
-
-    /// W1c：后端中立信箱端口（async）。平台已端口化的读/写走它。
+    /// 后端中立信箱端口（async），平台读写信箱的唯一入口。
     pub fn message_port(&self) -> Option<&std::sync::Arc<dyn wxlike_message::MessageStorePort>> {
         self.message_store.as_ref()
     }
@@ -734,7 +673,6 @@ impl Platform {
             .merge(report::routes())
             .merge(live::routes())
             .merge(call::routes())
-            .merge(call_signaling::routes())
             .merge(perms::routes())
             .merge(video_refs::routes())
             .merge(inbox::routes())
@@ -804,23 +742,25 @@ impl Platform {
 }
 
 #[cfg(test)]
+pub(crate) fn test_block_on<F: std::future::Future>(f: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime")
+        .block_on(f)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn with_message_port_clears_sqlite_mailbox_and_exposes_injected_port() {
-        // #652 CRITICAL 1：注入后端中立端口（PG 装配）时必须清零 platform 私开的
-        // sqlite_mailbox，避免桥接方法写进与 PG 端口无关的本地 SQLite 形成裂脑。
+    #[tokio::test]
+    async fn injected_message_port_is_the_single_handle() {
         let injected: std::sync::Arc<dyn wxlike_message::MessageStorePort> =
             std::sync::Arc::new(wxlike_message::MessageStore::open(None).expect("open mailbox"));
         let platform = Platform::open(None)
             .expect("open platform")
             .with_message_port(injected.clone());
-
-        assert!(
-            platform.message_store().is_none(),
-            "with_message_port 后 message_store()（具体 SQLite 句柄）必须为 None"
-        );
         let port = platform.message_port().expect("injected message port");
         assert!(
             std::sync::Arc::ptr_eq(port, &injected),
@@ -828,30 +768,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn with_message_store_keeps_concrete_handle_and_port_as_same_instance() {
-        // SQLite 兼容 shim：具体句柄与端口必须同时保留且同源（共享实例语义不变）。
-        let store = std::sync::Arc::new(
-            wxlike_message::MessageStore::open(None).expect("open shared sqlite mailbox"),
-        );
-        let platform = Platform::open(None)
-            .expect("open platform")
-            .with_message_store(store.clone());
-
-        assert!(
-            platform.message_store().is_some(),
-            "with_message_store shim 必须保留具体 SQLite 句柄"
-        );
-        let port = platform.message_port().expect("message port");
-        let port_as_store = store.clone() as std::sync::Arc<dyn wxlike_message::MessageStorePort>;
-        assert!(
-            std::sync::Arc::ptr_eq(port, &port_as_store),
-            "shim 注入的端口必须与具体 SQLite 句柄同源"
-        );
-    }
-
-    #[test]
-    fn password_hash_roundtrip_and_rejection() {
+    #[tokio::test]
+    async fn password_hash_roundtrip_and_rejection() {
         let (salt, hash) = hash_password("s3cret", 100_000).unwrap();
         assert_ne!(hash, "s3cret");
         assert!(verify_password("s3cret", &salt, &hash, 100_000).unwrap());
@@ -862,13 +780,13 @@ mod tests {
         assert_ne!(salt, salt2);
     }
 
-    #[test]
-    fn verify_rejects_malformed_stored_digest() {
+    #[tokio::test]
+    async fn verify_rejects_malformed_stored_digest() {
         assert!(!verify_password("x", "00", "nothex", 1).unwrap());
     }
 
-    #[test]
-    fn token_is_unique_per_issue() {
+    #[tokio::test]
+    async fn token_is_unique_per_issue() {
         let mut seen = std::collections::HashSet::new();
         for _ in 0..200 {
             assert!(seen.insert(random_hex(32)));
@@ -876,8 +794,8 @@ mod tests {
         assert_eq!(seen.len(), 200);
     }
 
-    #[test]
-    fn validation_limits() {
+    #[tokio::test]
+    async fn validation_limits() {
         assert!(validate::name("").is_err());
         assert!(validate::name("   ").is_err());
         assert!(validate::name(&"a".repeat(10_000)).is_err());

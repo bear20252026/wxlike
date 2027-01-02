@@ -137,9 +137,7 @@ impl FileHandleTable {
     /// NOT_IMPLEMENTED）；`context` 给出是哪一步规范化失败，便于定位。
     fn classify_io(err: std::io::Error, context: &str) -> FileHandleError {
         match err.kind() {
-            std::io::ErrorKind::NotFound => {
-                FileHandleError::NotFound(format!("{context}：{err}"))
-            }
+            std::io::ErrorKind::NotFound => FileHandleError::NotFound(format!("{context}：{err}")),
             std::io::ErrorKind::PermissionDenied => {
                 FileHandleError::Permission(format!("{context}：{err}"))
             }
@@ -171,10 +169,12 @@ impl FileHandleTable {
             .chain(std::iter::once(self.authorized.contains(target)))
             .any(std::convert::identity);
         // `ok_or` 直接持有已构造错误；错误字符串仅在拒绝路径上被使用，提前构造无副作用。
-        allowed.then_some(()).ok_or(FileHandleError::Permission(format!(
-            "路径不在允许的文件根目录内，且未经系统对话框显式授权：{}",
-            target.display()
-        )))
+        allowed
+            .then_some(())
+            .ok_or(FileHandleError::Permission(format!(
+                "路径不在允许的文件根目录内，且未经系统对话框显式授权：{}",
+                target.display()
+            )))
     }
 
     /// 清理空闲过期句柄。
@@ -249,7 +249,10 @@ impl FileHandleTable {
 
         // 防 TOCTOU：open 后路径可能被替换成指向允许根之外的符号链接，每次读取重验。
         let current = std::fs::canonicalize(&stored_path).map_err(|e| {
-            Self::classify_io(e, &format!("句柄对应文件已不存在或无权访问：{}", stored_path.display()))
+            Self::classify_io(
+                e,
+                &format!("句柄对应文件已不存在或无权访问：{}", stored_path.display()),
+            )
         })?;
         let normalized_roots: Vec<PathBuf> =
             roots.iter().map(|r| Self::normalize_root(r)).collect();
@@ -378,7 +381,9 @@ mod tests {
         let mut table = FileHandleTable::new();
 
         // 允许根内正常文件 → 发句柄。
-        let (handle, canonical) = table.open(inside.to_str().unwrap(), &[root.clone()]).unwrap();
+        let (handle, canonical) = table
+            .open(inside.to_str().unwrap(), &[root.clone()])
+            .unwrap();
         assert!(handle > 0);
         assert_eq!(canonical, fs::canonicalize(&inside).unwrap());
 
@@ -386,7 +391,9 @@ mod tests {
         let outside_dir = temp_dir("grant");
         let picked = write_file(&outside_dir, "picked.txt", b"picked");
         table.grant(picked.to_str().unwrap());
-        let (h2, _) = table.open(picked.to_str().unwrap(), &[root.clone()]).unwrap();
+        let (h2, _) = table
+            .open(picked.to_str().unwrap(), &[root.clone()])
+            .unwrap();
         assert!(h2 > 0);
 
         let _ = fs::remove_dir_all(&root);
@@ -414,7 +421,9 @@ mod tests {
         let inside = write_file(&root, "a.txt", b"hello");
         // TTL=1ms：open 后睡 5ms 即过期。
         let mut table = FileHandleTable::new_with(64, 1);
-        let (handle, _) = table.open(inside.to_str().unwrap(), &[root.clone()]).unwrap();
+        let (handle, _) = table
+            .open(inside.to_str().unwrap(), &[root.clone()])
+            .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(5));
         let err = table.resolve_for_read(handle, &[root.clone()]).unwrap_err();
         assert_eq!(err.code(), "NOT_FOUND", "过期句柄必须拒绝：{err:?}");
@@ -427,7 +436,9 @@ mod tests {
         let root = temp_dir("close");
         let inside = write_file(&root, "a.txt", b"hello");
         let mut table = FileHandleTable::new();
-        let (handle, _) = table.open(inside.to_str().unwrap(), &[root.clone()]).unwrap();
+        let (handle, _) = table
+            .open(inside.to_str().unwrap(), &[root.clone()])
+            .unwrap();
         assert!(table.close(handle));
         let err = table.resolve_for_read(handle, &[root.clone()]).unwrap_err();
         assert_eq!(err.code(), "NOT_FOUND");
@@ -467,10 +478,22 @@ mod tests {
         // 容量 3：open h4 触发淘汰，最久未用 = h2（seq 最小），而不是刚读过的 h1。
         let (h4, _) = table.open(f4.to_str().unwrap(), &roots).unwrap();
         assert_eq!(table.handle_count(), 3);
-        assert!(table.resolve_for_read(h2, &roots).is_err(), "h2 应按 seq LRU 被淘汰");
-        assert!(table.resolve_for_read(h1, &roots).is_ok(), "刚读过的 h1 不应被淘汰");
-        assert!(table.resolve_for_read(h3, &roots).is_ok(), "h3 比 h2 新，应保留");
-        assert!(table.resolve_for_read(h4, &roots).is_ok(), "新打开的 h4 应保留");
+        assert!(
+            table.resolve_for_read(h2, &roots).is_err(),
+            "h2 应按 seq LRU 被淘汰"
+        );
+        assert!(
+            table.resolve_for_read(h1, &roots).is_ok(),
+            "刚读过的 h1 不应被淘汰"
+        );
+        assert!(
+            table.resolve_for_read(h3, &roots).is_ok(),
+            "h3 比 h2 新，应保留"
+        );
+        assert!(
+            table.resolve_for_read(h4, &roots).is_ok(),
+            "新打开的 h4 应保留"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -484,9 +507,16 @@ mod tests {
         let root = temp_dir("concurrent");
         let mut files = Vec::new();
         for i in 0..12 {
-            files.push(write_file(&root, &format!("f{i}.bin"), format!("data-{i}").as_bytes()));
+            files.push(write_file(
+                &root,
+                &format!("f{i}.bin"),
+                format!("data-{i}").as_bytes(),
+            ));
         }
-        let table = Arc::new(Mutex::new(FileHandleTable::new_with(64, FILE_HANDLE_TTL_MS)));
+        let table = Arc::new(Mutex::new(FileHandleTable::new_with(
+            64,
+            FILE_HANDLE_TTL_MS,
+        )));
         let roots = Arc::new(vec![root.clone()]);
 
         let mut workers = Vec::new();
@@ -500,7 +530,9 @@ mod tests {
                     let path = files[idx].to_str().unwrap().to_string();
                     let handle = {
                         let mut guard = table.lock().unwrap();
-                        guard.open(&path, roots.as_slice()).expect("并发 open 不应失败")
+                        guard
+                            .open(&path, roots.as_slice())
+                            .expect("并发 open 不应失败")
                     };
                     // 容量 64、每线程串行 open→read→close，活跃句柄远低于上限，必须可读。
                     {
@@ -527,7 +559,9 @@ mod tests {
         let root = temp_dir("missing");
         let mut table = FileHandleTable::new();
         let missing = root.join("nope.txt");
-        let err = table.open(missing.to_str().unwrap(), &[root.clone()]).unwrap_err();
+        let err = table
+            .open(missing.to_str().unwrap(), &[root.clone()])
+            .unwrap_err();
         assert_eq!(err.code(), "NOT_FOUND");
 
         let _ = fs::remove_dir_all(&root);

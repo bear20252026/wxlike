@@ -1,6 +1,6 @@
 //! `post_checked` 的 PG 异步编排：幂等重放、行锁复查、余额检查、写入与提交。
 //!
-//! 拆成自由 async 函数后，trait 方法只剩"构造摘要 + block_on"，每个函数都
+//! 拆成自由 async 函数后，端口方法只剩"构造摘要 + 编排调用"，每个函数都
 //! 短于 60 行、认知点低于 20；幂等重放的三处重复分流收敛到 [`replay_same_journal`]。
 
 use sqlx::postgres::PgPool;

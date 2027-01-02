@@ -18,7 +18,7 @@ impl Commerce {
     ///
     /// # Errors
     /// 意图不可退、金额超可退额、余额不足、供应商失败或存储失败。
-    pub fn request_refund(
+    pub async fn request_refund(
         &self,
         actor: &str,
         intent_id: &str,
@@ -30,22 +30,25 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
         if let Some(pg) = &self.pg {
-            return pg.refund_request(self, actor, intent_id, amount, business_key);
+            return pg
+                .refund_request(self, actor, intent_id, amount, business_key)
+                .await;
         }
         let digest = refund_digest(intent_id, actor, amount.minor(), amount.currency().as_str());
         let now = self.now();
-        let (refund, created) =
-            self.insert_refund(intent_id, business_key, &digest, actor, amount, now)?;
+        let (refund, created) = self
+            .insert_refund(intent_id, business_key, &digest, actor, amount, now)
+            .await?;
         if !created {
             // 同参重放只回放现状；供应商退款由 refresh_refund 显式重试。
             return Ok(refund);
         }
-        self.dispatch_refund(&refund)
+        self.dispatch_refund(&refund).await
     }
 
     /// 幂等创建退款单：冻结收款方钱包，同事务提交业务记录与 hold。
     /// 返回 `(退款单, 是否本次新建)`：重放时不该再碰供应商。
-    fn insert_refund(
+    async fn insert_refund(
         &self,
         intent_id: &str,
         business_key: &str,
@@ -54,69 +57,90 @@ impl Commerce {
         amount: Money,
         now: i64,
     ) -> Result<(Refund, bool)> {
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = store::replay(load_refund_by_key(&tx, business_key)?, digest)? {
-            return Ok((existing, false));
-        }
-        let intent = load_intent_row(&tx, intent_id)?.ok_or(CommerceError::NotFound)?;
-        // 在途（processing）退款行已冻结收款方余额但尚未计入 refunded_minor，
-        // 必须与已成功退款一起占用额度，否则不同 business_key 的并发退款会双双
-        // 通过额度检查、重复外部退款。
-        let processing = processing_refunded(&tx, intent_id)?;
-        ensure_refundable(&intent, actor, amount, processing)?;
-        let id = store::new_id(self.entropy());
-        let hold_key = format!("refund:{id}:hold");
-        let wallet = self.ensure_wallet_conn(&tx, &intent.payee_id, amount.currency(), now)?;
-        wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now).map_err(store::map_ledger)?;
-        tx.execute(
-            "INSERT INTO commerce_refunds
-                (id, business_key, intent_id, actor_id, amount_minor, currency, status,
-                 hold_key, provider_ref, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'processing', ?7, NULL, ?8, ?8)",
-            params![
-                id,
-                business_key,
-                intent_id,
-                actor,
-                amount.minor(),
-                amount.currency().as_str(),
-                hold_key,
-                now
-            ],
-        )?;
-        let refund = load_refund(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok((refund, true))
+        let intent_id = intent_id.to_string();
+        let business_key = business_key.to_string();
+        let digest = digest.to_string();
+        let actor = actor.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = store::replay(load_refund_by_key(&tx, &business_key)?, &digest)?
+            {
+                return Ok((existing, false));
+            }
+            let intent = load_intent_row(&tx, &intent_id)?.ok_or(CommerceError::NotFound)?;
+            // 在途（processing）退款行已冻结收款方余额但尚未计入 refunded_minor，
+            // 必须与已成功退款一起占用额度，否则不同 business_key 的并发退款会双双
+            // 通过额度检查、重复外部退款。
+            let processing = processing_refunded(&tx, &intent_id)?;
+            ensure_refundable(&intent, &actor, amount, processing)?;
+            let id = store::new_id(ctx.entropy());
+            let hold_key = format!("refund:{id}:hold");
+            let wallet = store::ensure_wallet(
+                &tx,
+                &intent.payee_id,
+                amount.currency(),
+                ctx.fund_class,
+                now,
+            )?;
+            wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now)
+                .map_err(store::map_ledger)?;
+            tx.execute(
+                "INSERT INTO commerce_refunds
+                    (id, business_key, intent_id, actor_id, amount_minor, currency, status,
+                     hold_key, provider_ref, created_at, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, 'processing', ?7, NULL, ?8, ?8)",
+                params![
+                    id,
+                    business_key,
+                    &intent_id,
+                    actor,
+                    amount.minor(),
+                    amount.currency().as_str(),
+                    hold_key,
+                    now
+                ],
+            )?;
+            let refund = load_refund(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok((refund, true))
+        })
+        .await
     }
 
     /// 用同一幂等键重试供应商退款。
     ///
     /// # Errors
     /// 不存在或供应商失败。
-    pub fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
+    pub async fn refresh_refund(&self, actor: &str, refund_id: &str) -> Result<Refund> {
         if let Some(pg) = &self.pg {
-            return pg.refund_refresh(self, actor, refund_id);
+            return pg.refund_refresh(self, actor, refund_id).await;
         }
         let current = {
-            let conn = self.lock();
-            let refund = load_refund(&conn, refund_id)?.ok_or(CommerceError::NotFound)?;
-            if refund.actor_id != actor {
-                return Err(CommerceError::Forbidden);
-            }
-            refund
+            let actor = actor.to_string();
+            let refund_id = refund_id.to_string();
+            self.with_sqlite(move |conn| {
+                let refund = load_refund(conn, &refund_id)?.ok_or(CommerceError::NotFound)?;
+                if refund.actor_id != actor {
+                    return Err(CommerceError::Forbidden);
+                }
+                Ok(refund)
+            })
+            .await?
         };
         if current.status != RefundStatus::Processing {
             return Ok(current);
         }
-        self.dispatch_refund(&current)
+        self.dispatch_refund(&current).await
     }
 
-    fn dispatch_refund(&self, refund: &Refund) -> Result<Refund> {
-        let intent = {
-            let guard = self.lock();
-            load_intent_row(&guard, &refund.intent_id)?.ok_or(CommerceError::NotFound)?
-        };
+    async fn dispatch_refund(&self, refund: &Refund) -> Result<Refund> {
+        let intent_id = refund.intent_id.clone();
+        let intent = self
+            .with_sqlite(move |conn| {
+                load_intent_row(conn, &intent_id)?.ok_or(CommerceError::NotFound)
+            })
+            .await?;
         let Some(provider_ref) = intent.provider_ref else {
             return Err(CommerceError::ProviderNotConfigured);
         };
@@ -132,58 +156,67 @@ impl Commerce {
                         "provider refunded amount mismatch".into(),
                     ));
                 }
-                self.apply_refund(&refund.id)
+                self.apply_refund(&refund.id).await
             }
             Err(error) => {
                 if error == crate::ProviderError::Rejected {
                     // 退款单状态更新与账本冻结释放必须在同一事务内提交（#669 #18）：
                     // 旧实现先释放账本、再单独 UPDATE 退款单，后者失败/进程崩溃会留下
                     // "冻结已释放但退款单仍 processing" 的部分成功。
-                    let mut guard = self.lock();
-                    let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    release_refund_hold(&tx, &refund.id, self.now())?;
-                    tx.commit()?;
+                    let refund_id = refund.id.clone();
+                    let now = self.now();
+                    self.with_sqlite(move |conn| {
+                        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        release_refund_hold(&tx, &refund_id, now)?;
+                        tx.commit()?;
+                        Ok::<_, CommerceError>(())
+                    })
+                    .await?;
                 }
                 Err(map_provider(error))
             }
         }
     }
 
-    fn apply_refund(&self, refund_id: &str) -> Result<Refund> {
+    async fn apply_refund(&self, refund_id: &str) -> Result<Refund> {
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let refund = load_refund(&tx, refund_id)?.ok_or(CommerceError::NotFound)?;
-        if refund.status == RefundStatus::Succeeded {
-            return Ok(refund);
-        }
-        if refund.status != RefundStatus::Processing {
-            // 失败/其它终态的退款单不能被外部成功回调重新翻成 succeeded。
-            return Err(CommerceError::IllegalTransition(
-                "refund is not processing".into(),
-            ));
-        }
-        let intent = load_intent_row(&tx, &refund.intent_id)?.ok_or(CommerceError::NotFound)?;
-        let Some(provider_ref) = intent.provider_ref.clone() else {
-            return Err(CommerceError::ProviderNotConfigured);
-        };
-        capture_refund(&tx, self, &refund, &intent, &provider_ref, now)?;
-        update_intent_after_refund(&tx, &intent, refund.amount.minor(), now)?;
-        store::emit(
-            &tx,
-            self.entropy(),
-            "payment.refunded",
-            &intent.id,
-            &serde_json::json!({
-                "intent_id": intent.id,
-                "refund_id": refund_id,
-                "amount_minor": refund.amount.minor().to_string(),
-            }),
-            now,
-        )?;
-        let updated = load_refund(&tx, refund_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(updated)
+        let refund_id = refund_id.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let refund = load_refund(&tx, &refund_id)?.ok_or(CommerceError::NotFound)?;
+            if refund.status == RefundStatus::Succeeded {
+                return Ok(refund);
+            }
+            if refund.status != RefundStatus::Processing {
+                // 失败/其它终态的退款单不能被外部成功回调重新翻成 succeeded。
+                return Err(CommerceError::IllegalTransition(
+                    "refund is not processing".into(),
+                ));
+            }
+            let intent = load_intent_row(&tx, &refund.intent_id)?.ok_or(CommerceError::NotFound)?;
+            let Some(provider_ref) = intent.provider_ref.clone() else {
+                return Err(CommerceError::ProviderNotConfigured);
+            };
+            capture_refund(&tx, &ctx, &refund, &intent, &provider_ref, now)?;
+            update_intent_after_refund(&tx, &intent, refund.amount.minor(), now)?;
+            store::emit(
+                &tx,
+                ctx.entropy(),
+                "payment.refunded",
+                &intent.id,
+                &serde_json::json!({
+                    "intent_id": intent.id,
+                    "refund_id": refund_id,
+                    "amount_minor": refund.amount.minor().to_string(),
+                }),
+                now,
+            )?;
+            let updated = load_refund(&tx, &refund_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(updated)
+        })
+        .await
     }
 }
 
@@ -285,7 +318,7 @@ fn ensure_refundable(
 /// 退款到账：capture hold 成正式分录（借记收款钱包、贷记外部世界）。
 fn capture_refund(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     refund: &Refund,
     intent: &IntentRow,
     provider_ref: &str,
@@ -293,9 +326,9 @@ fn capture_refund(
 ) -> Result<()> {
     let external = store::ensure_external(
         conn,
-        commerce.provider_name(),
+        ctx.provider,
         refund.amount.currency(),
-        commerce.config.fund_class,
+        ctx.fund_class,
         now,
     )?;
     let wallet = store::wallet_account(&intent.payee_id, refund.amount.currency());
@@ -483,7 +516,7 @@ mod tests {
         (commerce, handle)
     }
 
-    fn pay_intent(c: &Commerce, key: &str, minor: i64) -> String {
+    async fn pay_intent(c: &Commerce, key: &str, minor: i64) -> String {
         let (intent, _) = c
             .create_payment_intent(
                 IntentDirection::Order,
@@ -492,37 +525,46 @@ mod tests {
                 Money::from_minor(minor, Currency::CNY),
                 key,
             )
+            .await
             .expect("intent");
-        c.pay_payment_intent("buyer", &intent.id).expect("pay");
+        c.pay_payment_intent("buyer", &intent.id)
+            .await
+            .expect("pay");
         intent.id
     }
 
-    fn refund_row(c: &Commerce, business_key: &str) -> (String, String) {
-        c.lock()
-            .query_row(
+    async fn refund_row(c: &Commerce, business_key: &str) -> (String, String) {
+        let business_key = business_key.to_string();
+        c.with_sqlite(move |conn| {
+            Ok(conn.query_row(
                 "SELECT id, status FROM commerce_refunds WHERE business_key = ?1",
                 params![business_key],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-            )
-            .expect("refund row")
+            )?)
+        })
+        .await
+        .expect("refund row")
     }
 
-    fn hold_status(c: &Commerce, refund_id: &str) -> String {
-        c.lock()
-            .query_row(
+    async fn hold_status(c: &Commerce, refund_id: &str) -> String {
+        let refund_id = refund_id.to_string();
+        c.with_sqlite(move |conn| {
+            Ok(conn.query_row(
                 "SELECT status FROM ledger_holds WHERE business_key = ?1",
                 params![format!("refund:{refund_id}:hold")],
                 |r| r.get::<_, String>(0),
-            )
-            .expect("hold row")
+            )?)
+        })
+        .await
+        .expect("hold row")
     }
 
     /// #669 #18：供应商明确拒绝时，退款单 processing -> failed 与账本冻结释放
     /// 必须在同一事务内一起提交，拒绝后卖家可用余额恢复。
-    #[test]
-    fn rejected_refund_releases_hold_and_marks_failed_atomically() {
+    #[tokio::test]
+    async fn rejected_refund_releases_hold_and_marks_failed_atomically() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-rej", 10_000);
+        let intent_id = pay_intent(&c, "refund-rej", 10_000).await;
         handle.fail_next_refund(ProviderError::Rejected);
         let err = c
             .request_refund(
@@ -531,22 +573,26 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-rej-1",
             )
+            .await
             .unwrap_err();
         assert!(matches!(err, CommerceError::ProviderRejected), "{err:?}");
 
-        let (rid, status) = refund_row(&c, "refund-rej-1");
+        let (rid, status) = refund_row(&c, "refund-rej-1").await;
         assert_eq!(status, "failed");
-        assert_eq!(hold_status(&c, &rid), "released");
-        let balance = c.wallet_balance("seller", Currency::CNY).expect("balance");
+        assert_eq!(hold_status(&c, &rid).await, "released");
+        let balance = c
+            .wallet_balance("seller", Currency::CNY)
+            .await
+            .expect("balance");
         assert_eq!(balance.available_minor, 10_000, "拒绝后冻结必须释放");
     }
 
     /// #669 #18 回归：账本释放失败时，同一事务里的退款单状态更新必须回滚，
     /// 不得留下"账本未释放但退款单已 failed"的部分成功。
-    #[test]
-    fn release_refund_hold_rolls_back_status_when_ledger_release_fails() {
+    #[tokio::test]
+    async fn release_refund_hold_rolls_back_status_when_ledger_release_fails() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-timeout", 10_000);
+        let intent_id = pay_intent(&c, "refund-timeout", 10_000).await;
         // 非 Rejected 错误：dispatch 不释放冻结，退款单保持 processing、hold 仍 held。
         handle.fail_next_refund(ProviderError::Timeout);
         assert!(c
@@ -556,45 +602,58 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-timeout-1",
             )
+            .await
             .is_err());
-        let (rid, status) = refund_row(&c, "refund-timeout-1");
+        let (rid, status) = refund_row(&c, "refund-timeout-1").await;
         assert_eq!(status, "processing");
-        assert_eq!(hold_status(&c, &rid), "held");
+        assert_eq!(hold_status(&c, &rid).await, "held");
 
         // 删掉账本冻结行，让 release_hold_in 以 UnknownHold 失败。
-        c.lock()
-            .execute(
-                "DELETE FROM ledger_holds WHERE business_key = ?1",
-                params![format!("refund:{rid}:hold")],
-            )
-            .expect("delete hold");
+        c.with_sqlite({
+            let rid = rid.clone();
+            move |conn| {
+                Ok(conn.execute(
+                    "DELETE FROM ledger_holds WHERE business_key = ?1",
+                    params![format!("refund:{rid}:hold")],
+                )?)
+            }
+        })
+        .await
+        .expect("delete hold");
 
-        let mut guard = c.lock();
-        let tx = guard
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .expect("tx");
-        let result = release_refund_hold(&tx, &rid, c.now());
+        let now = c.now();
+        let rid_for_release = rid.clone();
+        let result = c
+            .with_sqlite(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .expect("tx");
+                let result = release_refund_hold(&tx, &rid_for_release, now);
+                tx.rollback().expect("rollback");
+                result
+            })
+            .await;
         assert!(result.is_err(), "账本释放失败必须传播错误");
-        tx.rollback().expect("rollback");
-        drop(guard);
 
         let status: String = c
-            .lock()
-            .query_row(
-                "SELECT status FROM commerce_refunds WHERE id = ?1",
-                params![rid],
-                |r| r.get(0),
-            )
+            .with_sqlite(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT status FROM commerce_refunds WHERE id = ?1",
+                    params![rid],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
             .expect("refund status");
         assert_eq!(status, "processing", "账本失败时退款单状态必须随事务回滚");
     }
 
     /// #669 #18：退款单已被并发成功捕获（succeeded + hold captured）时，
     /// 拒绝回滚路径的条件 UPDATE 影响 0 行，绝不能再释放已捕获的冻结。
-    #[test]
-    fn release_refund_hold_does_not_release_captured_hold_for_terminal_refund() {
+    #[tokio::test]
+    async fn release_refund_hold_does_not_release_captured_hold_for_terminal_refund() {
         let (c, handle) = commerce_with(SandboxProvider::new());
-        let intent_id = pay_intent(&c, "refund-won", 10_000);
+        let intent_id = pay_intent(&c, "refund-won", 10_000).await;
         handle.fail_next_refund(ProviderError::Timeout);
         assert!(c
             .request_refund(
@@ -603,31 +662,47 @@ mod tests {
                 Money::from_minor(3_000, Currency::CNY),
                 "refund-won-1",
             )
+            .await
             .is_err());
-        let (rid, _) = refund_row(&c, "refund-won-1");
+        let (rid, _) = refund_row(&c, "refund-won-1").await;
         // 模拟并发成功：退款单 succeeded、hold 已 captured。
-        c.lock()
-            .execute(
-                "UPDATE commerce_refunds SET status = 'succeeded' WHERE id = ?1",
-                params![rid],
-            )
-            .expect("mark succeeded");
-        c.lock()
-            .execute(
-                "UPDATE ledger_holds SET status = 'captured' WHERE business_key = ?1",
-                params![format!("refund:{rid}:hold")],
-            )
-            .expect("mark captured");
+        c.with_sqlite({
+            let rid = rid.clone();
+            move |conn| {
+                Ok(conn.execute(
+                    "UPDATE commerce_refunds SET status = 'succeeded' WHERE id = ?1",
+                    params![rid],
+                )?)
+            }
+        })
+        .await
+        .expect("mark succeeded");
+        c.with_sqlite({
+            let rid = rid.clone();
+            move |conn| {
+                Ok(conn.execute(
+                    "UPDATE ledger_holds SET status = 'captured' WHERE business_key = ?1",
+                    params![format!("refund:{rid}:hold")],
+                )?)
+            }
+        })
+        .await
+        .expect("mark captured");
 
-        let mut guard = c.lock();
-        let tx = guard
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .expect("tx");
-        release_refund_hold(&tx, &rid, c.now()).expect("terminal refund is idempotent no-op");
-        tx.commit().expect("commit");
-        drop(guard);
+        let now = c.now();
+        let rid_for_release = rid.clone();
+        c.with_sqlite(move |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .expect("tx");
+            release_refund_hold(&tx, &rid_for_release, now)?;
+            tx.commit().expect("commit");
+            Ok::<_, CommerceError>(())
+        })
+        .await
+        .expect("terminal refund is idempotent no-op");
         assert_eq!(
-            hold_status(&c, &rid),
+            hold_status(&c, &rid).await,
             "captured",
             "已捕获冻结不得被重复释放"
         );

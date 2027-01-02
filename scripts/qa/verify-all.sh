@@ -9,7 +9,7 @@
 #   QA_LOG_DIR=/path/to/logs bash scripts/qa/verify-all.sh   # 持久化日志目录
 #   bash scripts/qa/verify-all.sh --help
 #
-# 设计口径（与 docs/full-platform-delivery/completion-matrix-2026-12-12.md 一致）：
+# 设计口径（与 docs/architecture/current-state.md 一致）：
 #   - PASS  : 该步真实命令退出码 0（输出由命令本身产生，不是 echo 出来的）。
 #   - FAIL  : 命令真实执行但退出码非 0（构建/类型/测试失败等）；失败输出完整保留在
 #             日志并直接回显，不吞输出。FAIL 会让脚本退出码为 1。
@@ -456,5 +456,5 @@ if [ "$FAIL_COUNT" -gt 0 ]; then
 fi
 echo
 echo "结论: 无 FAIL（PASS=$PASS_COUNT，SKIP=$SKIP_COUNT）。SKIP/测量缺口不代表功能完成，"
-echo "完成状态以 docs/full-platform-delivery/completion-matrix-2026-12-12.md 为准。"
+echo "完成状态以 docs/architecture/current-state.md 与 docs/architecture/roadmap.md 为准。"
 exit 0

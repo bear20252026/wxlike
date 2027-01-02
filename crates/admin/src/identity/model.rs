@@ -76,24 +76,6 @@ impl DirectPort {
             token: token.into(),
         }
     }
-
-    async fn run<T, F>(&self, f: F) -> Result<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(
-                &wxlike_platform::PlatformState,
-                &str,
-            ) -> std::result::Result<T, wxlike_platform::ApiError>
-            + Send
-            + 'static,
-    {
-        let platform = self.platform.clone();
-        let token = self.token.clone();
-        tokio::task::spawn_blocking(move || f(&platform, &token))
-            .await
-            .map_err(|err| AdminError::upstream(0, format!("治理任务被终止: {err}")))?
-            .map_err(platform_error)
-    }
 }
 
 /// 平台 `ApiError` → admin 错误（保留 HTTP 状态与语义文案）。
@@ -133,63 +115,59 @@ impl PlatformPort for DirectPort {
     async fn suspend_user(&self, cmd: &Command) -> Result<Effect> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(&cmd.target)?;
-        let cmd = cmd.clone();
         let body = self
-            .run(move |p, token| {
-                p.admin_suspend_direct(
-                    token,
-                    &target,
-                    &cmd.reason,
-                    cmd.until_ms,
-                    &cmd.actor,
-                    &cmd.trace,
-                )
-            })
-            .await?;
+            .platform
+            .admin_suspend_direct(
+                &self.token,
+                &target,
+                &cmd.reason,
+                cmd.until_ms,
+                &cmd.actor,
+                &cmd.trace,
+            )
+            .await
+            .map_err(platform_error)?;
         Ok(effect_from_reply(body))
     }
 
     async fn unsuspend_user(&self, cmd: &Command) -> Result<Effect> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(&cmd.target)?;
-        let cmd = cmd.clone();
         let body = self
-            .run(move |p, token| {
-                p.admin_unsuspend_direct(token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
-            })
-            .await?;
+            .platform
+            .admin_unsuspend_direct(&self.token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
+            .await
+            .map_err(platform_error)?;
         Ok(effect_from_reply(body))
     }
 
     async fn revoke_device(&self, cmd: &Command) -> Result<Effect> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(&cmd.target)?;
-        let cmd = cmd.clone();
         let body = self
-            .run(move |p, token| {
-                p.admin_revoke_device_direct(token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
-            })
-            .await?;
+            .platform
+            .admin_revoke_device_direct(&self.token, &target, &cmd.reason, &cmd.actor, &cmd.trace)
+            .await
+            .map_err(platform_error)?;
         Ok(effect_from_reply(body))
     }
 
     async fn govern_group(&self, cmd: &Command) -> Result<Effect> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(&cmd.target)?;
-        let cmd = cmd.clone();
         let body = self
-            .run(move |p, token| {
-                p.admin_govern_group_direct(
-                    token,
-                    &target,
-                    cmd.verb.as_deref().unwrap_or("freeze"),
-                    &cmd.reason,
-                    &cmd.actor,
-                    &cmd.trace,
-                    None,
-                )
-            })
-            .await?;
+            .platform
+            .admin_govern_group_direct(
+                &self.token,
+                &target,
+                cmd.verb.as_deref().unwrap_or("freeze"),
+                &cmd.reason,
+                &cmd.actor,
+                &cmd.trace,
+                None,
+            )
+            .await
+            .map_err(platform_error)?;
         Ok(effect_from_reply(body))
     }
 
@@ -197,20 +175,33 @@ impl PlatformPort for DirectPort {
         &self,
         object_kind: &str,
         target: &str,
-        _actor: &str,
+        actor: &str,
     ) -> Result<serde_json::Value> {
         use wxlike_platform::AdminOpsDesk;
         let target = crate::target::check_target(target)?;
-        let kind = object_kind.to_string();
-        self.run(move |p, token| match kind.as_str() {
-            "user" => p.admin_user_view_direct(token, &target),
-            "device" => p.admin_device_view_direct(token, &target),
-            "group" => p.admin_group_view_direct(token, &target),
+        let _ = actor;
+        let body = match object_kind {
+            "user" => {
+                self.platform
+                    .admin_user_view_direct(&self.token, &target)
+                    .await
+            }
+            "device" => {
+                self.platform
+                    .admin_device_view_direct(&self.token, &target)
+                    .await
+            }
+            "group" => {
+                self.platform
+                    .admin_group_view_direct(&self.token, &target)
+                    .await
+            }
             other => Err(wxlike_platform::ApiError::unprocessable(format!(
                 "未知的危险操作对象类型 {other}"
             ))),
-        })
-        .await
+        }
+        .map_err(platform_error)?;
+        Ok(body)
     }
 }
 

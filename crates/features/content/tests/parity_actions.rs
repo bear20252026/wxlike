@@ -12,6 +12,7 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde_json::{json, Value};
 use wxlike_content::{
     dispatch, Content, ContentError, ContentReportPort, DenyRelations, MediaGate,
@@ -21,14 +22,15 @@ use wxlike_content::{
 /// 测试用媒体闸：本人上传 + 转码成功（视频发布唯一门禁）。
 struct AllowMedia;
 
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }
@@ -38,8 +40,9 @@ struct MockReport {
     fail: bool,
 }
 
+#[async_trait]
 impl ContentReportPort for MockReport {
-    fn create_report(
+    async fn create_report(
         &self,
         reporter: &str,
         target_kind: &str,
@@ -76,29 +79,32 @@ fn video_svc(report: Option<Arc<dyn ContentReportPort>>) -> Content {
     }
 }
 
-fn publish_video(c: &Content, author: &str) -> String {
+async fn publish_video(c: &Content, author: &str) -> String {
     c.video_publish(author, "media-1", "caption", 1000)
+        .await
         .expect("publish video")["video_id"]
         .as_str()
         .expect("video_id")
         .to_string()
 }
 
-fn publish_public_moment(c: &Content, author: &str) -> String {
+async fn publish_public_moment(c: &Content, author: &str) -> String {
     c.moment_publish(author, &json!({"text": "hello", "visibility": "public"}))
+        .await
         .expect("publish moment")["moment_id"]
         .as_str()
         .expect("moment_id")
         .to_string()
 }
 
-#[test]
-fn channel_comments_list_and_soft_delete() {
+#[tokio::test]
+async fn channel_comments_list_and_soft_delete() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
 
     let cid = c
         .video_comment("bob", &vid, "nice video", None)
+        .await
         .expect("comment")["comment_id"]
         .as_str()
         .expect("comment_id")
@@ -107,6 +113,7 @@ fn channel_comments_list_and_soft_delete() {
     // 列表：公开视频对陌生人可见，返回评论与 next_cursor。
     let listed = c
         .video_comments_list("carol", &vid, None, 20)
+        .await
         .expect("list comments");
     assert_eq!(listed["items"].as_array().map(|a| a.len()), Some(1));
     assert_eq!(listed["items"][0]["id"], cid);
@@ -127,7 +134,7 @@ fn channel_comments_list_and_soft_delete() {
     // 评论作者可软删；删除后列表为空。
     c.video_comment_delete("bob", &vid, &cid)
         .expect("author deletes own comment");
-    let after = c.video_comments_list("bob", &vid, None, 20).unwrap();
+    let after = c.video_comments_list("bob", &vid, None, 20).await.unwrap();
     assert_eq!(after["items"].as_array().map(|a| a.len()), Some(0));
 
     // 重复删除 → 404（防探测，不返回成功）。
@@ -137,12 +144,13 @@ fn channel_comments_list_and_soft_delete() {
     ));
 }
 
-#[test]
-fn channel_comment_delete_authorization() {
+#[tokio::test]
+async fn channel_comment_delete_authorization() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let cid = c
         .video_comment("bob", &vid, "comment by bob", None)
+        .await
         .expect("comment")["comment_id"]
         .as_str()
         .expect("comment_id")
@@ -159,20 +167,20 @@ fn channel_comment_delete_authorization() {
         .expect("video author deletes comment");
 }
 
-#[test]
-fn channel_comments_missing_video_is_404() {
+#[tokio::test]
+async fn channel_comments_missing_video_is_404() {
     let c = video_svc(None);
     assert!(matches!(
-        c.video_comments_list("bob", "vid-missing", None, 20),
+        c.video_comments_list("bob", "vid-missing", None, 20).await,
         Err(ContentError::NotFound(_))
     ));
 }
 
-#[test]
-fn channel_report_and_moment_report_use_injected_port() {
+#[tokio::test]
+async fn channel_report_and_moment_report_use_injected_port() {
     let c = video_svc(Some(Arc::new(MockReport { fail: false })));
-    let vid = publish_video(&c, "alice");
-    let mid = publish_public_moment(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
+    let mid = publish_public_moment(&c, "alice").await;
 
     // 经 action dispatch 走 channel.report（旧 POST /api/videos/{id}/report）。
     let out = dispatch(
@@ -181,6 +189,7 @@ fn channel_report_and_moment_report_use_injected_port() {
         &json!({"video_id": vid, "reason": "spam", "detail": "x"}),
         "bob",
     )
+    .await
     .expect("channel.report dispatch");
     assert_eq!(out["ticket_id"], "ticket-1");
     assert_eq!(out["target_kind"], "video");
@@ -192,6 +201,7 @@ fn channel_report_and_moment_report_use_injected_port() {
         &json!({"moment_id": mid, "reason": "abuse"}),
         "bob",
     )
+    .await
     .expect("moment.report dispatch");
     assert_eq!(out["target_kind"], "moment");
 
@@ -201,50 +211,54 @@ fn channel_report_and_moment_report_use_injected_port() {
         "channel.report",
         &json!({"video_id": "vid-nope", "reason": "spam"}),
         "bob",
-    );
+    )
+    .await;
     assert!(matches!(missing, Err(ContentError::NotFound(_))));
 }
 
-#[test]
-fn report_backend_failure_is_500_not_404_or_success() {
+#[tokio::test]
+async fn report_backend_failure_is_500_not_404_or_success() {
     let c = video_svc(Some(Arc::new(MockReport { fail: true })));
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.report",
         &json!({"video_id": vid, "reason": "spam"}),
         "bob",
     )
+    .await
     .expect_err("backend failure must propagate");
     assert!(matches!(err, ContentError::Internal(_)));
     assert_eq!(err.status(), 500);
 }
 
-#[test]
-fn report_without_port_is_honest_501() {
+#[tokio::test]
+async fn report_without_port_is_honest_501() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.report",
         &json!({"video_id": vid, "reason": "spam"}),
         "bob",
     )
+    .await
     .expect_err("no port => not implemented");
     assert!(matches!(err, ContentError::NotImplemented(_)));
     assert_eq!(err.status(), 501);
 }
 
-#[test]
-fn channel_review_is_honest_501_without_fake_success() {
+#[tokio::test]
+async fn channel_review_is_honest_501_without_fake_success() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.review",
         &json!({"video_id": vid, "action": "publish"}),
         "admin",
     )
+    .await
     .expect_err("review not migrated => 501");
     assert!(matches!(err, ContentError::NotImplemented(_)));
     assert_eq!(err.status(), 501);

@@ -7,8 +7,8 @@
 use crate::error::Result;
 use crate::storage::{params, StorageConnection};
 
-pub(in crate::domain) fn mirror_user_state(
-    port: &StorageConnection<'_>,
+pub(in crate::domain) async fn mirror_user_state(
+    port: &StorageConnection,
     user_id: &str,
     suspended: bool,
     disabled: bool,
@@ -18,13 +18,13 @@ pub(in crate::domain) fn mirror_user_state(
         "UPDATE users SET suspended = ?2, disabled = ?3, suspended_until_ms = ?4 \
          WHERE id = ?1",
         params![user_id, suspended as i64, disabled as i64, until_ms],
-    )?;
+    ).await?;
     Ok(())
 }
 
 /// 参与的未解散群数（relations 域自有表，与平台同库）。
-pub(in crate::domain) fn group_count(
-    port: &StorageConnection<'_>,
+pub(in crate::domain) async fn group_count(
+    port: &StorageConnection,
     user_id: &str,
 ) -> Result<i64> {
     port.query_row(
@@ -33,19 +33,19 @@ pub(in crate::domain) fn group_count(
          WHERE m.user_id = ?1 AND COALESCE(g.dissolved_at, 0) = 0",
         params![user_id],
         |r| r.get(0),
-    )
+    ).await
 }
 
 /// 针对该用户的举报工单数（平台 `reports` 表，按 target_kind='user'）。
-pub(in crate::domain) fn report_count(
-    port: &StorageConnection<'_>,
+pub(in crate::domain) async fn report_count(
+    port: &StorageConnection,
     user_id: &str,
 ) -> Result<i64> {
     port.query_row(
         "SELECT COUNT(*) FROM reports WHERE target_kind = 'user' AND target_id = ?1",
         params![user_id],
         |r| r.get(0),
-    )
+    ).await
 }
 
 #[cfg(test)]
@@ -55,8 +55,8 @@ mod pg_tests {
     use crate::storage::StorageProfile;
     use crate::Db;
 
-    #[test]
-    fn postgres_governance_counts_read_platform_tables() {
+    #[tokio::test]
+    async fn postgres_governance_counts_read_platform_tables() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
@@ -64,16 +64,16 @@ mod pg_tests {
         let conn = db.acquire();
         let user = "pg-gov-user";
         conn.execute("DELETE FROM reports WHERE target_id = ?1", params![user])
-            .expect("clean reports");
+            .await.expect("clean reports");
         conn.execute(
             "INSERT INTO reports(id, reporter, target_kind, target_id, reason, detail, state, \
              created_at, updated_at, history_json) \
              VALUES(?1, 'r', 'user', ?2, 'reason', '', 'open', 1, 1, '[]')",
             params!["pg-report-1", user],
         )
-        .expect("insert report");
-        assert_eq!(report_count(&conn, user).expect("reports"), 1);
-        let groups = group_count(&conn, user).expect("groups");
+        .await.expect("insert report");
+        assert_eq!(report_count(&conn, user).await.expect("reports"), 1);
+        let groups = group_count(&conn, user).await.expect("groups");
         assert!(groups >= 0);
     }
 }

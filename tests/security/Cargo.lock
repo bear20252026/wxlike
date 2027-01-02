@@ -4389,6 +4389,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -5214,10 +5215,12 @@ dependencies = [
 name = "wxlike-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tracing",
  "wxlike-types",
 ]
 
@@ -5253,6 +5256,7 @@ dependencies = [
 name = "wxlike-commerce"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -5288,6 +5292,7 @@ dependencies = [
 name = "wxlike-content"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "rand 0.8.8",
  "rusqlite",
@@ -5296,6 +5301,7 @@ dependencies = [
  "sqlx",
  "thiserror 2.0.21",
  "tokio",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5336,6 +5342,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sqlx",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5354,6 +5361,7 @@ dependencies = [
 name = "wxlike-identity"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "hmac 0.12.1",
  "rand 0.8.8",
@@ -5362,6 +5370,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "tokio",
  "wxlike-core",
 ]
 
@@ -5388,6 +5397,7 @@ version = "0.1.0"
 name = "wxlike-media"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "hex",
  "hmac 0.12.1",
@@ -5418,6 +5428,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-core",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5479,10 +5490,12 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
+ "tokio-util",
  "tracing",
  "wxlike-core",
  "wxlike-message",
  "wxlike-mq",
+ "wxlike-pg-runtime",
  "wxlike-wire",
 ]
 
@@ -5491,6 +5504,14 @@ name = "wxlike-persistence"
 version = "0.1.0"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "wxlike-pg-runtime"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -5521,6 +5542,7 @@ dependencies = [
  "wxlike-message",
  "wxlike-moderation",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
  "wxlike-relations",
  "wxlike-report",
  "wxlike-risk",
@@ -5545,10 +5567,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",
@@ -5564,12 +5588,14 @@ dependencies = [
 name = "wxlike-relations"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "hex",
  "rand 0.8.8",
  "rusqlite",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
  "wxlike-core",
 ]
 
@@ -5620,6 +5646,7 @@ name = "wxlike-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "tantivy",
  "wxlike-content",
  "wxlike-core",
@@ -5647,6 +5674,7 @@ dependencies = [
 name = "wxlike-security-tests"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
  "hex",
  "http-body-util",
@@ -5702,6 +5730,7 @@ dependencies = [
  "wxlike-mq",
  "wxlike-net",
  "wxlike-persistence",
+ "wxlike-pg-runtime",
  "wxlike-platform",
  "wxlike-publishing",
  "wxlike-push",
@@ -5733,6 +5762,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "wxlike-api",
+ "wxlike-pg-runtime",
 ]
 
 [[package]]
@@ -5741,6 +5771,7 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "sqlx",
+ "tokio",
  "wxlike-platform",
 ]
 
@@ -5773,12 +5804,12 @@ name = "wxlike-video"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
  "hex",
  "hmac 0.12.1",
  "libc",
  "rand 0.8.8",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -5790,6 +5821,8 @@ dependencies = [
  "wxlike-api",
  "wxlike-client-core",
  "wxlike-core",
+ "wxlike-pg-runtime",
+ "wxlike-sqlstore",
 ]
 
 [[package]]

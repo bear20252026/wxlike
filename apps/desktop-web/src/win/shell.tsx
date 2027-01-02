@@ -3,7 +3,7 @@ import { Icon } from "./icons";
 import { Avatar, Badge, IconButton, Search } from "./ui";
 import { go, useRoute } from "./router";
 import { isTauri, winControl, winState } from "./bridge";
-import { invokeHost, isMac } from "./platform";
+import { isMac } from "./platform";
 import { CHATS } from "./data";
 import { isDemoMode } from "./demo";
 import { useAuth, useConversation } from "./service";
@@ -28,7 +28,7 @@ export function TitleBar({ title }: { title?: string }) {
   // Windows/Web 保持最大化切换。
   const onTitleDoubleClick = () => {
     if (isMac) {
-      void invokeHost("win_control", { action: "zoom" });
+      void winControl("maximize");
     } else {
       void winControl("maximize");
     }

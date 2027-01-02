@@ -16,7 +16,6 @@ use crate::auth::{self, Action, Audience, Resource};
 use crate::commerce::MerchantScope;
 use crate::error::{AdminError, Result};
 use crate::jobs::health_summary;
-use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::model::{Caller, StepUpBody};
@@ -69,7 +68,7 @@ pub(super) fn actor_role(incoming: &auth::AdminAuth) -> (String, Role) {
 }
 
 /// 写：必须是后台会话 + 角色矩阵 + 限流。`incoming` 已经认证过。
-pub(super) fn write_via(
+pub(super) async fn write_via(
     app: &Shared,
     incoming: &auth::AdminAuth,
     resource: Resource,
@@ -83,7 +82,7 @@ pub(super) fn write_via(
             // 后试过哪些动作"这条线索根本不存在。
             let actor = incoming.actor();
             let role = incoming.audience.as_str();
-            return Err(denial(app, actor, role, resource, action, trace, err));
+            return Err(denial(app, actor, role, resource, action, trace, err).await);
         }
     };
     let caller = Caller { session };
@@ -102,7 +101,8 @@ pub(super) fn write_via(
             action,
             trace,
             err,
-        ));
+        )
+        .await);
     }
     if let Err(err) = auth::require(caller.session.role, resource, action) {
         return Err(denial(
@@ -113,7 +113,8 @@ pub(super) fn write_via(
             action,
             trace,
             err,
-        ));
+        )
+        .await);
     }
     // #654 HIGH 7：敏感动作的 step-up 窗口必须绑定**当前会话**，不能只按账号继承。
     // 域服务内的 `stepup.require(actor, …)` 是纵深防御，HTTP 写闸门在此做会话归属
@@ -126,7 +127,8 @@ pub(super) fn write_via(
         let key = session_step_key(&caller.session);
         app.g14()
             .stepup
-            .require_session(&caller.session.actor, &key, action)?;
+            .require_session(&caller.session.actor, &key, action)
+            .await?;
     }
     // H-08：角色够 ≠ 可以写。上面已经确认 mfa，无需要求第二次。
     Ok(caller)
@@ -143,7 +145,7 @@ pub(super) fn session_step_key(session: &crate::accounts::Session) -> String {
 }
 
 /// 记录越权尝试并原样返回错误，避免每个分支重复展开。
-pub(super) fn denial(
+pub(super) async fn denial(
     app: &Shared,
     actor: &str,
     role: &str,
@@ -152,7 +154,7 @@ pub(super) fn denial(
     trace: &str,
     err: AdminError,
 ) -> AdminError {
-    record_denial(app, actor, role, resource, action, trace, &err);
+    record_denial(app, actor, role, resource, action, trace, &err).await;
     err
 }
 
@@ -161,7 +163,7 @@ pub(super) fn denial(
 /// 写失败**不改变准入结论**（该 403 还是 403），但绝不静默：
 /// [`crate::audit::AuditLog::append_denied`] 会计数，
 /// `/api/g14/audit/verify` 的 `append_failures` 能看到掉了几条。
-pub(super) fn record_denial(
+pub(super) async fn record_denial(
     app: &Shared,
     actor: &str,
     role: &str,
@@ -170,16 +172,19 @@ pub(super) fn record_denial(
     trace: &str,
     err: &AdminError,
 ) {
-    app.g14().audit.append_denied(
-        crate::audit::Draft::new(actor, role, "g14.denied", resource.as_str(), "")
-            .reason("权限不足")
-            .trace(trace)
-            .outcome(crate::audit::Outcome::Denied)
-            .detail(serde_json::json!({
-                "action": action.as_str(),
-                "error": err.to_string(),
-            })),
-    );
+    app.g14()
+        .audit
+        .append_denied(
+            crate::audit::Draft::new(actor, role, "g14.denied", resource.as_str(), "")
+                .reason("权限不足")
+                .trace(trace)
+                .outcome(crate::audit::Outcome::Denied)
+                .detail(serde_json::json!({
+                    "action": action.as_str(),
+                    "error": err.to_string(),
+                })),
+        )
+        .await;
 }
 
 /// 只校验"是后台会话"：步进验证管的是会话本身，不针对某个资源。
@@ -199,14 +204,14 @@ pub(super) fn session_via(app: &Shared, incoming: &auth::AdminAuth) -> Result<Ca
 //
 // `trace` 只用于越权留痕（`record_denial`），不是认证参数。
 
-pub(super) fn write_caller(
+pub(super) async fn write_caller(
     app: &Shared,
     incoming: &auth::AdminAuth,
     resource: Resource,
     action: Action,
     trace: &str,
 ) -> Result<Caller> {
-    write_via(app, incoming, resource, action, trace)
+    write_via(app, incoming, resource, action, trace).await
 }
 
 /// 读也要角色够（`viewer` 能看的面里没有 `privacy`）。
@@ -214,24 +219,29 @@ pub(super) fn write_caller(
 /// **被拒的读同样留痕**：写路径早就调 [`record_denial`]，读路径以前只
 /// `let _ = trace;` 把追踪 id 丢掉——于是"谁试过看哪些面"这条线索根本不存在，
 /// 而越权探测恰恰多半是读。这里 actor / role / trace 全都拿得到，没有借口。
-pub(super) fn read_role(
+pub(super) async fn read_role(
     app: &Shared,
     incoming: &auth::AdminAuth,
     resource: Resource,
     trace: &str,
 ) -> Result<Role> {
-    read_via(incoming, resource).inspect_err(|err| {
-        let (actor, role) = actor_role(incoming);
-        record_denial(
-            app,
-            &actor,
-            role.as_str(),
-            resource,
-            Action::Read,
-            trace,
-            err,
-        );
-    })
+    match read_via(incoming, resource) {
+        Ok(role) => Ok(role),
+        Err(err) => {
+            let (actor, role) = actor_role(incoming);
+            record_denial(
+                app,
+                &actor,
+                role.as_str(),
+                resource,
+                Action::Read,
+                trace,
+                &err,
+            )
+            .await;
+            Err(err)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -243,11 +253,8 @@ pub(super) async fn matrix(
     incoming: auth::AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let ttl = offload(move || {
-        read_via(&incoming, Resource::Audit)?;
-        Ok(app.g14().stepup.ttl_ms())
-    })
-    .await?;
+    read_via(&incoming, Resource::Audit)?;
+    let ttl = app.g14().stepup.ttl_ms();
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
         "grants": auth::grants(),
@@ -264,14 +271,13 @@ pub(super) async fn stepup_verify(
     ApiJson(body): ApiJson<StepUpBody>,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let state = offload(move || {
-        let caller = session_via(&app, &incoming)?;
-        let key = session_step_key(&caller.session);
-        app.g14()
-            .stepup
-            .verify(app.accounts(), &caller.session.actor, &key, &body.code)
-    })
-    .await?;
+    let caller = session_via(&app, &incoming)?;
+    let key = session_step_key(&caller.session);
+    let state = app
+        .g14()
+        .stepup
+        .verify(app.accounts(), &caller.session.actor, &key, &body.code)
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "stepup": state}),
     ))
@@ -282,14 +288,13 @@ pub(super) async fn stepup_state(
     incoming: auth::AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let state = offload(move || {
-        let caller = session_via(&app, &incoming)?;
-        let key = session_step_key(&caller.session);
-        app.g14()
-            .stepup
-            .state_for_session(&caller.session.actor, &key)
-    })
-    .await?;
+    let caller = session_via(&app, &incoming)?;
+    let key = session_step_key(&caller.session);
+    let state = app
+        .g14()
+        .stepup
+        .state_for_session(&caller.session.actor, &key)
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "stepup": state}),
     ))
@@ -301,27 +306,24 @@ pub(super) async fn audit_query(
     Query(q): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let page = offload(move || {
-        read_via(&incoming, Resource::Audit)?;
-        let filter = AuditFilter {
-            actor: qstr(&q, "actor"),
-            action: qstr(&q, "action"),
-            object_kind: qstr(&q, "object_kind"),
-            object_id: qstr(&q, "object_id"),
-            outcome: qstr(&q, "outcome").and_then(|v| match v.as_str() {
-                "ok" => Some(crate::audit::Outcome::Ok),
-                "denied" => Some(crate::audit::Outcome::Denied),
-                "failed" => Some(crate::audit::Outcome::Failed),
-                _ => None,
-            }),
-            from: qint(&q, "from"),
-            to: qint(&q, "to"),
-            limit: qusize(&q, "limit"),
-            offset: qint(&q, "offset"),
-        };
-        app.g14().audit.query(&filter)
-    })
-    .await?;
+    read_via(&incoming, Resource::Audit)?;
+    let filter = AuditFilter {
+        actor: qstr(&q, "actor"),
+        action: qstr(&q, "action"),
+        object_kind: qstr(&q, "object_kind"),
+        object_id: qstr(&q, "object_id"),
+        outcome: qstr(&q, "outcome").and_then(|v| match v.as_str() {
+            "ok" => Some(crate::audit::Outcome::Ok),
+            "denied" => Some(crate::audit::Outcome::Denied),
+            "failed" => Some(crate::audit::Outcome::Failed),
+            _ => None,
+        }),
+        from: qint(&q, "from"),
+        to: qint(&q, "to"),
+        limit: qusize(&q, "limit"),
+        offset: qint(&q, "offset"),
+    };
+    let page = app.g14().audit.query(&filter).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "page": page}),
     ))
@@ -332,11 +334,8 @@ pub(super) async fn audit_verify(
     incoming: auth::AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
-    let report = offload(move || {
-        read_via(&incoming, Resource::Audit)?;
-        app.g14().audit.verify()
-    })
-    .await?;
+    read_via(&incoming, Resource::Audit)?;
+    let report = app.g14().audit.verify().await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "chain": report}),
     ))
@@ -349,16 +348,12 @@ pub(super) async fn health(
     let trace = new_trace();
     let t = trace.clone();
     let review_items = app.g14().publishing.health_count().await?;
-    let summary = offload(move || {
-        read_role(&app, &incoming, Resource::Health, &t)?;
-        let mut summary = health_summary(app.store(), app.g14().store_audit(), app.uptime_ms())?;
-        let (refunds, recon_diffs) = app.g14().commerce.health_counts()?;
-        summary.counts.insert("refunds", refunds);
-        summary.counts.insert("recon_diffs", recon_diffs);
-        summary.counts.insert("review_items", review_items);
-        Ok(summary)
-    })
-    .await?;
+    read_role(&app, &incoming, Resource::Health, &t).await?;
+    let (refunds, recon_diffs) = app.g14().commerce.health_counts().await?;
+    let mut summary = health_summary(app.store(), app.g14().store_audit(), app.uptime_ms()).await?;
+    summary.counts.insert("refunds", refunds);
+    summary.counts.insert("recon_diffs", recon_diffs);
+    summary.counts.insert("review_items", review_items);
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "health": summary}),
     ))
@@ -414,8 +409,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn session_step_key_prefers_platform_sid() {
+    #[tokio::test]
+    async fn session_step_key_prefers_platform_sid() {
         assert_eq!(
             session_step_key(&session(Some("sid-xyz"))),
             "sid-xyz",
@@ -423,8 +418,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn session_step_key_falls_back_to_stable_local_key() {
+    #[tokio::test]
+    async fn session_step_key_falls_back_to_stable_local_key() {
         // 无 sid（本地回退）与空串 sid 都退化为同一稳定键，保证开窗/校验一致，
         // 且不会因为空 sid 而让 HTTP 会话闸被跳过。
         assert_eq!(session_step_key(&session(None)), "local:acct-1");

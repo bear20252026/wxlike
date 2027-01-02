@@ -7,46 +7,34 @@
 use std::collections::BTreeMap;
 
 use crate::error::Result;
-use crate::storage::sql_port::StorageSqlExec;
 use crate::storage::StorageConnection;
 use wxlike_identity::preferences::{self, PrefRow, ServerPrefs};
 
-pub(in crate::domain) fn get(conn: &StorageConnection<'_>, user_id: &str) -> Result<ServerPrefs> {
-    Ok(preferences::get_with(&StorageSqlExec(conn), user_id)?)
+pub(in crate::domain) async fn get(conn: &StorageConnection, user_id: &str) -> Result<ServerPrefs> {
+    Ok(preferences::get_with(conn, user_id).await?)
 }
 
-pub(in crate::domain) fn head_seq(conn: &StorageConnection<'_>, user_id: &str) -> Result<i64> {
-    Ok(preferences::head_seq_with(&StorageSqlExec(conn), user_id)?)
+pub(in crate::domain) async fn head_seq(conn: &StorageConnection, user_id: &str) -> Result<i64> {
+    Ok(preferences::head_seq_with(conn, user_id).await?)
 }
 
-pub(in crate::domain) fn patch(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn patch(
+    conn: &StorageConnection,
     user_id: &str,
     patch: &BTreeMap<String, String>,
     device_id: &str,
     now: i64,
 ) -> Result<ServerPrefs> {
-    Ok(preferences::patch_with(
-        &StorageSqlExec(conn),
-        user_id,
-        patch,
-        device_id,
-        now,
-    )?)
+    Ok(preferences::patch_with(conn, user_id, patch, device_id, now).await?)
 }
 
-pub(in crate::domain) fn since(
-    conn: &StorageConnection<'_>,
+pub(in crate::domain) async fn since(
+    conn: &StorageConnection,
     user_id: &str,
     since_seq: i64,
     limit: i64,
 ) -> Result<Vec<PrefRow>> {
-    Ok(preferences::since_with(
-        &StorageSqlExec(conn),
-        user_id,
-        since_seq,
-        limit,
-    )?)
+    Ok(preferences::since_with(conn, user_id, since_seq, limit).await?)
 }
 
 #[cfg(test)]
@@ -55,23 +43,26 @@ mod tests {
     use crate::storage::params;
     use crate::Db;
 
-    #[test]
-    fn sqlite_preferences_roundtrip_and_increment() {
+    #[tokio::test]
+    async fn sqlite_preferences_roundtrip_and_increment() {
         let db = Db::open(None).expect("db");
         let conn = db.acquire();
         conn.execute(
             "DELETE FROM identity_pref WHERE user_id = ?1",
             params!["pref-user"],
         )
+        .await
         .expect("clean");
         let patch_map = [("notify.dm".to_string(), "on".to_string())]
             .into_iter()
             .collect();
-        patch(&conn, "pref-user", &patch_map, "dev-1", 10).expect("patch");
-        let read = get(&conn, "pref-user").expect("get");
+        patch(&conn, "pref-user", &patch_map, "dev-1", 10)
+            .await
+            .expect("patch");
+        let read = get(&conn, "pref-user").await.expect("get");
         assert_eq!(read.get("notify.dm"), Some("on"));
-        let head = head_seq(&conn, "pref-user").expect("head");
-        let rows = since(&conn, "pref-user", 0, 50).expect("since");
+        let head = head_seq(&conn, "pref-user").await.expect("head");
+        let rows = since(&conn, "pref-user", 0, 50).await.expect("since");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].seq, head);
         assert_eq!(rows[0].device_id, "dev-1");

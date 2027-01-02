@@ -126,7 +126,11 @@ fn locked_subscribe_replays_nothing_and_reports_locked_gap() {
     let core = handle.state::<CoreState>();
     set_locked(&core, true);
 
-    let reply = subscribe(&handle, &core, Some(json!({ "stream_id": "core", "cursor": cursor })));
+    let reply = subscribe(
+        &handle,
+        &core,
+        Some(json!({ "stream_id": "core", "cursor": cursor })),
+    );
     assert_eq!(reply["subscribed"], json!(true), "回执: {reply}");
     assert_eq!(reply["replayed"], json!(0), "锁定态不得补发历史: {reply}");
     assert_eq!(reply["gap"], json!(true));
@@ -173,9 +177,21 @@ fn locked_subscribe_keeps_cursor_then_unlock_resumes() {
     assert_eq!(locked_reply["replayed"], json!(0));
 
     set_locked(&core, false);
-    let reply = subscribe(&handle, &core, Some(json!({ "stream_id": "core", "cursor": cursor })));
-    assert_eq!(reply["gap"], json!(false), "同进程 journal 应可补齐: {reply}");
-    assert_eq!(reply["replayed"], json!(2), "一条入站 = message+conversation 两个事件");
+    let reply = subscribe(
+        &handle,
+        &core,
+        Some(json!({ "stream_id": "core", "cursor": cursor })),
+    );
+    assert_eq!(
+        reply["gap"],
+        json!(false),
+        "同进程 journal 应可补齐: {reply}"
+    );
+    assert_eq!(
+        reply["replayed"],
+        json!(2),
+        "一条入站 = message+conversation 两个事件"
+    );
     let replayed = capture.tail_from(2);
     let texts: Vec<&str> = replayed.iter().filter_map(event_text).collect();
     assert!(
@@ -195,12 +211,31 @@ fn locked_emit_blocks_sensitive_events_but_allows_lock_streams() {
 
     // 真实生产者：锁内消息/会话事件必须被拦截。
     forward_text(&handle, &inbound("锁内消息", 1, "d-a~b", "b"), Some("a"));
-    assert_eq!(capture.len(), 0, "锁定态 message.created/conversation.upsert 不得推送");
+    assert_eq!(
+        capture.len(),
+        0,
+        "锁定态 message.created/conversation.upsert 不得推送"
+    );
 
     // 锁屏必需流放行。
-    emit_core(&handle, "session.state", "session", json!({ "phase": "locked" }));
-    emit_core(&handle, "qr.state", "ticket-1", json!({ "state": "WAITING" }));
-    emit_core(&handle, "app.connection", "connection", json!({ "state": "online" }));
+    emit_core(
+        &handle,
+        "session.state",
+        "session",
+        json!({ "phase": "locked" }),
+    );
+    emit_core(
+        &handle,
+        "qr.state",
+        "ticket-1",
+        json!({ "state": "WAITING" }),
+    );
+    emit_core(
+        &handle,
+        "app.connection",
+        "connection",
+        json!({ "state": "online" }),
+    );
     assert_eq!(capture.len(), 3, "session/qr/app.connection 锁屏流应放行");
     let types = capture.types();
     assert!(types.contains(&"session.state".to_string()));

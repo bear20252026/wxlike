@@ -200,7 +200,7 @@ impl OrderService {
     }
 
     pub async fn list_orders(&self, session: &str) -> Result<Vec<Order>> {
-        let actor = self.actor(session)?;
+        let actor = self.actor(session).await?;
         self.store.list_orders(&actor).await
     }
 
@@ -208,8 +208,8 @@ impl OrderService {
         self.store.purge_expired(self.clock.now_ms()).await
     }
 
-    pub(super) fn actor(&self, session: &str) -> Result<String> {
-        self.auth.authenticate(session)
+    pub(super) async fn actor(&self, session: &str) -> Result<String> {
+        self.auth.authenticate(session).await
     }
 
     pub(super) fn provider_by_id(&self, id: &str) -> Result<Arc<dyn ServiceProvider>> {

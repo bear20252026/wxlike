@@ -34,12 +34,13 @@ fn insert_raw_job_at(conn: &Connection, id: &str, kind: &str, status: &str, requ
     .expect("insert raw job");
 }
 
-#[test]
-fn unknown_kind_is_an_error_not_an_export() {
+#[tokio::test]
+async fn unknown_kind_is_an_error_not_an_export() {
     let conn = db();
     insert_raw_job(&conn, "j1", "deleet", "queued");
 
     let err = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn), "j1")
+        .await
         .expect_err("坏 kind 必须失败，不能折成 Export");
     assert!(
         err.to_string().contains("identity_job.kind"),
@@ -48,22 +49,24 @@ fn unknown_kind_is_an_error_not_an_export() {
 
     // list 也不能放过它（作业列表页读的就是这个）
     let err = preferences::list_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+        .await
         .expect_err("list 同样不得折默认值");
     assert!(err.to_string().contains("identity_job.kind"), "{err}");
 }
 
-#[test]
-fn unknown_status_is_an_error_not_a_queue() {
+#[tokio::test]
+async fn unknown_status_is_an_error_not_a_queue() {
     let conn = db();
     // 'don'：一个字母的 typo 在旧实现里读成 Queued，进度条从此永不推进
     insert_raw_job(&conn, "j1", "export", "don");
     let err = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn), "j1")
+        .await
         .expect_err("坏 status 必须失败");
     assert!(err.to_string().contains("identity_job.status"), "{err}");
 }
 
-#[test]
-fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
+#[tokio::test]
+async fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
     let conn = db();
     // 旧代码的真实事故形状：kind 写成 'deleet' 的注销作业，读出来是 Export，
     // 于是 claim→finish→export_link 一路畅通，给一份不存在的产物签了下载链接。
@@ -72,6 +75,7 @@ fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
     // M-47：坏行会被 dead-letter，而不是永远卡在队列头；没有好行时 claim 返回
     // None，不把整条队列变成 500。
     let claimed = preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_100)
+        .await
         .expect("坏行要被隔离，不阻断 claim");
     assert!(claimed.is_none(), "没有正常作业时不应返回坏行");
 
@@ -88,18 +92,21 @@ fn deleting_a_corrupt_job_cannot_be_mistaken_for_a_downloadable_export() {
     // 后面的正常作业仍然能被取走：这是审计要求的“坏 job 不毒死 worker”。
     let good =
         preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u2", 1_200)
+            .await
             .unwrap();
     let next = preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_300)
+        .await
         .unwrap()
         .expect("正常作业");
     assert_eq!(next.id, good.id);
 }
 
-#[test]
-fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
+#[tokio::test]
+async fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
     let conn = db();
     let first =
         preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_000)
+            .await
             .unwrap();
 
     let duplicate = conn.execute(
@@ -114,6 +121,7 @@ fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
 
     // 完成第一条之后，历史 done 行可以有多条，且能再开一条新作业。
     preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_100)
+        .await
         .unwrap()
         .expect("claim first");
     preferences::finish_with(
@@ -123,6 +131,7 @@ fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
         1,
         1_200,
     )
+    .await
     .unwrap();
     conn.execute(
         "INSERT INTO identity_job(id, user_id, kind, status, requested_at, artifact, bytes, error) \
@@ -132,12 +141,13 @@ fn only_one_open_job_per_user_kind_is_enforced_by_the_database() {
     .expect("done 行不受部分唯一索引约束");
     let fresh =
         preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_300)
+            .await
             .unwrap();
     assert_ne!(fresh.id, first.id);
 }
 
-#[test]
-fn migrate_prefers_a_running_job_over_a_newer_queued_duplicate() {
+#[tokio::test]
+async fn migrate_prefers_a_running_job_over_a_newer_queued_duplicate() {
     let conn = db();
     conn.execute_batch("DROP INDEX idx_identity_job_one_open")
         .unwrap();
@@ -164,13 +174,14 @@ fn migrate_prefers_a_running_job_over_a_newer_queued_duplicate() {
     assert_eq!(queued, "failed");
     assert!(
         preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn), 3_000)
+            .await
             .unwrap()
             .is_none()
     );
 }
 
-#[test]
-fn migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index() {
+#[tokio::test]
+async fn migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index() {
     let conn = db();
     conn.execute_batch("DROP INDEX idx_identity_job_one_open")
         .unwrap();
@@ -215,15 +226,17 @@ fn migrate_dedupes_legacy_open_jobs_before_creating_the_unique_index() {
     wxlike_identity::migrate(&conn).expect("migrate 可重入");
 }
 
-#[test]
-fn well_known_values_still_round_trip() {
+#[tokio::test]
+async fn well_known_values_still_round_trip() {
     let conn = db();
     let job =
         preferences::request_export_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1", 1_000)
+            .await
             .unwrap();
     assert_eq!(job.kind, JobKind::Export);
     assert_eq!(job.status, JobStatus::Queued);
     preferences::claim_with(&wxlike_identity::sqlport::SqliteExec(&conn), 1_100)
+        .await
         .unwrap()
         .expect("能领走");
     preferences::finish_with(
@@ -233,8 +246,10 @@ fn well_known_values_still_round_trip() {
         10,
         1_200,
     )
+    .await
     .unwrap();
     let done = preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn), &job.id)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(done.status, JobStatus::Done);
@@ -242,10 +257,12 @@ fn well_known_values_still_round_trip() {
 
     let del =
         preferences::request_delete_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u2", 1_300)
+            .await
             .unwrap();
     assert_eq!(del.kind, JobKind::Delete);
     assert_eq!(
         preferences::job_with(&wxlike_identity::sqlport::SqliteExec(&conn), &del.id)
+            .await
             .unwrap()
             .unwrap()
             .kind,
@@ -253,20 +270,26 @@ fn well_known_values_still_round_trip() {
     );
 }
 
-#[test]
-fn same_key_update_advances_seq_and_reaches_another_device() {
+#[tokio::test]
+async fn same_key_update_advances_seq_and_reaches_another_device() {
     let conn = db();
     let mut first = std::collections::BTreeMap::new();
     first.insert("notify.dm".to_string(), "off".to_string());
-    preferences::patch(&conn, "u1", &first, "dev-a", 1_000).unwrap();
-    let cursor =
-        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap();
+    preferences::patch(&conn, "u1", &first, "dev-a", 1_000)
+        .await
+        .unwrap();
+    let cursor = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+        .await
+        .unwrap();
 
     let mut second = std::collections::BTreeMap::new();
     second.insert("notify.dm".to_string(), "on".to_string());
-    preferences::patch(&conn, "u1", &second, "dev-b", 2_000).unwrap();
-    let new_head =
-        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap();
+    preferences::patch(&conn, "u1", &second, "dev-b", 2_000)
+        .await
+        .unwrap();
+    let new_head = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+        .await
+        .unwrap();
     assert!(new_head > cursor, "同 key 更新必须推进 seq");
 
     let rows = preferences::since_with(
@@ -275,6 +298,7 @@ fn same_key_update_advances_seq_and_reaches_another_device() {
         cursor,
         10,
     )
+    .await
     .unwrap();
     assert_eq!(rows.len(), 1, "另一台设备应看到这次更新: {rows:?}");
     assert_eq!(rows[0].key, "notify.dm");
@@ -293,12 +317,14 @@ fn same_key_update_advances_seq_and_reaches_another_device() {
     assert_eq!(leftovers, 1);
 }
 
-#[test]
-fn head_seq_reports_a_broken_database_instead_of_zero() {
+#[tokio::test]
+async fn head_seq_reports_a_broken_database_instead_of_zero() {
     let conn = db();
     // 正常的空账号：0 是真答案
     assert_eq!(
-        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap(),
+        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+            .await
+            .unwrap(),
         0
     );
 
@@ -306,6 +332,7 @@ fn head_seq_reports_a_broken_database_instead_of_zero() {
     // 重置到 0 并静默漏掉之后所有增量
     conn.execute("DROP TABLE identity_pref", []).unwrap();
     let err = preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+        .await
         .expect_err("读库失败必须报错");
     assert!(
         matches!(err, wxlike_identity::IdError::Db(_)),
@@ -313,20 +340,25 @@ fn head_seq_reports_a_broken_database_instead_of_zero() {
     );
 }
 
-#[test]
-fn patch_and_read_survive_a_head_seq_failure() {
+#[tokio::test]
+async fn patch_and_read_survive_a_head_seq_failure() {
     // 写路径本来就会传播 `?`；这里守的是"写进去的值立刻读得出来"，
     // 让 GET /api/preferences 的 head_seq 有真实游标可用。
     let conn = db();
     let mut patch = std::collections::BTreeMap::new();
     patch.insert("notify.dm".to_string(), "off".to_string());
-    preferences::patch(&conn, "u1", &patch, "dev-a", 1_000).unwrap();
+    preferences::patch(&conn, "u1", &patch, "dev-a", 1_000)
+        .await
+        .unwrap();
     assert_eq!(
-        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1").unwrap(),
+        preferences::head_seq_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+            .await
+            .unwrap(),
         1
     );
     assert!(
         !preferences::get_with(&wxlike_identity::sqlport::SqliteExec(&conn), "u1")
+            .await
             .unwrap()
             .get_bool("notify.dm", true),
         "关掉的开关不能被读成开"
@@ -338,22 +370,30 @@ mod pg;
 
 /// #684 3B-2b：偏好导出作业在真实 PostgreSQL 上的状态机 parity（排队→取消），
 /// 并经 `job_with` 读回 `kind`，覆盖 PG 上的作业行读写与枚举解析。
-#[test]
-fn postgres_preferences_job_lifecycle_and_kind_roundtrip() {
+#[tokio::test]
+async fn postgres_preferences_job_lifecycle_and_kind_roundtrip() {
     let Some(()) = pg::with_pg(|exec| {
-        let user = pg::unique_tag("pg-jobs");
-        pg::seed_user(exec, &user, 1_000);
-        let job = preferences::request_export_with(exec, &user, 1_100).expect("export job on pg");
-        assert!(matches!(job.status, JobStatus::Queued));
-        let fetched = preferences::job_with(exec, &job.id)
-            .expect("job row")
-            .expect("job exists");
-        assert_eq!(fetched.kind, JobKind::Export);
-        let cancelled =
-            preferences::cancel_with(exec, &job.id, &user, 1_200).expect("cancel on pg");
-        assert!(matches!(cancelled.status, JobStatus::Cancelled));
-        pg::cleanup_user(exec, &user);
-    }) else {
+        Box::pin(async move {
+            let user = pg::unique_tag("pg-jobs");
+            pg::seed_user(exec, &user, 1_000).await;
+            let job = preferences::request_export_with(exec, &user, 1_100)
+                .await
+                .expect("export job on pg");
+            assert!(matches!(job.status, JobStatus::Queued));
+            let fetched = preferences::job_with(exec, &job.id)
+                .await
+                .expect("job row")
+                .expect("job exists");
+            assert_eq!(fetched.kind, JobKind::Export);
+            let cancelled = preferences::cancel_with(exec, &job.id, &user, 1_200)
+                .await
+                .expect("cancel on pg");
+            assert!(matches!(cancelled.status, JobStatus::Cancelled));
+            pg::cleanup_user(exec, &user).await;
+        })
+    })
+    .await
+    else {
         return;
     };
 }

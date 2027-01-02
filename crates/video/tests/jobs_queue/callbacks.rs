@@ -3,11 +3,12 @@
 
 use super::*;
 
-#[test]
-fn callback_state_transitions() {
+#[tokio::test]
+async fn callback_state_transitions() {
     let store = store("callback");
     let job = store
         .submit_job(&bytes_of("cb"), "tester", Some("http://127.0.0.1:1/cb"))
+        .await
         .unwrap()
         .job;
     assert_eq!(job.callback_state, CallbackState::Pending);
@@ -15,14 +16,16 @@ fn callback_state_transitions() {
     // 转码成功才武装回调
     store
         .succeed_job(&job.job_id, &ingested(&job.job_id))
+        .await
         .unwrap();
 
     // 限流：不烧次数，只推后时间
-    let before = store.job(&job.job_id).unwrap().unwrap();
+    let before = store.job(&job.job_id).await.unwrap().unwrap();
     store
         .record_callback(&job.job_id, &Delivery::Throttled)
+        .await
         .unwrap();
-    let after = store.job(&job.job_id).unwrap().unwrap();
+    let after = store.job(&job.job_id).await.unwrap().unwrap();
     assert_eq!(after.callback_state, CallbackState::Pending);
     assert_eq!(after.callback_attempts, before.callback_attempts);
     assert!(after.callback_next_retry_at > now());
@@ -34,8 +37,9 @@ fn callback_state_transitions() {
                 &job.job_id,
                 &Delivery::Retryable("callback returned 500".to_string()),
             )
+            .await
             .unwrap();
-        let row = store.job(&job.job_id).unwrap().unwrap();
+        let row = store.job(&job.job_id).await.unwrap().unwrap();
         assert_eq!(row.callback_attempts, attempt);
         let expected = if attempt >= MAX_JOB_ATTEMPTS {
             CallbackState::Failed
@@ -48,18 +52,21 @@ fn callback_state_transitions() {
     // 4xx：对端明确拒绝，一次就停
     let other = store
         .submit_job(&bytes_of("cb2"), "tester", Some("http://127.0.0.1:1/cb"))
+        .await
         .unwrap()
         .job;
     store
         .succeed_job(&other.job_id, &ingested(&other.job_id))
+        .await
         .unwrap();
     store
         .record_callback(
             &other.job_id,
             &Delivery::Permanent("callback rejected with 403".to_string()),
         )
+        .await
         .unwrap();
-    let row = store.job(&other.job_id).unwrap().unwrap();
+    let row = store.job(&other.job_id).await.unwrap().unwrap();
     assert_eq!(row.callback_state, CallbackState::Failed);
     assert_eq!(row.callback_attempts, 0);
     assert!(row
@@ -69,7 +76,7 @@ fn callback_state_transitions() {
         .contains("rejected with 403"));
 
     // 到点筛选：两个都进终态了 → 一条都不该再发
-    let due = store.due_callbacks(now() + 10_000_000, 8).unwrap();
+    let due = store.due_callbacks(now() + 10_000_000, 8).await.unwrap();
     assert!(
         due.iter().all(|j| j.job_id != job.job_id),
         "回调次数用尽后不能再发"
@@ -82,18 +89,20 @@ fn callback_state_transitions() {
     // 第三个作业：刚成功、没重试过 → 立刻到点
     let fresh = store
         .submit_job(&bytes_of("cb3"), "tester", Some("http://127.0.0.1:1/cb"))
+        .await
         .unwrap()
         .job;
     store
         .succeed_job(&fresh.job_id, &ingested(&fresh.job_id))
+        .await
         .unwrap();
-    let due = store.due_callbacks(now(), 8).unwrap();
+    let due = store.due_callbacks(now(), 8).await.unwrap();
     assert!(due.iter().any(|j| j.job_id == fresh.job_id));
     assert_eq!(due[0].callback_state, CallbackState::Pending);
 }
 
-#[test]
-fn retryable_failure_does_not_fire_a_preterminal_callback() {
+#[tokio::test]
+async fn retryable_failure_does_not_fire_a_preterminal_callback() {
     let store = store("preterminal-callback");
     let job = store
         .submit_job(
@@ -101,6 +110,7 @@ fn retryable_failure_does_not_fire_a_preterminal_callback() {
             "tester",
             Some("http://127.0.0.1:1/cb"),
         )
+        .await
         .unwrap()
         .job;
     assert_eq!(job.callback_state, CallbackState::Pending);
@@ -111,9 +121,10 @@ fn retryable_failure_does_not_fire_a_preterminal_callback() {
             &job.job_id,
             &JobFailure::retryable("ffmpeg crashed".to_string()),
         )
+        .await
         .unwrap();
     assert_eq!(retrying.state, JobState::Pending);
-    let due = store.due_callbacks(now() + 10_000_000, 8).unwrap();
+    let due = store.due_callbacks(now() + 10_000_000, 8).await.unwrap();
     assert!(
         due.iter().all(|j| j.job_id != job.job_id),
         "重试中的作业不能发终态回调"
@@ -125,31 +136,35 @@ fn retryable_failure_does_not_fire_a_preterminal_callback() {
             &job.job_id,
             &JobFailure::permanent("unsupported codec".to_string()),
         )
+        .await
         .unwrap();
     assert_eq!(failed.state, JobState::Failed);
-    let due = store.due_callbacks(now() + 10_000_000, 8).unwrap();
+    let due = store.due_callbacks(now() + 10_000_000, 8).await.unwrap();
     assert!(due.iter().any(|j| j.job_id == job.job_id));
 }
 
-#[test]
-fn manual_requeue_rearms_the_callback() {
+#[tokio::test]
+async fn manual_requeue_rearms_the_callback() {
     let store = store("rearm");
     let job = store
         .submit_job(&bytes_of("rearm"), "tester", Some("http://127.0.0.1:1/cb"))
+        .await
         .unwrap()
         .job;
     store
         .succeed_job(&job.job_id, &ingested(&job.job_id))
+        .await
         .unwrap();
     store
         .record_callback(
             &job.job_id,
             &Delivery::Permanent("callback rejected with 500".to_string()),
         )
+        .await
         .unwrap();
     // 回调终态但作业成功 → requeue 只认 failed 作业，这里应当拒绝（作业本身是好的）
-    assert!(store.requeue_job(&job.job_id).unwrap().is_none());
-    let row = store.job(&job.job_id).unwrap().unwrap();
+    assert!(store.requeue_job(&job.job_id).await.unwrap().is_none());
+    let row = store.job(&job.job_id).await.unwrap().unwrap();
     assert_eq!(row.state, JobState::Succeeded, "回调坏不影响'可播'这件事");
 }
 

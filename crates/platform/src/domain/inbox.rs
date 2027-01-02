@@ -33,7 +33,7 @@ pub struct Notification {
 }
 
 impl Platform {
-    pub(crate) fn notifications(
+    pub(crate) async fn notifications(
         &self,
         user: &str,
         before_seq: Option<i64>,
@@ -42,7 +42,7 @@ impl Platform {
         let limit = limit.clamp(1, MAX_PAGE);
         let before = before_seq.unwrap_or(i64::MAX);
         let c = self.db().acquire();
-        let mut rows = page(&c, user, before, limit + 1)?;
+        let mut rows = page(&c, user, before, limit + 1).await?;
         let has_more = rows.len() as i64 > limit;
         if has_more {
             rows.pop();
@@ -51,13 +51,13 @@ impl Platform {
         Ok((rows, next, has_more))
     }
 
-    pub(crate) fn unread_notifications(&self, user: &str) -> Result<i64> {
+    pub(crate) async fn unread_notifications(&self, user: &str) -> Result<i64> {
         let c = self.db().acquire();
-        unread(&c, user)
+        unread(&c, user).await
     }
 
     /// 已读只能推进到 `up_to_seq`（含），或者按 id 列表。两者都限定本人。
-    pub(crate) fn mark_notifications_read(
+    pub(crate) async fn mark_notifications_read(
         &self,
         user: &str,
         up_to_seq: Option<i64>,
@@ -73,11 +73,11 @@ impl Platform {
         let c = self.db().acquire();
         let mut changed = 0usize;
         if let Some(up_to) = up_to_seq {
-            changed += mark_up_to(&c, user, up_to, now)?;
+            changed += mark_up_to(&c, user, up_to, now).await?;
         }
         for id in ids {
             let id = crate::validate::id(id)?;
-            changed += mark_id(&c, user, id, now)?;
+            changed += mark_id(&c, user, id, now).await?;
         }
         Ok(changed)
     }

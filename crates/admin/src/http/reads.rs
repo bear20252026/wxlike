@@ -10,7 +10,6 @@ use crate::accounts::OpLogQuery;
 use crate::auth::AdminAuth;
 use crate::auth::OPS;
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use crate::read::{AuditFilter, AuditQuery, ListFilter, ReportFilter, ReportQuery, TicketRow};
 
 use super::Shared;
@@ -19,7 +18,7 @@ pub(super) async fn stats(
     State(app): State<Shared>,
     _incoming: AdminAuth,
 ) -> Result<Json<serde_json::Value>> {
-    let stats = offload(move || app.read.stats().map_err(AdminError::from)).await?;
+    let stats = app.read.stats().await.map_err(AdminError::from)?;
     Ok(Json(to_value(stats)?))
 }
 
@@ -28,11 +27,8 @@ pub(super) async fn users(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.users(&filter).map_err(AdminError::from)
-    })
-    .await?;
+    let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
+    let page = app.read.users(&filter).await.map_err(AdminError::from)?;
     Ok(Json(to_value(page)?))
 }
 
@@ -41,11 +37,8 @@ pub(super) async fn groups(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.groups(&filter).map_err(AdminError::from)
-    })
-    .await?;
+    let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
+    let page = app.read.groups(&filter).await.map_err(AdminError::from)?;
     Ok(Json(to_value(page)?))
 }
 
@@ -55,20 +48,17 @@ pub(super) async fn audit(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let filter = AuditFilter::new(AuditQuery {
-            actor: qstr(&q, "q_actor").or_else(|| qstr(&q, "actor")),
-            command: qstr(&q, "command"),
-            action: qstr(&q, "action"),
-            target: qstr(&q, "target"),
-            from: qint(&q, "from")?,
-            to: qint(&q, "to")?,
-            limit: qusize(&q, "limit")?,
-            offset: qint(&q, "offset")?,
-        })?;
-        app.read.audit(&filter).map_err(AdminError::from)
-    })
-    .await?;
+    let filter = AuditFilter::new(AuditQuery {
+        actor: qstr(&q, "q_actor").or_else(|| qstr(&q, "actor")),
+        command: qstr(&q, "command"),
+        action: qstr(&q, "action"),
+        target: qstr(&q, "target"),
+        from: qint(&q, "from")?,
+        to: qint(&q, "to")?,
+        limit: qusize(&q, "limit")?,
+        offset: qint(&q, "offset")?,
+    })?;
+    let page = app.read.audit(&filter).await.map_err(AdminError::from)?;
     Ok(Json(to_value(page)?))
 }
 
@@ -77,30 +67,25 @@ pub(super) async fn reports(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let state = qstr(&q, "state");
-        let open_only = match qbool(&q, "open_only")? {
-            // 没指定状态就默认只看未终结：这是处置队列，不是归档浏览器
-            Some(v) => v,
-            None => state.is_none(),
-        };
-        let filter = ReportFilter::new(ReportQuery {
-            state,
-            handler: qstr(&q, "handler"),
-            target_id: qstr(&q, "target_id"),
-            reporter: qstr(&q, "reporter"),
-            open_only: Some(open_only),
-            limit: qusize(&q, "limit")?,
-            offset: qint(&q, "offset")?,
-        })?;
-        let mut page = app.read.reports(&filter).map_err(AdminError::from)?;
-        let now = crate::read::now_ms() as u64;
-        for row in &mut page.rows {
-            row.overdue = row.ticket.is_overdue(now, app.cfg.report_sla_ms);
-        }
-        Ok(page)
-    })
-    .await?;
+    let state = qstr(&q, "state");
+    let open_only = match qbool(&q, "open_only")? {
+        Some(v) => v,
+        None => state.is_none(),
+    };
+    let filter = ReportFilter::new(ReportQuery {
+        state,
+        handler: qstr(&q, "handler"),
+        target_id: qstr(&q, "target_id"),
+        reporter: qstr(&q, "reporter"),
+        open_only: Some(open_only),
+        limit: qusize(&q, "limit")?,
+        offset: qint(&q, "offset")?,
+    })?;
+    let mut page = app.read.reports(&filter).await.map_err(AdminError::from)?;
+    let now = crate::read::now_ms() as u64;
+    for row in &mut page.rows {
+        row.overdue = row.ticket.is_overdue(now, app.cfg.report_sla_ms);
+    }
     Ok(Json(to_value(page)?))
 }
 
@@ -109,21 +94,19 @@ pub(super) async fn read_one_report(
     _incoming: AdminAuth,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    let row = offload(move || {
-        let target = crate::target::check_target(&id)?;
-        let ticket = app
-            .read
-            .report(&target)
-            .map_err(AdminError::from)?
-            .ok_or(AdminError::NotFound)?;
-        let now = crate::read::now_ms() as u64;
-        Ok(TicketRow {
-            id: ticket.id.clone(),
-            overdue: ticket.is_overdue(now, app.cfg.report_sla_ms),
-            ticket,
-        })
-    })
-    .await?;
+    let target = crate::target::check_target(&id)?;
+    let ticket = app
+        .read
+        .report(&target)
+        .await
+        .map_err(AdminError::from)?
+        .ok_or(AdminError::NotFound)?;
+    let now = crate::read::now_ms() as u64;
+    let row = TicketRow {
+        id: ticket.id.clone(),
+        overdue: ticket.is_overdue(now, app.cfg.report_sla_ms),
+        ticket,
+    };
     Ok(Json(to_value(row)?))
 }
 
@@ -132,11 +115,12 @@ pub(super) async fn moderation(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
-        app.read.moderation(&filter).map_err(AdminError::from)
-    })
-    .await?;
+    let filter = ListFilter::new(qstr(&q, "q"), qusize(&q, "limit")?, qint(&q, "offset")?);
+    let page = app
+        .read
+        .moderation(&filter)
+        .await
+        .map_err(AdminError::from)?;
     Ok(Json(to_value(page)?))
 }
 
@@ -145,18 +129,15 @@ pub(super) async fn oplog(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let query = OpLogQuery {
-            actor: qstr(&q, "actor"),
-            op: qstr(&q, "op"),
-            status: qstr(&q, "status"),
-            from: qint(&q, "from")?,
-            limit: qusize(&q, "limit")?,
-            offset: qint(&q, "offset")?,
-        };
-        app.accounts.ops(&query)
-    })
-    .await?;
+    let query = OpLogQuery {
+        actor: qstr(&q, "actor"),
+        op: qstr(&q, "op"),
+        status: qstr(&q, "status"),
+        from: qint(&q, "from")?,
+        limit: qusize(&q, "limit")?,
+        offset: qint(&q, "offset")?,
+    };
+    let page = app.accounts.ops(&query).await?;
     Ok(Json(to_value(page)?))
 }
 
@@ -244,8 +225,8 @@ fn qbool(q: &HashMap<String, String>, key: &str) -> Result<Option<bool>> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn query_parsers_reject_garbage_with_the_expected_shape() {
+    #[tokio::test]
+    async fn query_parsers_reject_garbage_with_the_expected_shape() {
         let mut q = HashMap::new();
         q.insert("from".to_string(), "2026-10-20".to_string());
         let err = qint(&q, "from").unwrap_err();

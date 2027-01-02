@@ -57,8 +57,9 @@ pub struct StaticBearer {
     pub user_id: String,
 }
 
+#[async_trait::async_trait]
 impl SessionResolver for StaticBearer {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
         // 令牌已由共享的 `wxlike_api::bearer_token`（底层 `wxlike_types::Bearer`）
         // 解析；这里只做常量时间比对，避免计时侧信道。
         if constant_time_eq(token.as_bytes(), self.token.as_bytes()) {
@@ -166,6 +167,7 @@ async fn start_upload(
     let session = state
         .service
         .upload_start(&auth.0, body.0)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::CREATED, Json(session)))
 }
@@ -175,7 +177,7 @@ async fn upload_status(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
-    map(state.service.upload_status(&auth.0, &id))
+    map(state.service.upload_status(&auth.0, &id).await)
 }
 
 #[derive(Deserialize)]
@@ -196,7 +198,8 @@ async fn upload_chunk(
         .and_then(|value| value.to_str().ok());
     map(state
         .service
-        .upload_chunk(&auth.0, &id, query.offset, &body, declared))
+        .upload_chunk(&auth.0, &id, query.offset, &body, declared)
+        .await)
 }
 
 #[derive(Deserialize)]
@@ -220,13 +223,15 @@ async fn complete_upload(
     let purpose = state
         .service
         .upload_status(&auth.0, &id)
+        .await
         .map_err(map_err)?
         .purpose;
     validate_voice_upload_meta(purpose, body.0.duration_ms, body.0.waveform.as_deref())
         .map_err(map_err)?;
     map(state
         .service
-        .upload_complete(&auth.0, &id, body.0.digest.as_deref()))
+        .upload_complete(&auth.0, &id, body.0.digest.as_deref())
+        .await)
 }
 
 async fn cancel_upload(
@@ -234,7 +239,7 @@ async fn cancel_upload(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
-    map(state.service.upload_cancel(&auth.0, &id))
+    map(state.service.upload_cancel(&auth.0, &id).await)
 }
 
 async fn authorize_download(
@@ -242,7 +247,7 @@ async fn authorize_download(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::access::SignedAccess>, wxlike_api::ApiError> {
-    map(state.service.download_authorize(&auth.0, &id))
+    map(state.service.download_authorize(&auth.0, &id).await)
 }
 
 #[derive(Serialize)]
@@ -258,6 +263,7 @@ async fn revoke_access(
     let epoch = state
         .service
         .revoke_object_access(&auth.0, &id)
+        .await
         .map_err(map_err)?;
     Ok(Json(EpochView { epoch }))
 }
@@ -277,8 +283,8 @@ async fn download(
     headers: HeaderMap,
 ) -> std::result::Result<Response, wxlike_api::ApiError> {
     ids::validate_object_id(&id).map_err(map_err)?;
-    let caller = optional_user_caller(&state, &headers)?;
-    let object = resolve_download(&state, &id, &query, caller.as_deref())?;
+    let caller = optional_user_caller(&state, &headers).await?;
+    let object = resolve_download(&state, &id, &query, caller.as_deref()).await?;
     let range = parse_range(
         headers.get(RANGE).and_then(|v| v.to_str().ok()),
         object.size,
@@ -292,14 +298,14 @@ async fn download(
 /// - 无头/非法 Bearer、`Ok(None)`、Admin 受众 → `None`（匿名 caller，绝不降级成某个用户）；
 /// - resolver 后端故障 → 503，**不**降级成匿名（fail-closed：存储/会话故障时不能把
 ///   私有对象当公开分享放行）。
-fn optional_user_caller(
+async fn optional_user_caller(
     state: &AppState,
     headers: &HeaderMap,
 ) -> std::result::Result<Option<String>, wxlike_api::ApiError> {
     let Some(token) = wxlike_api::bearer_token(headers) else {
         return Ok(None);
     };
-    match state.resolver.resolve(token) {
+    match state.resolver.resolve(token).await {
         Ok(Some(info)) if info.audience == ApiAudience::User => Ok(Some(info.user_id)),
         Ok(_) => Ok(None),
         Err(AuthError::Backend(_)) => Err(wxlike_api::ApiError::unavailable(
@@ -308,14 +314,18 @@ fn optional_user_caller(
     }
 }
 
-fn resolve_download(
+async fn resolve_download(
     state: &AppState,
     object_id: &str,
     query: &DownloadQuery,
     caller: Option<&str>,
 ) -> std::result::Result<crate::model::ObjectRecord, wxlike_api::ApiError> {
     if let Some(token) = query.share.as_deref().filter(|value| !value.is_empty()) {
-        return state.service.resolve_share(token, caller).map_err(map_err);
+        return state
+            .service
+            .resolve_share(token, caller)
+            .await
+            .map_err(map_err);
     }
     let (Some(exp), Some(epoch), Some(sig)) = (query.exp, query.epoch, query.sig.as_deref()) else {
         return Err(MediaError::Unauthorized.into_api());
@@ -323,6 +333,7 @@ fn resolve_download(
     state
         .service
         .verify_signed(object_id, exp, epoch, sig, crate::db::now_ms())
+        .await
         .map_err(map_err)
 }
 
@@ -362,7 +373,8 @@ async fn stream_object(
 ) -> MediaResult<Response> {
     let file = state
         .service
-        .open_object(object_id)?
+        .open_object(object_id)
+        .await?
         .ok_or(MediaError::NotFound)?;
     let mut file = tokio::fs::File::from_std(file);
     let (status, start, len) = match range {
@@ -424,7 +436,7 @@ async fn list_files(
     auth: Principal,
     Query(query): Query<FileListQuery>,
 ) -> std::result::Result<Json<FilePage>, wxlike_api::ApiError> {
-    map(state.service.list_files(&auth.0, query))
+    map(state.service.list_files(&auth.0, query).await)
 }
 
 #[derive(Deserialize)]
@@ -442,8 +454,8 @@ async fn patch_file(
     body: Json<FilePatch>,
 ) -> std::result::Result<Json<crate::model::FileItem>, wxlike_api::ApiError> {
     let item = match (body.0.name, body.0.folder) {
-        (Some(name), _) => state.service.rename_file(&auth.0, &id, &name),
-        (None, Some(folder)) => state.service.move_file(&auth.0, &id, &folder),
+        (Some(name), _) => state.service.rename_file(&auth.0, &id, &name).await,
+        (None, Some(folder)) => state.service.move_file(&auth.0, &id, &folder).await,
         (None, None) => Err(MediaError::bad("name or folder is required")),
     };
     map(item)
@@ -454,7 +466,11 @@ async fn trash_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.trash_file(&auth.0, &id).map_err(map_err)?;
+    state
+        .service
+        .trash_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -463,7 +479,11 @@ async fn restore_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.restore_file(&auth.0, &id).map_err(map_err)?;
+    state
+        .service
+        .restore_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -472,7 +492,11 @@ async fn purge_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.purge_file(&auth.0, &id).map_err(map_err)?;
+    state
+        .service
+        .purge_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -494,6 +518,7 @@ async fn create_share(
     let grant = state
         .service
         .create_share(&auth.0, &id, ttl, body.0.audience)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::CREATED, Json(grant)))
 }
@@ -503,7 +528,11 @@ async fn revoke_share(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.revoke_share(&auth.0, &id).map_err(map_err)?;
+    state
+        .service
+        .revoke_share(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -521,6 +550,7 @@ async fn submit_job(
     let job = state
         .service
         .submit_job(&auth.0, &body.0.object_id, body.0.preset)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
@@ -530,7 +560,7 @@ async fn job_status(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
-    map(state.service.job_status(&auth.0, &id))
+    map(state.service.job_status(&auth.0, &id).await)
 }
 
 async fn cancel_job(
@@ -538,7 +568,7 @@ async fn cancel_job(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
-    map(state.service.cancel_job(&auth.0, &id))
+    map(state.service.cancel_job(&auth.0, &id).await)
 }
 
 #[derive(Deserialize)]
@@ -557,41 +587,37 @@ async fn export_backup(
     let summary = state
         .service
         .export_backup(&auth.0, &body.0.device_id, encryption)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
-/// ADR-28 (#122): the plan walks every owned object with store stats and the
-/// snapshot port — blocking work that must never run on the async runtime.
+/// The plan walks owned objects through the native async store/DB port; no
+/// blocking offload remains on this path.
 async fn plan_backup(
     State(state): State<AppState>,
     auth: Principal,
     body: Json<ExportBody>,
 ) -> std::result::Result<Json<BackupPlan>, wxlike_api::ApiError> {
     let encryption = body.0.encryption.unwrap_or_else(EncryptionMeta::plaintext);
-    let service = Arc::clone(&state.service);
-    let user = auth.0;
-    let device = body.0.device_id;
-    let plan =
-        tokio::task::spawn_blocking(move || service.plan_backup_export(&user, &device, encryption))
-            .await
-            .map_err(|_| MediaError::internal("backup plan task panicked"))?
-            .map_err(map_err)?;
+    let plan = state
+        .service
+        .plan_backup_export(&auth.0, &body.0.device_id, encryption)
+        .await
+        .map_err(map_err)?;
     Ok(Json(plan))
 }
 
-/// ADR-28 (#122): rollback is multi-statement SQL plus physical GC; offload
-/// it to the blocking pool like every other durable media mutation here.
+/// Rollback is multi-statement SQL plus physical GC over the native async port.
 async fn rollback_backup(
     State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<RollbackOutcome>, wxlike_api::ApiError> {
-    let service = Arc::clone(&state.service);
-    let user = auth.0;
-    let outcome = tokio::task::spawn_blocking(move || service.rollback_backup_import(&user, &id))
+    let outcome = state
+        .service
+        .rollback_backup_import(&auth.0, &id)
         .await
-        .map_err(|_| MediaError::internal("rollback task panicked"))?
         .map_err(map_err)?;
     Ok(Json(outcome))
 }
@@ -604,6 +630,7 @@ async fn download_backup(
     let path = state
         .service
         .backup_package(&auth.0, &id)
+        .await
         .map_err(map_err)?;
     let file = std::fs::File::open(path).map_err(|err| MediaError::Io(err).into_api())?;
     let stream = ReaderStream::new(tokio::fs::File::from_std(file));
@@ -630,15 +657,11 @@ async fn verify_backup(
     auth: Principal,
     body: Json<BackupObjectBody>,
 ) -> std::result::Result<Json<BackupSummary>, wxlike_api::ApiError> {
-    // 整包读取 + 摘要校验是重同步 IO，放到 blocking 池，避免阻塞 Tokio worker。
-    let service = state.service.clone();
-    let user_id = auth.0;
-    let object_id = body.0.object_id;
-    let summary =
-        tokio::task::spawn_blocking(move || service.verify_backup_object(&user_id, &object_id))
-            .await
-            .map_err(|err| MediaError::internal(format!("verify task panicked: {err}")).into_api())?
-            .map_err(map_err)?;
+    let summary = state
+        .service
+        .verify_backup_object(&auth.0, &body.0.object_id)
+        .await
+        .map_err(map_err)?;
     Ok(Json(summary))
 }
 
@@ -653,17 +676,11 @@ async fn import_backup(
     auth: Principal,
     body: Json<ImportBody>,
 ) -> std::result::Result<Json<ImportOutcome>, wxlike_api::ApiError> {
-    // 暂存拷贝 + 两阶段导入是重同步 IO/DB，放到 blocking 池，避免阻塞 Tokio。
-    let service = state.service.clone();
-    let user_id = auth.0;
-    let device_id = body.0.device_id;
-    let object_id = body.0.object_id;
-    let outcome = tokio::task::spawn_blocking(move || {
-        service.import_backup_object(&user_id, &device_id, &object_id)
-    })
-    .await
-    .map_err(|err| MediaError::internal(format!("import task panicked: {err}")).into_api())?
-    .map_err(map_err)?;
+    let outcome = state
+        .service
+        .import_backup_object(&auth.0, &body.0.device_id, &body.0.object_id)
+        .await
+        .map_err(map_err)?;
     Ok(Json(outcome))
 }
 
@@ -678,22 +695,19 @@ async fn restore_backup_keys(
     Path(id): Path<String>,
     body: Json<KeysBody>,
 ) -> std::result::Result<Json<KeyRestore>, wxlike_api::ApiError> {
-    // 暂存拷贝 + 密钥恢复 + 临时文件清理都是同步 IO/DB，整体放到 blocking 池。
-    let service = state.service.clone();
     let user_id = auth.0;
     let object_id = body.0.object_id;
-    let key_ref = tokio::task::spawn_blocking(move || {
-        let path = service.stage_backup_object(&user_id, &object_id)?;
-        let result = service.restore_backup_keys(&user_id, &id, &path);
-        // 暂存文件清理是 best-effort：删除失败不改变恢复结果，残留交给缓存回收。
-        if let Err(err) = std::fs::remove_file(&path) {
-            tracing::debug!(error = %err, "恢复备份后清理暂存文件失败");
-        }
-        result
-    })
-    .await
-    .map_err(|err| MediaError::internal(format!("restore task panicked: {err}")).into_api())?
-    .map_err(map_err)?;
+    let path = state
+        .service
+        .stage_backup_object(&user_id, &object_id)
+        .await
+        .map_err(map_err)?;
+    let key_ref = state
+        .service
+        .restore_backup_keys(&user_id, &id, &path)
+        .map_err(map_err)?;
+    // 暂存文件清理是 best-effort：删除失败不改变恢复结果，残留交给缓存回收。
+    std::fs::remove_file(&path).ok();
     Ok(Json(KeyRestore { key_ref }))
 }
 
@@ -713,18 +727,11 @@ async fn cache_plan(
     auth: Principal,
     body: Json<CachePlanBody>,
 ) -> std::result::Result<Json<CachePlan>, wxlike_api::ApiError> {
-    // 候选分类含 DB/存储探测与文件元数据，放到 blocking 池避免阻塞 Tokio。
-    let service = state.service.clone();
-    let user_id = auth.0;
-    let budget_bytes = body.0.budget_bytes;
-    let candidates = body.0.candidates;
-    let plan =
-        tokio::task::spawn_blocking(move || service.plan_cache(&user_id, budget_bytes, candidates))
-            .await
-            .map_err(|err| {
-                MediaError::internal(format!("cache plan task panicked: {err}")).into_api()
-            })?
-            .map_err(map_err)?;
+    let plan = state
+        .service
+        .plan_cache(&auth.0, body.0.budget_bytes, body.0.candidates)
+        .await
+        .map_err(map_err)?;
     Ok(Json(plan))
 }
 
@@ -738,18 +745,11 @@ async fn cache_execute(
     auth: Principal,
     body: Json<CachePlan>,
 ) -> std::result::Result<Json<CacheExecute>, wxlike_api::ApiError> {
-    // 客户端提交的 CachePlan 不可信；执行端逐条做 key/对象归属/就绪复核，
-    // 且文件删除是同步 IO，放到 blocking 池，避免阻塞 Tokio worker。
-    let service = state.service.clone();
-    let user_id = auth.0;
-    let plan = body.0;
-    let freed_bytes =
-        tokio::task::spawn_blocking(move || service.execute_cache_plan(&user_id, &plan))
-            .await
-            .map_err(|err| {
-                MediaError::internal(format!("cache execute task panicked: {err}")).into_api()
-            })?
-            .map_err(map_err)?;
+    let freed_bytes = state
+        .service
+        .execute_cache_plan(&auth.0, &body.0)
+        .await
+        .map_err(map_err)?;
     Ok(Json(CacheExecute { freed_bytes }))
 }
 

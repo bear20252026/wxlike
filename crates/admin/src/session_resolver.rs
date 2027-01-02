@@ -29,8 +29,9 @@ impl AdminAccountSessions {
     }
 }
 
+#[async_trait::async_trait]
 impl SessionResolver for AdminAccountSessions {
-    fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
+    async fn resolve(&self, token: &str) -> Result<Option<SessionInfo>, AuthError> {
         if token.is_empty() {
             return Ok(None);
         }
@@ -42,7 +43,7 @@ impl SessionResolver for AdminAccountSessions {
                 audience: Audience::Admin,
             }));
         }
-        match self.accounts.session(token) {
+        match self.accounts.session(token).await {
             Ok(Some(session)) => Ok(Some(SessionInfo {
                 user_id: session.account_id,
                 audience: Audience::Admin,

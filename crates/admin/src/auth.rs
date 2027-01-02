@@ -205,13 +205,12 @@ impl AdminAuth {
     }
 }
 
-/// 凭据 → 身份。同步版本：给已经在 blocking 上下文里的调用点用
-/// （`crate::g14` 的老准入助手就走在这一条上）。
-pub fn authenticate(app: &App, credential: Option<&str>) -> Result<AdminAuth> {
+/// 凭据 → 身份。
+pub async fn authenticate(app: &App, credential: Option<&str>) -> Result<AdminAuth> {
     let Some(presented) = credential else {
         return Err(AdminError::Unauthorized);
     };
-    let session = app.accounts().session(presented)?;
+    let session = app.accounts().session(presented).await?;
     let audience = audience_of(presented, &app.config().token, session.is_some());
     require_admin_audience(audience, &app.config().audience)?;
     Ok(AdminAuth {
@@ -234,11 +233,11 @@ pub async fn from_parts(
     if let Some(incoming) = parts.extensions.get::<AdminAuth>() {
         return Ok(incoming.clone());
     }
-    // 头解析是纯内存操作，留在 async 上下文里；会碰 SQLite 的那一段进池。
+    // 头解析是纯内存操作，留在 async 上下文里；会话查询走原生 async 端口。
     let Some(credential) = bearer(&parts.headers).map(str::to_owned) else {
         return Err(AdminError::Unauthorized);
     };
-    admission_in_blocking_pool(state.clone(), credential).await
+    admission(state.clone(), credential).await
 }
 
 impl FromRequestParts<Arc<App>> for AdminAuth {
@@ -265,20 +264,9 @@ impl FromRequestParts<crate::http::AdminSessionState> for AdminAuth {
     }
 }
 
-/// [`authenticate`] 的 blocking 池版本。
-///
-/// `JoinError`（池里的任务 panic 或被取消）一律**拒绝**并留日志：
-/// 认证结论不可信时没有任何一条路径应该继续往下走。
-async fn admission_in_blocking_pool(app: Arc<App>, credential: String) -> Result<AdminAuth> {
-    let ran =
-        tokio::task::spawn_blocking(move || authenticate(app.as_ref(), Some(&credential))).await;
-    match ran {
-        Ok(result) => result,
-        Err(err) => {
-            tracing::error!(%err, "管理面准入任务异常结束（blocking 池 panic 或被取消）");
-            Err(AdminError::Admission)
-        }
-    }
+/// 准入判定：直接走原生 async 存储端口，不再进阻塞池。
+async fn admission(app: Arc<App>, credential: String) -> Result<AdminAuth> {
+    authenticate(app.as_ref(), Some(&credential)).await
 }
 
 /// 管理面**不需要后台凭据**的精确路径。每一条都要写清"为什么可以不认证"：
@@ -641,7 +629,7 @@ impl StepUp {
     ///
     /// `session_key` 把窗口绑定到**当前会话**（平台 sid；本地回退为
     /// `local:<account_id>`），同一账号的其它会话不能继承（#654 HIGH 7）。
-    pub fn verify(
+    pub async fn verify(
         &self,
         accounts: &AccountStore,
         actor: &str,
@@ -653,15 +641,18 @@ impl StepUp {
                 "敏感操作需要动态码：请求体带 {\"code\":\"6位数字\"}".into(),
             ));
         }
-        accounts.verify_second_factor(actor, code.trim())?;
+        accounts.verify_second_factor(actor, code.trim()).await?;
         let now = now_ms();
-        self.store.lock().execute(
-            "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+        self.store
+            .conn()
+            .execute(
+                "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
              VALUES (?1, ?2, ?3, 'totp') \
              ON CONFLICT(account_id) DO UPDATE SET session_key = excluded.session_key, \
              verified_at_ms = excluded.verified_at_ms, method = excluded.method",
-            wxlike_sqlstore::params![actor, session_key, now],
-        )?;
+                wxlike_sqlstore::params![actor, session_key, now],
+            )
+            .await?;
         Ok(StepUpState {
             actor: actor.to_string(),
             verified_at_ms: now,
@@ -672,14 +663,15 @@ impl StepUp {
     }
 
     /// 当前窗口（可能已过期，过期由 [`StepUp::require`] 判定）。
-    pub fn state(&self, actor: &str) -> Result<Option<StepUpState>> {
-        let conn = self.store.lock();
+    pub async fn state(&self, actor: &str) -> Result<Option<StepUpState>> {
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT verified_at_ms, method FROM g14_stepup WHERE account_id = ?1",
                 [actor],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
+            .await
             .ok();
         Ok(row.map(|(verified_at_ms, method)| StepUpState {
             actor: actor.to_string(),
@@ -691,11 +683,11 @@ impl StepUp {
     }
 
     /// 敏感动作的闸门。过期消息要说清"还剩多久 / 怎么续"。
-    pub fn require(&self, actor: &str, action: Action) -> Result<()> {
+    pub async fn require(&self, actor: &str, action: Action) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
-        let Some(state) = self.state(actor)? else {
+        let Some(state) = self.state(actor).await? else {
             return Err(AdminError::MfaRequired(format!(
                 "{} 是敏感动作，需要先做步进验证：POST /api/g14/session/stepup {{\"code\":\"…\"}}\
                  （窗口 {} 分钟）",
@@ -717,17 +709,23 @@ impl StepUp {
     /// 匹配）且未过期。与按账号的 [`StepUp::require`] 不同，它拒绝"同账号另一会话
     /// 继承窗口"（#654 HIGH 7：旧实现只按 account_id 查，会话 A 验过的码在会话 B
     /// 直接放行）。非敏感动作直接放行。
-    pub fn require_session(&self, actor: &str, session_key: &str, action: Action) -> Result<()> {
+    pub async fn require_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+        action: Action,
+    ) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT session_key, verified_at_ms FROM g14_stepup WHERE account_id = ?1",
                 [actor],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )
+            .await
             .optional()?;
         let Some((stored_key, verified_at_ms)) = row else {
             return Err(AdminError::MfaRequired(format!(
@@ -750,8 +748,12 @@ impl StepUp {
     }
 
     /// 会话维度的窗口状态（GET stepup 用）：只返回绑定到该会话的窗口。
-    pub fn state_for_session(&self, actor: &str, session_key: &str) -> Result<Option<StepUpState>> {
-        let conn = self.store.lock();
+    pub async fn state_for_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+    ) -> Result<Option<StepUpState>> {
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT verified_at_ms, method FROM g14_stepup \
@@ -759,6 +761,7 @@ impl StepUp {
                 wxlike_sqlstore::params![actor, session_key],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
+            .await
             .optional()?;
         Ok(row.map(|(verified_at_ms, method)| StepUpState {
             actor: actor.to_string(),
@@ -774,8 +777,8 @@ impl StepUp {
 mod tests {
     use super::*;
 
-    #[test]
-    fn end_user_tokens_are_refused_with_a_different_reason_than_bad_tokens() {
+    #[tokio::test]
+    async fn end_user_tokens_are_refused_with_a_different_reason_than_bad_tokens() {
         assert_eq!(
             audience_of("wxu_abc", "ops-secret", false),
             Audience::EndUser
@@ -816,8 +819,8 @@ mod tests {
         assert!(body.contains("admin"), "{body}");
     }
 
-    #[test]
-    fn read_only_role_cannot_write_anything() {
+    #[tokio::test]
+    async fn read_only_role_cannot_write_anything() {
         for resource in Resource::ALL {
             assert!(
                 permits(Role::Viewer, *resource, Action::Read) || *resource == Resource::Privacy
@@ -833,8 +836,8 @@ mod tests {
         assert!(err.to_string().contains("moderator"), "{err}");
     }
 
-    #[test]
-    fn duty_separation_between_review_and_signing() {
+    #[tokio::test]
+    async fn duty_separation_between_review_and_signing() {
         // 发布岗能进审核队列、能配服务卡片
         assert!(permits(Role::Publisher, Resource::Content, Action::Write));
         assert!(permits(Role::Publisher, Resource::Service, Action::Write));
@@ -882,8 +885,8 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn new_roles_get_no_legacy_write_capability() {
+    #[tokio::test]
+    async fn new_roles_get_no_legacy_write_capability() {
         use crate::auth::Capability;
         for role in [Role::Publisher, Role::Finance] {
             assert!(role.allows(Capability::Read));
@@ -898,8 +901,8 @@ mod tests {
         assert_eq!(Role::parse("Publisher"), Some(Role::Publisher));
     }
 
-    #[test]
-    fn every_step_up_action_is_also_a_matrix_entry() {
+    #[tokio::test]
+    async fn every_step_up_action_is_also_a_matrix_entry() {
         // 敏感动作必须至少有一个角色能做，否则这条动作是死代码
         for action in [
             Action::Destructive,
@@ -919,81 +922,101 @@ mod tests {
         assert!(!Action::Read.needs_step_up());
     }
 
-    #[test]
-    fn step_up_window_expires_and_must_be_renewed() {
-        let store = Store::open_memory().unwrap();
+    #[tokio::test]
+    async fn step_up_window_expires_and_must_be_renewed() {
+        let store = Store::open_memory().await.unwrap();
         let step = StepUp::with_ttl(store.clone(), 1_000);
         let action = Action::SignPackage;
 
         // 没验过：拒绝，并给出续期办法
-        let err = step.require("ops", action).unwrap_err();
+        let err = step.require("ops", action).await.unwrap_err();
         assert!(err.to_string().contains("/api/g14/session/stepup"), "{err}");
         // 非敏感动作不需要窗口
-        assert!(step.require("ops", Action::Read).is_ok());
+        assert!(step.require("ops", Action::Read).await.is_ok());
 
         // 手工写入一个已过期的窗口（不依赖真实 TOTP）
         store
-            .lock()
+            .conn()
             .execute(
                 "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES ('ops', ?1)",
                 wxlike_sqlstore::params![now_ms() - 2_000],
             )
+            .await
             .unwrap();
-        let err = step.require("ops", action).unwrap_err();
+        let err = step.require("ops", action).await.unwrap_err();
         assert!(err.to_string().contains("过期"), "{err}");
-        assert!(step.state("ops").unwrap().is_some());
+        assert!(step.state("ops").await.unwrap().is_some());
 
         // 窗口内的判定
         store
-            .lock()
+            .conn()
             .execute(
                 "UPDATE g14_stepup SET verified_at_ms = ?1 WHERE account_id = 'ops'",
                 wxlike_sqlstore::params![now_ms()],
             )
+            .await
             .unwrap();
-        assert!(step.require("ops", action).is_ok());
+        assert!(step.require("ops", action).await.is_ok());
     }
 
-    #[test]
-    fn empty_code_never_opens_a_window() {
-        let store = Store::open_memory().unwrap();
+    #[tokio::test]
+    async fn empty_code_never_opens_a_window() {
+        let store = Store::open_memory().await.unwrap();
         let tmp = crate::tmp::TmpDir::create("auth-stepup");
-        let accounts = AccountStore::open(&tmp.join("adminx.db")).unwrap();
+        let accounts = AccountStore::open(&tmp.join("adminx.db")).await.unwrap();
         let step = StepUp::new(store);
-        let err = step.verify(&accounts, "ops", "sess-a", "  ").unwrap_err();
+        let err = step
+            .verify(&accounts, "ops", "sess-a", "  ")
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("动态码"), "{err}");
-        assert!(step.state("ops").unwrap().is_none());
+        assert!(step.state("ops").await.unwrap().is_none());
     }
 
-    #[test]
-    fn step_up_window_is_bound_to_the_session_not_just_account() {
-        let store = Store::open_memory().unwrap();
+    #[tokio::test]
+    async fn step_up_window_is_bound_to_the_session_not_just_account() {
+        let store = Store::open_memory().await.unwrap();
         let step = StepUp::with_ttl(store.clone(), 60_000);
         let action = Action::SignPackage;
 
         // 会话 A 验码开窗口（直接写库模拟 verify 成功后的行，避免依赖真实 TOTP）。
         store
-            .lock()
+            .conn()
             .execute(
                 "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
                  VALUES ('ops', 'sid-A', ?1, 'totp')",
                 wxlike_sqlstore::params![now_ms()],
             )
+            .await
             .unwrap();
 
         // 同一会话 A：放行。
-        assert!(step.require_session("ops", "sid-A", action).is_ok());
+        assert!(step.require_session("ops", "sid-A", action).await.is_ok());
         // 同账号的另一个会话 B：不得继承窗口（#654 HIGH 7）。
-        let err = step.require_session("ops", "sid-B", action).unwrap_err();
+        let err = step
+            .require_session("ops", "sid-B", action)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string().contains("另一个会话"),
             "跨会话复用 step-up 必须拒绝：{err}"
         );
         // 非敏感动作不校验会话绑定。
-        assert!(step.require_session("ops", "sid-B", Action::Read).is_ok());
+        assert!(step
+            .require_session("ops", "sid-B", Action::Read)
+            .await
+            .is_ok());
         // 会话维度状态只返回本会话窗口。
-        assert!(step.state_for_session("ops", "sid-A").unwrap().is_some());
-        assert!(step.state_for_session("ops", "sid-B").unwrap().is_none());
+        assert!(step
+            .state_for_session("ops", "sid-A")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(step
+            .state_for_session("ops", "sid-B")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     // --- #245 顺序契约的三块地基：header 解析、公开面表、认证结论的读法 ---
@@ -1004,8 +1027,8 @@ mod tests {
     /// 分隔符是任意空白、头值两端 OWS 不算凭据。以前这里断言
     /// `"bearer abc"` 为 `None`，那是把当时的实现当成了规范——小写
     /// scheme 是合法的，拒绝它只是"这个客户端换个写法就 401"。
-    #[test]
-    fn bearer_only_accepts_a_non_empty_bearer_scheme() {
+    #[tokio::test]
+    async fn bearer_only_accepts_a_non_empty_bearer_scheme() {
         let mut h = HeaderMap::new();
         assert_eq!(bearer(&h), None);
         for (raw, want) in [
@@ -1028,8 +1051,8 @@ mod tests {
 
     /// 公开面只能靠"精确等于"，不能靠前缀像。这条用例的意义在于：
     /// 有人把判定改成 `starts_with` 时，这里必须立刻红。
-    #[test]
-    fn public_surface_is_exact_and_privacy_download_only_by_shape() {
+    #[tokio::test]
+    async fn public_surface_is_exact_and_privacy_download_only_by_shape() {
         for p in [
             "/",
             "/health",
@@ -1373,8 +1396,8 @@ pub fn authorize(
 mod ops_catalog_tests {
     use super::*;
 
-    #[test]
-    fn catalog_ids_are_unique_and_paths_are_in_process_direct_desks() {
+    #[tokio::test]
+    async fn catalog_ids_are_unique_and_paths_are_in_process_direct_desks() {
         let mut seen = std::collections::HashSet::new();
         for op in OPS {
             assert!(seen.insert(op.id), "操作 id 重复: {}", op.id);
@@ -1393,8 +1416,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn viewer_can_only_read() {
+    #[tokio::test]
+    async fn viewer_can_only_read() {
         assert!(Role::Viewer.allows(Capability::Read));
         assert!(!Role::Viewer.allows(Capability::Write));
         assert!(!Role::Viewer.allows(Capability::Destructive));
@@ -1406,16 +1429,16 @@ mod ops_catalog_tests {
         assert!(Capability::Write < Capability::Destructive);
     }
 
-    #[test]
-    fn unknown_op_is_reported_before_permissions() {
+    #[tokio::test]
+    async fn unknown_op_is_reported_before_permissions() {
         let err = authorize("report.not_in_catalog", Role::Superadmin, true, true).unwrap_err();
         assert!(matches!(err, Deny::UnknownOp(_)), "{err:?}");
         // 消息里要给出"怎么列目录"
         assert!(err.to_string().contains("/api/ops"));
     }
 
-    #[test]
-    fn role_denial_names_the_role_and_the_missing_level() {
+    #[tokio::test]
+    async fn role_denial_names_the_role_and_the_missing_level() {
         let err = authorize("report.triage", Role::Viewer, true, true).unwrap_err();
         assert!(matches!(err, Deny::RoleLacks { .. }), "{err:?}");
         let msg = err.to_string();
@@ -1425,8 +1448,8 @@ mod ops_catalog_tests {
     }
 
     /// 指路必须给**角色名**，不是能力名：`--role destructive` 是一条建不出号的命令。
-    #[test]
-    fn role_denial_points_at_the_role_that_actually_grants_it() {
+    #[tokio::test]
+    async fn role_denial_points_at_the_role_that_actually_grants_it() {
         for (op_id, want_role) in [
             ("report.triage", "moderator"),
             ("report.act", "superadmin"),
@@ -1447,8 +1470,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn every_write_needs_mfa_even_for_superadmin() {
+    #[tokio::test]
+    async fn every_write_needs_mfa_even_for_superadmin() {
         // D3 验收面：没有 MFA 的管理员不能执行任何写操作
         for op in OPS {
             let target = op.needs_target;
@@ -1464,8 +1487,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn moderator_can_triage_but_not_punish_or_switch_mode() {
+    #[tokio::test]
+    async fn moderator_can_triage_but_not_punish_or_switch_mode() {
         assert!(authorize("report.triage", Role::Moderator, true, true).is_ok());
         assert!(authorize("report.close", Role::Moderator, true, true).is_ok());
         for op in ["report.act", "moderation.reject", "moderation.mode"] {
@@ -1474,8 +1497,8 @@ mod ops_catalog_tests {
         }
     }
 
-    #[test]
-    fn target_is_mandatory_for_object_scoped_ops() {
+    #[tokio::test]
+    async fn target_is_mandatory_for_object_scoped_ops() {
         let err = authorize("report.triage", Role::Moderator, true, false).unwrap_err();
         assert!(matches!(err, Deny::MissingTarget(_)), "{err:?}");
         assert!(err.to_string().contains("{id}"), "{err}");
@@ -1483,8 +1506,8 @@ mod ops_catalog_tests {
         assert!(authorize("moderation.mode", Role::Superadmin, true, false).is_ok());
     }
 
-    #[test]
-    fn role_and_mode_parse_reject_unknown_words() {
+    #[tokio::test]
+    async fn role_and_mode_parse_reject_unknown_words() {
         assert_eq!(Role::parse("  SuperAdmin "), Some(Role::Superadmin));
         assert_eq!(Role::parse("root"), None);
         assert_eq!(Role::parse("admin"), None, "平台里有群 admin 角色，别混");

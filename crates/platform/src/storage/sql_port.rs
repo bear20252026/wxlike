@@ -1,15 +1,17 @@
-//! `wxlike_identity::sqlport::SqlExec` 的平台实现：把 `StorageConnection` 适配成
-//! 文本/整数参数 + 按列类型取一行的最小执行面。
+//! `wxlike_identity::sqlport::SqlExec`（`QrExec` 别名）与 `wxlike_relations::exec::RelExec`
+//! 的平台实现：直接把 [`StorageConnection`] 暴露成文本/整数参数 + 按列类型取一行
+//! 的最小执行面。
 //!
 //! 只做参数与行的翻译，不含 SQL；SQL 与状态机留在各自域里。
+
+use std::future::Future;
+use std::pin::Pin;
 
 use crate::error::PlatformError;
 use crate::storage::port::{Param, Params};
 use crate::storage::{StorageConnection, StorageDialect, StorageRow};
 use wxlike_identity::qr_login::{QrExec, QrKind, QrParam, QrValue};
 use wxlike_relations::exec::{RelExec, RelKind, RelParam, RelValue};
-
-pub struct StorageSqlExec<'a, 'b>(pub &'b StorageConnection<'a>);
 
 fn param(p: &QrParam) -> Param {
     match p {
@@ -46,7 +48,6 @@ fn db_err(e: PlatformError) -> wxlike_identity::IdError {
         PlatformError::RateLimited { retry_after_ms } => {
             // u64 -> i64 必须饱和：直接 `as i64` 在 > i64::MAX 时会回绕成负数，
             // 把重试等待变成负的 retry_after_ms（#652 MEDIUM 8 / #657 红线）。
-            // `unwrap_or(i64::MAX)` 是饱和语义而非吞错（查询错误不经过这里）。
             let retry_after_ms = i64::try_from(retry_after_ms).unwrap_or(i64::MAX);
             Id::RateLimited { retry_after_ms }
         }
@@ -61,21 +62,21 @@ fn db_err(e: PlatformError) -> wxlike_identity::IdError {
     }
 }
 
-fn opt_text(r: &StorageRow<'_>, i: usize) -> Result<QrValue, PlatformError> {
+fn opt_text(r: &StorageRow, i: usize) -> Result<QrValue, PlatformError> {
     match r.get::<_, Option<String>>(i)? {
         Some(v) => Ok(QrValue::Text(v)),
         None => Ok(QrValue::Null),
     }
 }
 
-fn opt_int(r: &StorageRow<'_>, i: usize) -> Result<QrValue, PlatformError> {
+fn opt_int(r: &StorageRow, i: usize) -> Result<QrValue, PlatformError> {
     match r.get::<_, Option<i64>>(i)? {
         Some(v) => Ok(QrValue::Int(v)),
         None => Ok(QrValue::Null),
     }
 }
 
-fn cell(r: &StorageRow<'_>, i: usize, kind: &QrKind) -> Result<QrValue, PlatformError> {
+fn cell(r: &StorageRow, i: usize, kind: &QrKind) -> Result<QrValue, PlatformError> {
     match kind {
         QrKind::Text => Ok(QrValue::Text(r.get::<_, String>(i)?)),
         QrKind::Int => Ok(QrValue::Int(r.get::<_, i64>(i)?)),
@@ -84,125 +85,140 @@ fn cell(r: &StorageRow<'_>, i: usize, kind: &QrKind) -> Result<QrValue, Platform
     }
 }
 
-impl QrExec for StorageSqlExec<'_, '_> {
-    fn exec(&self, sql: &str, params: &[QrParam]) -> Result<usize, wxlike_identity::IdError> {
-        let bound = Params::new(params.iter().map(param).collect());
-        self.0.execute(sql, bound).map_err(db_err)
+/// 身份域异步执行端口：直接由 owned、Clone、Send + Sync 的 [`StorageConnection`]
+/// 实现。SQLite 语句由存储端口内部收进阻塞池，PG 原生 sqlx `.await`；连接句柄
+/// 本身无生命周期，跨 `.await` 安全。
+impl QrExec for StorageConnection {
+    fn exec<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [QrParam],
+    ) -> Pin<Box<dyn Future<Output = Result<usize, wxlike_identity::IdError>> + Send + 'a>> {
+        Box::pin(async move {
+            let bound = Params::new(params.iter().map(param).collect());
+            self.execute(sql, bound).await.map_err(db_err)
+        })
     }
 
-    fn query(
-        &self,
-        sql: &str,
-        params: &[QrParam],
-        kinds: &[QrKind],
-    ) -> Result<Option<Vec<QrValue>>, wxlike_identity::IdError> {
-        let bound = Params::new(params.iter().map(param).collect());
-        let row = self.0.query_row(sql, bound, |r: &StorageRow<'_>| {
-            let mut out = Vec::with_capacity(kinds.len());
-            for (i, kind) in kinds.iter().enumerate() {
-                out.push(cell(r, i, kind)?);
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [QrParam],
+        kinds: &'a [QrKind],
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let bound = Params::new(params.iter().map(param).collect());
+            let row = self
+                .query_row(sql, bound, |r: &StorageRow| {
+                    let mut out = Vec::with_capacity(kinds.len());
+                    for (i, kind) in kinds.iter().enumerate() {
+                        out.push(cell(r, i, kind)?);
+                    }
+                    Ok(out)
+                })
+                .await;
+            match row {
+                Ok(values) => Ok(Some(values)),
+                Err(PlatformError::NotFound) => Ok(None),
+                Err(e) => Err(db_err(e)),
+            }
+        })
+    }
+
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [QrParam],
+        kinds: &'a [QrKind],
+    ) -> Pin<
+        Box<dyn Future<Output = Result<Vec<Vec<QrValue>>, wxlike_identity::IdError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let bound = Params::new(params.iter().map(param).collect());
+            let stmt = self.prepare(sql).map_err(db_err)?;
+            let rows = stmt
+                .query_map(bound, |r: &StorageRow| {
+                    let mut out = Vec::with_capacity(kinds.len());
+                    for (i, kind) in kinds.iter().enumerate() {
+                        out.push(cell(r, i, kind)?);
+                    }
+                    Ok(out)
+                })
+                .await
+                .map_err(db_err)?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(db_err)?);
             }
             Ok(out)
-        });
-        match row {
-            Ok(values) => Ok(Some(values)),
-            Err(PlatformError::NotFound) => Ok(None),
-            Err(e) => Err(db_err(e)),
-        }
+        })
     }
 
-    fn query_many(
-        &self,
-        sql: &str,
-        params: &[QrParam],
-        kinds: &[QrKind],
-    ) -> Result<Vec<Vec<QrValue>>, wxlike_identity::IdError> {
-        let bound = Params::new(params.iter().map(param).collect());
-        let stmt = self.0.prepare(sql).map_err(db_err)?;
-        let rows = stmt.query_map(bound, |r: &StorageRow<'_>| {
-            let mut out = Vec::with_capacity(kinds.len());
-            for (i, kind) in kinds.iter().enumerate() {
-                out.push(cell(r, i, kind)?);
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [QrParam],
+        returning_col: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, wxlike_identity::IdError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.dialect() {
+                StorageDialect::Sqlite => {
+                    // 单 gate + 单次阻塞任务内完成 INSERT 与 last_insert_rowid，
+                    // 避免两次取 gate 之间被插队。
+                    let bound = Params::new(params.iter().map(param).collect());
+                    self.execute_last_rowid(sql, bound).await.map_err(db_err)
+                }
+                StorageDialect::Postgres => {
+                    // 列名由调用方按目标表主键显式给出（当前均为 `seq`），不再硬编码。
+                    let sql = format!("{sql} RETURNING {returning_col}");
+                    let bound = Params::new(params.iter().map(param).collect());
+                    let value = self
+                        .query_row(&sql, bound, |r: &StorageRow| r.get::<_, i64>(0))
+                        .await
+                        .map_err(db_err)?;
+                    Ok(value)
+                }
             }
-            Ok(out)
-        });
-        let mut out = Vec::new();
-        for row in rows.map_err(db_err)? {
-            out.push(row.map_err(db_err)?);
-        }
-        Ok(out)
+        })
     }
 
-    fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[QrParam],
-        returning_col: &str,
-    ) -> Result<i64, wxlike_identity::IdError> {
-        match self.0.dialect() {
-            StorageDialect::Sqlite => {
-                <Self as QrExec>::exec(self, sql, params)?;
-                let value = <Self as QrExec>::query(
-                    self,
-                    "SELECT last_insert_rowid()",
-                    &[],
-                    &[QrKind::Int],
-                )?
-                .and_then(|mut row| row.pop())
-                .ok_or_else(|| wxlike_identity::IdError::Corrupt("insert id missing"))?;
-                match value {
-                    QrValue::Int(v) => Ok(v),
-                    _ => Err(wxlike_identity::IdError::Corrupt("insert id type")),
+    fn table_exists<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, wxlike_identity::IdError>> + Send + 'a>> {
+        Box::pin(async move {
+            match self.dialect() {
+                StorageDialect::Sqlite => {
+                    let value = self
+                        .query_row(
+                            "SELECT COUNT(*) FROM sqlite_master \
+                             WHERE type IN ('table', 'view') AND name = ?1",
+                            Params::new(vec![Param::Text(name.to_string())]),
+                            |r: &StorageRow| r.get::<_, i64>(0),
+                        )
+                        .await
+                        .map_err(db_err)?;
+                    Ok(value > 0)
+                }
+                StorageDialect::Postgres => {
+                    // 限定 current_schema()，避免同名表在其它 schema 下被误判存在（#635 P2）。
+                    let value = self
+                        .query_row(
+                            "SELECT COUNT(*) FROM information_schema.tables \
+                             WHERE table_schema = current_schema() AND table_name = ?1",
+                            Params::new(vec![Param::Text(name.to_string())]),
+                            |r: &StorageRow| r.get::<_, i64>(0),
+                        )
+                        .await
+                        .map_err(db_err)?;
+                    Ok(value > 0)
                 }
             }
-            StorageDialect::Postgres => {
-                // 列名由调用方按目标表主键显式给出（当前均为 `seq`），不再硬编码。
-                let sql = format!("{sql} RETURNING {returning_col}");
-                let value = <Self as QrExec>::query(self, &sql, params, &[QrKind::Int])?
-                    .and_then(|mut row| row.pop())
-                    .ok_or_else(|| wxlike_identity::IdError::Corrupt("insert id missing"))?;
-                match value {
-                    QrValue::Int(v) => Ok(v),
-                    _ => Err(wxlike_identity::IdError::Corrupt("insert id type")),
-                }
-            }
-        }
-    }
-
-    fn table_exists(&self, name: &str) -> Result<bool, wxlike_identity::IdError> {
-        match self.0.dialect() {
-            StorageDialect::Sqlite => {
-                let value = <Self as QrExec>::query(
-                    self,
-                    "SELECT COUNT(*) FROM sqlite_master \
-                     WHERE type IN ('table', 'view') AND name = ?1",
-                    &[QrParam::Text(name.to_string())],
-                    &[QrKind::Int],
-                )?
-                .and_then(|mut row| row.pop())
-                .ok_or_else(|| wxlike_identity::IdError::Corrupt("table probe missing"))?;
-                match value {
-                    QrValue::Int(v) => Ok(v > 0),
-                    _ => Err(wxlike_identity::IdError::Corrupt("table probe type")),
-                }
-            }
-            StorageDialect::Postgres => {
-                // 限定 current_schema()，避免同名表在其它 schema 下被误判存在（#635 P2）。
-                let value = <Self as QrExec>::query(
-                    self,
-                    "SELECT COUNT(*) FROM information_schema.tables \
-                     WHERE table_schema = current_schema() AND table_name = ?1",
-                    &[QrParam::Text(name.to_string())],
-                    &[QrKind::Int],
-                )?
-                .and_then(|mut row| row.pop())
-                .ok_or_else(|| wxlike_identity::IdError::Corrupt("table probe missing"))?;
-                match value {
-                    QrValue::Int(v) => Ok(v > 0),
-                    _ => Err(wxlike_identity::IdError::Corrupt("table probe type")),
-                }
-            }
-        }
+        })
     }
 }
 
@@ -257,47 +273,77 @@ fn rel_value(v: QrValue) -> RelValue {
     }
 }
 
-impl RelExec for StorageSqlExec<'_, '_> {
-    fn exec(&self, sql: &str, params: &[RelParam]) -> Result<usize, wxlike_relations::RelError> {
-        let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-        <Self as QrExec>::exec(self, sql, &bound).map_err(rel_err)
+/// relations 域异步 [`RelExec`] 端口：同样直接由 [`StorageConnection`] 实现，
+/// 内部复用身份段的 [`QrExec`] 执行面与错误映射。
+impl RelExec for StorageConnection {
+    fn exec<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+    ) -> Pin<Box<dyn Future<Output = Result<usize, wxlike_relations::RelError>> + Send + 'a>> {
+        Box::pin(async move {
+            let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
+            QrExec::exec(self, sql, &bound).await.map_err(rel_err)
+        })
     }
 
-    fn query(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Option<Vec<RelValue>>, wxlike_relations::RelError> {
-        let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-        let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
-        let rows = <Self as QrExec>::query(self, sql, &bound, &kinds).map_err(rel_err)?;
-        Ok(rows.map(|row| row.into_iter().map(rel_value).collect()))
+    fn query<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Option<Vec<RelValue>>, wxlike_relations::RelError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
+            let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
+            let rows = QrExec::query(self, sql, &bound, &kinds)
+                .await
+                .map_err(rel_err)?;
+            Ok(rows.map(|row| row.into_iter().map(rel_value).collect()))
+        })
     }
 
-    fn query_many(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        kinds: &[RelKind],
-    ) -> Result<Vec<Vec<RelValue>>, wxlike_relations::RelError> {
-        let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-        let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
-        let rows = <Self as QrExec>::query_many(self, sql, &bound, &kinds).map_err(rel_err)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| row.into_iter().map(rel_value).collect())
-            .collect())
+    fn query_many<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        kinds: &'a [RelKind],
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Vec<Vec<RelValue>>, wxlike_relations::RelError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
+            let kinds: Vec<QrKind> = kinds.iter().map(rel_kind).collect();
+            let rows = QrExec::query_many(self, sql, &bound, &kinds)
+                .await
+                .map_err(rel_err)?;
+            Ok(rows
+                .into_iter()
+                .map(|row| row.into_iter().map(rel_value).collect())
+                .collect())
+        })
     }
 
-    fn insert_returning(
-        &self,
-        sql: &str,
-        params: &[RelParam],
-        returning_col: &str,
-    ) -> Result<i64, wxlike_relations::RelError> {
-        let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
-        <Self as QrExec>::insert_returning(self, sql, &bound, returning_col).map_err(rel_err)
+    fn insert_returning<'a>(
+        &'a self,
+        sql: &'a str,
+        params: &'a [RelParam],
+        returning_col: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<i64, wxlike_relations::RelError>> + Send + 'a>> {
+        Box::pin(async move {
+            let bound: Vec<QrParam> = params.iter().map(rel_param).collect();
+            QrExec::insert_returning(self, sql, &bound, returning_col)
+                .await
+                .map_err(rel_err)
+        })
     }
 }
 
@@ -311,14 +357,14 @@ mod null_param_tests {
     use wxlike_identity::qr_login::QrParam;
     use wxlike_relations::exec::RelParam;
 
-    #[test]
-    fn qr_null_keeps_text_and_int_types() {
+    #[tokio::test]
+    async fn qr_null_keeps_text_and_int_types() {
         assert!(matches!(param(&QrParam::NullText), Param::NullText));
         assert!(matches!(param(&QrParam::NullInt), Param::NullInt));
     }
 
-    #[test]
-    fn rel_null_keeps_text_and_int_types() {
+    #[tokio::test]
+    async fn rel_null_keeps_text_and_int_types() {
         assert!(matches!(rel_param(&RelParam::NullText), QrParam::NullText));
         assert!(matches!(rel_param(&RelParam::NullInt), QrParam::NullInt));
     }
@@ -329,7 +375,7 @@ mod error_mapping_tests {
     //! #652 MEDIUM 8：跨端口错误必须保留可判别变体，不能一律压成 Storage 字符串。
     //! SQLite 必跑；PG 侧的 23505 分类由 `port::pg_error` 单测/PG harness 覆盖。
 
-    use super::{db_err, rel_err, StorageSqlExec};
+    use super::{db_err, rel_err};
     use crate::error::PlatformError;
     use crate::storage::StorageProfile;
     use crate::Db;
@@ -337,8 +383,8 @@ mod error_mapping_tests {
     use wxlike_identity::IdError;
     use wxlike_relations::RelError;
 
-    #[test]
-    fn db_err_preserves_client_and_conflict_semantics() {
+    #[tokio::test]
+    async fn db_err_preserves_client_and_conflict_semantics() {
         assert!(matches!(
             db_err(PlatformError::NotFound),
             IdError::NotFound(_)
@@ -392,8 +438,8 @@ mod error_mapping_tests {
         ));
     }
 
-    #[test]
-    fn db_err_round_trips_to_platform_status_variants() {
+    #[tokio::test]
+    async fn db_err_round_trips_to_platform_status_variants() {
         // 经 `From<IdError> for PlatformError` 回来后，404/409/403/422/429 不能变成 500。
         assert!(matches!(
             PlatformError::from(db_err(PlatformError::NotFound)),
@@ -417,8 +463,8 @@ mod error_mapping_tests {
         ));
     }
 
-    #[test]
-    fn rel_err_preserves_relation_semantics() {
+    #[tokio::test]
+    async fn rel_err_preserves_relation_semantics() {
         assert!(matches!(
             rel_err(IdError::NotFound("n")),
             RelError::NotFound("n")
@@ -455,8 +501,8 @@ mod error_mapping_tests {
         ));
     }
 
-    #[test]
-    fn rel_err_round_trips_to_platform_status_variants() {
+    #[tokio::test]
+    async fn rel_err_round_trips_to_platform_status_variants() {
         assert!(matches!(
             PlatformError::from(rel_err(IdError::NotFound("n"))),
             PlatformError::NotFound
@@ -471,15 +517,15 @@ mod error_mapping_tests {
         ));
     }
 
-    #[test]
-    fn db_err_passes_sqlite_failure_through_as_db() {
+    #[tokio::test]
+    async fn db_err_passes_sqlite_failure_through_as_db() {
         // 真实坏 SQL 经 StorageConnection → PlatformError::Sqlite → IdError::Db，
         // 证明底层 rusqlite 错误没有被压成 Storage 字符串。
         let db = Db::open_profile(StorageProfile::Sqlite { path: None }, None).expect("sqlite db");
         let conn = db.acquire();
-        let exec = StorageSqlExec(&conn);
-        let err = exec
+        let err = conn
             .exec("SELECT * FROM no_such_table_xyz", &[])
+            .await
             .expect_err("bad sql must error");
         assert!(matches!(err, IdError::Db(_)), "got {err:?}");
     }
@@ -487,12 +533,11 @@ mod error_mapping_tests {
 
 #[cfg(test)]
 mod pg_identity_tests {
-    //! 真实 PostgreSQL 身份仓储往返：经 [`super::StorageSqlExec`] 走 storage 端口，
+    //! 真实 PostgreSQL 身份仓储往返：经 [`StorageConnection`] 走 storage 端口，
     //! 验证 identity 域 `*_with` SQL 在 PG 方言下可执行（占位符/RETURNING/ON CONFLICT）。
     //! 无 `WXLIKE_TEST_PG_URL` 时普通 return（不使用 `#[ignore]`）；pg-integration job
     //! 要求至少一个 `postgres_` 测试真正连库执行（见 ci/jobs/build/pg_platform_tests.sh）。
 
-    use super::StorageSqlExec;
     use crate::storage::{PostgresPool, StorageConnection};
     use wxlike_identity::device::{self, Registration};
     use wxlike_identity::refresh;
@@ -504,55 +549,45 @@ mod pg_identity_tests {
     const SID: &str = "pgid-sid-1";
     const NOW: i64 = 1_700_000_000_000;
 
-    #[test]
-    fn postgres_identity_device_refresh_and_serial_roundtrip() {
+    async fn cleanup(pool: &PostgresPool) {
+        let mut conn = pool.pool().acquire().await.expect("pg acquire");
+        for sql in [
+            "DELETE FROM identity_refresh WHERE user_id = $1",
+            "DELETE FROM identity_device WHERE user_id = $1",
+            "DELETE FROM identity_token_serial WHERE id = 1",
+            "DELETE FROM identity_user WHERE user_id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(USER)
+                .execute(&mut *conn)
+                .await
+                .expect("cleanup");
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_identity_device_refresh_and_serial_roundtrip() {
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
-        let pg = PostgresPool::open(&url).expect("postgres pool");
+        let pg = std::sync::Arc::new(PostgresPool::open(&url).expect("postgres pool"));
+        cleanup(&pg).await;
 
-        let cleanup = || {
-            pg.block_on(
-                sqlx::query("DELETE FROM identity_refresh WHERE user_id = $1")
-                    .bind(USER)
-                    .execute(pg.pool()),
-            )
-            .expect("cleanup identity_refresh");
-            pg.block_on(
-                sqlx::query("DELETE FROM identity_device WHERE user_id = $1")
-                    .bind(USER)
-                    .execute(pg.pool()),
-            )
-            .expect("cleanup identity_device");
-            pg.block_on(
-                sqlx::query("DELETE FROM identity_token_serial WHERE id = 1").execute(pg.pool()),
-            )
-            .expect("cleanup identity_token_serial");
-            pg.block_on(
-                sqlx::query("DELETE FROM identity_user WHERE user_id = $1")
-                    .bind(USER)
-                    .execute(pg.pool()),
-            )
-            .expect("cleanup identity_user");
-        };
-        cleanup();
-
-        // identity_refresh 外键指向 identity_user，先种账户根行。
-        pg.block_on(
-            sqlx::query(
-                "INSERT INTO identity_user(user_id, name, pw_hash, created_at) \
-                 VALUES($1, $2, $3, $4)",
-            )
-            .bind(USER)
-            .bind("pgid-identity")
-            .bind("phc")
-            .bind(NOW)
-            .execute(pg.pool()),
+        let mut conn = pg.pool().acquire().await.expect("pg acquire");
+        sqlx::query(
+            "INSERT INTO identity_user(user_id, name, pw_hash, created_at) \
+             VALUES($1, $2, $3, $4)",
         )
+        .bind(USER)
+        .bind("pgid-identity")
+        .bind("phc")
+        .bind(NOW)
+        .execute(&mut *conn)
+        .await
         .expect("seed identity_user");
+        drop(conn);
 
-        let conn = StorageConnection::Postgres(&pg);
-        let exec = StorageSqlExec(&conn);
+        let conn = StorageConnection::Postgres(std::sync::Arc::clone(&pg));
 
         // 1) 设备注册（identity_device INSERT + SELECT 往返）。
         let reg = Registration {
@@ -562,17 +597,20 @@ mod pg_identity_tests {
             app_version: "2.0.0".to_string(),
             identity_key: "pgid-key-1".to_string(),
         };
-        let device = device::register_with(&exec, USER, DEVICE, &reg, NOW)
+        let device = device::register_with(&conn, USER, DEVICE, &reg, NOW)
+            .await
             .expect("register device on postgres");
         assert_eq!(device.user_id, USER);
         assert_eq!(device.device_id, DEVICE);
         assert_eq!(device.platform, "desktop");
 
         // 2) 刷新令牌签发 + 按摘要读回（identity_refresh INSERT/SELECT）。
-        let raw = refresh::issue_with(&exec, USER, SID, DEVICE, Audience::User, 0, NOW)
+        let raw = refresh::issue_with(&conn, USER, SID, DEVICE, Audience::User, 0, NOW)
+            .await
             .expect("issue refresh on postgres");
         assert!(!raw.is_empty());
-        let chain = refresh::find_with(&exec, &raw)
+        let chain = refresh::find_with(&conn, &raw)
+            .await
             .expect("find refresh")
             .expect("refresh row exists");
         assert_eq!(chain.user_id, USER);
@@ -582,46 +620,46 @@ mod pg_identity_tests {
         assert_eq!(chain.audience, Audience::User);
 
         // 3) 全局令牌序列号轮转（identity_token_serial UPSERT ... RETURNING serial）。
-        let serial1 = session::rotate_serial_with(&exec, NOW).expect("rotate serial 1");
-        let serial2 = session::rotate_serial_with(&exec, NOW + 1).expect("rotate serial 2");
+        let serial1 = session::rotate_serial_with(&conn, NOW)
+            .await
+            .expect("rotate serial 1");
+        let serial2 = session::rotate_serial_with(&conn, NOW + 1)
+            .await
+            .expect("rotate serial 2");
         assert_eq!(serial1, 1);
         assert_eq!(serial2, 2);
 
-        cleanup();
+        cleanup(&pg).await;
     }
 
-    #[test]
-    fn postgres_throttle_upsert_returning_and_overflow_saturation() {
+    #[tokio::test]
+    async fn postgres_throttle_upsert_returning_and_overflow_saturation() {
         // #652 HIGH 7：throttle 单条 UPSERT ... RETURNING 在 PG 上可执行，
         // 且 now + block_ms 接近 i64 上限时饱和不回绕。
         let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
             return;
         };
-        let pg = PostgresPool::open(&url).expect("postgres pool");
+        let pg = std::sync::Arc::new(PostgresPool::open(&url).expect("postgres pool"));
         const BUCKET: &str = "pgid-throttle-bucket";
-        let cleanup = || {
-            pg.block_on(
-                sqlx::query("DELETE FROM identity_throttle WHERE bucket = $1")
-                    .bind(BUCKET)
-                    .execute(pg.pool()),
-            )
+        let mut conn = pg.pool().acquire().await.expect("pg acquire");
+        sqlx::query("DELETE FROM identity_throttle WHERE bucket = $1")
+            .bind(BUCKET)
+            .execute(&mut *conn)
+            .await
             .expect("cleanup identity_throttle");
-        };
-        cleanup();
+        drop(conn);
 
-        let conn = StorageConnection::Postgres(&pg);
-        let exec = StorageSqlExec(&conn);
+        let conn = StorageConnection::Postgres(std::sync::Arc::clone(&pg));
         let limit = wxlike_identity::throttle::Limit {
             max_attempts: 1,
             window_ms: 1_000,
             block_ms: i64::MAX,
         };
         let now = i64::MAX - 100;
-        let status = wxlike_identity::throttle::record_failure_with(&exec, BUCKET, limit, now)
+        let status = wxlike_identity::throttle::record_failure_with(&conn, BUCKET, limit, now)
+            .await
             .expect("pg upsert ... returning");
         assert_eq!(status.attempts, 1);
         assert_eq!(status.blocked_until, i64::MAX, "PG 饱和封禁时间");
-
-        cleanup();
     }
 }

@@ -378,8 +378,8 @@ mod tests {
     /// 本模块测试会读写进程环境变量；同一测试二进制内串行化，避免相互污染。
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn memory_db_without_explicit_opt_in_is_rejected() {
+    #[tokio::test]
+    async fn memory_db_without_explicit_opt_in_is_rejected() {
         let err = check_content_backend_policy(true, false)
             .expect_err("生产入口不得无显式 opt-in 接受 :memory: 非持久 content 库");
         assert!(err
@@ -387,8 +387,8 @@ mod tests {
             .contains("WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1"));
     }
 
-    #[test]
-    fn explicit_opt_in_or_persistent_db_is_allowed() {
+    #[tokio::test]
+    async fn explicit_opt_in_or_persistent_db_is_allowed() {
         assert!(check_content_backend_policy(true, true).expect("显式 opt-in 放行"));
         assert!(!check_content_backend_policy(false, false).expect("持久化文件库放行"));
         assert!(check_content_backend_policy(false, true).expect("持久化+opt-in 放行"));
@@ -408,15 +408,15 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admin_addr_off_disables_embedded_admin() {
+    #[tokio::test]
+    async fn admin_addr_off_disables_embedded_admin() {
         for raw in ["off", "disabled", "0"] {
             assert!(embedded_admin_addr(raw).expect("关闭不是错误").is_none());
         }
     }
 
-    #[test]
-    fn admin_addr_accepts_loopback_and_rejects_bad_or_public() {
+    #[tokio::test]
+    async fn admin_addr_accepts_loopback_and_rejects_bad_or_public() {
         assert_eq!(
             embedded_admin_addr("127.0.0.1:8090")
                 .expect("回环地址合法")
@@ -436,8 +436,8 @@ mod tests {
         assert!(embedded_admin_addr("[::]:8090").is_err());
     }
 
-    #[test]
-    fn embedded_admin_config_none_on_off_and_error_on_bad_config() {
+    #[tokio::test]
+    async fn embedded_admin_config_none_on_off_and_error_on_bad_config() {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = sample_config("off");
         assert!(embedded_admin_config(&cfg).expect("off 合法").is_none());
@@ -449,8 +449,8 @@ mod tests {
         drop(gate);
     }
 
-    #[test]
-    fn embedded_admin_config_builds_loopback_config_from_env() {
+    #[tokio::test]
+    async fn embedded_admin_config_builds_loopback_config_from_env() {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("WXLIKE_ADMIN_TOKEN", "test-admin-token");
         std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
@@ -471,8 +471,8 @@ mod tests {
         drop(gate);
     }
 
-    #[test]
-    fn default_media_dir_follows_db_parent_and_falls_back_to_data_base() {
+    #[tokio::test]
+    async fn default_media_dir_follows_db_parent_and_falls_back_to_data_base() {
         let base = std::path::PathBuf::from("/var/lib/wxlike");
         assert_eq!(
             default_media_dir(Some("/data/sub/wxlike.db"), &base),
@@ -488,8 +488,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn resolve_media_dir_prefers_env_then_db_parent() {
+    #[tokio::test]
+    async fn resolve_media_dir_prefers_env_then_db_parent() {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("WXLIKE_MEDIA_DIR");
         std::env::set_var("WXLIKE_DB", "/data/wxlike.db");
@@ -510,8 +510,8 @@ mod tests {
         drop(gate);
     }
 
-    #[test]
-    fn resolve_admin_http_env_trim_and_default() {
+    #[tokio::test]
+    async fn resolve_admin_http_env_trim_and_default() {
         let gate = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("WXLIKE_ADMIN_HTTP");
         let cfg = resolve();

@@ -11,7 +11,7 @@
 //! ChatMessage / Conversation / Contact。
 //!
 //! 事件：`emit_core` 以 EventEnvelope 形状发 `core://event`，同时把每条信封
-//! 记进有界环形日志；收包泵（app_state::start_recv_pump）每条入站消息都会调
+//! 记进有界环形日志；事件订阅（`client_core::Session::subscribe`）每条入站消息都会调
 //! [`forward_inbound`] 同步转发一份。`core_subscribe` 带的游标即据此补发
 //! （见 [`subscribe`] 的诚实边界：同进程能补，跨重启只报 gap）。
 //!
@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
 use tauri::Manager as _;
 
-use crate::{AppState, Http, LocalStore};
+use crate::{AppState, Http};
+use wxlike_client_native::SqliteStore;
 
 mod redact;
 mod support;
@@ -41,11 +42,11 @@ use support::*;
 use types::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
+pub(crate) use support::persist_scope_key;
 pub use support::{
     emit_core, forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
-pub(crate) use support::persist_scope_key;
 pub use support::{install_send_dedupe_store, BridgeStateExt};
 pub use types::BridgeError;
 pub use types::{CoreError, CoreReply, CoreRequest};
@@ -92,10 +93,11 @@ use video::*;
 // 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
 pub use dispatch::{capabilities, dispatch};
 pub use messaging::{
-    decide_http_idem_replay, messaging_quic_fallback_msg_id, messaging_request_idempotency_key,
-    messaging_send_wire_body, HttpIdemReplayDecision,
+    messaging_effective_key, messaging_request_idempotency_key, messaging_send_rich_wire_body,
+    messaging_send_wire_body,
 };
 pub use platform::ensure_platform_caps;
+pub use platform::window_save;
 
 #[cfg(test)]
 mod tests;

@@ -157,10 +157,10 @@ pub(super) fn row_to_message(row: &Value, my_id: &str, fallback_conv: &str) -> C
 
 /// 服务端下发的原始信封 → 可渲染的消息行（实时推送路径）。
 ///
-/// 瞬态 typing 信号返回 `None`（不落缓存、不产生气泡）。普通文本/系统/撤回/
-/// 富媒体与 `row_to_message` 保持同一套渲染口径。
+/// 瞬态 `high_priority` 帧（typing / rtc-signal / live.*）返回 `None`（不落缓存、
+/// 不产生气泡）。普通文本/系统/撤回/富媒体与 `row_to_message` 保持同一套渲染口径。
 pub(super) fn envelope_message(env: &Envelope, my_id: &str) -> Option<ChatMessage> {
-    if env.is_typing() {
+    if env.is_transient_signal() {
         return None;
     }
     let mine = !my_id.is_empty() && env.sender == my_id;
