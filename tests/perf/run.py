@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Capacity check with measured latency, throughput and error rate.
 
-Starts a real server on a temporary database, drives concurrent sends, and
+Starts a real server against a real PostgreSQL instance, drives concurrent sends, and
 fails when the recorded percentiles exceed the checked-in budgets. Evidence
 contains the observed numbers, so a budget change must be justified by data.
 
@@ -107,10 +107,18 @@ def main() -> int:
     admin = "perf-" + uuid.uuid4().hex
     tmp = tempfile.TemporaryDirectory()
     log_path = Path(tmp.name, "server.log")
+    pg_url = os.environ.get("WXLIKE_PG_URL") or os.environ.get("WXLIKE_TEST_PG_URL")
+    if not pg_url:
+        raise SystemExit(
+            "WXLIKE_PG_URL/WXLIKE_TEST_PG_URL 未设置：full-stack 已 PG-only，拒绝回退 SQLite"
+        )
     env = dict(os.environ)
     env.update(
         {
-            "WXLIKE_DB": str(Path(tmp.name, "wxlike.db")),
+            "WXLIKE_STORAGE": "postgres",
+            "WXLIKE_PG_URL": pg_url,
+            "WXLIKE_TEST_PG_URL": pg_url,
+            "WXLIKE_PG_PARTIAL_OPT_IN": "1",
             "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
             "WXLIKE_MEDIA_DIR": str(Path(tmp.name, "media")),
             "WXLIKE_HTTP": f"127.0.0.1:{http_port}",

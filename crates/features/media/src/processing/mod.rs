@@ -18,9 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-#[cfg(test)]
-use wxlike_sqlstore::params;
-use wxlike_sqlstore::OptionalExtension as _;
+use sqlx::Row;
 
 #[cfg(test)]
 use crate::db::now_ms;
@@ -146,19 +144,19 @@ struct JobRow {
     error: Option<String>,
 }
 
-fn row_from_sql(row: &wxlike_sqlstore::Row) -> std::result::Result<JobRow, wxlike_sqlstore::Error> {
-    let budget: String = row.get(6)?;
-    let outputs: String = row.get(7)?;
+fn row_from_sql(row: &sqlx::postgres::PgRow) -> Result<JobRow> {
+    let budget: String = row.get(6);
+    let outputs: String = row.get(7);
     Ok(JobRow {
-        job_id: row.get(0)?,
-        owner: row.get(1)?,
-        object_id: row.get(2)?,
-        preset: Preset::parse(&row.get::<_, String>(3)?).map_err(crate::sql_conversion_error)?,
-        state: JobState::parse(&row.get::<_, String>(4)?).map_err(crate::sql_conversion_error)?,
-        attempts: row.get::<_, i64>(5)?.max(0) as u32,
+        job_id: row.get(0),
+        owner: row.get(1),
+        object_id: row.get(2),
+        preset: Preset::parse(&row.get::<String, _>(3))?,
+        state: JobState::parse(&row.get::<String, _>(4))?,
+        attempts: row.get::<i64, _>(5).max(0) as u32,
         budget: serde_json::from_str(&budget).unwrap_or_default(),
         outputs: serde_json::from_str(&outputs).unwrap_or_default(),
-        error: row.get(8)?,
+        error: row.get(8),
     })
 }
 
@@ -335,15 +333,24 @@ mod tests {
         }
     }
 
-    async fn test_service(dir: &Path, runner: Arc<dyn TransformRunner>) -> MediaService {
-        MediaService::open(
+    /// DB-backed service. Only built when `WXLIKE_TEST_PG_URL` is set; the
+    /// default test tier runs without PG and these tests skip.
+    async fn pg_service(dir: &Path, runner: Arc<dyn TransformRunner>) -> Option<MediaService> {
+        let Ok(url) = std::env::var("WXLIKE_TEST_PG_URL") else {
+            return None;
+        };
+        if url.trim().is_empty() {
+            return None;
+        }
+        let pool = sqlx::PgPool::connect(&url).await.ok()?;
+        MediaService::open_pg(
             crate::MediaConfig::new(dir).with_limits(64 * MIB, MIB),
-            None,
+            pool,
             Arc::new(DenyAll),
         )
         .await
-        .unwrap()
-        .with_runner(runner)
+        .ok()
+        .map(|service| service.with_runner(runner))
     }
 
     async fn upload_png(service: &MediaService) -> crate::uploads::CompletedUpload {
@@ -377,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn stale_running_jobs_are_reclaimed() {
         let dir = tempfile::tempdir().unwrap();
-        let service = test_service(
+        let Some(service) = pg_service(
             dir.path(),
             Arc::new(FixtureRunner::new(ProbeInfo {
                 duration_ms: 1000,
@@ -389,21 +396,23 @@ mod tests {
                 format: "fixture".into(),
             })),
         )
-        .await;
+        .await
+        else {
+            eprintln!("skip: WXLIKE_TEST_PG_URL not set");
+            return;
+        };
         let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)
             .await
             .unwrap();
-        service
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_job SET state = 'running', updated_at = 0 WHERE job_id = ?1",
-                params![job.job_id],
-            )
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE media.media_job SET state = 'running', updated_at = 0 WHERE job_id = $1",
+        )
+        .bind(job.job_id.clone())
+        .execute(service.db.pool())
+        .await
+        .unwrap();
         assert_eq!(service.run_due_jobs(10).await.unwrap(), 1);
         assert_eq!(
             service.job_status("u1", &job.job_id).await.unwrap().state,
@@ -414,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn derived_artifacts_are_removed_with_their_source() {
         let dir = tempfile::tempdir().unwrap();
-        let service = test_service(
+        let Some(service) = pg_service(
             dir.path(),
             Arc::new(FixtureRunner::new(ProbeInfo {
                 duration_ms: 1000,
@@ -426,7 +435,11 @@ mod tests {
                 format: "fixture".into(),
             })),
         )
-        .await;
+        .await
+        else {
+            eprintln!("skip: WXLIKE_TEST_PG_URL not set");
+            return;
+        };
         let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)

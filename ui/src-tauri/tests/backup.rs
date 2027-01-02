@@ -64,6 +64,10 @@ async fn backup_is_encrypted_and_import_is_account_schema_size_checked() {
     let _data_dir_guard = DATA_DIR_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if support::pg_url().is_none() {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 desktop 全栈备份测试（PG 作业执行）");
+        return;
+    }
     let (http, _quic, _platform) = stack().await;
     let name = format!(
         "backup_{}_{}",
@@ -338,6 +342,10 @@ async fn backup_accepts_legacy_schema_and_rejects_future_version() {
     let _data_dir_guard = DATA_DIR_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if support::pg_url().is_none() {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 desktop 全栈版本兼容测试（PG 作业执行）");
+        return;
+    }
     let (http, _quic, _platform) = stack().await;
     let name = format!(
         "backup_ver_{}_{}",

@@ -6,8 +6,7 @@
 //! a message still references; GC is a separate reference-count step.
 
 use serde::{Deserialize, Serialize};
-use wxlike_sqlstore::Value;
-use wxlike_sqlstore::{params, params_from_iter, OptionalExtension as _};
+use sqlx::Row;
 
 use crate::access::{add_ref_conn, remove_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -90,26 +89,35 @@ pub struct ShareGrant {
     pub expires_at: i64,
 }
 
-fn file_from_row(
-    row: &wxlike_sqlstore::Row,
-) -> std::result::Result<FileItem, wxlike_sqlstore::Error> {
-    Ok(FileItem {
-        file_id: row.get(0)?,
-        object_id: row.get(1)?,
-        owner: row.get(2)?,
-        name: row.get(3)?,
-        folder: row.get(4)?,
-        category: row.get(5)?,
-        size: row.get::<_, i64>(6)?.max(0) as u64,
-        digest: row.get(7)?,
-        mime: row.get(8)?,
-        created_at: row.get(9)?,
-        updated_at: row.get(10)?,
-    })
+fn file_from_row(row: &sqlx::postgres::PgRow) -> FileItem {
+    FileItem {
+        file_id: row.get(0),
+        object_id: row.get(1),
+        owner: row.get(2),
+        name: row.get(3),
+        folder: row.get(4),
+        category: row.get(5),
+        size: row.get::<i64, _>(6).max(0) as u64,
+        digest: row.get(7),
+        mime: row.get(8),
+        created_at: row.get(9),
+        updated_at: row.get(10),
+    }
 }
 
 const FILE_COLUMNS: &str = "f.file_id, f.object_id, f.owner, f.name, f.folder, f.category,
     f.size, o.digest, o.mime, f.created_at, f.updated_at";
+
+/// Bound parameter for the dynamic file listing.
+#[derive(Clone, Debug)]
+enum ListArg {
+    Text(String),
+    Int(i64),
+}
+
+fn ph(index: usize) -> String {
+    format!("${index}")
+}
 
 #[derive(Clone, Debug)]
 enum CursorKey {
@@ -242,9 +250,9 @@ impl MediaService {
         let audiences = self.visible_audiences(user_id).await;
         let mut args = list_base_args(user_id, &audiences);
         let mut sql = list_sql(sort, &mut args, &query, cursor.as_ref());
-        args.push(Value::Integer(i64::from(limit) + 1));
-        sql.push_str(" LIMIT ?");
-        let items = self.query_files(&sql, args).await?;
+        args.push(ListArg::Int(i64::from(limit) + 1));
+        sql.push_str(&format!(" LIMIT {}", ph(args.len())));
+        let items = self.query_files(sql, args).await?;
         Ok(page_from_items(items, limit, sort))
     }
 
@@ -273,26 +281,30 @@ impl MediaService {
         out
     }
 
-    async fn query_files(&self, sql: &str, args: Vec<Value>) -> Result<Vec<FileItem>> {
-        let mut stmt = self.db.conn().prepare(sql)?;
-        let rows = stmt
-            .query_map(params_from_iter(args.iter()), file_from_row)
-            .await?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    async fn query_files(&self, sql: String, args: Vec<ListArg>) -> Result<Vec<FileItem>> {
+        let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        for arg in &args {
+            query = match arg {
+                ListArg::Text(value) => query.bind(value.clone()),
+                ListArg::Int(value) => query.bind(*value),
+            };
+        }
+        let rows = query.fetch_all(self.db.pool()).await?;
+        Ok(rows.iter().map(file_from_row).collect())
     }
 
     async fn file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
         let sql = format!(
-            "SELECT {FILE_COLUMNS} FROM media_file f
-             JOIN media_object o ON o.object_id = f.object_id
-             WHERE f.file_id = ?1 AND f.owner = ?2 AND f.trashed_at IS NULL"
+            "SELECT {FILE_COLUMNS} FROM media.media_file f
+             JOIN media.media_object o ON o.object_id = f.object_id
+             WHERE f.file_id = $1 AND f.owner = $2 AND f.trashed_at IS NULL"
         );
-        self.db
-            .conn()
-            .query_row(&sql, params![file_id, user_id], file_from_row)
-            .await
-            .optional()?
-            .ok_or(MediaError::NotFound)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(file_id)
+            .bind(user_id)
+            .fetch_optional(self.db.pool())
+            .await?;
+        row.as_ref().map(file_from_row).ok_or(MediaError::NotFound)
     }
 
     pub async fn rename_file(&self, user_id: &str, file_id: &str, name: &str) -> Result<FileItem> {
@@ -314,15 +326,17 @@ impl MediaService {
         value: &str,
     ) -> Result<FileItem> {
         let sql = format!(
-            "UPDATE media_file SET {column} = ?1, updated_at = ?2
-             WHERE file_id = ?3 AND owner = ?4 AND trashed_at IS NULL"
+            "UPDATE media.media_file SET {column} = $1, updated_at = $2
+             WHERE file_id = $3 AND owner = $4 AND trashed_at IS NULL"
         );
-        let changed = self
-            .db
-            .conn()
-            .execute(&sql, params![value, now_ms(), file_id, user_id])
+        let changed = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(value)
+            .bind(now_ms())
+            .bind(file_id)
+            .bind(user_id)
+            .execute(self.db.pool())
             .await?;
-        if changed == 0 {
+        if changed.rows_affected() == 0 {
             return Err(MediaError::NotFound);
         }
         self.file_row(user_id, file_id).await
@@ -333,26 +347,19 @@ impl MediaService {
     pub async fn trash_file(&self, user_id: &str, file_id: &str) -> Result<()> {
         let file = self.file_row(user_id, file_id).await?;
         let now = now_ms();
-        let changed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_file SET trashed_at = ?1, updated_at = ?1
-                 WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NULL",
-                params![now, file_id, user_id],
-            )
-            .await?;
-        if changed == 0 {
+        let changed = sqlx::query(
+            "UPDATE media.media_file SET trashed_at = $1, updated_at = $1
+             WHERE file_id = $2 AND owner = $3 AND trashed_at IS NULL",
+        )
+        .bind(now)
+        .bind(file_id)
+        .bind(user_id)
+        .execute(self.db.pool())
+        .await?;
+        if changed.rows_affected() == 0 {
             return Err(MediaError::NotFound);
         }
-        remove_ref_conn(
-            &self.db.conn(),
-            &file.object_id,
-            RefType::File,
-            file_id,
-            now,
-        )
-        .await?;
+        remove_ref_conn(self.db.pool(), &file.object_id, RefType::File, file_id, now).await?;
         self.gc_object(&file.object_id).await.map(|_| ())
     }
 
@@ -367,32 +374,31 @@ impl MediaService {
         if self.store.size(&file.object_id).await?.is_none() {
             return Err(MediaError::Gone("the object bytes are missing".into()));
         }
-        self.db
-            .with_tx(|tx| async move {
-                let changed = tx
-                    .execute(
-                        "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
-                         WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NOT NULL",
-                        params![now, file_id, user_id],
-                    )
-                    .await?;
-                if changed == 0 {
-                    return Err(MediaError::NotFound);
-                }
-                let audience = Audience::User {
-                    id: user_id.to_string(),
-                };
-                let spec = RefSpec {
-                    ref_type: RefType::File,
-                    ext_id: file_id,
-                    owner: user_id,
-                    audience: &audience,
-                    purpose: Purpose::File,
-                };
-                add_ref_conn(&tx, &file.object_id, &spec, now).await?;
-                Ok(())
-            })
-            .await?;
+        let mut tx = self.db.pool().begin().await?;
+        let changed = sqlx::query(
+            "UPDATE media.media_file SET trashed_at = NULL, updated_at = $1
+             WHERE file_id = $2 AND owner = $3 AND trashed_at IS NOT NULL",
+        )
+        .bind(now)
+        .bind(file_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(MediaError::NotFound);
+        }
+        let audience = Audience::User {
+            id: user_id.to_string(),
+        };
+        let spec = RefSpec {
+            ref_type: RefType::File,
+            ext_id: file_id,
+            owner: user_id,
+            audience: &audience,
+            purpose: Purpose::File,
+        };
+        add_ref_conn(&mut *tx, &file.object_id, &spec, now).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -402,39 +408,36 @@ impl MediaService {
         let _lifecycle = self.object_lifecycle.lock().await;
         let file = self.trashed_file_row(user_id, file_id).await?;
         let object_id = file.object_id.clone();
-        let object_id_tx = object_id.clone();
         let now = now_ms();
-        self.db
-            .with_tx(|tx| async move {
-                let changed = tx
-                    .execute(
-                        "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2 AND trashed_at IS NOT NULL",
-                        params![file_id, user_id],
-                    )
-                    .await?;
-                if changed == 0 {
-                    return Err(MediaError::NotFound);
-                }
-                remove_ref_conn(&tx, &object_id_tx, RefType::File, file_id, now).await?;
-                Ok(())
-            })
-            .await?;
+        let mut tx = self.db.pool().begin().await?;
+        let changed = sqlx::query(
+            "DELETE FROM media.media_file WHERE file_id = $1 AND owner = $2 AND trashed_at IS NOT NULL",
+        )
+        .bind(file_id)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+        if changed.rows_affected() == 0 {
+            return Err(MediaError::NotFound);
+        }
+        remove_ref_conn(&mut *tx, &object_id, RefType::File, file_id, now).await?;
+        tx.commit().await?;
         drop(_lifecycle);
         self.gc_object(&object_id).await.map(|_| ())
     }
 
     async fn trashed_file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
         let sql = format!(
-            "SELECT {FILE_COLUMNS} FROM media_file f
-             JOIN media_object o ON o.object_id = f.object_id
-             WHERE f.file_id = ?1 AND f.owner = ?2"
+            "SELECT {FILE_COLUMNS} FROM media.media_file f
+             JOIN media.media_object o ON o.object_id = f.object_id
+             WHERE f.file_id = $1 AND f.owner = $2"
         );
-        self.db
-            .conn()
-            .query_row(&sql, params![file_id, user_id], file_from_row)
-            .await
-            .optional()?
-            .ok_or(MediaError::NotFound)
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(file_id)
+            .bind(user_id)
+            .fetch_optional(self.db.pool())
+            .await?;
+        row.as_ref().map(file_from_row).ok_or(MediaError::NotFound)
     }
 
     /// Reference-safe physical deletion. The transaction is the last word:
@@ -442,56 +445,52 @@ impl MediaService {
     /// or live share points at it. The blob is removed after commit.
     pub async fn gc_object(&self, object_id: &str) -> Result<bool> {
         let _lifecycle = self.object_lifecycle.lock().await;
-        let (changed, should_delete) = self
-            .db
-            .with_tx(|tx| async move {
-                let live_refs: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-                        params![object_id],
-                        |row| row.get(0),
-                    )
+        let mut tx = self.db.pool().begin().await?;
+        let live_refs: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media.media_ref WHERE object_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(object_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let live_files: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM media.media_file WHERE object_id = $1")
+                .bind(object_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let live_shares: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media.media_share
+             WHERE object_id = $1 AND revoked_at IS NULL AND expires_at > $2",
+        )
+        .bind(object_id)
+        .bind(now_ms())
+        .fetch_one(&mut *tx)
+        .await?;
+        let (changed, should_delete) = if live_refs + live_files + live_shares > 0 {
+            tx.commit().await?;
+            return Ok(false);
+        } else {
+            let status: Option<String> =
+                sqlx::query_scalar("SELECT status FROM media.media_object WHERE object_id = $1")
+                    .bind(object_id)
+                    .fetch_optional(&mut *tx)
                     .await?;
-                let live_files: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
-                        params![object_id],
-                        |row| row.get(0),
-                    )
-                    .await?;
-                let live_shares: i64 = tx
-                    .query_row(
-                        "SELECT COUNT(*) FROM media_share
-                         WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-                        params![object_id, now_ms()],
-                        |row| row.get(0),
-                    )
-                    .await?;
-                if live_refs + live_files + live_shares > 0 {
-                    return Ok((0, false));
-                }
-                let status: Option<String> = tx
-                    .query_row(
-                        "SELECT status FROM media_object WHERE object_id = ?1",
-                        params![object_id],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .await
-                    .optional()?;
-                let changed = if status.as_deref() == Some("ready") {
-                    tx.execute(
-                        "UPDATE media_object SET status = 'deleted', deleted_at = ?1
-                         WHERE object_id = ?2 AND status = 'ready'",
-                        params![now_ms(), object_id],
-                    )
-                    .await?
-                } else {
-                    0
-                };
-                let should_delete = changed > 0 || status.as_deref() == Some("deleted");
-                Ok((changed, should_delete))
-            })
-            .await?;
+            let changed = if status.as_deref() == Some("ready") {
+                sqlx::query(
+                    "UPDATE media.media_object SET status = 'deleted', deleted_at = $1
+                     WHERE object_id = $2 AND status = 'ready'",
+                )
+                .bind(now_ms())
+                .bind(object_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+            } else {
+                0
+            };
+            let should_delete = changed > 0 || status.as_deref() == Some("deleted");
+            tx.commit().await?;
+            (changed, should_delete)
+        };
         if !should_delete {
             return Ok(false);
         }
@@ -521,23 +520,20 @@ impl MediaService {
         let share_id = ids::opaque_id("share");
         let audience = audience.unwrap_or(Audience::Public);
         let expires_at = now + ttl;
-        self.db
-            .conn()
-            .execute(
-                "INSERT INTO media_share
-                    (share_id, token_hash, object_id, owner, audience, expires_at, created_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    share_id,
-                    token_hash,
-                    file.object_id,
-                    user_id,
-                    audience.key(),
-                    expires_at,
-                    now
-                ],
-            )
-            .await?;
+        sqlx::query(
+            "INSERT INTO media.media_share
+                (share_id, token_hash, object_id, owner, audience, expires_at, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&share_id)
+        .bind(token_hash)
+        .bind(&file.object_id)
+        .bind(user_id)
+        .bind(audience.key())
+        .bind(expires_at)
+        .bind(now)
+        .execute(self.db.pool())
+        .await?;
         Ok(ShareGrant {
             share_id,
             url: format!("{SIGNED_SHARE_PREFIX}/{}?share={token}", file.object_id),
@@ -547,16 +543,16 @@ impl MediaService {
     }
 
     pub async fn revoke_share(&self, user_id: &str, share_id: &str) -> Result<()> {
-        let changed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_share SET revoked_at = ?1
-                 WHERE share_id = ?2 AND owner = ?3 AND revoked_at IS NULL",
-                params![now_ms(), share_id, user_id],
-            )
-            .await?;
-        if changed == 0 {
+        let changed = sqlx::query(
+            "UPDATE media.media_share SET revoked_at = $1
+             WHERE share_id = $2 AND owner = $3 AND revoked_at IS NULL",
+        )
+        .bind(now_ms())
+        .bind(share_id)
+        .bind(user_id)
+        .execute(self.db.pool())
+        .await?;
+        if changed.rows_affected() == 0 {
             return Err(MediaError::NotFound);
         }
         Ok(())
@@ -571,17 +567,13 @@ impl MediaService {
         caller: Option<&str>,
     ) -> Result<crate::model::ObjectRecord> {
         let token_hash = ids::sha256_hex(token.as_bytes());
-        let row: Option<(String, String, String, i64, Option<i64>)> = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT object_id, owner, audience, expires_at, revoked_at FROM media_share
-                 WHERE token_hash = ?1",
-                params![token_hash],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .await
-            .optional()?;
+        let row: Option<(String, String, String, i64, Option<i64>)> = sqlx::query_as(
+            "SELECT object_id, owner, audience, expires_at, revoked_at FROM media.media_share
+             WHERE token_hash = $1",
+        )
+        .bind(token_hash)
+        .fetch_optional(self.db.pool())
+        .await?;
         let (object_id, owner, audience, expires_at, revoked_at) =
             row.ok_or(MediaError::NotFound)?;
         if revoked_at.is_some() || expires_at < now_ms() {
@@ -631,7 +623,7 @@ impl MediaService {
             audience: &audience,
             purpose,
         };
-        add_ref_conn(&self.db.conn(), object_id, &spec, now).await
+        add_ref_conn(self.db.pool(), object_id, &spec, now).await
     }
 
     pub async fn remove_reference(
@@ -640,7 +632,7 @@ impl MediaService {
         ref_type: RefType,
         ext_id: &str,
     ) -> Result<()> {
-        remove_ref_conn(&self.db.conn(), object_id, ref_type, ext_id, now_ms()).await?;
+        remove_ref_conn(self.db.pool(), object_id, ref_type, ext_id, now_ms()).await?;
         self.gc_object(object_id).await?;
         Ok(())
     }
@@ -665,67 +657,84 @@ impl MediaService {
     }
 }
 
-fn list_base_args(user_id: &str, audiences: &[String]) -> Vec<Value> {
-    let mut args = vec![Value::Text(user_id.to_string())];
-    args.extend(audiences.iter().cloned().map(Value::Text));
+fn list_base_args(user_id: &str, audiences: &[String]) -> Vec<ListArg> {
+    let mut args = vec![ListArg::Text(user_id.to_string())];
+    args.extend(audiences.iter().cloned().map(ListArg::Text));
     args
 }
 
 fn list_sql(
     sort: FileSort,
-    args: &mut Vec<Value>,
+    args: &mut Vec<ListArg>,
     query: &FileListQuery,
     cursor: Option<&Cursor>,
 ) -> String {
-    // `args` holds the owner id plus one value per visible audience.
-    let markers = vec!["?"; args.len().saturating_sub(1)].join(",");
+    // args[0] is the owner; the rest are visible audiences.
+    let audience_markers = (2..=args.len()).map(ph).collect::<Vec<_>>().join(",");
     let mut sql = format!(
-        "SELECT {FILE_COLUMNS} FROM media_file f
-         JOIN media_object o ON o.object_id = f.object_id
+        "SELECT {FILE_COLUMNS} FROM media.media_file f
+         JOIN media.media_object o ON o.object_id = f.object_id
          WHERE f.trashed_at IS NULL AND o.status = 'ready'
-           AND (f.owner = ? OR EXISTS (
-                SELECT 1 FROM media_ref r WHERE r.object_id = f.object_id
-                  AND r.deleted_at IS NULL AND r.audience IN ({markers})
+           AND (f.owner = $1 OR EXISTS (
+                SELECT 1 FROM media.media_ref r WHERE r.object_id = f.object_id
+                  AND r.deleted_at IS NULL AND r.audience IN ({audience_markers})
            ))"
     );
     if let Some(category) = query.category.as_deref().filter(|value| !value.is_empty()) {
-        args.push(Value::Text(category.to_string()));
-        sql.push_str(" AND f.category = ?");
+        args.push(ListArg::Text(category.to_string()));
+        sql.push_str(&format!(" AND f.category = {}", ph(args.len())));
     }
     if let Some(folder) = query.folder.as_deref().filter(|value| !value.is_empty()) {
-        args.push(Value::Text(folder.to_string()));
-        sql.push_str(" AND f.folder = ?");
+        args.push(ListArg::Text(folder.to_string()));
+        sql.push_str(&format!(" AND f.folder = {}", ph(args.len())));
     }
     append_cursor(sort, args, cursor, &mut sql);
     sql
 }
 
-fn append_cursor(sort: FileSort, args: &mut Vec<Value>, cursor: Option<&Cursor>, sql: &mut String) {
+fn append_cursor(
+    sort: FileSort,
+    args: &mut Vec<ListArg>,
+    cursor: Option<&Cursor>,
+    sql: &mut String,
+) {
     match (sort, cursor) {
         (FileSort::Recent, Some(cursor)) => match cursor.key {
             CursorKey::Int(value) => {
-                args.push(Value::Integer(value));
-                args.push(Value::Integer(value));
-                args.push(Value::Text(cursor.file_id.clone()));
-                sql.push_str(" AND (f.created_at < ? OR (f.created_at = ? AND f.file_id < ?))");
+                args.push(ListArg::Int(value));
+                args.push(ListArg::Int(value));
+                args.push(ListArg::Text(cursor.file_id.clone()));
+                let prev = args.len() - 2;
+                let id = args.len();
+                sql.push_str(&format!(
+                    " AND (f.created_at < ${prev} OR (f.created_at = ${prev} AND f.file_id < ${id}))"
+                ));
             }
             CursorKey::Text(_) => {}
         },
         (FileSort::Size, Some(cursor)) => match cursor.key {
             CursorKey::Int(value) => {
-                args.push(Value::Integer(value));
-                args.push(Value::Integer(value));
-                args.push(Value::Text(cursor.file_id.clone()));
-                sql.push_str(" AND (f.size < ? OR (f.size = ? AND f.file_id < ?))");
+                args.push(ListArg::Int(value));
+                args.push(ListArg::Int(value));
+                args.push(ListArg::Text(cursor.file_id.clone()));
+                let prev = args.len() - 2;
+                let id = args.len();
+                sql.push_str(&format!(
+                    " AND (f.size < ${prev} OR (f.size = ${prev} AND f.file_id < ${id}))"
+                ));
             }
             CursorKey::Text(_) => {}
         },
         (FileSort::Name, Some(cursor)) => match &cursor.key {
             CursorKey::Text(value) => {
-                args.push(Value::Text(value.clone()));
-                args.push(Value::Text(value.clone()));
-                args.push(Value::Text(cursor.file_id.clone()));
-                sql.push_str(" AND (f.name > ? COLLATE NOCASE OR (f.name = ? AND f.file_id > ?))");
+                args.push(ListArg::Text(value.clone()));
+                args.push(ListArg::Text(value.clone()));
+                args.push(ListArg::Text(cursor.file_id.clone()));
+                let prev = args.len() - 2;
+                let id = args.len();
+                sql.push_str(&format!(
+                    " AND (LOWER(f.name) > LOWER(${prev}) OR (LOWER(f.name) = LOWER(${prev}) AND f.file_id > ${id}))"
+                ));
             }
             CursorKey::Int(_) => {}
         },
@@ -733,7 +742,7 @@ fn append_cursor(sort: FileSort, args: &mut Vec<Value>, cursor: Option<&Cursor>,
     }
     sql.push_str(match sort {
         FileSort::Recent => " ORDER BY f.created_at DESC, f.file_id DESC",
-        FileSort::Name => " ORDER BY f.name COLLATE NOCASE ASC, f.file_id ASC",
+        FileSort::Name => " ORDER BY LOWER(f.name) ASC, f.file_id ASC",
         FileSort::Size => " ORDER BY f.size DESC, f.file_id DESC",
     });
 }

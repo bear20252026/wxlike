@@ -21,9 +21,9 @@ wxlike-core = { path = "../crates/core" }
 wxlike-push = { path = "../crates/push" }
 wxlike-video = { path = "../crates/video" }
 wxlike-search = { path = "../crates/search" }
-# #295/G00：media 域（上传/对象授权/文件系统/转码/备份/缓存预算）首次进组合根
-# 过渡期：部署尚未切 PG profile 前，release 仍保留 media SQLite 回退；
-# PG profile 存在共享 PgPool 时 media_mount 优先走原生 PG 元数据后端。
+# #295/G00：media 域（上传/对象授权/文件系统/转码/备份/缓存预算）进组合根。
+# Plan B B1A（#738）：media 元数据/对象存储只走原生 PostgreSQL 共享 PgPool，
+# 旧 SQLite 侧车回退已退役；无 PG 池时 media_mount 在组合根 fail-closed 拒装配。
 wxlike-media = { path = "../crates/features/media" }
 # G07/D6：服务目录域（目录/报价/订单/退款控制面）首次进组合根
 wxlike-service-catalog = { path = "../crates/service-catalog" }
@@ -110,7 +110,7 @@ nats = ["wxlike-mq/nats", "dep:async-nats"]
 
 [dev-dependencies]
 wxlike-publishing = { path = "../crates/features/publishing", features = ["sqlite-tests"] }
-wxlike-media = { path = "../crates/features/media", features = ["sqlite-tests"] }
+wxlike-media = { path = "../crates/features/media" }
 wxlike-admin = { path = "../crates/admin", features = ["sqlite-tests"] }
 wxlike-sqlstore = { path = "../crates/sqlstore", features = ["sqlite-tests"] }
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature

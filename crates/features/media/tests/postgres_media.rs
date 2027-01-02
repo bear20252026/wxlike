@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use wxlike_media::{
-    ids, Audience, AudiencePort, MediaConfig, MediaService, PostgresPool, Purpose, RefType,
-    UploadStart,
+    ids, Audience, AudiencePort, MediaConfig, MediaService, Purpose, RefType, UploadStart,
 };
 
 struct AllowAll;
@@ -33,7 +32,7 @@ async fn postgres_media_metadata_owner_and_signature_roundtrip() {
     if url.trim().is_empty() {
         return;
     }
-    let pool = PostgresPool::open(&url).expect("postgres pool");
+    let pool = sqlx::PgPool::connect(&url).await.expect("postgres pool");
     let dir = tempfile::tempdir().expect("tempdir");
     let key = [0x5au8; 32];
     let service = MediaService::open_pg(

@@ -7,7 +7,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
-use wxlike_sqlstore::{params, OptionalExtension as _};
+use sqlx::Row;
 
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
@@ -25,34 +25,36 @@ impl MediaService {
     }
 
     async fn owner_entries(&self, user_id: &str) -> Result<Vec<BackupEntry>> {
-        let mut stmt = self.db.conn().prepare(
-            // H-38：按**逻辑文件**的 owner 选，而不是物理 object 的 owner。
-            // B 上传与 A 相同的字节时 object.owner 仍是 A，但 B 有
-            // media_file；按 object owner 会让 B 的备份静默漏掉这份文件。
-            // GROUP BY object_id：同一用户多次上传同一内容时物理 blob 只
-            // 打包一次（manifest 里也只留一条 entry，选字典序最小的名字）。
+        // H-38：按**逻辑文件**的 owner 选，而不是物理 object 的 owner。
+        // B 上传与 A 相同的字节时 object.owner 仍是 A，但 B 有
+        // media_file；按 object owner 会让 B 的备份静默漏掉这份文件。
+        // GROUP BY object_id：同一用户多次上传同一内容时物理 blob 只
+        // 打包一次（manifest 里也只留一条 entry，选字典序最小的名字）。
+        let rows = sqlx::query(
             "SELECT o.object_id, o.size, o.mime,
                     COALESCE(MIN(f.name), ''), COALESCE(MIN(f.category), 'file')
-             FROM media_file f
-             JOIN media_object o ON o.object_id = f.object_id
-             WHERE f.owner = ?1 AND o.status = 'ready'
+             FROM media.media_file f
+             JOIN media.media_object o ON o.object_id = f.object_id
+             WHERE f.owner = $1 AND o.status = 'ready'
              GROUP BY o.object_id, o.size, o.mime, o.created_at
              ORDER BY o.created_at, o.object_id
-             LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![user_id, BACKUP_MAX_ENTRIES as i64], |row| {
-                Ok(BackupEntry {
-                    index: 0,
-                    object_id: row.get(0)?,
-                    size: row.get::<_, i64>(1)?.max(0) as u64,
-                    mime: row.get(2)?,
-                    name: row.get(3)?,
-                    category: row.get(4)?,
-                })
+             LIMIT $2",
+        )
+        .bind(user_id)
+        .bind(BACKUP_MAX_ENTRIES as i64)
+        .fetch_all(self.db.pool())
+        .await?;
+        let mut entries: Vec<BackupEntry> = rows
+            .iter()
+            .map(|row| BackupEntry {
+                index: 0,
+                object_id: row.get(0),
+                size: row.get::<i64, _>(1).max(0) as u64,
+                mime: row.get(2),
+                name: row.get(3),
+                category: row.get(4),
             })
-            .await?;
-        let mut entries = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+            .collect();
         for (index, entry) in entries.iter_mut().enumerate() {
             entry.index = index as u32;
         }
@@ -105,23 +107,20 @@ impl MediaService {
             encryption,
         };
         let manifest_json = serde_json::to_string(&manifest)?;
-        self.db
-            .conn()
-            .execute(
-                "INSERT INTO media_backup
-                    (backup_id, owner, state, manifest, package_path, package_digest,
-                     created_at, updated_at)
-                 VALUES(?1, ?2, 'ready', ?3, ?4, ?5, ?6, ?6)",
-                params![
-                    backup_id,
-                    user_id,
-                    manifest_json,
-                    package.to_string_lossy(),
-                    package_digest,
-                    manifest.created_at
-                ],
-            )
-            .await?;
+        sqlx::query(
+            "INSERT INTO media.media_backup
+                (backup_id, owner, state, manifest, package_path, package_digest,
+                 created_at, updated_at)
+             VALUES ($1, $2, 'ready', $3, $4, $5, $6, $6)",
+        )
+        .bind(backup_id)
+        .bind(user_id)
+        .bind(manifest_json)
+        .bind(package.to_string_lossy().to_string())
+        .bind(package_digest)
+        .bind(manifest.created_at)
+        .execute(self.db.pool())
+        .await?;
         Ok(summary)
     }
 
@@ -272,15 +271,13 @@ impl MediaService {
             .stored_backup(backup_id)
             .await?
             .ok_or(MediaError::NotFound)?;
-        let owned: i64 = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT COUNT(*) FROM media_backup WHERE backup_id = ?1 AND owner = ?2",
-                params![backup_id, user_id],
-                |row| row.get(0),
-            )
-            .await?;
+        let owned: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM media.media_backup WHERE backup_id = $1 AND owner = $2",
+        )
+        .bind(backup_id)
+        .bind(user_id)
+        .fetch_one(self.db.pool())
+        .await?;
         if owned == 0 {
             return Err(MediaError::NotFound);
         }
@@ -292,20 +289,12 @@ impl MediaService {
     }
 
     async fn stored_backup(&self, backup_id: &str) -> Result<Option<StoredBackup>> {
-        Ok(self
-            .db
-            .conn()
-            .query_row(
-                "SELECT backup_id FROM media_backup WHERE backup_id = ?1",
-                params![backup_id],
-                |row| {
-                    Ok(StoredBackup {
-                        backup_id: row.get::<_, String>(0)?,
-                    })
-                },
-            )
-            .await
-            .optional()?)
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT backup_id FROM media.media_backup WHERE backup_id = $1")
+                .bind(backup_id)
+                .fetch_optional(self.db.pool())
+                .await?;
+        Ok(row.map(|(backup_id,)| StoredBackup { backup_id }))
     }
 
     /// Read and fully verify a package without touching stored objects.

@@ -1,17 +1,26 @@
 //! 服务化外壳的验收：能不能被 supervisor **正确停止**。
 //!
-//! 这一层和业务无关，但错了会留下真实的损坏（SQLite 停在半检查点状态、
-//! 在飞请求被腰斩）。两个测试分工：
+//! 这一层和业务无关，但错了会留下真实的损坏（在飞请求被腰斩、连接未优雅关闭）。
+//! 两个测试分工：
 //!
 //! * `shutdown_stops_accepting`（跨平台）：调 `Stack::shutdown` 后端口不再
 //!   accept，且调用在上限内返回——证明 graceful shutdown 真的挂上了。
 //! * `sigterm_exits_zero`（仅 Unix）：起**真进程**、发**真 SIGTERM**、
 //!   断言退出码 0 且日志出现"graceful shutdown 完成"。这是 launchd/systemd
 //!   实际会走的路径，`tower::oneshot` 之类的进程内测试完全覆盖不到。
+//!
+//! full-stack 已 PG-only：需要 PostgreSQL 的用例在缺 `WXLIKE_TEST_PG_URL` 时
+//! 显式 early-return（不 panic、不静默删覆盖），由 ubuntu-only PG 作业真实执行。
 
 use std::time::Duration;
 
 use wxlike_server::{start_stack, StackOptions};
+
+fn pg_url() -> Option<String> {
+    std::env::var("WXLIKE_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
 
 fn opts() -> StackOptions {
     StackOptions {
@@ -27,6 +36,10 @@ fn opts() -> StackOptions {
 
 #[tokio::test]
 async fn shutdown_stops_accepting() {
+    if pg_url().is_none() {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 in-process 优雅关闭测试（PG 作业执行）");
+        return;
+    }
     let stack = start_stack(opts()).await.expect("stack 应能启动");
     let addr = stack.http_addr;
 
@@ -53,6 +66,7 @@ async fn shutdown_stops_accepting() {
 
 #[cfg(unix)]
 mod unix {
+    use super::pg_url;
     use std::io::{BufRead, BufReader};
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -61,10 +75,17 @@ mod unix {
     /// 真进程 + 真 SIGTERM。
     #[tokio::test]
     async fn sigterm_exits_zero_and_logs_graceful_shutdown() {
+        let Some(pg_url) = pg_url() else {
+            eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过真进程 SIGTERM 测试（PG 作业执行）");
+            return;
+        };
         let exe = env!("CARGO_BIN_EXE_wxlike-server");
         let media = std::env::temp_dir().join(format!("wxlike-grace-{}", std::process::id()));
         let mut child = Command::new(exe)
-            .env("WXLIKE_DB", ":memory:")
+            .env("WXLIKE_STORAGE", "postgres")
+            .env("WXLIKE_PG_URL", &pg_url)
+            .env("WXLIKE_TEST_PG_URL", &pg_url)
+            .env("WXLIKE_PG_PARTIAL_OPT_IN", "1")
             // 内存平台库不得启用嵌入式 admin（生产默认开启，内存库会 fail-fast）。
             .env("WXLIKE_ADMIN_HTTP", "off")
             // 测试画像显式 opt-in 非持久 content 后端（生产入口默认 fail-closed）。

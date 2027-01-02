@@ -277,12 +277,16 @@ def suite_migration(args) -> Suite:
         if not binary.is_file():
             raise CaseFailure(f"server binary not found: {binary}")
         with tempfile.TemporaryDirectory() as tmp:
-            db = Path(tmp, "corrupt.db")
-            db.write_bytes(b"this is not a sqlite database\n" * 64)
+            # PG-only：后端不可达（不可连的 PG 实例）时必须 fail-closed，不裸启动。
+            # 这替代了旧的“损坏 SQLite 文件拒绝启动”画像；断言仍是“后端不可用时退出非零”。
+            unreachable_pg = "postgresql://postgres:postgres@127.0.0.1:1/wxlike?connect_timeout=1"
             env = dict(os.environ)
             env.update(
                 {
-                    "WXLIKE_DB": str(db),
+                    "WXLIKE_STORAGE": "postgres",
+                    "WXLIKE_PG_URL": unreachable_pg,
+                    "WXLIKE_TEST_PG_URL": unreachable_pg,
+                    "WXLIKE_PG_PARTIAL_OPT_IN": "1",
                     "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
                     "WXLIKE_MEDIA_DIR": str(Path(tmp, "media")),
                     "WXLIKE_HTTP": f"127.0.0.1:{free_port()}",
@@ -294,11 +298,11 @@ def suite_migration(args) -> Suite:
             try:
                 result = subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=20)
             except subprocess.TimeoutExpired:
-                raise CaseFailure("server kept running with a corrupt database; migrations do not fail closed")
+                raise CaseFailure("server kept running with an unreachable PostgreSQL; migrations do not fail closed")
             output = (result.stdout + result.stderr).strip()
             if result.returncode == 0:
-                raise CaseFailure(f"server exited 0 on a corrupt database:\n{output[:500]}")
-            return f"exit {result.returncode} with corrupt db"
+                raise CaseFailure(f"server exited 0 on unreachable PostgreSQL:\n{output[:500]}")
+            return f"exit {result.returncode} with unreachable PostgreSQL"
 
     suite.case("corrupt database refuses startup", corrupt_db_refuses_to_start)
     return suite

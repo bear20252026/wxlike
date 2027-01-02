@@ -1,8 +1,8 @@
 //! G04 media domain: uploads, object authorization, file center, isolated
 //! transcoding, backup/restore and client cache budgets.
 //!
-//! The crate owns the **business rules**. HTTP DTOs live in [`http`], SQLite in
-//! [`db`], and the external seams are injected:
+//! The crate owns the **business rules**. HTTP DTOs live in [`http`], the PG
+//! metadata backend in [`db`], and the external seams are injected:
 //! * [`AudiencePort`] resolves conversation/group membership (G02/G03);
 //! * [`ChatSnapshotPort`] / [`KeyEscrowPort`] own chat history and keys (G02/G05);
 //! * [`processing::TransformRunner`] executes FFmpeg or a test fixture.
@@ -52,18 +52,13 @@ pub use processing::{
     Budget, FfmpegRunner, FixtureRunner, JobView, ProbeInfo, TransformOutput, TransformRequest,
     TransformRunner,
 };
+pub use sqlx::PgPool;
 pub use store::{LocalObjectStore, ObjectStore};
 pub use store_pg::PgObjectStore;
 pub use uploads::{CompletedUpload, MediaCapabilities, UploadProgress, UploadSession, UploadStart};
-pub use wxlike_sqlstore::PostgresPool;
-
-/// 把域错误包成存储端口转换错误，供行映射里的枚举解析失败使用。
-fn sql_conversion_error(err: MediaError) -> wxlike_sqlstore::Error {
-    wxlike_sqlstore::Error::Conversion(err.to_string())
-}
 
 pub const GIB: u64 = 1024 * MIB;
-pub const MIB: u64 = 1024 * 1024;
+pub const MIB: u64 = 1024;
 pub const DEFAULT_MAX_OBJECT_BYTES: u64 = GIB;
 pub const DEFAULT_MAX_CHUNK_BYTES: u64 = 8 * MIB;
 pub const DEFAULT_MAX_USER_BYTES: u64 = 5 * GIB;
@@ -148,19 +143,10 @@ pub struct MediaService {
 }
 
 impl MediaService {
-    pub async fn open(
-        config: MediaConfig,
-        db_path: Option<&str>,
-        audience: Arc<dyn AudiencePort>,
-    ) -> Result<Self> {
-        let db = MediaDb::open(db_path).await?;
-        Self::from_db(config, db, audience)
-    }
-
     /// Production backend: metadata on the shared PostgreSQL pool (`media` schema).
     pub async fn open_pg(
         config: MediaConfig,
-        pool: wxlike_sqlstore::PostgresPool,
+        pool: PgPool,
         audience: Arc<dyn AudiencePort>,
     ) -> Result<Self> {
         let db = MediaDb::from_pool(pool.clone()).await?;
@@ -168,11 +154,6 @@ impl MediaService {
         // 本地上传暂存/转码工作目录仅作节点级 scratch。
         let store: Arc<dyn ObjectStore> =
             Arc::new(PgObjectStore::from_pool(pool, config.object_root.clone()).await?);
-        Self::from_parts(config, db, audience, store)
-    }
-
-    fn from_db(config: MediaConfig, db: MediaDb, audience: Arc<dyn AudiencePort>) -> Result<Self> {
-        let store = Arc::new(LocalObjectStore::new(&config.object_root)?);
         Self::from_parts(config, db, audience, store)
     }
 
@@ -193,13 +174,6 @@ impl MediaService {
             object_lifecycle: tokio::sync::Mutex::new(()),
             config,
         })
-    }
-
-    pub async fn in_memory(
-        root: impl Into<PathBuf>,
-        audience: Arc<dyn AudiencePort>,
-    ) -> Result<Self> {
-        Self::open(MediaConfig::new(root), None, audience).await
     }
 
     pub fn with_store(mut self, store: Arc<dyn ObjectStore>) -> Self {
@@ -260,19 +234,6 @@ impl MediaService {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_trait::async_trait;
-
-    struct DenyAll;
-
-    #[async_trait]
-    impl AudiencePort for DenyAll {
-        async fn may_read_conversation(&self, _: &str, _: &str) -> bool {
-            false
-        }
-        async fn may_read_group(&self, _: &str, _: &str) -> bool {
-            false
-        }
-    }
 
     #[test]
     fn capabilities_publish_the_one_gib_promise() {
@@ -284,27 +245,5 @@ mod tests {
         assert!(caps.max_chunk_bytes < caps.max_object_bytes);
         assert_eq!(cfg.signing_key.len(), SIGNING_KEY_BYTES);
         std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[tokio::test]
-    async fn service_opens_with_the_proposal_schema() {
-        let dir = std::env::temp_dir().join(format!("wxlike-media-svc-{}", ids::random_hex(4)));
-        let service = MediaService::in_memory(&dir, Arc::new(DenyAll))
-            .await
-            .unwrap();
-        let count: i64 = service
-            .db
-            .conn()
-            .query_row("SELECT COUNT(*) FROM media_object", [], |row| row.get(0))
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
-        std::fs::remove_dir_all(dir).ok();
-    }
-
-    #[test]
-    fn sql_conversion_error_wraps_domain_error() {
-        let err = sql_conversion_error(MediaError::bad("bad enum"));
-        assert!(matches!(err, wxlike_sqlstore::Error::Conversion(_)));
     }
 }

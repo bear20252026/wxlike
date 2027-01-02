@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # CI driver for the native server: covers happy path, error paths, timeouts,
-# a real restart on the same SQLite file, and the fault/privilege suites.
+# a real restart on the same PostgreSQL instance, and the fault/privilege suites.
+#
+# The full stack is PG-only: the server connects to a real PostgreSQL instance.
+# The DSN comes from WXLIKE_PG_URL (or WXLIKE_TEST_PG_URL); there is no SQLite
+# file fallback. If neither is set the driver fails explicitly instead of
+# silently booting a legacy SQLite profile.
 #
 #   tests/e2e/ci.sh                     # builds are done by the workflow
 #   WXLIKE_SERVER_BIN=target/debug/wxlike-server tests/e2e/ci.sh
@@ -14,6 +19,11 @@ TMP="$(mktemp -d)"
 EVIDENCE="${WXLIKE_E2E_EVIDENCE:-$TMP/evidence}"
 ADMIN_TOKEN="e2e-$(date +%s)-$RANDOM"
 PYTHON="${PYTHON:-python3}"
+PG_URL="${WXLIKE_PG_URL:-${WXLIKE_TEST_PG_URL:-}}"
+if [ -z "$PG_URL" ]; then
+  echo "[e2e] WXLIKE_PG_URL/WXLIKE_TEST_PG_URL 未设置：full-stack 已 PG-only，拒绝回退 SQLite" >&2
+  exit 1
+fi
 mkdir -p "$EVIDENCE"
 PID=""
 
@@ -42,7 +52,10 @@ cleanup() {
 trap cleanup EXIT
 
 start_server() {
-  WXLIKE_DB="$TMP/wxlike.db" \
+  WXLIKE_STORAGE=postgres \
+  WXLIKE_PG_URL="$PG_URL" \
+  WXLIKE_TEST_PG_URL="$PG_URL" \
+  WXLIKE_PG_PARTIAL_OPT_IN=1 \
   WXLIKE_ALLOW_NONPERSISTENT_CONTENT=1 \
   WXLIKE_MEDIA_DIR="$TMP/media" \
   WXLIKE_HTTP="127.0.0.1:${PORT}" \
@@ -87,7 +100,7 @@ echo "[e2e] 0.6.0 real HTTP/WS smoke (strengthened 429/401 assertions)"
 
 run_e2e restart-seed
 
-echo "[e2e] SIGTERM, restart on the same database"
+echo "[e2e] SIGTERM, restart on the same PostgreSQL instance"
 stop_server
 start_server
 run_e2e restart-recovery

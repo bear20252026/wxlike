@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use wxlike_sqlstore::params;
+use sqlx::Row;
 
 use crate::access::{add_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -37,24 +37,22 @@ impl MediaService {
         let now = now_ms();
         let job_id = ids::opaque_id("job");
         let budget = serde_json::to_string(&Budget::default())?;
-        self.db
-            .conn()
-            .execute(
-                "INSERT OR IGNORE INTO media_job
-                    (job_id, owner, object_id, preset, state, attempts, next_retry_at,
-                     budget, outputs, error, created_at, updated_at)
-                 VALUES(?1, ?2, ?3, ?4, 'pending', 0, ?5, ?6, '[]', NULL, ?7, ?7)",
-                params![
-                    job_id,
-                    user_id,
-                    object_id,
-                    preset.as_str(),
-                    now,
-                    budget,
-                    now
-                ],
-            )
-            .await?;
+        sqlx::query(
+            "INSERT INTO media.media_job
+                (job_id, owner, object_id, preset, state, attempts, next_retry_at,
+                 budget, outputs, error, created_at, updated_at)
+             VALUES ($1, $2, $3, $4, 'pending', 0, $5, $6, '[]', NULL, $7, $7)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(job_id)
+        .bind(user_id)
+        .bind(object_id)
+        .bind(preset.as_str())
+        .bind(now)
+        .bind(budget)
+        .bind(now)
+        .execute(self.db.pool())
+        .await?;
         let row = self
             .find_job(object_id, preset)
             .await?
@@ -73,14 +71,15 @@ impl MediaService {
         }
         self.flag_cancel(job_id);
         let now = now_ms();
-        self.db
-            .conn()
-            .execute(
-                "UPDATE media_job SET state = 'canceled', updated_at = ?1
-                 WHERE job_id = ?2 AND owner = ?3 AND state IN ('pending', 'running')",
-                params![now, job_id, user_id],
-            )
-            .await?;
+        sqlx::query(
+            "UPDATE media.media_job SET state = 'canceled', updated_at = $1
+             WHERE job_id = $2 AND owner = $3 AND state IN ('pending', 'running')",
+        )
+        .bind(now)
+        .bind(job_id)
+        .bind(user_id)
+        .execute(self.db.pool())
+        .await?;
         self.remove_work_dir(job_id);
         self.owned_job(user_id, job_id).await.map(view_of)
     }
@@ -101,49 +100,55 @@ impl MediaService {
     }
 
     async fn find_job(&self, object_id: &str, preset: Preset) -> Result<Option<JobRow>> {
-        Ok(self
-            .db
-            .conn()
-            .query_row(
-                "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
-                 FROM media_job WHERE object_id = ?1 AND preset = ?2",
-                params![object_id, preset.as_str()],
-                row_from_sql,
-            )
-            .await
-            .optional()?)
+        let row = sqlx::query(
+            "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
+             FROM media.media_job WHERE object_id = $1 AND preset = $2",
+        )
+        .bind(object_id)
+        .bind(preset.as_str())
+        .fetch_optional(self.db.pool())
+        .await?;
+        match row {
+            Some(row) => Ok(Some(row_from_sql(&row)?)),
+            None => Ok(None),
+        }
     }
 
     async fn owned_job(&self, user_id: &str, job_id: &str) -> Result<JobRow> {
-        let row = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
-                 FROM media_job WHERE job_id = ?1",
-                params![job_id],
-                row_from_sql,
-            )
-            .await
-            .optional()?;
+        let row = sqlx::query(
+            "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
+             FROM media.media_job WHERE job_id = $1",
+        )
+        .bind(job_id)
+        .fetch_optional(self.db.pool())
+        .await?;
         match row {
-            Some(row) if row.owner == user_id => Ok(row),
-            _ => Err(MediaError::NotFound),
+            Some(row) => {
+                let row = row_from_sql(&row)?;
+                if row.owner == user_id {
+                    Ok(row)
+                } else {
+                    Err(MediaError::NotFound)
+                }
+            }
+            None => Err(MediaError::NotFound),
         }
     }
 
     async fn due_job_ids(&self, now: i64, limit: u32) -> Result<Vec<String>> {
-        let mut stmt = self.db.conn().prepare(
-            "SELECT job_id FROM media_job
-             WHERE (state = 'pending' AND next_retry_at <= ?1)
-                OR (state = 'running' AND updated_at < ?2)
-             ORDER BY created_at LIMIT ?3",
-        )?;
         let stale_before = now - self.config.job_stale_ms;
-        let rows = stmt
-            .query_map(params![now, stale_before, i64::from(limit)], |r| r.get(0))
-            .await?;
-        Ok(rows.collect::<std::result::Result<_, _>>()?)
+        let rows = sqlx::query(
+            "SELECT job_id FROM media.media_job
+             WHERE (state = 'pending' AND next_retry_at <= $1)
+                OR (state = 'running' AND updated_at < $2)
+             ORDER BY created_at LIMIT $3",
+        )
+        .bind(now)
+        .bind(stale_before)
+        .bind(i64::from(limit))
+        .fetch_all(self.db.pool())
+        .await?;
+        Ok(rows.into_iter().map(|row| row.get(0)).collect())
     }
 
     /// Process due jobs. Each job owns a private work directory and never holds
@@ -194,16 +199,15 @@ impl MediaService {
     }
 
     async fn claim_job(&self, job_id: &str, now: i64) -> Result<bool> {
-        let changed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_job SET state = 'running', attempts = attempts + 1, updated_at = ?1
-                 WHERE job_id = ?2 AND (state = 'pending' OR state = 'running')",
-                params![now, job_id],
-            )
-            .await?;
-        Ok(changed > 0)
+        let changed = sqlx::query(
+            "UPDATE media.media_job SET state = 'running', attempts = attempts + 1, updated_at = $1
+             WHERE job_id = $2 AND (state = 'pending' OR state = 'running')",
+        )
+        .bind(now)
+        .bind(job_id)
+        .execute(self.db.pool())
+        .await?;
+        Ok(changed.rows_affected() > 0)
     }
 
     async fn execute_job(&self, job_id: &str) {
@@ -266,18 +270,17 @@ impl MediaService {
     }
 
     async fn job_row_any(&self, job_id: &str) -> Result<JobRow> {
-        let row = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
-                 FROM media_job WHERE job_id = ?1",
-                params![job_id],
-                row_from_sql,
-            )
-            .await
-            .optional()?;
-        row.ok_or(MediaError::NotFound)
+        let row = sqlx::query(
+            "SELECT job_id, owner, object_id, preset, state, attempts, budget, outputs, error
+             FROM media.media_job WHERE job_id = $1",
+        )
+        .bind(job_id)
+        .fetch_optional(self.db.pool())
+        .await?;
+        match row {
+            Some(row) => Ok(row_from_sql(&row)?),
+            None => Err(MediaError::NotFound),
+        }
     }
 
     async fn copy_source(&self, source: &ObjectRecord, input: &Path) -> Result<()> {
@@ -302,23 +305,21 @@ impl MediaService {
     /// removed, so a cleanup never leaves an orphan rendition behind.
     pub(crate) async fn purge_derived_for_source(&self, source_id: &str) -> Result<usize> {
         let jobs: Vec<(String, String)> = {
-            let mut stmt = self
-                .db
-                .conn()
-                .prepare("SELECT job_id, outputs FROM media_job WHERE object_id = ?1")?;
-            let rows = stmt
-                .query_map(params![source_id], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                })
-                .await?;
-            rows.collect::<std::result::Result<_, _>>()?
+            let rows =
+                sqlx::query("SELECT job_id, outputs FROM media.media_job WHERE object_id = $1")
+                    .bind(source_id)
+                    .fetch_all(self.db.pool())
+                    .await?;
+            rows.into_iter()
+                .map(|row| (row.get::<String, _>(0), row.get::<String, _>(1)))
+                .collect()
         };
         let mut removed = 0;
         for (job_id, raw) in jobs {
             let outputs: Vec<Artifact> = serde_json::from_str(&raw).unwrap_or_default();
             for artifact in outputs {
                 crate::access::remove_ref_conn(
-                    &self.db.conn(),
+                    self.db.pool(),
                     &artifact.object_id,
                     RefType::Derived,
                     &job_id,
@@ -329,12 +330,9 @@ impl MediaService {
                     removed += 1;
                 }
             }
-            self.db
-                .conn()
-                .execute(
-                    "UPDATE media_job SET outputs = '[]' WHERE job_id = ?1",
-                    params![job_id],
-                )
+            sqlx::query("UPDATE media.media_job SET outputs = '[]' WHERE job_id = $1")
+                .bind(job_id)
+                .execute(self.db.pool())
                 .await?;
         }
         Ok(removed)
@@ -369,44 +367,44 @@ impl MediaService {
     async fn finish_success(&self, row: &JobRow, artifacts: Vec<Artifact>) -> Result<()> {
         let now = now_ms();
         let outputs = serde_json::to_string(&artifacts)?;
-        self.db
-            .with_tx(|tx| async move {
-                for artifact in &artifacts {
-                    tx.execute(
-                        "INSERT INTO media_object
-                            (object_id, owner, size, digest, mime, status, access_epoch, created_at)
-                         VALUES(?1, ?2, ?3, ?1, ?4, 'ready', 0, ?5)
-                         ON CONFLICT(object_id) DO NOTHING",
-                        params![
-                            artifact.object_id,
-                            row.owner,
-                            artifact.size as i64,
-                            artifact.mime,
-                            now
-                        ],
-                    )
-                    .await?;
-                    let audience = Audience::User {
-                        id: row.owner.clone(),
-                    };
-                    let spec = RefSpec {
-                        ref_type: RefType::Derived,
-                        ext_id: &row.job_id,
-                        owner: &row.owner,
-                        audience: &audience,
-                        purpose: Purpose::Derived,
-                    };
-                    add_ref_conn(&tx, &artifact.object_id, &spec, now).await?;
-                }
-                tx.execute(
-                    "UPDATE media_job SET state = 'succeeded', outputs = ?1, error = NULL,
-                            updated_at = ?2 WHERE job_id = ?3",
-                    params![outputs, now, row.job_id],
-                )
-                .await?;
-                Ok(())
-            })
-            .await
+        let mut tx = self.db.pool().begin().await?;
+        for artifact in &artifacts {
+            sqlx::query(
+                "INSERT INTO media.media_object
+                    (object_id, owner, size, digest, mime, status, access_epoch, created_at)
+                 VALUES ($1, $2, $3, $1, $4, 'ready', 0, $5)
+                 ON CONFLICT(object_id) DO NOTHING",
+            )
+            .bind(artifact.object_id.clone())
+            .bind(row.owner.clone())
+            .bind(artifact.size as i64)
+            .bind(artifact.mime.clone())
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            let audience = Audience::User {
+                id: row.owner.clone(),
+            };
+            let spec = RefSpec {
+                ref_type: RefType::Derived,
+                ext_id: &row.job_id,
+                owner: &row.owner,
+                audience: &audience,
+                purpose: Purpose::Derived,
+            };
+            add_ref_conn(&mut *tx, &artifact.object_id, &spec, now).await?;
+        }
+        sqlx::query(
+            "UPDATE media.media_job SET state = 'succeeded', outputs = $1, error = NULL,
+                    updated_at = $2 WHERE job_id = $3",
+        )
+        .bind(outputs)
+        .bind(now)
+        .bind(row.job_id.clone())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn settle_failure(&self, job_id: &str, err: MediaError) {
@@ -427,15 +425,18 @@ impl MediaService {
         } else {
             (JobState::Failed, now)
         };
-        self.db
-            .conn()
-            .execute(
-                "UPDATE media_job SET state = ?1, error = ?2, next_retry_at = ?3, updated_at = ?4
-                 WHERE job_id = ?5 AND state <> 'canceled'",
-                params![state.as_str(), err.to_string(), next_retry, now, job_id],
-            )
-            .await
-            .ok();
+        sqlx::query(
+            "UPDATE media.media_job SET state = $1, error = $2, next_retry_at = $3, updated_at = $4
+             WHERE job_id = $5 AND state <> 'canceled'",
+        )
+        .bind(state.as_str())
+        .bind(err.to_string())
+        .bind(next_retry)
+        .bind(now)
+        .bind(job_id)
+        .execute(self.db.pool())
+        .await
+        .ok();
         tracing::warn!(job_id, error = %err, "media job failed");
     }
 }

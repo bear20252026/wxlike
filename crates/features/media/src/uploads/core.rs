@@ -9,7 +9,7 @@
 use std::io::{Seek as _, SeekFrom, Write as _};
 
 use serde::{Deserialize, Serialize};
-use wxlike_sqlstore::{params, OptionalExtension as _};
+use sqlx::Row;
 
 use crate::access::object_by_id_conn;
 use crate::db::now_ms;
@@ -133,23 +133,20 @@ fn purpose_cap(purpose: Purpose, configured: u64) -> u64 {
     specific.min(configured)
 }
 
-fn row_from_sql(
-    row: &wxlike_sqlstore::Row,
-) -> std::result::Result<UploadRow, wxlike_sqlstore::Error> {
+fn row_from_sql(row: &sqlx::postgres::PgRow) -> Result<UploadRow> {
     Ok(UploadRow {
-        upload_id: row.get(0)?,
-        owner: row.get(1)?,
-        purpose: Purpose::parse(&row.get::<_, String>(2)?).map_err(crate::sql_conversion_error)?,
-        name: row.get(3)?,
-        mime: row.get(4)?,
-        declared_size: row.get::<_, i64>(5)?.max(0) as u64,
-        declared_digest: row.get(6)?,
-        offset: row.get::<_, i64>(7)?.max(0) as u64,
-        chunk_size: row.get::<_, i64>(8)?.max(0) as u64,
-        status: UploadStatus::parse(&row.get::<_, String>(9)?)
-            .map_err(crate::sql_conversion_error)?,
-        object_id: row.get(10)?,
-        expires_at: row.get(COL_EXPIRES_AT)?,
+        upload_id: row.get(0),
+        owner: row.get(1),
+        purpose: Purpose::parse(&row.get::<String, _>(2))?,
+        name: row.get(3),
+        mime: row.get(4),
+        declared_size: row.get::<i64, _>(5).max(0) as u64,
+        declared_digest: row.get(6),
+        offset: row.get::<i64, _>(7).max(0) as u64,
+        chunk_size: row.get::<i64, _>(8).max(0) as u64,
+        status: UploadStatus::parse(&row.get::<String, _>(9))?,
+        object_id: row.get(10),
+        expires_at: row.get(COL_EXPIRES_AT),
     })
 }
 
@@ -241,24 +238,23 @@ impl MediaService {
             expires_at,
             now,
         } = *input;
-        self.db
-            .conn()
-            .execute(
-                "INSERT INTO media_upload (upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", chunk_size, status, object_id, expires_at, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 'open', NULL, ?9, ?10, ?10)",
-                params![
-                    upload_id,
-                    owner_id,
-                    purpose,
-                    name,
-                    mime,
-                    size as i64,
-                    declared_digest,
-                    chunk_size as i64,
-                    expires_at,
-                    now
-                ],
-            )
-            .await?;
+        sqlx::query(
+            "INSERT INTO media.media_upload (upload_id, owner, purpose, name, mime, declared_size, \
+             declared_digest, \"offset\", chunk_size, status, object_id, expires_at, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8, 'open', NULL, $9, $10, $10)",
+        )
+        .bind(upload_id)
+        .bind(owner_id)
+        .bind(purpose)
+        .bind(name)
+        .bind(mime)
+        .bind(size as i64)
+        .bind(declared_digest)
+        .bind(chunk_size as i64)
+        .bind(expires_at)
+        .bind(now)
+        .execute(self.db.pool())
+        .await?;
         Ok(())
     }
 
@@ -277,7 +273,7 @@ impl MediaService {
         digest: &str,
         size: u64,
     ) -> Result<()> {
-        let record = object_by_id_conn(&self.db.conn(), digest).await?;
+        let record = object_by_id_conn(self.db.pool(), digest).await?;
         let Some(record) = record else {
             return Ok(());
         };
@@ -305,15 +301,13 @@ impl MediaService {
     }
 
     async fn check_upload_quota(&self, owner_id: &str, incoming: u64) -> Result<()> {
-        let used: i64 = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT CAST((SELECT COALESCE(SUM(size), 0) FROM media_object WHERE owner = ?1 AND status = 'ready') + (SELECT COALESCE(SUM(declared_size), 0) FROM media_upload WHERE owner = ?1 AND status = 'open') AS BIGINT)",
-                params![owner_id],
-                |row| row.get(0),
-            )
-            .await?;
+        let used: i64 = sqlx::query_scalar(
+            "SELECT CAST((SELECT COALESCE(SUM(size), 0) FROM media.media_object WHERE owner = $1 AND status = 'ready') \
+              + (SELECT COALESCE(SUM(declared_size), 0) FROM media.media_upload WHERE owner = $1 AND status = 'open') AS BIGINT)",
+        )
+        .bind(owner_id)
+        .fetch_one(self.db.pool())
+        .await?;
         let total = (used.max(0) as u64).saturating_add(incoming);
         if total > self.config.max_user_bytes {
             return Err(MediaError::QuotaExceeded);
@@ -322,18 +316,16 @@ impl MediaService {
     }
 
     async fn upload_row(&self, owner_id: &str, upload_id: &str) -> Result<UploadRow> {
-        let row = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", chunk_size, status, object_id, expires_at FROM media_upload WHERE upload_id = ?1",
-                params![upload_id],
-                row_from_sql,
-            )
-            .await
-            .optional()?;
-        match row {
-            Some(row) if row.owner == owner_id => Ok(row),
+        let row = sqlx::query(
+            "SELECT upload_id, owner, purpose, name, mime, declared_size, declared_digest, \"offset\", \
+             chunk_size, status, object_id, expires_at FROM media.media_upload WHERE upload_id = $1",
+        )
+        .bind(upload_id)
+        .fetch_optional(self.db.pool())
+        .await?;
+        match row.map(|r| row_from_sql(&r)) {
+            Some(Ok(row)) if row.owner == owner_id => Ok(row),
+            Some(Err(err)) => Err(err),
             _ => Err(MediaError::NotFound),
         }
     }
@@ -354,13 +346,14 @@ impl MediaService {
     }
 
     async fn mark_closed(&self, upload_id: &str, status: UploadStatus, now: i64) -> Result<()> {
-        self.db
-            .conn()
-            .execute(
-                "UPDATE media_upload SET status = ?1, updated_at = ?2 WHERE upload_id = ?3",
-                params![status.as_str(), now, upload_id],
-            )
-            .await?;
+        sqlx::query(
+            "UPDATE media.media_upload SET status = $1, updated_at = $2 WHERE upload_id = $3",
+        )
+        .bind(status.as_str())
+        .bind(now)
+        .bind(upload_id)
+        .execute(self.db.pool())
+        .await?;
         std::fs::remove_file(self.store.upload_path(upload_id)).ok();
         Ok(())
     }
@@ -413,16 +406,13 @@ impl MediaService {
         if offset >= row.offset {
             return Ok(None);
         }
-        let existing: Option<(i64, String)> = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT len, digest FROM media_upload_chunk WHERE upload_id = ?1 AND chunk_off = ?2",
-                params![row.upload_id, offset as i64],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .await
-            .optional()?;
+        let existing: Option<(i64, String)> = sqlx::query_as(
+            "SELECT len, digest FROM media.media_upload_chunk WHERE upload_id = $1 AND chunk_off = $2",
+        )
+        .bind(row.upload_id.clone())
+        .bind(offset as i64)
+        .fetch_optional(self.db.pool())
+        .await?;
         match existing {
             Some((stored_len, stored_digest))
                 if stored_len.max(0) as u64 == len && stored_digest == digest =>
@@ -480,24 +470,32 @@ impl MediaService {
         digest: &str,
         now: i64,
     ) -> Result<()> {
-        let conn = self.db.conn();
-        let inserted = conn
-            .execute(
-                "INSERT OR IGNORE INTO media_upload_chunk
-             (upload_id, chunk_off, len, digest, received_at) VALUES(?1, ?2, ?3, ?4, ?5)",
-                params![row.upload_id, offset as i64, len as i64, digest, now],
-            )
-            .await?;
-        if inserted == 0 {
+        let inserted = sqlx::query(
+            "INSERT INTO media.media_upload_chunk
+             (upload_id, chunk_off, len, digest, received_at) VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(row.upload_id.clone())
+        .bind(offset as i64)
+        .bind(len as i64)
+        .bind(digest)
+        .bind(now)
+        .execute(self.db.pool())
+        .await?;
+        if inserted.rows_affected() == 0 {
             return Err(MediaError::conflict("chunk already recorded"));
         }
-        let moved = conn
-            .execute(
-                "UPDATE media_upload SET \"offset\" = ?1, updated_at = ?2 WHERE upload_id = ?3 AND \"offset\" = ?4 AND status = 'open'",
-                params![(offset + len) as i64, now, row.upload_id, row.offset as i64],
-            )
-            .await?;
-        if moved == 0 {
+        let moved = sqlx::query(
+            "UPDATE media.media_upload SET \"offset\" = $1, updated_at = $2 \
+             WHERE upload_id = $3 AND \"offset\" = $4 AND status = 'open'",
+        )
+        .bind((offset + len) as i64)
+        .bind(now)
+        .bind(row.upload_id.clone())
+        .bind(row.offset as i64)
+        .execute(self.db.pool())
+        .await?;
+        if moved.rows_affected() == 0 {
             return Err(MediaError::conflict("upload offset moved concurrently"));
         }
         Ok(())
@@ -552,12 +550,9 @@ impl MediaService {
         self.store.put_file(&computed, &temp).await?;
         let file_id = self.finish_upload(&row, &computed, size).await?;
         std::fs::remove_file(&temp).ok();
-        self.db
-            .conn()
-            .execute(
-                "DELETE FROM media_upload_chunk WHERE upload_id = ?1",
-                params![upload_id],
-            )
+        sqlx::query("DELETE FROM media.media_upload_chunk WHERE upload_id = $1")
+            .bind(upload_id)
+            .execute(self.db.pool())
             .await?;
         Ok(CompletedUpload {
             object_id: computed.clone(),
@@ -581,7 +576,7 @@ impl MediaService {
     }
 
     pub(crate) async fn object_exists(&self, object_id: &str) -> Result<bool> {
-        Ok(object_by_id_conn(&self.db.conn(), object_id)
+        Ok(object_by_id_conn(self.db.pool(), object_id)
             .await?
             .is_some_and(|object| object.ready()))
     }
@@ -610,13 +605,15 @@ impl MediaService {
     /// Expire open sessions and delete their staging files. Returns how many
     /// sessions were closed; call from a periodic sweeper.
     pub async fn cleanup_expired_uploads(&self, now: i64) -> Result<usize> {
-        let ids: Vec<String> = {
-            let mut stmt = self.db.conn().prepare(
-                "SELECT upload_id FROM media_upload WHERE status = 'open' AND expires_at < ?1",
-            )?;
-            let rows = stmt.query_map(params![now], |r| r.get(0)).await?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
+        let ids: Vec<String> = sqlx::query(
+            "SELECT upload_id FROM media.media_upload WHERE status = 'open' AND expires_at < $1",
+        )
+        .bind(now)
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
         for id in &ids {
             self.mark_closed(id, UploadStatus::Expired, now).await?;
         }
