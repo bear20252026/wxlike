@@ -544,7 +544,8 @@ async fn build_backend_handles(
     // PG 走原生 async PgOfflineStore（多节点共享/崩溃恢复/设备隔离），server async
     // 直接 await，无 block_on/独立 Runtime/spawn_blocking。
     let offline = open_offline_store(message_backend, opts.db_path.as_deref(), pg_shared).await?;
-    // #684 3B-3c：PG 后端把原生 async 仓储挂进视频状态；SQLite 后端传 None 走本地 video.db。
+    // #684 3B-3c：PG 后端把原生 async 仓储挂进视频状态；未注入 PG 时传 None（触及
+    // 元数据三表会显式报错，不存在本地 SQLite 回退）。
     let video_state = build_video_state(opts.db_path.as_deref(), platform, secrets, video_pg);
     // #684 3B-3a：history 归档读路径 + hub 归档写路径按后端分派（SQLite 包共享
     // Store；PG 走同一 PgHistoryArchive 池的读/写适配器），详见 [`build_history_archive`]。

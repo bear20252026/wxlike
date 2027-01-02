@@ -31,7 +31,7 @@ async fn create_job(
         return Err(ApiError::unprocessable("empty upload"));
     }
     // 提交在 async 上下文直接走统一存储端口：PG 由 `PgVideo` 承接，SQLite 由
-    // sqlstore 端口承接；哈希/rename 是同步 FS，与 async worker 里的 `std::fs` 同口径。
+    // 元数据走原生 async PG 仓储；哈希/rename 是同步 FS，与 async worker 里的 `std::fs` 同口径。
     let submit = state
         .store
         .submit_job_file(source.path(), &caller, callback_url.as_deref())
@@ -208,24 +208,32 @@ async fn read_job_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CallbackPolicy, VideoPolicy, VideoStore};
+    use crate::{CallbackState, Job, JobState};
+
+    /// 直接构造作业夹具：授权与脱敏是纯决策，不经过 PG 仓储（保持单元测试离线）。
+    fn fixture_job() -> Job {
+        Job {
+            job_id: "a".repeat(64),
+            owner: "bob".to_string(),
+            state: JobState::Pending,
+            attempts: 0,
+            next_retry_at: 0,
+            created_at: 0,
+            updated_at: 0,
+            last_error: Some("transcode boom".to_string()),
+            source_size: 12,
+            result: None,
+            callback_state: CallbackState::Pending,
+            callback_url: Some("https://hooks.example.com/x".to_string()),
+            callback_attempts: 0,
+            callback_next_retry_at: 0,
+            callback_error: Some("callback boom".to_string()),
+        }
+    }
 
     #[tokio::test]
     async fn job_view_authorization_and_minimization() {
-        let dir = std::env::temp_dir().join(format!(
-            "wxlike-video-job-view-{}-{}",
-            std::process::id(),
-            wxlike_core::types::now_ms()
-        ));
-        let policy = VideoPolicy::default().with_callbacks(CallbackPolicy::allow_hosts([
-            "hooks.example.com".to_string(),
-        ]));
-        let store = VideoStore::new(dir.clone()).with_policy(policy);
-        let job = store
-            .submit_job(b"shared-bytes", "bob", Some("https://hooks.example.com/x"))
-            .await
-            .unwrap()
-            .job;
+        let job = fixture_job();
 
         // 外人且无同字节上传归属：None（handler 映射 404，不确认存在）。
         assert!(authorized_job_view(job.clone(), "alice", false).is_none());
@@ -238,12 +246,13 @@ mod tests {
         assert_eq!(view.last_error, None);
         assert_eq!(view.callback_error, None);
 
-        // 属主本人：拿全量，含自己的回调地址。
+        // 属主本人：拿全量，含自己的回调地址与内部错误。
         let owner_view = authorized_job_view(job.clone(), "bob", false).expect("属主可读");
         assert_eq!(owner_view.owner, "bob");
         assert_eq!(
             owner_view.callback_url.as_deref(),
             Some("https://hooks.example.com/x")
         );
+        assert_eq!(owner_view.last_error.as_deref(), Some("transcode boom"));
     }
 }

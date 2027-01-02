@@ -89,7 +89,9 @@ async fn control_plane_without_authenticator_is_closed() {
 /// 匿名一律 401；登录后才有机会 404。
 #[tokio::test]
 async fn anonymous_cannot_touch_jobs() {
-    let store = store_with(auth_policy(), "anon");
+    let Some(store) = support::pg_store_with(auth_policy(), "anon").await else {
+        return;
+    };
     let job_id = store
         .submit_job(b"anon-source", "alice", None)
         .await
@@ -119,7 +121,9 @@ async fn anonymous_cannot_touch_jobs() {
 /// A 的作业，B 查不到也重试不了——而且是 404（不确认存在性）。
 #[tokio::test]
 async fn a_cannot_operate_on_bs_job() {
-    let store = store_with(auth_policy(), "owner");
+    let Some(store) = support::pg_store_with(auth_policy(), "owner").await else {
+        return;
+    };
     let job_id = store
         .submit_job(b"bobs-source", "bob", None)
         .await
@@ -165,7 +169,9 @@ async fn a_cannot_operate_on_bs_job() {
 async fn queue_quota_rejects_before_the_worker_runs() {
     let mut policy = auth_policy();
     policy.max_user_jobs = 2;
-    let store = store_with(policy, "quota");
+    let Some(store) = support::pg_store_with(policy, "quota").await else {
+        return;
+    };
     for i in 0..2 {
         store
             .submit_job(format!("quota-{i}").as_bytes(), "alice", None)
@@ -193,7 +199,9 @@ async fn queue_quota_rejects_before_the_worker_runs() {
 async fn byte_budget_rejects_oversized_queue() {
     let mut policy = auth_policy();
     policy.max_user_bytes = 64;
-    let store = store_with(policy, "bytes");
+    let Some(store) = support::pg_store_with(policy, "bytes").await else {
+        return;
+    };
     store.submit_job(&[7u8; 40], "alice", None).await.unwrap();
     let err = store
         .submit_job(&[9u8; 40], "alice", None)
@@ -226,7 +234,9 @@ async fn callback_allowlist_and_private_address_rules() {
         "hooks.example.com".to_string(),
         "127.0.0.1".to_string(),
     ]));
-    let store = store_with(policy, "cb-allow");
+    let Some(store) = support::pg_store_with(policy, "cb-allow").await else {
+        return;
+    };
 
     // 白名单内的公网域名：放行（不真的发，只看提交成功）
     let ok = store
@@ -259,12 +269,16 @@ async fn callback_allowlist_and_private_address_rules() {
     );
 
     // 显式放开私网（本地联调）后才允许
-    let store = store_with(
+    let Some(store) = support::pg_store_with(
         auth_policy().with_callbacks(
             CallbackPolicy::allow_hosts(["127.0.0.1".to_string()]).allow_private(true),
         ),
         "cb-loop-ok",
-    );
+    )
+    .await
+    else {
+        return;
+    };
     store
         .submit_job(b"cb-loop-ok", "alice", Some("http://127.0.0.1:9000/x"))
         .await

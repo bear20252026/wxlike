@@ -7,7 +7,9 @@ use super::*;
 async fn worker_round_drives_a_job_to_terminal_without_ffmpeg() {
     // 假字节过不了 ffprobe → 每轮失败一次，五轮之后终态。
     // 这条验证的是"退避 + 领取 + 记账"这条执行链，不是画质。
-    let st = store("round");
+    let Some(st) = maybe_store("round").await else {
+        return;
+    };
     let job = st
         .submit_job(&bytes_of("round"), "tester", None)
         .await
@@ -37,7 +39,9 @@ async fn worker_round_drives_a_job_to_terminal_without_ffmpeg() {
 async fn job_routes_accept_query_and_refuse_junk() {
     // 这个 store 会被 HTTP 提交路径起一个后台 worker，所以只断言"提交这一跳"，
     // 不断言之后的状态（状态由 worker 决定，那是竞态）。
-    let st = store("routes");
+    let Some(st) = maybe_store("routes").await else {
+        return;
+    };
     let app = routes(VideoState { store: st.clone() });
     let payload = bytes_of("route-create");
     let expect_id = st.content_id(&payload);
@@ -94,7 +98,9 @@ async fn job_routes_accept_query_and_refuse_junk() {
 
 #[tokio::test]
 async fn job_route_stores_the_callback_url_and_validates_it() {
-    let st = store("route-cb");
+    let Some(st) = maybe_store("route-cb").await else {
+        return;
+    };
     let app = routes(VideoState { store: st.clone() });
     let payload = bytes_of("route-cb-payload");
     let (status, body) = multipart_job(&app, &payload, Some("http://127.0.0.1:1/done")).await;
@@ -109,7 +115,9 @@ async fn job_route_stores_the_callback_url_and_validates_it() {
 #[tokio::test]
 async fn retry_route_distinguishes_unknown_and_not_failed() {
     // 独立 store：这个 store 不走 HTTP 提交，因此没有后台 worker 参与
-    let st = store("retry");
+    let Some(st) = maybe_store("retry").await else {
+        return;
+    };
     let app = routes(VideoState { store: st.clone() });
     let job = st
         .submit_job(&bytes_of("retry-route"), "tester", None)

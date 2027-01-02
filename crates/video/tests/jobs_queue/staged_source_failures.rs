@@ -5,7 +5,9 @@ use super::*;
 
 #[tokio::test]
 async fn missing_staged_source_is_a_retryable_failure_not_a_panic() {
-    let store = store("missing-src");
+    let Some(store) = maybe_store("missing-src").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("missing"), "tester", None)
         .await
@@ -29,7 +31,9 @@ async fn missing_staged_source_is_a_retryable_failure_not_a_panic() {
 
 #[tokio::test]
 async fn corrupted_staged_source_fails_permanently() {
-    let store = store("size-mismatch");
+    let Some(store) = maybe_store("size-mismatch").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("size"), "tester", None)
         .await

@@ -5,7 +5,9 @@ use super::*;
 
 #[tokio::test]
 async fn callback_state_transitions() {
-    let store = store("callback");
+    let Some(store) = maybe_store("callback").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("cb"), "tester", Some("http://127.0.0.1:1/cb"))
         .await
@@ -103,7 +105,9 @@ async fn callback_state_transitions() {
 
 #[tokio::test]
 async fn retryable_failure_does_not_fire_a_preterminal_callback() {
-    let store = store("preterminal-callback");
+    let Some(store) = maybe_store("preterminal-callback").await else {
+        return;
+    };
     let job = store
         .submit_job(
             &bytes_of("preterminal"),
@@ -145,7 +149,9 @@ async fn retryable_failure_does_not_fire_a_preterminal_callback() {
 
 #[tokio::test]
 async fn manual_requeue_rearms_the_callback() {
-    let store = store("rearm");
+    let Some(store) = maybe_store("rearm").await else {
+        return;
+    };
     let job = store
         .submit_job(&bytes_of("rearm"), "tester", Some("http://127.0.0.1:1/cb"))
         .await

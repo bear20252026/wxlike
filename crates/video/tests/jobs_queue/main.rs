@@ -4,7 +4,7 @@
 //! 退避、幂等、领取 CAS、回调重试全是库层逻辑，用假字节就能验收。
 //! 真转码的端到端在 `jobs_pipeline.rs`（`-- --ignored`，需要 ffmpeg）。
 //!
-//! 每个用例一个**独立的 store**（独立根目录 = 独立 `video.db`）：HTTP 提交路径会
+//! 每个用例一个**独立的 store**（独立根目录 + 独立 PG 隔离 tag）：HTTP 提交路径会
 //! 给那个根目录起后台 worker，别的用例不能被它改状态。
 
 // 根文件位于 tests/jobs_queue/main.rs；由 crates/video/tests/jobs_queue.rs 机械拆分（只搬代码，未改断言）。
@@ -29,20 +29,17 @@ use wxlike_video::{
     MAX_DELAY_MS, MAX_JOB_ATTEMPTS, STALE_RUNNING_MS,
 };
 
-fn store(tag: &str) -> VideoStore {
-    let dir = std::env::temp_dir().join(format!(
-        "wxlike-video-jobs-{tag}-{}-{}",
-        std::process::id(),
-        wxlike_core::types::now_ms()
-    ));
-    // 回调用例打本机 sink：白名单 + 显式允许私网（issue #8）
-    VideoStore::new(dir).with_policy(
+/// 队列语义用例：元数据落原生 PG（`WXLIKE_TEST_PG_URL` 未设置返回 `None`，用例
+/// 据此 early-return）；对象二进制仍落临时目录。回调用例打本机 sink：白名单 +
+/// 显式允许私网（issue #8）。
+async fn maybe_store(tag: &str) -> Option<VideoStore> {
+    let policy =
         // 本地信任的认证器：这些用例测的是队列语义，不是准入（准入在 video_access.rs）
         wxlike_video::VideoPolicy::trusted_local("tester").with_callbacks(
             wxlike_video::CallbackPolicy::allow_hosts(["127.0.0.1".to_string()])
                 .allow_private(true),
-        ),
-    )
+        );
+    support::pg_store_with(policy, tag).await
 }
 
 fn bytes_of(tag: &str) -> Vec<u8> {

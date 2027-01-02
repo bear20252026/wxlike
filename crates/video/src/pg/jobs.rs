@@ -92,7 +92,7 @@ impl PgVideo {
         Ok(affected == 1)
     }
 
-    /// 已可播内容补一条 `succeeded` 作业行（对齐 SQLite `record_ready_job`）。
+    /// 已可播内容补一条 `succeeded` 作业行。
     ///
     /// 冲突时只升不降：已有 `delivered` 回调状态保留；`pending` 回调的下次时间
     /// 不被后来者覆盖；owner/callback_url 不被改写。

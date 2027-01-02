@@ -1,4 +1,5 @@
-//! 内容寻址的视频对象存储：磁盘布局、元数据/分片/缩略图读取与懒建 video.db。
+//! 内容寻址的视频对象存储：磁盘布局、元数据/分片/缩略图读取；元数据三表走
+//! 原生 async PG 仓储（`crate::pg`）。
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -6,10 +7,8 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use sha2::Digest as _;
-use tokio::sync::Mutex;
 
 use super::media::VideoMeta;
-use crate::db;
 use crate::policy;
 use crate::stats;
 
@@ -18,10 +17,11 @@ use crate::stats;
 /// `thumb.png` · `meta.json`. A rename-into-place after a full temp
 /// transcode keeps partial jobs invisible.
 ///
-/// Zone E adds two siblings: `{root}/video.db`（播放统计 + 转码作业，见 `db` 模块）
-/// 与 `{root}/live/{channel}/`（直播窗口，见 `live` 模块；channel 是公开频道 id，
-/// 私有 stream_key 只经 `x-wxlike-stream-key` 请求头传递）。对象目录本身仍然
-/// 只在转码完整成功后出现，所以老代码的"目录存在=可播"这条不变式没被改动。
+/// 元数据三表（播放统计 / 转码作业 / 归属）只走原生 async PG 仓储 [`crate::PgVideo`]
+/// （见 `crate::pg`）；`{root}/live/{channel}/` 是直播窗口（见 `live` 模块；
+/// channel 是公开频道 id，私有 stream_key 只经 `x-wxlike-stream-key` 请求头传递）。
+/// 对象目录本身仍然只在转码完整成功后出现，所以老代码的"目录存在=可播"这条
+/// 不变式没被改动。
 #[derive(Clone)]
 pub struct VideoStore {
     inner: Arc<Inner>,
@@ -29,15 +29,12 @@ pub struct VideoStore {
 
 struct Inner {
     root: PathBuf,
-    /// 懒建：只有第一个统计/作业请求才会打开 `video.db`。
-    /// 纯 VOD 部署（不碰 E1/E3 的接口）因此依旧一个文件都不多建。
-    db: Mutex<Option<Arc<db::VideoDb>>>,
     /// 控制面准入（认证、配额、回调目标）。见 `policy` 模块与 issue #7/#8。
     policy: Arc<policy::VideoPolicy>,
     /// 匿名观看上报的准入（M-13）：令牌桶 + 每视频事件上限 + 保留期。
     watch: stats::WatchLimiter,
-    /// #684 3B-3c：PG 原生仓储。`None`（默认）= 节点本地 SQLite `video.db` 路径，
-    /// 既有同步实现零回归；`Some` 时 server 组合根已按 PG 后端注入 async 仓储。
+    /// 原生 async PG 仓储。`None` 表示组合根尚未注入 PG 仓储；任何触及元数据
+    /// 三表的方法都会在使用前显式报错——不存在第二个本地 SQL 后端或静默回退。
     pg: Option<crate::pg::PgVideo>,
 }
 
@@ -45,7 +42,6 @@ impl VideoStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let inner = Inner {
             root: root.into(),
-            db: Mutex::new(None),
             // 默认**关死**控制面：没有认证器就不接受上传/建作业/重试。
             // 装配层（server）必须显式装上认证器——忘了装是"不能用"，
             // 不是"谁都能用"。
@@ -62,7 +58,6 @@ impl VideoStore {
     pub fn with_policy(mut self, policy: policy::VideoPolicy) -> Self {
         self.inner = Arc::new(Inner {
             root: self.inner.root.clone(),
-            db: Mutex::new(None),
             policy: Arc::new(policy),
             watch: stats::WatchLimiter::default(),
             pg: self.inner.pg.clone(),
@@ -70,11 +65,10 @@ impl VideoStore {
         self
     }
 
-    /// 装上原生 async PG 仓储（#684 3B-3c）。默认不装 = SQLite 路径，零回归。
+    /// 装上原生 async PG 仓储（#684 3B-3c）。
     pub fn with_pg(mut self, pg: crate::pg::PgVideo) -> Self {
         self.inner = Arc::new(Inner {
             root: self.inner.root.clone(),
-            db: Mutex::new(None),
             policy: Arc::clone(&self.inner.policy),
             watch: stats::WatchLimiter::default(),
             pg: Some(pg),
@@ -82,9 +76,17 @@ impl VideoStore {
         self
     }
 
-    /// PG 后端仓储句柄；`None` 表示当前走节点本地 SQLite。
+    /// PG 后端仓储句柄；`None` 表示组合根尚未注入 PG 仓储。
     pub fn pg(&self) -> Option<&crate::pg::PgVideo> {
         self.inner.pg.as_ref()
+    }
+
+    /// 取 PG 仓储；未注入时显式报错，不在本地 SQL 后端上静默回退。
+    pub(crate) fn require_pg(&self) -> anyhow::Result<&crate::pg::PgVideo> {
+        self.inner
+            .pg
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("video PG 仓储未注入，无法访问元数据三表"))
     }
 
     pub fn policy(&self) -> &policy::VideoPolicy {
@@ -98,23 +100,6 @@ impl VideoStore {
 
     pub fn root(&self) -> &Path {
         &self.inner.root
-    }
-
-    /// 播放统计与转码作业共用的库（`{root}/video.db`）。懒初始化：第一个
-    /// 统计/作业请求才开库；先查一次（无锁快路径），开库期间不持锁，
-    /// 落库时再拿锁，避免守卫跨 await。
-    pub(crate) async fn db(&self) -> anyhow::Result<Arc<db::VideoDb>> {
-        if let Some(db) = self.inner.db.lock().await.as_ref() {
-            return Ok(Arc::clone(db));
-        }
-        std::fs::create_dir_all(self.root())
-            .with_context(|| format!("create video root {}", self.root().display()))?;
-        let opened = Arc::new(db::VideoDb::open(&self.root().join("video.db")).await?);
-        let mut guard = self.inner.db.lock().await;
-        if guard.is_none() {
-            *guard = Some(Arc::clone(&opened));
-        }
-        Ok(opened)
     }
 
     /// 内容寻址 id：源字节的 SHA-256。`video_id` 与 `job_id` 是同一个值——

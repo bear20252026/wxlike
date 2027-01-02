@@ -33,7 +33,6 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use wxlike_api::{ApiError, ApiResult};
-use wxlike_sqlstore::{Error as SqlStoreError, Row};
 
 use crate::{Ingested, UploadTemp, VideoState, VideoStore};
 
@@ -233,42 +232,6 @@ pub struct WorkerReport {
     pub callbacks_failed: u32,
 }
 
-/// `owner` 在 [`JOB_SELECT_COLUMNS`] 里的下标（追加在最后，既有下标不位移）。
-pub(super) const OWNER_COLUMN: usize = 14;
-
-/// 作业行的全部列（三条查询共用一份，少写一遍就会错一位）。
-pub(super) const JOB_SELECT_COLUMNS: &str =
-    "job_id, state, attempts, next_retry_at, created_at, updated_at,
-            last_error, source_size, result, callback_state, callback_url,
-            callback_attempts, callback_next_retry_at, callback_error, owner";
-
-/// 到点该转的作业（含卡住的 `running`）。
-///
-/// 拼出来而不是写死：判据里的 `STALE_RUNNING_MS` 必须跟常量是同一个数，
-/// 两处各写一遍 1800000 是等着它漂移的典型写法。
-pub(super) static DUE_JOBS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "SELECT {JOB_SELECT_COLUMNS}
-         FROM video_jobs
-         WHERE (state = 'pending' AND next_retry_at <= ?1)
-            OR (state = 'running' AND updated_at <= ?1 - {STALE_RUNNING_MS})
-         ORDER BY next_retry_at, created_at
-         LIMIT ?2"
-    )
-});
-
-/// 到点该发的回调（同一份列清单，见 [`JOB_SELECT_COLUMNS`]）。
-pub(super) static DUE_CALLBACKS_SQL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "SELECT {JOB_SELECT_COLUMNS}
-         FROM video_jobs
-         WHERE callback_state = 'pending' AND callback_next_retry_at <= ?1
-           AND state IN ('succeeded', 'failed')
-         ORDER BY callback_next_retry_at, created_at
-         LIMIT ?2"
-    )
-});
-
 /// 提交被**策略**拒绝（不是服务端故障）。
 ///
 /// 分成两类是为了让 HTTP 层给出正确的状态码：配额是"等一下再来"（429），
@@ -295,50 +258,6 @@ impl std::fmt::Display for Rejected {
 }
 
 impl std::error::Error for Rejected {}
-
-pub(super) fn row_to_job(row: &Row) -> Result<Job, SqlStoreError> {
-    // 状态列是 TEXT：未知值说明库被别的版本写过，必须报错而不是当成 pending
-    let state = parse_state_column(row.get::<_, String>(1)?)
-        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
-    let callback_state = parse_callback_state_column(row.get::<_, String>(9)?)
-        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
-    let result = row
-        .get::<_, Option<String>>(8)?
-        .map(|text| serde_json::from_str(&text))
-        .transpose()
-        .map_err(|e| SqlStoreError::Conversion(e.to_string()))?;
-    Ok(Job {
-        job_id: row.get(0)?,
-        owner: row.get(OWNER_COLUMN)?,
-        state,
-        attempts: row.get::<_, i64>(2)?.max(0) as u32,
-        next_retry_at: row.get(3)?,
-        created_at: row.get(4)?,
-        updated_at: row.get(5)?,
-        last_error: row.get(6)?,
-        source_size: row.get::<_, i64>(7)?.max(0) as u64,
-        result,
-        callback_state,
-        callback_url: row.get(10)?,
-        callback_attempts: row.get::<_, i64>(11)?.max(0) as u32,
-        callback_next_retry_at: row.get(12)?,
-        callback_error: row.get(13)?,
-    })
-}
-
-pub(super) fn parse_state_column(text: String) -> anyhow::Result<JobState> {
-    JobState::parse(&text).map_err(|err| {
-        tracing::error!(column = "state", error = %err, "作业状态列不认识");
-        anyhow::anyhow!("unknown state column: {err}")
-    })
-}
-
-pub(super) fn parse_callback_state_column(text: String) -> anyhow::Result<CallbackState> {
-    CallbackState::parse(&text).map_err(|err| {
-        tracing::error!(column = "callback_state", error = %err, "回调状态列不认识");
-        anyhow::anyhow!("unknown callback_state column: {err}")
-    })
-}
 
 /// 错误文本截断（见 [`MAX_ERROR_CHARS`]）。
 pub fn truncate_err(message: &str) -> String {

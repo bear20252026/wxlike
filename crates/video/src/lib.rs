@@ -20,7 +20,6 @@
 //! ```
 
 // 既有兄弟模块（职责未在本次拆分范围内）。
-mod db;
 mod jobs;
 mod live;
 pub mod pg;

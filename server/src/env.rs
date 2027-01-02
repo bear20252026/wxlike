@@ -18,9 +18,9 @@ use crate::media_mount;
 /// 所以这一句留在组合根里，而不是塞进 `wxlike_video` 的默认值。
 ///
 /// #684 3B-3c：`video_pg=Some`（PG 后端）时把原生 async PG 仓储挂进
-/// [`wxlike_video::VideoStore`]，视频元数据三表走 PG；`None`（SQLite 后端/测试）
-/// 时保持节点本地 `video.db` 同步路径，零回归。对象二进制（源文件/HLS/缩略图）
-/// 始终留在本地盘或对象存储，不随元数据迁移。
+/// [`wxlike_video::VideoStore`]，视频元数据三表走 PG；`None` 表示组合根尚未注入
+/// PG 仓储，触及元数据三表的方法会显式报错（不存在本地 SQLite 回退）。对象二进制
+/// （源文件/HLS/缩略图）始终留在本地盘或对象存储，不随元数据迁移。
 pub(crate) fn build_video_state(
     db_path: Option<&str>,
     platform: &PlatformState,

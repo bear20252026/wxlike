@@ -10,7 +10,60 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// 每次调用一个独立目录：独立 `video.db`、独立对象集，用例之间不共享状态。
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use wxlike_video::pg::PgVideo;
+use wxlike_video::{VideoPolicy, VideoStore};
+
+/// `WXLIKE_TEST_PG_URL`：未设置或为空时返回 `None`（PG 用例据此 early-return）。
+pub fn pg_url() -> Option<String> {
+    std::env::var("WXLIKE_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
+/// 唯一隔离 tag（pid + 纳秒），供 PG 用例按前缀清理元数据三表。
+pub fn unique_tag(prefix: &str) -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{prefix}-{}-{nanos}", std::process::id())
+}
+
+/// 连真实 PostgreSQL（`WXLIKE_TEST_PG_URL` 未设置返回 `None`）。
+pub async fn pg_connect() -> Option<PgVideo> {
+    let url = pg_url()?;
+    Some(
+        PgVideo::connect(&url)
+            .await
+            .expect("connect to real PostgreSQL"),
+    )
+}
+
+/// 构造一个已注入原生 PG 仓储的 [`VideoStore`]；env 未设置返回 `None`。
+///
+/// 元数据三表落 PG，对象二进制仍落临时目录；`tag` 用于 PG 行隔离。
+pub async fn pg_store(tag: &str) -> Option<VideoStore> {
+    pg_store_with(VideoPolicy::default(), tag).await
+}
+
+/// 带策略的 PG 仓储；env 未设置返回 `None`（PG 用例据此 early-return）。
+pub async fn pg_store_with(policy: VideoPolicy, tag: &str) -> Option<VideoStore> {
+    let pg = pg_connect().await?;
+    let root = std::env::temp_dir().join(format!(
+        "wxlike-video-{tag}-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&root).ok();
+    Some(VideoStore::new(root).with_policy(policy).with_pg(pg))
+}
+
+/// 每次调用一个独立目录：独立对象集，用例之间不共享状态（PG 元数据按 tag 隔离）。
 pub fn temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "wxlike-video-{tag}-{}-{}",
