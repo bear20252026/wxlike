@@ -106,9 +106,10 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
     );
 
     // ② Rust code() match 臂：声明了 rust_variants 的码必须有对应生成臂。
-    let support_state = include_str!("../../desktop-core/src/core_bridge/support/state.rs");
+    // 错误模型已下沉到共享 client-core::bridge（#740 B2-1），生成物在 error.rs。
+    let error_core = include_str!("../../../crates/client-core/src/bridge/error.rs");
     let code_region = region(
-        support_state,
+        error_core,
         "@@gen:bridge-error-code BEGIN",
         "@@gen:bridge-error-code END",
     );
@@ -128,7 +129,7 @@ fn error_codes_json_matches_ts_and_rust_generated_maps() {
 
     // ③ Rust BRIDGE_ERROR_CODE_META 生成表（源码文本）含每个码。
     let meta_region = region(
-        support_state,
+        error_core,
         "@@gen:error-code-meta BEGIN",
         "@@gen:error-code-meta END",
     );
@@ -164,7 +165,8 @@ fn string_error_fallback_is_deterministic_other_without_substring_heuristic() {
     // 必须移除。为兼容既有 `?` 站点（含 Wave 2 并行维护的 messaging.inc），保留一个
     // **确定性**兜底：任何 String 都映射到 BridgeError::Other（INTERNAL），函数体不做
     // 任何子串猜测；需要精确码的调用方必须显式构造变体。
-    let support_state = include_str!("../../desktop-core/src/core_bridge/support/state.rs");
+    // 错误模型已下沉到共享 client-core::bridge（#740 B2-1），From<String> 兜底在 error.rs。
+    let support_state = include_str!("../../../crates/client-core/src/bridge/error.rs");
     let header = "impl From<String> for BridgeError";
     let start = support_state
         .find(header)
