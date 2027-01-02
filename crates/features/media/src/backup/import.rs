@@ -221,7 +221,7 @@ impl MediaService {
             )));
         }
         let now = now_ms();
-        restored_object_conn(&mut *tx, user_id, backup_id, entry, now).await?;
+        restored_object_conn(&mut tx, user_id, backup_id, entry, now).await?;
         sqlx::query(
             "UPDATE media.media_backup_entry SET imported = 1
              WHERE backup_id = $1 AND entry_idx = $2",
@@ -416,7 +416,7 @@ impl MediaService {
             )));
         }
         let (landed, orphaned, removed_files) =
-            undo_landed_entries(&mut *tx, user_id, backup_id).await?;
+            undo_landed_entries(&mut tx, user_id, backup_id).await?;
         sqlx::query(
             "UPDATE media.media_backup SET state = $1, updated_at = $2
              WHERE backup_id = $3 AND state = $4",

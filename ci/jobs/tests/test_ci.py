@@ -395,13 +395,12 @@ class PathSelectionTest(unittest.TestCase):
         # #684 3B-2f：platform/net/admin 测试经 dev-dep 依赖 server，server 的
         # 反向闭包（含 dev 边）扩展到这些 crate 及其正常反向依赖 push/rtc/sqlstore/identity；
         # targets 仍只选 rust（不触发 ui）。
+        # B1A：media 不再依赖 wxlike-sqlstore，故不再经 sqlstore 边进入 server 反向闭包。
         self.assertEqual(
             result["packages"],
             [
                 "crates/admin/Cargo.toml",
                 "crates/features/identity/Cargo.toml",
-                "crates/features/media/Cargo.toml",
-                
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",
@@ -442,14 +441,13 @@ class PathSelectionTest(unittest.TestCase):
         self.assertFalse(result["workspace_full"])
         # server 作为顶层二进制，其反向依赖者来自测试 dev-dep（platform/net/admin）
         # 及它们的正常反向依赖（push/rtc/sqlstore/identity）；闭包不再只有 server 自己。
+        # B1A：media 不再依赖 wxlike-sqlstore，故不再经 sqlstore 边进入 server 反向闭包。
         server = select_targets.classify(["server/src/main.rs"], self.policy)
         self.assertEqual(
             server["packages"],
             [
                 "crates/admin/Cargo.toml",
                 "crates/features/identity/Cargo.toml",
-                "crates/features/media/Cargo.toml",
-                
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
                 "crates/push/Cargo.toml",

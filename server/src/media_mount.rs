@@ -621,6 +621,35 @@ mod tests {
         .shared()
     }
 
+    static PG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 接入真实 PG 隔离环境（`WXLIKE_TEST_PG_URL`）打开平台；DSN 缺失返回 `None`
+    /// 以便本地无 PG 时跳过。返回的 guard 串行化进程内 `WXLIKE_*` 环境变量改写，
+    /// 必须存活到测试结束。
+    fn pg_platform_with(
+        options: PlatformOptions,
+    ) -> Option<(PlatformState, std::sync::MutexGuard<'static, ()>)> {
+        let guard = PG_ENV_LOCK.lock().unwrap();
+        let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
+        if url.trim().is_empty() {
+            eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
+            return None;
+        }
+        std::env::set_var("WXLIKE_STORAGE", "postgres");
+        std::env::set_var("WXLIKE_PG_URL", &url);
+        let platform =
+            Platform::open_with(None, options).expect("open PG platform for media mount");
+        Some((platform.shared(), guard))
+    }
+
+    fn pg_default_platform() -> Option<(PlatformState, std::sync::MutexGuard<'static, ()>)> {
+        pg_platform_with(PlatformOptions {
+            session_ttl_ms: TEST_TTL_MS,
+            pbkdf2_rounds: TEST_ROUNDS,
+            ..Default::default()
+        })
+    }
+
     /// 解析器认的就是平台 `sessions` 表：issued → 通过、吊销 → 立刻不通过。
     /// 这条是“没有第二套鉴权、也没有放行分支”的直接证据。
     #[tokio::test]
@@ -779,7 +808,9 @@ mod tests {
     /// 挂载后的路由真的会拒绝匿名、真的会落到 handler（oneshot，不起端口）。
     #[tokio::test]
     async fn mounted_router_gates_anonymous_and_serves_the_session_owner() {
-        let platform = platform();
+        let Some((platform, _guard)) = pg_default_platform() else {
+            return;
+        };
         let (app, _service) = assemble(&platform, None).await.unwrap();
         let user_id = platform.register("mounted", "pw").await.unwrap();
         let token = platform
@@ -839,7 +870,9 @@ mod tests {
     /// 期望业务层 404 而非鉴权 401，证明鉴权已通过）。
     #[tokio::test]
     async fn parts_routes_default_deny_without_valid_session() {
-        let platform = platform();
+        let Some((platform, _guard)) = pg_default_platform() else {
+            return;
+        };
         let (app, _service) = assemble(&platform, None).await.unwrap();
         let user_id = platform.register("parts", "pw").await.unwrap();
         let token = platform
@@ -916,12 +949,12 @@ mod tests {
     /// 换成随机值，"abc" 这种 3 字符密钥会原样留下——正是部署方手滑的样子。
     #[tokio::test]
     async fn weak_or_absent_secret_refuses_to_assemble() {
-        let weak = Platform::in_memory_with(PlatformOptions {
+        let Some((weak, _guard)) = pg_platform_with(PlatformOptions {
             media_signing_key: "abc".into(),
             ..Default::default()
-        })
-        .unwrap()
-        .shared();
+        }) else {
+            return;
+        };
         assert_eq!(weak.options().media_signing_key, "abc", "非空即原样保留");
         let err = assemble(&weak, None)
             .await
@@ -933,12 +966,12 @@ mod tests {
             "报错要点名 env，实际：{err}"
         );
 
-        let empty = Platform::in_memory_with(PlatformOptions {
+        let Some((empty, _guard2)) = pg_platform_with(PlatformOptions {
             media_signing_key: "   ".into(),
             ..Default::default()
-        })
-        .unwrap()
-        .shared();
+        }) else {
+            return;
+        };
         // 空白密钥由平台归一化成 32 字节随机值：装配成功，但那是"本次启动的
         // 随机密钥"，二进制入口在没配 env 时已经先拒绝启动了。
         assert_eq!(

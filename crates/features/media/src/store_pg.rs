@@ -145,7 +145,7 @@ impl ObjectStore for PgObjectStore {
 
     async fn size(&self, object_id: &str) -> Result<Option<u64>> {
         Self::validate_id(object_id)?;
-        let row: Option<(i64,)> = sqlx::query_as(
+        let row: Option<(i32,)> = sqlx::query_as(
             "SELECT octet_length(bytes) FROM media.media_object_blob WHERE object_id = $1",
         )
         .bind(object_id)

@@ -226,8 +226,7 @@ class ReverseDependencyClosureTest(unittest.TestCase):
             [
                 "crates/admin/Cargo.toml",
                 "crates/features/identity/Cargo.toml",
-                "crates/features/media/Cargo.toml",
-                
+                # B1A：media 不再依赖 wxlike-sqlstore，故不再经 sqlstore 边进入 server 反向闭包。
                 "crates/ffi/Cargo.toml",
                 "crates/net/Cargo.toml",
                 "crates/platform/Cargo.toml",
