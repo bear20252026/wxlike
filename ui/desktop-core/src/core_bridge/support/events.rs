@@ -4,7 +4,7 @@ use super::*;
 const PREVIEW_MAX_CHARS: usize = 40;
 
 // support 碎片 2/6：事件发射与行渲染（emit_core、forward_inbound、
-// ui_event_type、row_to_message、iso_ms 等）。由 support.inc 按序 include。
+// ui_event_type、row_to_message 等）。由 support.inc 按序 include。
 
 // ---------------------------------------------------------------------------
 // 事件
@@ -138,20 +138,6 @@ pub fn ui_event_type(env: &wxlike_core::Envelope) -> &'static str {
     }
 }
 
-pub fn conv_kind(conv_id: &str) -> &'static str {
-    if conv_id.starts_with("d-") {
-        "direct"
-    } else {
-        "group"
-    }
-}
-
-/// 直聊会话的对端（conv 形如 `d-{a}~{b}`，另一端是自己时取空）。
-pub fn peer_of(conv_id: &str, me: &str) -> Option<String> {
-    let rest = conv_id.strip_prefix("d-")?;
-    rest.split('~').find(|p| *p != me).map(str::to_string)
-}
-
 pub fn preview_of(payload: &Value) -> String {
     match payload
         .get("kind")
@@ -214,7 +200,6 @@ pub fn row_to_message(row: &Value, me: &str) -> Value {
     })
 }
 
-/// 毫秒时间戳 → ISO-8601（UI 里 created_at_ms / last_at_ms 是字符串）。
 /// 自定义消息体（msg.voice/file/sticker/video 等）→ UI 的 MessageBody。
 pub fn custom_body(custom: &str, p: &Value) -> Value {
     match custom {
@@ -241,39 +226,6 @@ pub fn custom_body(custom: &str, p: &Value) -> Value {
         }),
         _ => json!({ "kind": "system", "text": "[ unsupported message ]" }),
     }
-}
-
-/// iso_ms 的 civil-date 算法常量（Howard Hinnant `date_algorithms`）。
-pub const DAYS_TO_CIVIL_EPOCH: i64 = 719_468;
-/// 平年天数（Howard Hinnant civil-date 算法的年长度基数）。
-const DAYS_PER_YEAR: i64 = 365;
-pub const ERA_DAYS: i64 = 146_097;
-pub const ERA_YEAR_DAYS: i64 = 1_460;
-pub const CENTURY_DAYS: i64 = 36_524;
-pub const ERA_CENTURY_SHIFT: i64 = 146_096;
-pub const YEARS_PER_ERA: i64 = 400;
-pub const MONTHS_PER_ERA_DENOM: i64 = 153;
-
-pub fn iso_ms(ms: i64) -> String {
-    // 没有 chrono：手工换算（UTC）。够用——只用于展示与排序。
-    let secs = ms.div_euclid(1000);
-    let millis = ms.rem_euclid(1000);
-    let days = secs.div_euclid(86_400);
-    let tod = secs.rem_euclid(86_400);
-    let (h, m, s) = (tod / 3600, (tod % 3600) / 60, tod % 60);
-    // 1970-01-01 起的 civil date（Howard Hinnant 的算法，无依赖版）
-    let z = days + DAYS_TO_CIVIL_EPOCH;
-    let era = z.div_euclid(ERA_DAYS);
-    let doe = z.rem_euclid(ERA_DAYS);
-    let yoe =
-        (doe - doe / ERA_YEAR_DAYS + doe / CENTURY_DAYS - doe / ERA_CENTURY_SHIFT) / DAYS_PER_YEAR;
-    let y = yoe + era * YEARS_PER_ERA;
-    let doy = doe - (DAYS_PER_YEAR * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / MONTHS_PER_ERA_DENOM;
-    let d = doy - (MONTHS_PER_ERA_DENOM * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { y + 1 } else { y };
-    format!("{year:04}-{month:02}-{d:02}T{h:02}:{m:02}:{s:02}.{millis:03}Z")
 }
 
 pub fn cursor_usize(params: &Value) -> usize {

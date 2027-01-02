@@ -31,31 +31,6 @@ pub(crate) fn messages_page(state: &AppState, params: &Value) -> Result<Value, B
     Ok(json!({ "items": items, "next_cursor": next, "has_more": has_more }))
 }
 
-pub(crate) fn recipients_of(conv_id: &str, me: &str) -> Vec<String> {
-    if conv_id.starts_with("d-") {
-        peer_of(conv_id, me).into_iter().collect()
-    } else {
-        Vec::new() // 群消息由 hub 按成员表扇出
-    }
-}
-
-/// 规整发送幂等键：请求级 `idempotency_key` 优先；为空时用 `conv_id + client_msg_id`
-/// 派生稳定键（同一条逻辑消息重试仍落到同一键）；两者都为空返回 `None`，调用方必须拒绝。
-pub fn messaging_effective_key(
-    conv_id: &str,
-    client_msg_id: &str,
-    idempotency_key: Option<&str>,
-) -> Option<String> {
-    if let Some(key) = messaging_request_idempotency_key(idempotency_key) {
-        return Some(key);
-    }
-    let client = client_msg_id.trim();
-    if client.is_empty() {
-        return None;
-    }
-    Some(format!("messaging.send:{conv_id}:{client}"))
-}
-
 pub(crate) fn message_send<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     state: &AppState,
@@ -99,89 +74,6 @@ pub(crate) fn message_send_once<R: tauri::Runtime>(
         return Ok(json!({ "client_msg_id": client_msg_id, "state": "LOCAL_QUEUED" }));
     }
     notify_sent_message(app, state, conv_id, &me, client_msg_id)
-}
-
-/// 构造 `POST /api/conv/{conv}/send` 的 JSON body（服务端 `SendBody` 契约，
-/// 见 `server/src/history/model.rs:109-133`）。
-///
-/// 幂等键放在 **body 字段**（服务端不读 `Idempotency-Key` 头）；无键 / 空白键时
-/// 不插入该字段——绝不替调用方编键，那会让服务端把两条不同消息认成同一条。
-/// 仅支持服务端 `/send` 接受的 `text` / `image`；其它 kind（file/voice/…）返回
-/// `None`，调用方回退既有 QUIC 发送路径。
-pub fn messaging_send_wire_body(
-    kind: &str,
-    text: &str,
-    media_id: &str,
-    key: Option<&str>,
-) -> Option<Value> {
-    let mut wire = serde_json::Map::new();
-    match kind {
-        "text" => {
-            wire.insert("kind".to_string(), json!("text"));
-            wire.insert("text".to_string(), json!(text));
-        }
-        "image" => {
-            wire.insert("kind".to_string(), json!("image"));
-            wire.insert("media_id".to_string(), json!(media_id));
-        }
-        _ => return None,
-    }
-    if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
-        wire.insert("idempotency_key".to_string(), json!(key));
-    }
-    Some(Value::Object(wire))
-}
-
-/// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
-/// 富消息（voice/file/sticker）的 `POST /api/conv/{conv}/send` JSON body。
-/// 字段与服务端 `SendBody` 对齐；键同样只放在 body 里，空白键不写入。
-pub fn messaging_send_rich_wire_body(kind: &str, body: &Value, key: Option<&str>) -> Option<Value> {
-    let mut wire = serde_json::Map::new();
-    wire.insert("kind".to_string(), json!(kind));
-    match kind {
-        "voice" => {
-            for field in ["media_id", "duration_ms", "waveform"] {
-                if let Some(value) = body.get(field) {
-                    wire.insert(field.to_string(), value.clone());
-                }
-            }
-        }
-        "file" => {
-            for field in ["media_id", "name", "size", "sha256"] {
-                if let Some(value) = body.get(field) {
-                    wire.insert(field.to_string(), value.clone());
-                }
-            }
-        }
-        "sticker" => {
-            if let Some(media_id) = body.get("media_id") {
-                wire.insert("media_id".to_string(), media_id.clone());
-            }
-            wire.insert(
-                "pack".to_string(),
-                body.get("pack")
-                    .cloned()
-                    .filter(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-                    .unwrap_or_else(|| json!("default")),
-            );
-            if let Some(sticker) = body.get("sticker") {
-                wire.insert("sticker".to_string(), sticker.clone());
-            }
-        }
-        _ => return None,
-    }
-    if let Some(key) = key.map(str::trim).filter(|k| !k.is_empty()) {
-        wire.insert("idempotency_key".to_string(), json!(key));
-    }
-    Some(Value::Object(wire))
-}
-
-/// 把请求级幂等键规整为非空字面量；空白键视为缺失（绝不替调用方编造键）。
-pub fn messaging_request_idempotency_key(idempotency_key: Option<&str>) -> Option<String> {
-    idempotency_key
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_string)
 }
 
 /// 按 body.kind 分派到共享核心 `msg.send`。
@@ -319,28 +211,6 @@ pub(crate) fn notify_sent_message<R: tauri::Runtime>(
 // ===========================================================================
 
 // ---- 会话本地状态的 kv 键（与既有 conv_flags 同库，按用户隔离的新键带 user 前缀）----
-pub(crate) fn chat_conv_flags_key(conv_id: &str) -> String {
-    format!("conv_flags:{conv_id}") // 复用 messaging.inc 既有键，保证列表/菜单同源
-}
-pub(crate) fn chat_unread_mark_key(conv_id: &str) -> String {
-    format!("chat:unread_mark:{conv_id}")
-}
-pub(crate) fn chat_local_delete_key(conv_id: &str) -> String {
-    format!("chat:local_delete:{conv_id}")
-}
-pub(crate) fn chat_retention_key(conv_id: &str) -> String {
-    if conv_id.trim().is_empty() {
-        "chat:retention:*".to_string()
-    } else {
-        format!("chat:retention:{conv_id}")
-    }
-}
-
-/// 本地删除恢复窗口：7 天（与 wxlike-message::DELETE_RECOVER_WINDOW_MS 同值）。
-pub(crate) const CHAT_DELETE_RECOVER_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// 秘密消息阅后即焚默认 TTL：60 秒；合法区间 1 秒 ~ 7 天。
-pub(crate) const CHAT_SECRET_DEFAULT_TTL_MS: u64 = 60_000;
-pub(crate) const CHAT_SECRET_MAX_TTL_MS: u64 = 7 * 24 * 3600 * 1000;
 
 /// 进程内秘密消息销毁计时器（只存 id/时间，不存明文/密钥；退出即清空）。
 /// 用 `OnceLock` 做首次访问初始化：`Mutex::new(HashMap::new())` 不能作为 static
@@ -352,25 +222,6 @@ pub(crate) static CHAT_SECRET_BURNS: std::sync::OnceLock<
 pub(crate) fn chat_burns(
 ) -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, u64, u64)>> {
     CHAT_SECRET_BURNS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
-pub(crate) fn chat_burn_key(conv_id: &str, msg_id: &str) -> String {
-    format!("{conv_id}\u{1}{msg_id}")
-}
-
-/// 极简 query 编码（不引新依赖）：unreserved 原样，其余百分号编码。
-pub(crate) fn chat_url_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for b in input.as_bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(*b as char)
-            }
-            b' ' => out.push_str("%20"),
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 // ===========================================================================
