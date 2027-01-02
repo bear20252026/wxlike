@@ -39,11 +39,9 @@ mod support;
 use redact::*;
 use support::*;
 
-// 信封 / 错误模型 / 参数校验纯函数已下沉到共享 client-core 桥契约层；
-// 这里再导出以保持既有 `core_bridge::*` 路径不变，业务碎片无需改引用。
-use wxlike_client_core::bridge::{
-    BridgeError, CoreError, CoreReply, CoreRequest, BRIDGE_ERROR_CODE_META,
-};
+// 信封 / 错误模型 / 参数校验纯函数已下沉到共享 client-core 桥契约层。
+// 下方 `pub use` 既对外再导出（保持 `core_bridge::*` 路径不变），也把子模块
+// 命名空间所需的类型/常量带入本模块命名空间；params 纯函数经 glob 进入子模块。
 use wxlike_client_core::bridge::params::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
@@ -53,8 +51,9 @@ pub use support::{
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
 pub use support::{install_send_dedupe_store, BridgeStateExt};
-pub use wxlike_client_core::bridge::{BridgeError, CoreError, CoreReply, CoreRequest};
-pub use wxlike_client_core::bridge::BRIDGE_ERROR_CODE_META;
+pub use wxlike_client_core::bridge::{
+    BridgeError, CoreError, CoreReply, CoreRequest, BRIDGE_ERROR_CODE_META,
+};
 
 // ===== Batch B2：业务域 .inc 全部转为标准 .rs 子模块 =====
 mod call;
