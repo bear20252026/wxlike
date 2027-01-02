@@ -66,10 +66,8 @@ pub async fn with_pg<T: 'static>(
     // 主测试 job 里 panic。
     pg_url()?;
     let isolation = if isolation_mode() {
-        Some(
-            PgIsolation::from_env()
-                .expect("isolate PG test database when WXLIKE_TEST_PG_ISOLATION is enabled"),
-        )
+        PgIsolation::from_env()
+            .expect("isolate PG test database when WXLIKE_TEST_PG_ISOLATION is enabled")
     } else {
         None
     };
