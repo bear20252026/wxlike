@@ -34,22 +34,26 @@ use wxlike_client_native::SqliteStore;
 
 mod redact;
 mod support;
-mod types;
 
 // 子模块项先以私有 glob 进入本模块命名空间，供下方仍以 include! 拼装的业务碎片使用。
 use redact::*;
 use support::*;
-use types::*;
+
+// 信封 / 错误模型 / 参数校验纯函数已下沉到共享 client-core 桥契约层。
+// 下方 `pub use` 既对外再导出（保持 `core_bridge::*` 路径不变），也把子模块
+// 命名空间所需的类型/常量带入本模块命名空间；params 纯函数经 glob 进入子模块。
+use wxlike_client_core::bridge::params::*;
 
 // 对外公共 API 保持 core_bridge::* 路径不变（lib.rs / commands / 集成测试依赖）。
 pub(crate) use support::persist_scope_key;
 pub use support::{
-    emit_core, forward_inbound, subscribe, CoreState, BRIDGE_ERROR_CODE_META, EVENT_STREAM_ID,
+    emit_core, forward_inbound, subscribe, CoreState, EVENT_STREAM_ID,
     IMPLEMENTED_ACTIONS, STUBBED_ACTIONS,
 };
 pub use support::{install_send_dedupe_store, BridgeStateExt};
-pub use types::BridgeError;
-pub use types::{CoreError, CoreReply, CoreRequest};
+pub use wxlike_client_core::bridge::{
+    BridgeError, CoreError, CoreReply, CoreRequest, BRIDGE_ERROR_CODE_META,
+};
 
 // ===== Batch B2：业务域 .inc 全部转为标准 .rs 子模块 =====
 mod call;
