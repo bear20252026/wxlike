@@ -407,17 +407,6 @@ pub(crate) fn conversations_list(state: &AppState, params: &Value) -> Result<Val
     Ok(json!({ "items": items, "next_cursor": next, "has_more": has_more }))
 }
 
-/// 会话卡片的标题或最后一条预览里（已小写）有没有这段查询词。
-pub(crate) fn conversation_matches_query(conversation: &Value, query: &str) -> bool {
-    ["title", "last_preview"].iter().any(|field| {
-        conversation[*field]
-            .as_str()
-            .unwrap_or_default()
-            .to_lowercase()
-            .contains(query)
-    })
-}
-
 /// 单个会话卡片（含最新一条消息的预览）。
 pub(crate) fn conversation_summary(state: &AppState, conv_id: &str) -> Result<Value, BridgeError> {
     let me = current_user_id(state)?;

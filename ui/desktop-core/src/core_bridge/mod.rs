@@ -94,9 +94,19 @@ use storage::*;
 use translate_local::*;
 use video::*;
 
+// 消息/会话纯形状与键名派生已下沉到共享 client-core::bridge::message；
+// 内部件以既有桌面名字别名再导出，保持子模块 `super::super::*` 路径不变。
+pub(crate) use wxlike_client_core::bridge::message::{
+    burn_key as chat_burn_key, conversation_matches_query, conv_flags_key as chat_conv_flags_key,
+    conv_kind, iso_ms, local_delete_key as chat_local_delete_key, peer_of, recipients_of,
+    retention_key as chat_retention_key, unread_mark_key as chat_unread_mark_key,
+    url_encode as chat_url_encode, CHAT_DELETE_RECOVER_WINDOW_MS, CHAT_SECRET_DEFAULT_TTL_MS,
+    CHAT_SECRET_MAX_TTL_MS,
+};
+
 // 对外公共 API（保持 core_bridge::* 路径不变，lib.rs / commands / 集成测试依赖）。
 pub use dispatch::{capabilities, dispatch};
-pub use messaging::{
+pub use wxlike_client_core::bridge::message::{
     messaging_effective_key, messaging_request_idempotency_key, messaging_send_rich_wire_body,
     messaging_send_wire_body,
 };
