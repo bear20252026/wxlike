@@ -17,7 +17,8 @@ impl AccountStore {
                     "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 0, \
                      totp_last_step = NULL, updated_at = ?3 WHERE id = ?1",
                     params![row.id, sealed, crate::read::now_ms()],
-                ).await?;
+                )
+                .await?;
                 // H-14：换 seed 等于换身份，旧会话和旧 step-up 必须一起失效。
                 Self::revoke_mfa_bound_state(&tx, &row.id).await?;
                 Ok::<(), AdminError>(())

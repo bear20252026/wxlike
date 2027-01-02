@@ -103,36 +103,32 @@ async fn trash_keeps_history_refs_and_purge_collects() {
         .move_file("u1", &done.file_id, "2026/docs")
         .await
         .unwrap();
-    service
-        .trash_file("u1", &done.file_id)
-        .await
-        .unwrap();
+    service.trash_file("u1", &done.file_id).await.unwrap();
     service.authorize_read("u2", &done.object_id).await.unwrap();
-    assert!(service.open_object(&done.object_id).await.unwrap().is_some());
-    service
-        .restore_file("u1", &done.file_id)
+    assert!(service
+        .open_object(&done.object_id)
         .await
-        .unwrap();
+        .unwrap()
+        .is_some());
+    service.restore_file("u1", &done.file_id).await.unwrap();
     let page = service
         .list_files("u1", FileListQuery::default())
         .await
         .unwrap();
     assert_eq!(page.items.len(), 1);
-    service
-        .trash_file("u1", &done.file_id)
-        .await
-        .unwrap();
-    service
-        .purge_file("u1", &done.file_id)
-        .await
-        .unwrap();
+    service.trash_file("u1", &done.file_id).await.unwrap();
+    service.purge_file("u1", &done.file_id).await.unwrap();
     service.authorize_read("u2", &done.object_id).await.unwrap();
     service
         .remove_reference(&done.object_id, RefType::Message, "m-9")
         .await
         .unwrap();
     assert!(service.authorize_read("u2", &done.object_id).await.is_err());
-    assert!(service.open_object(&done.object_id).await.unwrap().is_none());
+    assert!(service
+        .open_object(&done.object_id)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[tokio::test]
@@ -148,17 +144,15 @@ async fn reupload_revives_a_gc_deleted_object() {
         b"revive",
     )
     .await;
-    service
-        .trash_file("u1", &first.file_id)
-        .await
-        .unwrap();
-    service
-        .purge_file("u1", &first.file_id)
-        .await
-        .unwrap();
+    service.trash_file("u1", &first.file_id).await.unwrap();
+    service.purge_file("u1", &first.file_id).await.unwrap();
     let deleted = service.object(&first.object_id).await.unwrap();
     assert_eq!(deleted.status, "deleted");
-    assert!(service.open_object(&first.object_id).await.unwrap().is_none());
+    assert!(service
+        .open_object(&first.object_id)
+        .await
+        .unwrap()
+        .is_none());
 
     let second = upload(
         &service,
@@ -174,8 +168,15 @@ async fn reupload_revives_a_gc_deleted_object() {
         second.newly_stored,
         "the deleted row must not count as a usable hit"
     );
-    assert_eq!(service.object(&first.object_id).await.unwrap().status, "ready");
-    assert!(service.open_object(&first.object_id).await.unwrap().is_some());
+    assert_eq!(
+        service.object(&first.object_id).await.unwrap().status,
+        "ready"
+    );
+    assert!(service
+        .open_object(&first.object_id)
+        .await
+        .unwrap()
+        .is_some());
     service
         .authorize_read("u1", &first.object_id)
         .await
@@ -202,10 +203,7 @@ async fn restore_refuses_an_object_marked_deleted() {
         b"gone",
     )
     .await;
-    service
-        .trash_file("u1", &done.file_id)
-        .await
-        .unwrap();
+    service.trash_file("u1", &done.file_id).await.unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute(
@@ -215,10 +213,7 @@ async fn restore_refuses_an_object_marked_deleted() {
         )
         .unwrap();
     }
-    let error = service
-        .restore_file("u1", &done.file_id)
-        .await
-        .unwrap_err();
+    let error = service.restore_file("u1", &done.file_id).await.unwrap_err();
     assert!(matches!(error, MediaError::Gone(_)), "{error:?}");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let trashed: i64 = conn
@@ -298,10 +293,7 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
         b"race",
     )
     .await;
-    service
-        .trash_file("u1", &first.file_id)
-        .await
-        .unwrap();
+    service.trash_file("u1", &first.file_id).await.unwrap();
     // GC 的物理 unlink 在 GcBlockStore::delete 里用条件变量阻塞等待；该阻塞点
     // 必须离开 runtime worker，放进独立 blocking 线程里驱动 async purge_file。
     let handle = tokio::runtime::Handle::current();
@@ -337,8 +329,15 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
         }
     };
     assert_eq!(completed.object_id, first.object_id);
-    assert_eq!(service.object(&first.object_id).await.unwrap().status, "ready");
-    assert!(service.open_object(&first.object_id).await.unwrap().is_some());
+    assert_eq!(
+        service.object(&first.object_id).await.unwrap().status,
+        "ready"
+    );
+    assert!(service
+        .open_object(&first.object_id)
+        .await
+        .unwrap()
+        .is_some());
     service
         .authorize_read("u1", &first.object_id)
         .await

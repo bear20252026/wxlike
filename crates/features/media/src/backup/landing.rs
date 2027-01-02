@@ -85,7 +85,9 @@ pub(super) async fn undo_landed_entries(
             "SELECT entry_idx, object_id FROM media_backup_entry
              WHERE backup_id = ?1 AND imported = 1 ORDER BY entry_idx",
         )?;
-        let rows = stmt.query_map(params![backup_id], |row| Ok((row.get(0)?, row.get(1)?))).await?;
+        let rows = stmt
+            .query_map(params![backup_id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .await?;
         rows.collect::<std::result::Result<_, _>>()?
     };
     let mut removed_files = 0u32;

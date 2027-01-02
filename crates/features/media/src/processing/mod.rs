@@ -433,16 +433,17 @@ mod tests {
             .await
             .unwrap();
         service.run_due_jobs(10).await.unwrap();
-        let artifact = service.job_status("u1", &job.job_id)
-            .await
-            .unwrap()
-            .outputs[0]
+        let artifact = service.job_status("u1", &job.job_id).await.unwrap().outputs[0]
             .object_id
             .clone();
         assert!(service.open_object(&artifact).await.unwrap().is_some());
         service.trash_file("u1", &done.file_id).await.unwrap();
         service.purge_file("u1", &done.file_id).await.unwrap();
-        assert!(service.open_object(&done.object_id).await.unwrap().is_none());
+        assert!(service
+            .open_object(&done.object_id)
+            .await
+            .unwrap()
+            .is_none());
         assert!(service.open_object(&artifact).await.unwrap().is_none());
     }
 

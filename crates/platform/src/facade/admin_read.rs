@@ -609,7 +609,7 @@ impl Drop for PgReadConn {
             if let Ok(conn) = Arc::try_unwrap(conn) {
                 let conn = conn.into_inner();
                 let handle = self.pool.shared().handle();
-                let _ = handle.spawn(async move { drop(conn) });
+                drop(handle.spawn(async move { drop(conn) }));
             }
         }
     }

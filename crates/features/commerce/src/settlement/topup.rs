@@ -112,7 +112,9 @@ impl Commerce {
         let topup_id = topup_id.to_string();
         let topup_id_read = topup_id.clone();
         let topup = self
-            .with_sqlite(move |conn| load_topup(conn, &topup_id_read)?.ok_or(CommerceError::NotFound))
+            .with_sqlite(move |conn| {
+                load_topup(conn, &topup_id_read)?.ok_or(CommerceError::NotFound)
+            })
             .await?;
         if topup.actor_id != actor {
             return Err(CommerceError::Forbidden);

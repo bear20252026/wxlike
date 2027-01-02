@@ -130,7 +130,9 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
     let mut cfg = app.config().clone();
     cfg.platform_token = "wrong-token".into();
     let read = wxlike_admin::PlatformRead::open(&cfg.platform_db).unwrap();
-    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).await.unwrap();
+    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db)
+        .await
+        .unwrap();
     let broken = wxlike_admin::App::assemble_with_platform(
         read,
         store,
@@ -182,7 +184,9 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
     common::seed(&p).await;
     drop(p);
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
-    let store = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
+    let store = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     let app = wxlike_admin::App::assemble(
         read,
         store,

@@ -133,10 +133,7 @@ async fn instant_hit_completes_without_any_chunk() {
         .unwrap();
     assert_eq!(grant.object.size, bytes.len() as u64);
     // 去重不转移归属，对象行仍然是第一个把它放进来的人的
-    assert_eq!(
-        service.object(&first.object_id).await.unwrap().owner,
-        "u1"
-    );
+    assert_eq!(service.object(&first.object_id).await.unwrap().owner, "u1");
 }
 
 #[tokio::test]
@@ -188,10 +185,7 @@ async fn cross_user_private_digest_does_not_instant_grant_read() {
     let done = upload_full(&service, "u2", "copy.bin", &bytes).await;
     assert_eq!(done.object_id, first.object_id);
     assert!(service.authorize_read("u2", &first.object_id).await.is_ok());
-    assert_eq!(
-        service.object(&first.object_id).await.unwrap().owner,
-        "u1"
-    );
+    assert_eq!(service.object(&first.object_id).await.unwrap().owner, "u1");
 }
 
 #[tokio::test]

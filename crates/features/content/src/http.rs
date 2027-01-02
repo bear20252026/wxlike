@@ -229,12 +229,15 @@ async fn dispatch_channel_media(
     viewer: &str,
 ) -> Result<Option<Value>> {
     let out = match action {
-        "channel.publish" => svc.video_publish(
-            viewer,
-            s(params, "media_id")?,
-            opt_s(params, "caption").unwrap_or(""),
-            opt_i64(params, "duration_ms").unwrap_or(0),
-        ).await?,
+        "channel.publish" => {
+            svc.video_publish(
+                viewer,
+                s(params, "media_id")?,
+                opt_s(params, "caption").unwrap_or(""),
+                opt_i64(params, "duration_ms").unwrap_or(0),
+            )
+            .await?
+        }
         "channel.feed" => {
             svc.video_feed(
                 viewer,
@@ -347,7 +350,10 @@ async fn dispatch_status(
         }
         "status.detail" => svc.status_detail(viewer, s(params, "status_id")?).await?,
         "status.clear" => svc.status_clear(viewer, s(params, "status_id")?)?,
-        "status.background.save" => svc.status_background_save(viewer, s(params, "media_id")?).await?,
+        "status.background.save" => {
+            svc.status_background_save(viewer, s(params, "media_id")?)
+                .await?
+        }
         "status.background.get" => svc.status_background_get(viewer)?,
         "status.react" => svc.status_react(viewer, s(params, "status_id")?).await?,
         // status.sweep 是服务端维护动作（到期状态批量失效/撤收藏/写审计），不能由普通

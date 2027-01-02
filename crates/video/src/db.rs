@@ -22,8 +22,8 @@ impl VideoDb {
     /// 打开（或创建）文件库并建表。构造本身同步（开文件），schema / pragma /
     /// 老库补列全部走 async 端口。
     pub async fn open(path: &Path) -> anyhow::Result<Self> {
-        let conn = Connection::open(path)
-            .with_context(|| format!("open video db {}", path.display()))?;
+        let conn =
+            Connection::open(path).with_context(|| format!("open video db {}", path.display()))?;
         Self::init(conn).await
     }
 
@@ -37,8 +37,7 @@ impl VideoDb {
         // 老库迁移：`owner` 是 issue #7 加的列，已经在跑的部署里没有它。
         // 用 `pragma_table_info` 判断而不是 `ALTER ... IF NOT EXISTS`（SQLite
         // 没有后者），失败时宁可报错也不要静默跳过。
-        ensure_column(&conn, "video_jobs", "owner", "TEXT NOT NULL DEFAULT ''")
-            .await?;
+        ensure_column(&conn, "video_jobs", "owner", "TEXT NOT NULL DEFAULT ''").await?;
         // M-13：客户端重试带上 event_id 时，同一条心跳只能落一行。
         // 建在补列之后：老库的 `watch_events` 此时才刚有 `event_id`。
         ensure_column(&conn, "watch_events", "event_id", "TEXT").await?;

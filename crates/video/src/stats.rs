@@ -403,7 +403,10 @@ impl WatchLimiter {
         self.last_prune_ms.store(now, Ordering::Relaxed);
         let cutoff = now.saturating_sub(self.retention_days.saturating_mul(DAY_MS));
         match conn
-            .execute("DELETE FROM watch_events WHERE created_at < ?1", params![cutoff])
+            .execute(
+                "DELETE FROM watch_events WHERE created_at < ?1",
+                params![cutoff],
+            )
             .await
         {
             Ok(0) => {}
@@ -414,12 +417,7 @@ impl WatchLimiter {
 }
 
 /// 冲突时只取 id；拿不到就交给调用方报 500，不要在这里猜。
-async fn watch_id_of(
-    c: &Connection,
-    video_id: &str,
-    viewer: &str,
-    event_id: &str,
-) -> Option<i64> {
+async fn watch_id_of(c: &Connection, video_id: &str, viewer: &str, event_id: &str) -> Option<i64> {
     c.query_row(
         "SELECT id FROM watch_events
          WHERE video_id = ?1 AND viewer = ?2 AND event_id = ?3
@@ -447,7 +445,9 @@ impl VideoStore {
             return Err(WatchError::UnknownVideo);
         }
         if let Some(pg) = self.pg() {
-            return self.record_watch_pg(video_id, event, pg, viewer, session_id, event_id).await;
+            return self
+                .record_watch_pg(video_id, event, pg, viewer, session_id, event_id)
+                .await;
         }
         if !event_id.is_empty() {
             if let Some(existing) = self
@@ -496,12 +496,14 @@ impl VideoStore {
             )
             .await
             .optional()?;
-        Ok(row.map(|(event_id, session_id, recorded_at_ms)| WatchEventRecord {
-            event_id,
-            viewer: viewer.to_string(),
-            session_id,
-            recorded_at_ms,
-        }))
+        Ok(
+            row.map(|(event_id, session_id, recorded_at_ms)| WatchEventRecord {
+                event_id,
+                viewer: viewer.to_string(),
+                session_id,
+                recorded_at_ms,
+            }),
+        )
     }
 
     /// 一次完成 INSERT + last_insert_rowid：分两次的话，中间别人插过一行，
@@ -559,9 +561,7 @@ impl VideoStore {
             Err(err) if err.is_unique_violation() && !event_id.is_empty() => {
                 let existing = watch_id_of(&conn, video_id, viewer, event_id).await;
                 existing.ok_or_else(|| {
-                    WatchError::Store(anyhow::anyhow!(
-                        "watch event_id conflict but no row found"
-                    ))
+                    WatchError::Store(anyhow::anyhow!("watch event_id conflict but no row found"))
                 })
             }
             Err(err) => Err(WatchError::Store(err.into())),

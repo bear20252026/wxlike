@@ -44,7 +44,8 @@ impl Content {
                 "朋友圈正文与媒体不能同时为空".into(),
             ));
         }
-        self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸").await?;
+        self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸")
+            .await?;
 
         let now = self.now();
         let draft_id = p.get("draft_id").and_then(Value::as_str);
@@ -100,7 +101,8 @@ impl Content {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
         let (visibility, audience_group) = parse_visibility(p)?;
         let media_ids = parse_media_ids(p)?;
-        self.assert_media_owned(viewer, &media_ids, "草稿媒体必须是本人上传").await?;
+        self.assert_media_owned(viewer, &media_ids, "草稿媒体必须是本人上传")
+            .await?;
         let now = self.now();
         let id = p
             .get("draft_id")
@@ -421,7 +423,12 @@ impl Content {
     }
 
     /// 校验一批媒体均为 viewer 本人上传（发布与草稿共用，错误文案按场景区分）。
-    async fn assert_media_owned(&self, viewer: &str, media_ids: &[String], denied: &str) -> Result<()> {
+    async fn assert_media_owned(
+        &self,
+        viewer: &str,
+        media_ids: &[String],
+        denied: &str,
+    ) -> Result<()> {
         for mid in media_ids {
             if !self.media.owns_uploaded(viewer, mid).await {
                 return Err(ContentError::Forbidden(denied.to_string()));
@@ -731,9 +738,9 @@ mod security_tests {
         let draft_id = alice["draft_id"].as_str().unwrap().to_string();
 
         // bob 传入 alice 的 draft_id 尝试覆盖：UPSERT 的 author_id 守卫使影响 0 行 → 报错。
-        let cross =
-            content.moment_draft_save("bob", &json!({"text": "bob 篡改", "draft_id": draft_id}))
-                .await;
+        let cross = content
+            .moment_draft_save("bob", &json!({"text": "bob 篡改", "draft_id": draft_id}))
+            .await;
         assert!(cross.is_err(), "跨用户覆盖草稿必须拒绝");
 
         // 原草稿属主与内容未被篡改。

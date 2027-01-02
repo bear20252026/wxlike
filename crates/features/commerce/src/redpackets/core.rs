@@ -269,14 +269,7 @@ fn fund_escrow(
     } = *input;
     let id = store::new_id(ctx.entropy());
     let wallet = store::ensure_wallet(tx, sender, total.currency(), ctx.fund_class, now)?;
-    let escrow = store::ensure_escrow(
-        tx,
-        "redpacket",
-        &id,
-        total.currency(),
-        ctx.fund_class,
-        now,
-    )?;
+    let escrow = store::ensure_escrow(tx, "redpacket", &id, total.currency(), ctx.fund_class, now)?;
     fund_wallet_into_escrow(tx, &id, &wallet, &escrow, total, now)?;
     let shares = split_shares(total.minor(), count, ctx.entropy());
     insert_packet_and_shares(
@@ -481,7 +474,15 @@ pub(super) fn claim_in_tx(
         "INSERT INTO commerce_redpacket_claims(packet_id, user_id, amount_minor, claimed_at) VALUES(?1, ?2, ?3, ?4)",
         params![packet_id, user, amount, now],
     )?;
-    post_claim(&tx, ctx, packet_id, user, amount, packet.total.currency(), now)?;
+    post_claim(
+        &tx,
+        ctx,
+        packet_id,
+        user,
+        amount,
+        packet.total.currency(),
+        now,
+    )?;
     tx.commit()?;
     Ok(RedPacketClaim {
         packet_id: packet_id.to_string(),

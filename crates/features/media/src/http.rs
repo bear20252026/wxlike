@@ -466,7 +466,11 @@ async fn trash_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.trash_file(&auth.0, &id).await.map_err(map_err)?;
+    state
+        .service
+        .trash_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -475,7 +479,11 @@ async fn restore_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.restore_file(&auth.0, &id).await.map_err(map_err)?;
+    state
+        .service
+        .restore_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -484,7 +492,11 @@ async fn purge_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.purge_file(&auth.0, &id).await.map_err(map_err)?;
+    state
+        .service
+        .purge_file(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -516,7 +528,11 @@ async fn revoke_share(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.revoke_share(&auth.0, &id).await.map_err(map_err)?;
+    state
+        .service
+        .revoke_share(&auth.0, &id)
+        .await
+        .map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

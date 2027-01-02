@@ -129,7 +129,13 @@ impl IdentityService {
 
     // -- 工单 ---------------------------------------------------------------
 
-    pub async fn create_case(&self, actor: &str, role: Role, trace: &str, req: NewCase) -> Result<Case> {
+    pub async fn create_case(
+        &self,
+        actor: &str,
+        role: Role,
+        trace: &str,
+        req: NewCase,
+    ) -> Result<Case> {
         auth::require(role, Resource::Case, Action::Write)?;
         let reason = required_reason(&req.reason)?;
         if req.kind.trim().is_empty() || req.subject_id.trim().is_empty() {
@@ -170,13 +176,15 @@ impl IdentityService {
                 now
             ],
         ).await?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "case.create", "case", &case.id)
-                .reason(&case.reason)
-                .trace(trace)
-                .after(serde_json::json!({"kind": case.kind, "state": case.state}))
-                .detail(serde_json::json!({"subject_id": case.subject_id})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "case.create", "case", &case.id)
+                    .reason(&case.reason)
+                    .trace(trace)
+                    .after(serde_json::json!({"kind": case.kind, "state": case.state}))
+                    .detail(serde_json::json!({"subject_id": case.subject_id})),
+            )
+            .await?;
         Ok(case)
     }
 
@@ -256,19 +264,24 @@ impl IdentityService {
         }
         let now = now_ms();
         let assignee = assignee.map(str::trim).filter(|s| !s.is_empty());
-        self.store.conn().execute(
-            "UPDATE g14_case SET state = ?2, decision_reason = ?3, updated_at = ?4, \
+        self.store
+            .conn()
+            .execute(
+                "UPDATE g14_case SET state = ?2, decision_reason = ?3, updated_at = ?4, \
              assignee = COALESCE(?5, assignee) WHERE id = ?1",
-            params![id, next.as_str(), reason, now, assignee],
-        ).await?;
+                params![id, next.as_str(), reason, now, assignee],
+            )
+            .await?;
         let updated = self.case(id).await?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "case.transition", "case", id)
-                .reason(&reason)
-                .trace(trace)
-                .before(serde_json::json!({"state": from.as_str()}))
-                .after(serde_json::json!({"state": next.as_str()})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "case.transition", "case", id)
+                    .reason(&reason)
+                    .trace(trace)
+                    .before(serde_json::json!({"state": from.as_str()}))
+                    .after(serde_json::json!({"state": next.as_str()})),
+            )
+            .await?;
         Ok(updated)
     }
 
@@ -371,7 +384,8 @@ impl IdentityService {
             .port
             .current_state(object_kind, &target, &req.actor)
             .await?;
-        self.danger_prepare(req, op, object_kind, &target, &current).await
+        self.danger_prepare(req, op, object_kind, &target, &current)
+            .await
     }
 
     async fn record_danger(&self, input: RecordDangerInput<'_>) -> Result<Dangerous> {
@@ -413,7 +427,8 @@ impl IdentityService {
         auth::require(req.role, resource_for(object_kind), Action::Destructive)?;
         let gate = self.stepup.require(&req.actor, Action::Destructive).await;
         if let Err(err) = gate {
-            self.audit_denied(req, op, object_kind, &target, &reason, &err).await?;
+            self.audit_denied(req, op, object_kind, &target, &reason, &err)
+                .await?;
             return Err(err);
         }
 
@@ -438,7 +453,8 @@ impl IdentityService {
             }));
         };
         if let Err(err) = self.confirmer.consume(token, &want) {
-            self.audit_denied(req, op, object_kind, &target, &reason, &err).await?;
+            self.audit_denied(req, op, object_kind, &target, &reason, &err)
+                .await?;
             return Err(err);
         }
 
@@ -466,13 +482,15 @@ impl IdentityService {
         reason: &str,
         err: &AdminError,
     ) -> Result<()> {
-        self.audit.append(
-            Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                .reason(reason)
-                .trace(&req.trace)
-                .outcome(Outcome::Denied)
-                .detail(serde_json::json!({"denied": err.to_string()})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                    .reason(reason)
+                    .trace(&req.trace)
+                    .outcome(Outcome::Denied)
+                    .detail(serde_json::json!({"denied": err.to_string()})),
+            )
+            .await?;
         Ok(())
     }
 
@@ -488,35 +506,39 @@ impl IdentityService {
     ) -> Result<Dangerous> {
         match outcome {
             Ok(effect) => {
-                self.audit.append(
-                    Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                        .reason(reason)
-                        .trace(&req.trace)
-                        // 审计的 before 是操作人确认过的服务端预览，不是上游
-                        // 回执里可能已经变化的状态；上游 before 放 detail 对照。
-                        .before(confirmed_current.clone())
-                        .after(effect.after.clone())
-                        .detail(serde_json::json!({
-                            "reference": effect.reference,
-                            "sessions_revoked": effect.sessions_revoked,
-                            "already": effect.already,
-                            "confirmed_current": confirmed_current,
-                            "upstream_before": effect.before,
-                        })),
-                ).await?;
+                self.audit
+                    .append(
+                        Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                            .reason(reason)
+                            .trace(&req.trace)
+                            // 审计的 before 是操作人确认过的服务端预览，不是上游
+                            // 回执里可能已经变化的状态；上游 before 放 detail 对照。
+                            .before(confirmed_current.clone())
+                            .after(effect.after.clone())
+                            .detail(serde_json::json!({
+                                "reference": effect.reference,
+                                "sessions_revoked": effect.sessions_revoked,
+                                "already": effect.already,
+                                "confirmed_current": confirmed_current,
+                                "upstream_before": effect.before,
+                            })),
+                    )
+                    .await?;
                 Ok(Dangerous::Done(effect))
             }
             Err(err) => {
-                self.audit.append(
-                    Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
-                        .reason(reason)
-                        .trace(&req.trace)
-                        .outcome(Outcome::Failed)
-                        .detail(serde_json::json!({
-                            "error": err.to_string(),
-                            "confirmed_current": confirmed_current,
-                        })),
-                ).await?;
+                self.audit
+                    .append(
+                        Draft::new(&req.actor, req.role.as_str(), op, object_kind, target)
+                            .reason(reason)
+                            .trace(&req.trace)
+                            .outcome(Outcome::Failed)
+                            .detail(serde_json::json!({
+                                "error": err.to_string(),
+                                "confirmed_current": confirmed_current,
+                            })),
+                    )
+                    .await?;
                 Err(err)
             }
         }

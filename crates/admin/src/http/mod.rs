@@ -85,15 +85,17 @@ impl App {
     /// （`g14_*`）落在 adminx 库里，与 D1/D2/D3 的账号表同库不同表。
     pub async fn open(cfg: &Config) -> Result<Arc<Self>> {
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
-            Ok(platform) => Self::open_with_platform(
-                cfg,
-                std::sync::Arc::new(platform),
-                std::sync::Arc::new(
-                    wxlike_commerce::Commerce::sandbox_in_memory()
-                        .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
-                ),
-            )
-            .await,
+            Ok(platform) => {
+                Self::open_with_platform(
+                    cfg,
+                    std::sync::Arc::new(platform),
+                    std::sync::Arc::new(
+                        wxlike_commerce::Commerce::sandbox_in_memory()
+                            .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
+                    ),
+                )
+                .await
+            }
             Err(err) => {
                 tracing::warn!(
                     %err,
@@ -164,7 +166,11 @@ impl App {
     }
 
     /// 只读测试装配（无平台句柄）：读面可用，写域显式失败关闭。
-    pub async fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
+    pub async fn assemble(
+        read: PlatformRead,
+        accounts: AccountStore,
+        cfg: Config,
+    ) -> Result<Arc<Self>> {
         let store = Store::open(&cfg.accounts_db).await?;
         let commerce = std::sync::Arc::new(
             wxlike_commerce::Commerce::sandbox_in_memory()

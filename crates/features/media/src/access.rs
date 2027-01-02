@@ -197,9 +197,7 @@ impl MediaService {
             let mut stmt = conn.prepare(
                 "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
             )?;
-            let rows = stmt
-                .query_map(params![object_id], |row| row.get(0))
-                .await?;
+            let rows = stmt.query_map(params![object_id], |row| row.get(0)).await?;
             rows.collect::<std::result::Result<_, _>>()?
         };
         if object.owner == user_id {

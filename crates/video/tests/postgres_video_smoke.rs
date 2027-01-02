@@ -486,10 +486,7 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
         .expect("job lookup")
         .expect("job exists");
     assert_eq!(got.state, JobState::Pending);
-    assert!(store
-        .job_owned_by(&job1, &owner)
-        .await
-        .expect("job owner"));
+    assert!(store.job_owned_by(&job1, &owner).await.expect("job owner"));
     assert!(!store
         .job_owned_by(&job1, "stranger")
         .await

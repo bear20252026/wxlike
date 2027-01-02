@@ -281,7 +281,10 @@ impl MediaService {
         let Some(record) = record else {
             return Ok(());
         };
-        if record.status != "ready" || record.size != size || self.store.size(digest).await?.is_none() {
+        if record.status != "ready"
+            || record.size != size
+            || self.store.size(digest).await?.is_none()
+        {
             return Ok(());
         }
         // 秒传不能仅凭 sha256+size 就给新上传者挂可读引用：摘要与大小是可被
@@ -296,7 +299,9 @@ impl MediaService {
         }
         let _lifecycle = self.object_lifecycle.lock().await;
         let row = self.upload_row(owner_id, upload_id).await?;
-        self.finish_upload_locked(&row, digest, size).await.map(|_| ())
+        self.finish_upload_locked(&row, digest, size)
+            .await
+            .map(|_| ())
     }
 
     async fn check_upload_quota(&self, owner_id: &str, incoming: u64) -> Result<()> {
@@ -542,8 +547,8 @@ impl MediaService {
         if size != row.declared_size {
             return Err(MediaError::Tampered("staged size mismatch".into()));
         }
-        let existed = self.store.size(&computed).await?.is_some()
-            && self.object_exists(&computed).await?;
+        let existed =
+            self.store.size(&computed).await?.is_some() && self.object_exists(&computed).await?;
         self.store.put_file(&computed, &temp).await?;
         let file_id = self.finish_upload(&row, &computed, size).await?;
         std::fs::remove_file(&temp).ok();
@@ -606,10 +611,9 @@ impl MediaService {
     /// sessions were closed; call from a periodic sweeper.
     pub async fn cleanup_expired_uploads(&self, now: i64) -> Result<usize> {
         let ids: Vec<String> = {
-            let mut stmt = self
-                .db
-                .conn()
-                .prepare("SELECT upload_id FROM media_upload WHERE status = 'open' AND expires_at < ?1")?;
+            let mut stmt = self.db.conn().prepare(
+                "SELECT upload_id FROM media_upload WHERE status = 'open' AND expires_at < ?1",
+            )?;
             let rows = stmt.query_map(params![now], |r| r.get(0)).await?;
             rows.collect::<std::result::Result<_, _>>()?
         };

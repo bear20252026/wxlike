@@ -643,13 +643,16 @@ impl StepUp {
         }
         accounts.verify_second_factor(actor, code.trim()).await?;
         let now = now_ms();
-        self.store.conn().execute(
-            "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
+        self.store
+            .conn()
+            .execute(
+                "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
              VALUES (?1, ?2, ?3, 'totp') \
              ON CONFLICT(account_id) DO UPDATE SET session_key = excluded.session_key, \
              verified_at_ms = excluded.verified_at_ms, method = excluded.method",
-            wxlike_sqlstore::params![actor, session_key, now],
-        ).await?;
+                wxlike_sqlstore::params![actor, session_key, now],
+            )
+            .await?;
         Ok(StepUpState {
             actor: actor.to_string(),
             verified_at_ms: now,
@@ -706,7 +709,12 @@ impl StepUp {
     /// 匹配）且未过期。与按账号的 [`StepUp::require`] 不同，它拒绝"同账号另一会话
     /// 继承窗口"（#654 HIGH 7：旧实现只按 account_id 查，会话 A 验过的码在会话 B
     /// 直接放行）。非敏感动作直接放行。
-    pub async fn require_session(&self, actor: &str, session_key: &str, action: Action) -> Result<()> {
+    pub async fn require_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+        action: Action,
+    ) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
@@ -740,7 +748,11 @@ impl StepUp {
     }
 
     /// 会话维度的窗口状态（GET stepup 用）：只返回绑定到该会话的窗口。
-    pub async fn state_for_session(&self, actor: &str, session_key: &str) -> Result<Option<StepUpState>> {
+    pub async fn state_for_session(
+        &self,
+        actor: &str,
+        session_key: &str,
+    ) -> Result<Option<StepUpState>> {
         let conn = self.store.conn();
         let row = conn
             .query_row(
@@ -953,7 +965,10 @@ mod tests {
         let tmp = crate::tmp::TmpDir::create("auth-stepup");
         let accounts = AccountStore::open(&tmp.join("adminx.db")).await.unwrap();
         let step = StepUp::new(store);
-        let err = step.verify(&accounts, "ops", "sess-a", "  ").await.unwrap_err();
+        let err = step
+            .verify(&accounts, "ops", "sess-a", "  ")
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("动态码"), "{err}");
         assert!(step.state("ops").await.unwrap().is_none());
     }
@@ -978,16 +993,30 @@ mod tests {
         // 同一会话 A：放行。
         assert!(step.require_session("ops", "sid-A", action).await.is_ok());
         // 同账号的另一个会话 B：不得继承窗口（#654 HIGH 7）。
-        let err = step.require_session("ops", "sid-B", action).await.unwrap_err();
+        let err = step
+            .require_session("ops", "sid-B", action)
+            .await
+            .unwrap_err();
         assert!(
             err.to_string().contains("另一个会话"),
             "跨会话复用 step-up 必须拒绝：{err}"
         );
         // 非敏感动作不校验会话绑定。
-        assert!(step.require_session("ops", "sid-B", Action::Read).await.is_ok());
+        assert!(step
+            .require_session("ops", "sid-B", Action::Read)
+            .await
+            .is_ok());
         // 会话维度状态只返回本会话窗口。
-        assert!(step.state_for_session("ops", "sid-A").await.unwrap().is_some());
-        assert!(step.state_for_session("ops", "sid-B").await.unwrap().is_none());
+        assert!(step
+            .state_for_session("ops", "sid-A")
+            .await
+            .unwrap()
+            .is_some());
+        assert!(step
+            .state_for_session("ops", "sid-B")
+            .await
+            .unwrap()
+            .is_none());
     }
 
     // --- #245 顺序契约的三块地基：header 解析、公开面表、认证结论的读法 ---

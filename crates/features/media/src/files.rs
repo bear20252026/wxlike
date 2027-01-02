@@ -302,7 +302,8 @@ impl MediaService {
 
     pub async fn move_file(&self, user_id: &str, file_id: &str, folder: &str) -> Result<FileItem> {
         let folder = ids::validate_folder(folder)?;
-        self.update_file_text(user_id, file_id, "folder", &folder).await
+        self.update_file_text(user_id, file_id, "folder", &folder)
+            .await
     }
 
     async fn update_file_text(
@@ -633,15 +634,13 @@ impl MediaService {
         add_ref_conn(&self.db.conn(), object_id, &spec, now).await
     }
 
-    pub async fn remove_reference(&self, object_id: &str, ref_type: RefType, ext_id: &str) -> Result<()> {
-        remove_ref_conn(
-            &self.db.conn(),
-            object_id,
-            ref_type,
-            ext_id,
-            now_ms(),
-        )
-        .await?;
+    pub async fn remove_reference(
+        &self,
+        object_id: &str,
+        ref_type: RefType,
+        ext_id: &str,
+    ) -> Result<()> {
+        remove_ref_conn(&self.db.conn(), object_id, ref_type, ext_id, now_ms()).await?;
         self.gc_object(object_id).await?;
         Ok(())
     }

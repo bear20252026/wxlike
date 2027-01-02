@@ -26,7 +26,9 @@ async fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let p = platform(&db);
     let seed = seed(&p).await;
     let read = wxlike_admin::PlatformRead::open(&db).expect("只读打开平台库");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     let mut config = cfg(
         db.clone(),
         dir.join("adminx.db"),
@@ -55,7 +57,10 @@ async fn http_login(router: &axum::Router, username: &str, password: &str) -> (S
 async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
     let (_dir, p, app, _alice) = setup("login-pair").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
 
     let (status, body) = http_login(&router, "ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -110,7 +115,10 @@ async fn login_without_platform_issuer_falls_back_to_local_session() {
     let _p = platform(&db); // 迁移出平台库；本用例不挂 issuer
     let app = common::readonly_app(db.clone(), dir.join("adminx.db")).await;
     let router = app.router();
-    app.accounts().add("local-ops", PW, Role::Viewer).await.unwrap();
+    app.accounts()
+        .add("local-ops", PW, Role::Viewer)
+        .await
+        .unwrap();
 
     let (status, body) = http_login(&router, "local-ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -185,7 +193,10 @@ async fn refresh_unknown_token_is_invalid() {
 async fn refresh_admin_rotation_issues_new_pair_same_sid() {
     let (_dir, _p, app, _alice) = setup("refresh-rotate").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_access = login["access_token"].as_str().unwrap().to_string();
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
@@ -233,7 +244,10 @@ async fn refresh_admin_rotation_issues_new_pair_same_sid() {
 async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
     let (_dir, p, app, _alice) = setup("refresh-replay").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
     let first_access = login["access_token"].as_str().unwrap().to_string();
@@ -319,7 +333,10 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
 async fn refresh_concurrent_only_one_succeeds() {
     let (_dir, _p, app, _alice) = setup("refresh-concurrent").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
+    app.accounts()
+        .add("ops", PW, Role::Superadmin)
+        .await
+        .unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let refresh = login["refresh_token"].as_str().unwrap().to_string();
 
@@ -376,9 +393,18 @@ async fn refresh_concurrent_only_one_succeeds() {
 async fn revoke_explicit_idempotent_404_and_403() {
     let (_dir, _p, app, _alice) = setup("revoke-authz").await;
     let router = app.router();
-    app.accounts().add("boss", PW, Role::Superadmin).await.unwrap();
-    app.accounts().add("boss2", PW, Role::Superadmin).await.unwrap();
-    app.accounts().add("clerk", PW, Role::Moderator).await.unwrap();
+    app.accounts()
+        .add("boss", PW, Role::Superadmin)
+        .await
+        .unwrap();
+    app.accounts()
+        .add("boss2", PW, Role::Superadmin)
+        .await
+        .unwrap();
+    app.accounts()
+        .add("clerk", PW, Role::Moderator)
+        .await
+        .unwrap();
 
     let (_, boss) = http_login(&router, "boss", PW).await;
     let boss_sid = boss["sid"].as_str().unwrap().to_string();

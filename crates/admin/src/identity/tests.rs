@@ -223,7 +223,11 @@ async fn upstream_failure_is_audited_as_failed() {
         matches!(err, AdminError::Upstream { status: 503, .. }),
         "{err:?}"
     );
-    let log = svc.audit().query(&crate::audit::Filter::default()).await.unwrap();
+    let log = svc
+        .audit()
+        .query(&crate::audit::Filter::default())
+        .await
+        .unwrap();
     assert!(
         log.rows
             .iter()
@@ -252,7 +256,11 @@ async fn ban_revokes_sessions_and_unban_is_reversible_with_trail() {
     confirmed.confirm = Some(preview.confirmation.token);
     assert!(svc.unsuspend(confirmed).await.is_ok());
 
-    let log = svc.audit().query(&crate::audit::Filter::default()).await.unwrap();
+    let log = svc
+        .audit()
+        .query(&crate::audit::Filter::default())
+        .await
+        .unwrap();
     let actions: Vec<_> = log.rows.iter().map(|e| e.action.as_str()).collect();
     assert!(
         actions.contains(&"suspend") && actions.contains(&"unsuspend"),

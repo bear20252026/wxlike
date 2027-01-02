@@ -76,13 +76,7 @@ fn post_capture(
     now: i64,
 ) -> Result<()> {
     let payee = store::ensure_wallet(conn, payee_id, currency, ctx.fund_class, now)?;
-    let external = store::ensure_external(
-        conn,
-        ctx.provider,
-        currency,
-        ctx.fund_class,
-        now,
-    )?;
+    let external = store::ensure_external(conn, ctx.provider, currency, ctx.fund_class, now)?;
     let request = PostingRequest::new(
         format!("intent:{intent_id}:success"),
         "payment.succeeded",

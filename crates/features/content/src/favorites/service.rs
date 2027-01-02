@@ -518,7 +518,11 @@ impl Favorites {
     // ------------------------------------------------------------------
 
     /// 创建表情集合：license 白名单 + 媒体本人图片/大小 + 包内 ≤100 张。
-    pub async fn sticker_pack_create(&self, user: &str, input: &StickerPackInput) -> Result<StickerPack> {
+    pub async fn sticker_pack_create(
+        &self,
+        user: &str,
+        input: &StickerPackInput,
+    ) -> Result<StickerPack> {
         if input.name.trim().is_empty() {
             return Err(FavError::BadInput("表情包名称必填".into()));
         }
@@ -549,9 +553,13 @@ impl Favorites {
                 ));
             }
             // 尺寸查不到（None）一律 fail-closed：不能因无法确认大小就跳过 5MiB 上限。
-            let size = self.media.image_size_bytes(&s.media_id).await.ok_or_else(|| {
-                FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
-            })?;
+            let size = self
+                .media
+                .image_size_bytes(&s.media_id)
+                .await
+                .ok_or_else(|| {
+                    FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
+                })?;
             if size > STICKER_MAX_BYTES {
                 return Err(FavError::BadInput("单张表情图超过 5MiB 上限".into()));
             }
@@ -975,33 +983,35 @@ mod tests {
     #[tokio::test]
     async fn sticker_license_and_ownership_gate() {
         let s = svc();
-        let bad = s.sticker_pack_create(
-            "creator",
-            &StickerPackInput {
-                name: "p".into(),
-                license: "proprietary".into(),
-                visibility: "public".into(),
-                stickers: vec![StickerInput {
-                    media_id: "m1".into(),
-                    name: "c".into(),
-                }],
-            },
-        )
-        .await;
+        let bad = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "proprietary".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "m1".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .await;
         assert!(matches!(bad, Err(FavError::BadInput(_))));
-        let foreign = s.sticker_pack_create(
-            "creator",
-            &StickerPackInput {
-                name: "p".into(),
-                license: "cc0-1.0".into(),
-                visibility: "public".into(),
-                stickers: vec![StickerInput {
-                    media_id: "foreign".into(),
-                    name: "c".into(),
-                }],
-            },
-        )
-        .await;
+        let foreign = s
+            .sticker_pack_create(
+                "creator",
+                &StickerPackInput {
+                    name: "p".into(),
+                    license: "cc0-1.0".into(),
+                    visibility: "public".into(),
+                    stickers: vec![StickerInput {
+                        media_id: "foreign".into(),
+                        name: "c".into(),
+                    }],
+                },
+            )
+            .await;
         assert!(matches!(foreign, Err(FavError::Forbidden(_))));
         let pack = s
             .sticker_pack_create(

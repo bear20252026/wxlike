@@ -139,13 +139,8 @@ impl Commerce {
         self.with_sqlite(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let wallet = store::ensure_wallet(&tx, &owner, amount.currency(), ctx.fund_class, now)?;
-            let external = store::ensure_external(
-                &tx,
-                ctx.provider,
-                amount.currency(),
-                ctx.fund_class,
-                now,
-            )?;
+            let external =
+                store::ensure_external(&tx, ctx.provider, amount.currency(), ctx.fund_class, now)?;
             let req = PostingRequest::new(
                 key,
                 "wallet.grant",

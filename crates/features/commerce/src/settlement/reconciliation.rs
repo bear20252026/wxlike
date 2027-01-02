@@ -130,13 +130,8 @@ impl Commerce {
                 return Err(CommerceError::Conflict("exception already resolved".into()));
             }
             let currency = exception.amount.currency();
-            let external = store::ensure_external(
-                &tx,
-                ctx.provider,
-                currency,
-                ctx.fund_class,
-                now,
-            )?;
+            let external =
+                store::ensure_external(&tx, ctx.provider, currency, ctx.fund_class, now)?;
             let suspense = store::ensure_suspense(&tx, currency, ctx.fund_class, now)?;
             let amount = exception.amount.minor();
             if amount == 0 {

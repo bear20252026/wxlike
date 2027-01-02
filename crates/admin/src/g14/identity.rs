@@ -268,7 +268,10 @@ pub(super) async fn prepare_batch(
     let role = caller.session.role;
 
     let svc = app.g14().identity.clone();
-    match svc.batch_prepare(&actor, role, &reason, &targets, confirm.as_deref()).await {
+    match svc
+        .batch_prepare(&actor, role, &reason, &targets, confirm.as_deref())
+        .await
+    {
         Ok(prep) => Ok((actor, role, prep)),
         Err(err) => {
             record_denial(

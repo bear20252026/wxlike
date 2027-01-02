@@ -372,10 +372,12 @@ impl AccountStore {
         let (deleted, migrated) = self
             .conn
             .with_tx(|tx| async move {
-                let deleted = tx.execute(
-                    "DELETE FROM admin_sessions WHERE token NOT LIKE 'hmac-sha256:%'",
-                    [],
-                ).await?;
+                let deleted = tx
+                    .execute(
+                        "DELETE FROM admin_sessions WHERE token NOT LIKE 'hmac-sha256:%'",
+                        [],
+                    )
+                    .await?;
                 let mut stmt = tx.prepare(
                     "SELECT id, totp_secret FROM admin_accounts
                      WHERE totp_secret IS NOT NULL AND totp_secret NOT LIKE 'v1:%'",
@@ -478,7 +480,8 @@ mod tests {
     async fn login_without_mfa_works_but_grants_no_write_power() {
         let (_dir, s) = store("login-basic").await;
         let acc = s
-            .add("ops1", "a-fairly-long-pass", Role::Moderator).await
+            .add("ops1", "a-fairly-long-pass", Role::Moderator)
+            .await
             .unwrap();
         assert_eq!(acc.role, Role::Moderator);
         assert!(!acc.mfa_enabled);
@@ -486,19 +489,22 @@ mod tests {
         assert!(s.has_any_account().await.unwrap());
 
         let (sess, token) = s
-            .login("ops1", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops1", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .unwrap();
         assert!(!sess.mfa, "没绑 MFA 的会话 mfa 必须为 false");
         assert_eq!(sess.role, Role::Moderator);
         assert_eq!(s.session(&token).await.unwrap().unwrap().account_id, acc.id);
         // 错口令与不存在的账号给出同一个错误（不能被枚举）
         assert!(matches!(
-            s.login("ops1", "wrong-password-here", None, 60_000, "").await
+            s.login("ops1", "wrong-password-here", None, 60_000, "")
+                .await
                 .unwrap_err(),
             AdminError::Unauthorized
         ));
         assert!(matches!(
-            s.login("ghost", "whatever-pass-here", None, 60_000, "").await
+            s.login("ghost", "whatever-pass-here", None, 60_000, "")
+                .await
                 .unwrap_err(),
             AdminError::Unauthorized
         ));
@@ -509,11 +515,20 @@ mod tests {
     #[tokio::test]
     async fn expiry_and_disable_revokes_sessions_immediately() {
         let (_dir, s) = store("session-expiry").await;
-        s.add("ops2", "a-fairly-long-pass", Role::Viewer).await.unwrap();
-        let (_, token) = s.login("ops2", "a-fairly-long-pass", None, 0, "").await.unwrap();
-        assert!(s.session(&token).await.unwrap().is_none(), "ttl=0 就是立刻过期");
+        s.add("ops2", "a-fairly-long-pass", Role::Viewer)
+            .await
+            .unwrap();
+        let (_, token) = s
+            .login("ops2", "a-fairly-long-pass", None, 0, "")
+            .await
+            .unwrap();
+        assert!(
+            s.session(&token).await.unwrap().is_none(),
+            "ttl=0 就是立刻过期"
+        );
         let (_, token2) = s
-            .login("ops2", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops2", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .unwrap();
         s.set_disabled("ops2", true).await.unwrap();
         assert!(
@@ -521,18 +536,21 @@ mod tests {
             "停用后已发出的会话必须当场失效"
         );
         assert!(s
-            .login("ops2", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops2", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .is_err());
         s.set_disabled("ops2", false).await.unwrap();
         assert!(s
-            .login("ops2", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops2", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .is_ok());
     }
 
     #[tokio::test]
     async fn totp_gate_requires_a_real_code_and_marks_the_session() {
         let (_dir, s) = store("totp").await;
-        s.add("ops3", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops3", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops3").await.unwrap();
         // 没确认前不算开了 MFA
@@ -547,17 +565,20 @@ mod tests {
 
         // 激活后：缺码 = 明确告诉调用方要码；错码 = 拒；对码 = 有写权限的会话
         let err = s
-            .login("ops3", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops3", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .unwrap_err();
         assert!(matches!(err, AdminError::MfaRequired(_)), "{err}");
         assert!(err.to_string().contains("动态码"), "{err}");
         assert!(s
-            .login("ops3", "a-fairly-long-pass", Some("999999"), 60_000, "").await
+            .login("ops3", "a-fairly-long-pass", Some("999999"), 60_000, "")
+            .await
             .is_err());
         // confirm 消费 S-1；登录用当前步 S。
         let login_code = code_offset(&secret, 0);
         let (sess, _) = s
-            .login("ops3", "a-fairly-long-pass", Some(&login_code), 60_000, "").await
+            .login("ops3", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .await
             .unwrap();
         assert!(sess.mfa, "验过码的会话才能写");
         // 关 MFA 必须用当前码；未验码的降级路径要堵死
@@ -568,18 +589,23 @@ mod tests {
             "同一 TOTP 步不得重放用于 disable"
         );
         // 登录消费 S，disable 用 S+1。
-        s.totp_disable("ops3", &code_offset(&secret, 1)).await.unwrap();
+        s.totp_disable("ops3", &code_offset(&secret, 1))
+            .await
+            .unwrap();
         assert!(!s.account("ops3").await.unwrap().unwrap().mfa_enabled);
     }
 
     #[tokio::test]
     async fn totp_enroll_overwrite_requires_password_or_old_code() {
         let (_dir, s) = store("enroll-cred").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         // 首次绑定：尚无 secret，认证会话可直接 enroll。
         let secret1 = s.totp_enroll("ops").await.unwrap();
-        s.totp_confirm("ops", &current_code(&secret1)).await.unwrap();
+        s.totp_confirm("ops", &current_code(&secret1))
+            .await
+            .unwrap();
         assert!(s.account("ops").await.unwrap().unwrap().mfa_enabled);
 
         // 已绑定后，无凭据覆盖必须被拒（不可无凭据降级 MFA）。
@@ -587,12 +613,17 @@ mod tests {
         assert!(matches!(err, AdminError::Forbidden(_)), "{err:?}");
         // 错误密码 / 错误旧码均被拒。
         assert!(s
-            .totp_enroll_verified("ops", Some("wrong-password"), None).await
+            .totp_enroll_verified("ops", Some("wrong-password"), None)
+            .await
             .is_err());
-        assert!(s.totp_enroll_verified("ops", None, Some("000000")).await.is_err());
+        assert!(s
+            .totp_enroll_verified("ops", None, Some("000000"))
+            .await
+            .is_err());
         // 正确登录密码可覆盖；新 seed 与旧 seed 不同，且 MFA 被重置为未激活。
         let secret2 = s
-            .totp_enroll_verified("ops", Some("a-fairly-long-pass"), None).await
+            .totp_enroll_verified("ops", Some("a-fairly-long-pass"), None)
+            .await
             .unwrap();
         assert_ne!(secret2, secret1);
         assert!(!s.account("ops").await.unwrap().unwrap().mfa_enabled);
@@ -601,7 +632,8 @@ mod tests {
     #[tokio::test]
     async fn totp_confirm_rejects_replayed_step_code() {
         let (_dir, s) = store("totp-replay").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops").await.unwrap();
         let code = current_code(&secret);
@@ -616,7 +648,8 @@ mod tests {
     #[tokio::test]
     async fn totp_confirm_failure_throttle_locks_after_threshold() {
         let (_dir, s) = store("totp-throttle").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops").await.unwrap();
         // 连续错误码达到 FREE_FAILURES 后进入退避。
@@ -624,14 +657,18 @@ mod tests {
             assert!(s.totp_confirm("ops", "000000").await.is_err());
         }
         // 第 6 次即使码正确也先被限流挡住。
-        let err = s.totp_confirm("ops", &current_code(&secret)).await.unwrap_err();
+        let err = s
+            .totp_confirm("ops", &current_code(&secret))
+            .await
+            .unwrap_err();
         assert!(matches!(err, AdminError::RateLimited(_)), "{err:?}");
     }
 
     #[tokio::test]
     async fn stepup_verify_rejects_replay_and_locks_on_failures() {
         let (_dir, s) = store("stepup-lock").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops").await.unwrap();
         s.totp_confirm("ops", &current_code(&secret)).await.unwrap();
@@ -650,7 +687,8 @@ mod tests {
             assert!(s.verify_second_factor("ops", "000000").await.is_err());
         }
         let locked = s
-            .verify_second_factor("ops", &next_code(&secret)).await
+            .verify_second_factor("ops", &next_code(&secret))
+            .await
             .unwrap_err();
         assert!(matches!(locked, AdminError::RateLimited(_)), "{locked:?}");
     }
@@ -660,7 +698,8 @@ mod tests {
     #[tokio::test]
     async fn login_totp_replay_same_step_is_rejected() {
         let (_dir, s) = store("login-totp-replay").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops").await.unwrap();
         s.totp_confirm("ops", &current_code(&secret)).await.unwrap();
@@ -668,13 +707,15 @@ mod tests {
         // confirm 消费 S；首次登录用 S+1 成功。
         let login_code = code_offset(&secret, 1);
         let (sess, _) = s
-            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "").await
+            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .await
             .unwrap();
         assert!(sess.mfa, "验过码的会话必须 mfa=true");
 
         // 同一登录步码再次登录：原子消费失败 → MfaRequired（重放被拒）。
         let err = s
-            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "").await
+            .login("ops", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .await
             .unwrap_err();
         assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
     }
@@ -684,15 +725,19 @@ mod tests {
     #[tokio::test]
     async fn totp_enroll_verified_accepts_valid_old_code_and_rotates_seed() {
         let (_dir, s) = store("enroll-oldcode-ok").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret1 = s.totp_enroll("ops").await.unwrap();
-        s.totp_confirm("ops", &current_code(&secret1)).await.unwrap();
+        s.totp_confirm("ops", &current_code(&secret1))
+            .await
+            .unwrap();
 
         // confirm 已消费当前步 S，用 S+1 作为覆盖校验的旧码（±1 容差内）。
         let old_code = next_code(&secret1);
         let secret2 = s
-            .totp_enroll_verified("ops", None, Some(&old_code)).await
+            .totp_enroll_verified("ops", None, Some(&old_code))
+            .await
             .unwrap();
         assert_ne!(secret2, secret1, "覆盖后必须轮换 seed");
         assert!(
@@ -706,17 +751,22 @@ mod tests {
     #[tokio::test]
     async fn totp_enroll_verified_old_code_throttle_locks_after_threshold() {
         let (_dir, s) = store("enroll-oldcode-throttle").await;
-        s.add("ops", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s.totp_enroll("ops").await.unwrap();
         s.totp_confirm("ops", &current_code(&secret)).await.unwrap();
 
         for _ in 0..crate::throttle::FREE_FAILURES {
-            assert!(s.totp_enroll_verified("ops", None, Some("000000")).await.is_err());
+            assert!(s
+                .totp_enroll_verified("ops", None, Some("000000"))
+                .await
+                .is_err());
         }
         // 第 FREE_FAILURES+1 次即使给正确新步码，也先被限流挡住。
         let err = s
-            .totp_enroll_verified("ops", None, Some(&next_code(&secret))).await
+            .totp_enroll_verified("ops", None, Some(&next_code(&secret)))
+            .await
             .unwrap_err();
         assert!(matches!(err, AdminError::RateLimited(_)), "{err:?}");
     }
@@ -724,11 +774,13 @@ mod tests {
     #[tokio::test]
     async fn mfa_boundary_changes_revoke_sessions_and_stepups_atomically() {
         let (_dir, s) = store("mfa-revoke").await;
-        s.add("ops5", "a-fairly-long-pass", Role::Superadmin).await
+        s.add("ops5", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let account_id = s.account("ops5").await.unwrap().unwrap().id;
         let (_, token) = s
-            .login("ops5", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops5", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .unwrap();
         s.conn()
             .execute_batch(
@@ -739,7 +791,8 @@ mod tests {
             .execute(
                 "INSERT INTO g14_stepup(account_id, verified_at_ms) VALUES(?1, 1)",
                 params![account_id],
-            ).await
+            )
+            .await
             .unwrap();
 
         // 重生成 seed：旧 bearer 与旧 step-up 都必须失效。
@@ -748,8 +801,10 @@ mod tests {
             s.session(&token).await.unwrap().is_none(),
             "re-enroll 后旧会话必须失效"
         );
-        let stepups: i64 = s.conn()
-            .query_row("SELECT COUNT(*) FROM g14_stepup", [], |r| r.get(0)).await
+        let stepups: i64 = s
+            .conn()
+            .query_row("SELECT COUNT(*) FROM g14_stepup", [], |r| r.get(0))
+            .await
             .unwrap();
         assert_eq!(stepups, 0, "re-enroll 后旧 step-up 必须清空");
 
@@ -759,7 +814,8 @@ mod tests {
         s.totp_confirm("ops5", &code).await.unwrap();
         let login_code = code_offset(&secret, 0);
         let (_, token2) = s
-            .login("ops5", "a-fairly-long-pass", Some(&login_code), 60_000, "").await
+            .login("ops5", "a-fairly-long-pass", Some(&login_code), 60_000, "")
+            .await
             .unwrap();
         s.conn()
             .execute(
@@ -770,13 +826,17 @@ mod tests {
 
         // 关闭 MFA：降级后旧会话/旧 step-up 也立即失效。
         // confirm(S-1) + login(S) 已消费两步，disable 用 S+1（防重放）。
-        s.totp_disable("ops5", &code_offset(&secret, 1)).await.unwrap();
+        s.totp_disable("ops5", &code_offset(&secret, 1))
+            .await
+            .unwrap();
         assert!(
             s.session(&token2).await.unwrap().is_none(),
             "disable 后旧会话必须失效"
         );
-        let stepups: i64 = s.conn()
-            .query_row("SELECT COUNT(*) FROM g14_stepup", [], |r| r.get(0)).await
+        let stepups: i64 = s
+            .conn()
+            .query_row("SELECT COUNT(*) FROM g14_stepup", [], |r| r.get(0))
+            .await
             .unwrap();
         assert_eq!(stepups, 0, "disable 后旧 step-up 必须清空");
     }
@@ -784,29 +844,39 @@ mod tests {
     #[tokio::test]
     async fn password_change_revokes_sessions_and_keeps_the_account() {
         let (_dir, s) = store("passwd").await;
-        s.add("ops4", "a-fairly-long-pass", Role::Viewer).await.unwrap();
-        let (_, token) = s
-            .login("ops4", "a-fairly-long-pass", None, 60_000, "").await
+        s.add("ops4", "a-fairly-long-pass", Role::Viewer)
+            .await
             .unwrap();
-        s.set_password("ops4", "another-fairly-long-pass").await.unwrap();
+        let (_, token) = s
+            .login("ops4", "a-fairly-long-pass", None, 60_000, "")
+            .await
+            .unwrap();
+        s.set_password("ops4", "another-fairly-long-pass")
+            .await
+            .unwrap();
         assert!(
             s.session(&token).await.unwrap().is_none(),
             "改口令必须下线全部会话"
         );
         assert!(s
-            .login("ops4", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops4", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .is_err());
         assert!(s
-            .login("ops4", "another-fairly-long-pass", None, 60_000, "").await
+            .login("ops4", "another-fairly-long-pass", None, 60_000, "")
+            .await
             .is_ok());
     }
 
     #[tokio::test]
     async fn duplicate_name_is_conflict_not_silent_overwrite() {
         let (_dir, s) = store("dup").await;
-        s.add("ops5", "a-fairly-long-pass", Role::Viewer).await.unwrap();
+        s.add("ops5", "a-fairly-long-pass", Role::Viewer)
+            .await
+            .unwrap();
         let err = s
-            .add("ops5", "another-fairly-long-pass", Role::Superadmin).await
+            .add("ops5", "another-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap_err();
         assert!(matches!(err, AdminError::AccountExists), "{err:?}");
         assert_eq!(s.list().await.unwrap().len(), 1);
@@ -817,23 +887,30 @@ mod tests {
     #[tokio::test]
     async fn unknown_role_is_an_error_not_silent_viewer() {
         let (_dir, s) = store("bad-role").await;
-        s.add("ops6", "a-fairly-long-pass", Role::Viewer).await.unwrap();
+        s.add("ops6", "a-fairly-long-pass", Role::Viewer)
+            .await
+            .unwrap();
         s.conn()
-            .execute("UPDATE admin_accounts SET role = 'root'", []).await
+            .execute("UPDATE admin_accounts SET role = 'root'", [])
+            .await
             .unwrap();
         let err = s.list().await.unwrap_err();
         assert!(err.to_string().contains("root"), "{err}");
         assert!(s.account("ops6").await.is_err());
         // 登录也过不去：认不出的角色既不能当 viewer，也不能当 superadmin
         assert!(s
-            .login("ops6", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops6", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .is_err());
     }
 
     #[tokio::test]
     async fn oplog_keeps_denied_attempts_and_filters() {
         let (_dir, s) = store("oplog").await;
-        let acc = s.add("ops7", "a-fairly-long-pass", Role::Viewer).await.unwrap();
+        let acc = s
+            .add("ops7", "a-fairly-long-pass", Role::Viewer)
+            .await
+            .unwrap();
         s.log_op(&OpRecord {
             account_id: acc.id.clone(),
             actor: acc.name.clone(),
@@ -844,7 +921,8 @@ mod tests {
             status: OpStatus::Denied,
             detail: "not permitted".into(),
             mfa: false,
-        }).await
+        })
+        .await
         .unwrap();
         s.log_op(&OpRecord {
             account_id: acc.id.clone(),
@@ -856,7 +934,8 @@ mod tests {
             status: OpStatus::Ok,
             detail: "{\"state\":\"triaged\"}".into(),
             mfa: true,
-        }).await
+        })
+        .await
         .unwrap();
         let all = s.ops(&OpLogQuery::default()).await.unwrap();
         assert_eq!(all.total, 2);
@@ -865,7 +944,8 @@ mod tests {
             .ops(&OpLogQuery {
                 status: Some("denied".into()),
                 ..Default::default()
-            }).await
+            })
+            .await
             .unwrap();
         assert_eq!(denied.total, 1);
         assert_eq!(denied.rows[0].op, "report.act");
@@ -875,7 +955,8 @@ mod tests {
                 op: Some("report.triage".into()),
                 from: Some(1),
                 ..Default::default()
-            }).await
+            })
+            .await
             .unwrap();
         assert_eq!(combo.total, 1);
         assert!(combo.rows[0].mfa);
@@ -883,7 +964,8 @@ mod tests {
             s.ops(&OpLogQuery {
                 actor: Some("ghost".into()),
                 ..Default::default()
-            }).await
+            })
+            .await
             .unwrap()
             .total,
             0
@@ -893,7 +975,10 @@ mod tests {
     #[tokio::test]
     async fn oplog_rejects_absurdly_long_detail() {
         let (_dir, s) = store("oplog-detail").await;
-        let acc = s.add("ops8", "a-fairly-long-pass", Role::Viewer).await.unwrap();
+        let acc = s
+            .add("ops8", "a-fairly-long-pass", Role::Viewer)
+            .await
+            .unwrap();
         let err = s
             .log_op(&OpRecord {
                 account_id: acc.id.clone(),
@@ -905,7 +990,8 @@ mod tests {
                 status: OpStatus::Ok,
                 detail: "y".repeat(DETAIL_MAX_CHARS + 1),
                 mfa: false,
-            }).await
+            })
+            .await
             .unwrap_err();
         assert!(err.to_string().contains("2048"), "{err}");
         assert_eq!(s.ops(&OpLogQuery::default()).await.unwrap().total, 0);
@@ -914,13 +1000,17 @@ mod tests {
     #[tokio::test]
     async fn session_tokens_are_hashed_at_rest_but_still_work() {
         let (_dir, s) = store("session-hash").await;
-        s.add("ops-hash", "a-fairly-long-pass", Role::Viewer).await
+        s.add("ops-hash", "a-fairly-long-pass", Role::Viewer)
+            .await
             .unwrap();
         let (_, token) = s
-            .login("ops-hash", "a-fairly-long-pass", None, 60_000, "").await
+            .login("ops-hash", "a-fairly-long-pass", None, 60_000, "")
+            .await
             .unwrap();
-        let stored: String = s.conn()
-            .query_row("SELECT token FROM admin_sessions", [], |r| r.get(0)).await
+        let stored: String = s
+            .conn()
+            .query_row("SELECT token FROM admin_sessions", [], |r| r.get(0))
+            .await
             .unwrap();
         assert!(
             stored.starts_with("hmac-sha256:"),
@@ -942,15 +1032,18 @@ mod tests {
         let dir = TmpDir::create("totp-sealed");
         let path = dir.join("adminx.db");
         let s1 = AccountStore::open(&path).await.unwrap();
-        s1.add("ops-sealed", "a-fairly-long-pass", Role::Superadmin).await
+        s1.add("ops-sealed", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let secret = s1.totp_enroll("ops-sealed").await.unwrap();
-        let stored: String = s1.conn()
+        let stored: String = s1
+            .conn()
             .query_row(
                 "SELECT totp_secret FROM admin_accounts WHERE name = 'ops-sealed'",
                 [],
                 |r| r.get(0),
-            ).await
+            )
+            .await
             .unwrap();
         assert!(stored.starts_with("v1:"), "TOTP 必须信封加密: {stored}");
         assert!(!stored.contains(&secret), "密文里不能出现明文 seed");
@@ -969,7 +1062,8 @@ mod tests {
                 Some(&login_code),
                 60_000,
                 "",
-            ).await
+            )
+            .await
             .unwrap();
         assert!(sess.mfa, "重启后仍能用同一 seed 验码");
         drop(s2);
@@ -986,42 +1080,49 @@ mod tests {
         let path = dir.join("adminx.db");
         let s1 = AccountStore::open(&path).await.unwrap();
         let acc = s1
-            .add("ops-legacy", "a-fairly-long-pass", Role::Superadmin).await
+            .add("ops-legacy", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         let legacy_secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
         s1.conn()
             .execute(
                 "UPDATE admin_accounts SET totp_secret = ?2, totp_enabled = 1 WHERE id = ?1",
                 params![acc.id, legacy_secret],
-            ).await
+            )
+            .await
             .unwrap();
         s1.conn()
             .execute(
                 "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip)
                  VALUES('legacy-raw-token', ?1, 1, 99999999999999, 0, '')",
                 params![acc.id],
-            ).await
+            )
+            .await
             .unwrap();
         drop(s1);
 
         let s2 = AccountStore::open(&path).await.unwrap();
-        let stored: String = s2.conn()
+        let stored: String = s2
+            .conn()
             .query_row(
                 "SELECT totp_secret FROM admin_accounts WHERE name = 'ops-legacy'",
                 [],
                 |r| r.get(0),
-            ).await
+            )
+            .await
             .unwrap();
         assert!(
             stored.starts_with("v1:"),
             "旧明文 seed 必须在 open 时加密: {stored}"
         );
-        let legacy_sessions: i64 = s2.conn()
+        let legacy_sessions: i64 = s2
+            .conn()
             .query_row(
                 "SELECT COUNT(*) FROM admin_sessions WHERE token = 'legacy-raw-token'",
                 [],
                 |r| r.get(0),
-            ).await
+            )
+            .await
             .unwrap();
         assert_eq!(legacy_sessions, 0, "旧 raw session 必须清掉");
         let code = current_code(legacy_secret);
@@ -1034,7 +1135,8 @@ mod tests {
         let dir = TmpDir::create("missing-master-key");
         let path = dir.join("adminx.db");
         let s1 = AccountStore::open(&path).await.unwrap();
-        s1.add("ops-no-key", "a-fairly-long-pass", Role::Superadmin).await
+        s1.add("ops-no-key", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         s1.totp_enroll("ops-no-key").await.unwrap();
         drop(s1);
@@ -1051,7 +1153,8 @@ mod tests {
     async fn tampered_totp_ciphertext_fails_closed() {
         let (_dir, s) = store("totp-tampered").await;
         let acc = s
-            .add("ops-tampered", "a-fairly-long-pass", Role::Superadmin).await
+            .add("ops-tampered", "a-fairly-long-pass", Role::Superadmin)
+            .await
             .unwrap();
         s.conn()
             .execute(
@@ -1066,7 +1169,8 @@ mod tests {
                 Some("000000"),
                 60_000,
                 "",
-            ).await
+            )
+            .await
             .unwrap_err();
         assert!(matches!(err, AdminError::SecretProtection), "{err}");
     }

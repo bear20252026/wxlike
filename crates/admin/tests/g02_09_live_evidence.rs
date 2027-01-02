@@ -229,7 +229,9 @@ async fn adminx_platform_token_drives_suspend_in_process() {
     let mut cfg = common::cfg(env.db.clone(), accounts_db.clone(), env.base.clone());
     cfg.platform_token = admin_token.clone();
     let read = PlatformRead::open(&env.db).expect("平台在线时应能严格只读打开");
-    let accounts = wxlike_admin::AccountStore::open(&accounts_db).await.unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&accounts_db)
+        .await
+        .unwrap();
     let app = App::assemble_with_platform(
         read,
         accounts,

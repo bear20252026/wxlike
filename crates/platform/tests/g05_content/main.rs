@@ -81,7 +81,11 @@ impl MediaAssetPort for StubMediaAssets {
         })
     }
 
-    async fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+    async fn verify_avatar(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
         self.verify_object(owner, object_id, true).await
     }
 

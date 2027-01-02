@@ -393,11 +393,7 @@ impl AuditLog {
         context: &str,
         err: &AdminError,
     ) {
-        let seen = self
-            .store
-            .note_audit_write_failure(conn)
-            .await
-            .unwrap_or(0);
+        let seen = self.store.note_audit_write_failure(conn).await.unwrap_or(0);
         tracing::error!(failures = seen, %err, context, "审计留痕写入失败：这次动作将无法追责");
     }
 
@@ -466,14 +462,22 @@ impl AuditLog {
                         |r| r.get(0),
                     )
                     .await?;
-                Ok::<_, AdminError>(draft.into_entry(inserted_id, at_ms, before, after, detail, (prev, hash)))
+                Ok::<_, AdminError>(draft.into_entry(
+                    inserted_id,
+                    at_ms,
+                    before,
+                    after,
+                    detail,
+                    (prev, hash),
+                ))
             })
             .await;
         let entry = match outcome {
             Ok(v) => v,
             Err(err) => {
-                self.note_write_failure(&self.store.conn(), "audit.append", &err).await;
-                return Err(err.into());
+                self.note_write_failure(&self.store.conn(), "audit.append", &err)
+                    .await;
+                return Err(err);
             }
         };
         Ok(entry)
@@ -800,7 +804,8 @@ mod tests {
         assert_eq!(log.write_failures(), 0);
 
         store.rollback_all().await.unwrap(); // 模拟留痕落不下去（表没了 / 盘满了）
-        log.append_denied(draft("g14.denied").outcome(Outcome::Denied)).await;
+        log.append_denied(draft("g14.denied").outcome(Outcome::Denied))
+            .await;
         assert_eq!(log.write_failures(), 1);
         // 同一个 store 的另一个实例（另一个子域）也看得到
         assert_eq!(AuditLog::new(store.clone()).write_failures(), 1);
@@ -816,7 +821,11 @@ mod tests {
         assert_eq!(log.write_failures(), 2, "校验阶段的拒绝不该进失败计数");
 
         // 恢复后：链自洽，但报告必须说出"这段时间掉过 2 条"
-        store.conn().execute_batch(crate::store::UP_SQL).await.unwrap();
+        store
+            .conn()
+            .execute_batch(crate::store::UP_SQL)
+            .await
+            .unwrap();
         let report = log.verify().await.unwrap();
         assert_eq!(report.entries, 0, "重建的表是空的");
         assert_eq!(report.append_failures, 2);

@@ -484,7 +484,9 @@ async fn overdue_follows_the_configured_sla_not_a_hardcoded_number() {
     for (sla, expect) in [(0u64, true), (365 * 86_400_000, false)] {
         let read = wxlike_admin::PlatformRead::open(&db).unwrap();
         let accounts_db = dir.join(&format!("adminx-{sla}.db"));
-        let store = wxlike_admin::AccountStore::open(&accounts_db).await.unwrap();
+        let store = wxlike_admin::AccountStore::open(&accounts_db)
+            .await
+            .unwrap();
         let mut c = cfg(db.clone(), accounts_db.clone(), "http://127.0.0.1:1".into());
         c.report_sla_ms = sla;
         let app = wxlike_admin::App::assemble(read, store, c).await.unwrap();
@@ -573,7 +575,10 @@ async fn session_token_can_read_the_search_surface_too() {
         assert_eq!(status, StatusCode::OK, "{path}");
     }
     // 过期会话读不了：用 ttl=0 再造一个
-    app.accounts().add("shorty", PW, Role::Viewer).await.unwrap();
+    app.accounts()
+        .add("shorty", PW, Role::Viewer)
+        .await
+        .unwrap();
     let (_, expired) = app
         .accounts()
         .login("shorty", PW, None, 0, "")

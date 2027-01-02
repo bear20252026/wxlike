@@ -182,7 +182,10 @@ async fn queue_quota_rejects_before_the_worker_runs() {
     assert_eq!(rejected.kind, RejectKind::Quota);
 
     // 另一个用户不受影响（配额是按人算的）
-    store.submit_job(b"quota-other-user", "bob", None).await.unwrap();
+    store
+        .submit_job(b"quota-other-user", "bob", None)
+        .await
+        .unwrap();
 }
 
 /// 磁盘预算：单用户排队字节到顶也拒绝。

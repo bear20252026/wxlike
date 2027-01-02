@@ -85,8 +85,14 @@ async fn a_successful_login_resets_the_counter() {
 #[tokio::test]
 async fn throttling_is_per_account() {
     let (_dir, _p, app, _base) = live("m06-per-account").await;
-    app.accounts().add("locked", PW, Role::Viewer).await.unwrap();
-    app.accounts().add("innocent", PW, Role::Viewer).await.unwrap();
+    app.accounts()
+        .add("locked", PW, Role::Viewer)
+        .await
+        .unwrap();
+    app.accounts()
+        .add("innocent", PW, Role::Viewer)
+        .await
+        .unwrap();
 
     for _ in 0..6 {
         let _ = login_once(&app, json!({"username": "locked", "password": "nope"})).await;

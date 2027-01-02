@@ -75,7 +75,8 @@ impl MediaService {
             self.import_entry(user_id, &manifest.backup_id, entry, payload, outcome)
                 .await?;
         }
-        self.import_chat(user_id, device_id, manifest, outcome).await?;
+        self.import_chat(user_id, device_id, manifest, outcome)
+            .await?;
         self.finish_import(&manifest.backup_id, outcome).await
     }
 
@@ -161,7 +162,9 @@ impl MediaService {
         // "already present" means *usable*: a ready row **and** its bytes on
         // the store. A soft-deleted row (e.g. left by an earlier rollback of
         // this backup) is re-landed, not counted as dedup.
-        let existed = self.entry_content_present(&entry.object_id, entry.size).await?;
+        let existed = self
+            .entry_content_present(&entry.object_id, entry.size)
+            .await?;
         if !existed {
             self.land_entry_blob(entry, payload).await?;
         }

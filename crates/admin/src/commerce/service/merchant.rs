@@ -112,18 +112,20 @@ impl CommerceService {
             .map(|c| c.face_value_cents)
             .unwrap_or(0);
         domain(self.domain.redeem_merchant_card(&card_id, &order_id).await)?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "commerce.redeem_card",
-                "card",
-                &card_id,
+        self.audit
+            .append(
+                Draft::new(
+                    actor,
+                    role.as_str(),
+                    "commerce.redeem_card",
+                    "card",
+                    &card_id,
+                )
+                .reason("核销卡券")
+                .trace(trace)
+                .after(serde_json::json!({"order_id": order_id, "amount_cents": face})),
             )
-            .reason("核销卡券")
-            .trace(trace)
-            .after(serde_json::json!({"order_id": order_id, "amount_cents": face})),
-        ).await?;
+            .await?;
         Ok(face)
     }
 

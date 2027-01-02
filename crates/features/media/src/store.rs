@@ -285,7 +285,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wxlike-media-store-{}", random_hex(4)));
         let store = LocalObjectStore::new(&dir).unwrap();
         assert!(store.put_bytes("../../etc/passwd", b"x").await.is_err());
-        assert!(matches!(store.size("../../x").await, Err(MediaError::NotFound)));
+        assert!(matches!(
+            store.size("../../x").await,
+            Err(MediaError::NotFound)
+        ));
         assert!(store.upload_path("../escape").ends_with("invalid.part"));
         std::fs::remove_dir_all(dir).ok();
     }

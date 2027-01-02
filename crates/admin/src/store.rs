@@ -236,9 +236,7 @@ impl Store {
             "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'g14_%' ORDER BY name"
         };
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .await?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).await?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 }
@@ -344,7 +342,12 @@ mod tests {
         let store = Store::open(&path).await.unwrap();
         assert_eq!(store.user_version().await.unwrap(), SCHEMA_VERSION);
         assert!(
-            !store.tables().await.unwrap().iter().any(|t| t == "g14_journal"),
+            !store
+                .tables()
+                .await
+                .unwrap()
+                .iter()
+                .any(|t| t == "g14_journal"),
             "升级后 g14_journal 必须被删除"
         );
         let _ = std::fs::remove_file(&path);
@@ -359,8 +362,14 @@ mod tests {
         ));
         {
             let store = Store::open(&path).await.unwrap();
-            assert_eq!(store.note_audit_write_failure(&store.conn()).await.unwrap(), 1);
-            assert_eq!(store.note_audit_write_failure(&store.conn()).await.unwrap(), 2);
+            assert_eq!(
+                store.note_audit_write_failure(&store.conn()).await.unwrap(),
+                1
+            );
+            assert_eq!(
+                store.note_audit_write_failure(&store.conn()).await.unwrap(),
+                2
+            );
             assert_eq!(store.audit_write_failures(), 2);
         }
         let store = Store::open(&path).await.unwrap();

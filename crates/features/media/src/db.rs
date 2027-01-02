@@ -113,7 +113,9 @@ impl MediaDb {
         Fut: Future<Output = Result<T>> + Send,
         T: Send,
     {
-        self.inner.with_tx(move |tx| async move { body(tx).await }).await
+        self.inner
+            .with_tx(move |tx| async move { body(tx).await })
+            .await
     }
 }
 
@@ -128,10 +130,7 @@ mod tests {
     #[tokio::test]
     async fn schema_is_idempotent_and_has_the_expected_tables() {
         let db = MediaDb::open_memory().await.unwrap();
-        db.conn()
-            .execute_batch(SCHEMA_SQL)
-            .await
-            .unwrap();
+        db.conn().execute_batch(SCHEMA_SQL).await.unwrap();
         let tables: Vec<String> = {
             let mut stmt = db
                 .conn()

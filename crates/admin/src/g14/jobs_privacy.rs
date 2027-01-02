@@ -124,7 +124,11 @@ pub(super) async fn list_privacy(
     let t = trace.clone();
     read_role(&app, &incoming, Resource::Privacy, &t).await?;
     let user = qstr(&q, "user_id");
-    let page = app.g14().privacy.list_page(user.as_deref(), limit, offset).await?;
+    let page = app
+        .g14()
+        .privacy
+        .list_page(user.as_deref(), limit, offset)
+        .await?;
     // 兼容旧前端：旧版只认顶层 `requests`（当前页行）。新前端读 `page.rows/total`。
     // 两个字段同时返回，老调用方不破坏；`requests` 不是全量，只是本页 rows。
     let requests = page.rows.clone();

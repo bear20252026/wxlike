@@ -28,10 +28,7 @@ async fn shares_are_revocable_bearer_references() {
             .object_id,
         done.object_id
     );
-    service
-        .revoke_share("u1", &grant.share_id)
-        .await
-        .unwrap();
+    service.revoke_share("u1", &grant.share_id).await.unwrap();
     assert!(service.resolve_share(&grant.token, None).await.is_err());
     assert!(service.resolve_share("bogus-token", None).await.is_err());
 }

@@ -57,14 +57,20 @@ async fn retry_resumes_the_same_job_instead_of_creating_a_new_one() {
     let failed = jobs.job(&job.id).await.unwrap().unwrap();
     assert_eq!(failed.state, "failed");
 
-    let retried = jobs.retry("ops", Role::Moderator, "t1", &job.id).await.unwrap();
+    let retried = jobs
+        .retry("ops", Role::Moderator, "t1", &job.id)
+        .await
+        .unwrap();
     assert_eq!(retried.id, job.id, "重试必须恢复原作业");
     assert_eq!(retried.state, "queued");
     assert_eq!(retried.attempts, 1);
     assert_eq!(jobs.list(&JobFilter::default()).await.unwrap().total, 1);
 
     // 已排队时再点重试：幂等，不重复加 attempts
-    let again = jobs.retry("ops", Role::Moderator, "t2", &job.id).await.unwrap();
+    let again = jobs
+        .retry("ops", Role::Moderator, "t2", &job.id)
+        .await
+        .unwrap();
     assert_eq!(again.attempts, 1);
 }
 
@@ -84,12 +90,16 @@ async fn succeeded_jobs_cannot_be_retried() {
 async fn cancel_is_terminal_and_idempotent() {
     let (jobs, _p, _port, _s, _pv) = services().await;
     let job = jobs.enqueue("sync", "batch_9").await.unwrap();
-    let cancelled = jobs.cancel("ops", Role::Moderator, "t1", &job.id).await.unwrap();
+    let cancelled = jobs
+        .cancel("ops", Role::Moderator, "t1", &job.id)
+        .await
+        .unwrap();
     assert_eq!(cancelled.state, "cancelled");
     assert!(cancelled.finished_at.is_some());
     // 重复取消幂等
     assert_eq!(
-        jobs.cancel("ops", Role::Moderator, "t2", &job.id).await
+        jobs.cancel("ops", Role::Moderator, "t2", &job.id)
+            .await
             .unwrap()
             .state,
         "cancelled"
@@ -103,7 +113,8 @@ async fn cancel_is_terminal_and_idempotent() {
         .unwrap_err();
     assert!(err.to_string().contains("终态"), "{err}");
     assert_eq!(
-        jobs.retry("ops", Role::Moderator, "t4", &job.id).await
+        jobs.retry("ops", Role::Moderator, "t4", &job.id)
+            .await
             .unwrap()
             .state,
         "queued"
@@ -145,7 +156,8 @@ async fn batch_records_receipts_and_can_be_cancelled_midway() {
         tokio::time::sleep(std::time::Duration::from_millis(75)).await;
         let running = jobs.list(&JobFilter::default()).await.unwrap();
         let id = running.rows[0].id.clone();
-        jobs.cancel("ops", Role::Moderator, "t-cancel", &id).await
+        jobs.cancel("ops", Role::Moderator, "t-cancel", &id)
+            .await
             .unwrap()
     };
     let (result, cancelled) = tokio::join!(batch, cancel);
@@ -249,7 +261,10 @@ async fn privacy_download_needs_a_done_domain_job_and_is_single_use() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("域侧作业还在"), "{err}");
-    assert_eq!(privacy.get(&req.id).await.unwrap().unwrap().state, "pending");
+    assert_eq!(
+        privacy.get(&req.id).await.unwrap().unwrap().state,
+        "pending"
+    );
 
     // 域侧 done + 产物 → 交付成功，产物原文取得到
     let artifact = br#"{"user_id":"u_9","scopes":["profile"]}"#.to_vec();
@@ -320,7 +335,10 @@ async fn privacy_fulfill_refuses_a_failed_domain_job() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("failed"), "{err}");
-    assert_eq!(privacy.get(&req.id).await.unwrap().unwrap().state, "pending");
+    assert_eq!(
+        privacy.get(&req.id).await.unwrap().unwrap().state,
+        "pending"
+    );
 }
 
 #[tokio::test]

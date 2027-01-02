@@ -110,7 +110,9 @@ impl VideoStore {
             .await?;
         // 源字节只在"还要重试"时才需要留
         std::fs::remove_dir_all(self.pending_dir(job_id)).ok();
-        self.job(job_id).await?.context("job vanished after success")
+        self.job(job_id)
+            .await?
+            .context("job vanished after success")
     }
 
     /// 转码失败：按 [`JobFailure`] 决定退避重试还是落终态。
@@ -138,7 +140,11 @@ impl VideoStore {
             job.attempts.saturating_add(1)
         };
         let terminal = !failure.retryable || attempts >= MAX_JOB_ATTEMPTS;
-        let delay = if terminal { 0 } else { backoff_ms(attempts.max(1)) };
+        let delay = if terminal {
+            0
+        } else {
+            backoff_ms(attempts.max(1))
+        };
         let db = self.db().await?;
         db.conn()
             .execute(
@@ -158,7 +164,9 @@ impl VideoStore {
             // 终态保留源字节：运营点"重试"时不该要求客户端重新上传一遍
             tracing::warn!(job_id, error = %failure.message, "转码作业彻底失败");
         }
-        self.job(job_id).await?.context("job vanished after failure")
+        self.job(job_id)
+            .await?
+            .context("job vanished after failure")
     }
 
     /// 人工重试：只有终态作业能重置，清零尝试次数并退回 `pending`。

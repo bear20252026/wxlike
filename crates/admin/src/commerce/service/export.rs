@@ -27,12 +27,14 @@ impl CommerceService {
                 csv_cell(&o.state)
             ));
         }
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "commerce.export_orders", "order", "")
-                .reason("导出订单报表（含个人信息）")
-                .trace(trace)
-                .detail(serde_json::json!({"rows": page.rows.len()})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "commerce.export_orders", "order", "")
+                    .reason("导出订单报表（含个人信息）")
+                    .trace(trace)
+                    .detail(serde_json::json!({"rows": page.rows.len()})),
+            )
+            .await?;
         Ok(csv)
     }
 }

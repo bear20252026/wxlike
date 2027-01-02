@@ -98,23 +98,28 @@ impl JobService {
             )));
         }
         let now = now_ms();
-        self.store.conn().execute(
-            "UPDATE g14_job SET state = 'queued', attempts = attempts + 1, last_error = '', \
+        self.store
+            .conn()
+            .execute(
+                "UPDATE g14_job SET state = 'queued', attempts = attempts + 1, last_error = '', \
              updated_at = ?2, finished_at = NULL WHERE id = ?1",
-            params![id, now],
-        ).await?;
+                params![id, now],
+            )
+            .await?;
         let updated = self.job(id).await?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "job.retry", "job", id)
-                .reason("重试作业")
-                .trace(trace)
-                .before(serde_json::json!({"state": state.as_str(), "attempts": job.attempts}))
-                .after(serde_json::json!({
-                    "state": "queued",
-                    "attempts": updated.attempts,
-                    "same_job": true,
-                })),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "job.retry", "job", id)
+                    .reason("重试作业")
+                    .trace(trace)
+                    .before(serde_json::json!({"state": state.as_str(), "attempts": job.attempts}))
+                    .after(serde_json::json!({
+                        "state": "queued",
+                        "attempts": updated.attempts,
+                        "same_job": true,
+                    })),
+            )
+            .await?;
         Ok(updated)
     }
 
@@ -138,13 +143,15 @@ impl JobService {
             params![id, now],
         ).await?;
         let updated = self.job(id).await?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "job.cancel", "job", id)
-                .reason("取消作业")
-                .trace(trace)
-                .before(serde_json::json!({"state": state.as_str()}))
-                .after(serde_json::json!({"state": "cancelled"})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "job.cancel", "job", id)
+                    .reason("取消作业")
+                    .trace(trace)
+                    .before(serde_json::json!({"state": state.as_str()}))
+                    .after(serde_json::json!({"state": "cancelled"})),
+            )
+            .await?;
         Ok(updated)
     }
 
@@ -164,7 +171,8 @@ impl JobService {
 
         self.run_batch_items(actor, role, trace, reason, targets, &id, &mut receipt)
             .await?;
-        self.finish_batch(actor, role, trace, reason, &id, &receipt).await
+        self.finish_batch(actor, role, trace, reason, &id, &receipt)
+            .await
     }
 
     async fn run_batch_start(
@@ -262,13 +270,15 @@ impl JobService {
             receipt,
         } = *input;
         let snapshot = receipt.clone();
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "identity.suspend", "user", target)
-                .reason(reason)
-                .trace(trace)
-                .outcome(if ok { Outcome::Ok } else { Outcome::Failed })
-                .detail(serde_json::json!({"batch_job": id})),
-        ).await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "identity.suspend", "user", target)
+                    .reason(reason)
+                    .trace(trace)
+                    .outcome(if ok { Outcome::Ok } else { Outcome::Failed })
+                    .detail(serde_json::json!({"batch_job": id})),
+            )
+            .await?;
         self.write_receipt(id, &snapshot).await
     }
 
@@ -291,36 +301,44 @@ impl JobService {
         };
         self.write_receipt(id, receipt).await?;
         let now = now_ms();
-        self.store.conn().execute(
-            "UPDATE g14_job SET state = ?2, updated_at = ?3, finished_at = ?3 WHERE id = ?1",
-            params![id, final_state, now],
-        ).await?;
-        self.audit.append(
-            Draft::new(actor, role.as_str(), "job.batch_identity", "job", id)
-                .reason(reason)
-                .trace(trace)
-                .outcome(if receipt.failed > 0 {
-                    Outcome::Failed
-                } else {
-                    Outcome::Ok
-                })
-                .after(serde_json::json!({
-                    "state": final_state,
-                    "total": receipt.total,
-                    "processed": receipt.processed,
-                    "failed": receipt.failed,
-                    "cancelled": receipt.cancelled,
-                })),
-        ).await?;
+        self.store
+            .conn()
+            .execute(
+                "UPDATE g14_job SET state = ?2, updated_at = ?3, finished_at = ?3 WHERE id = ?1",
+                params![id, final_state, now],
+            )
+            .await?;
+        self.audit
+            .append(
+                Draft::new(actor, role.as_str(), "job.batch_identity", "job", id)
+                    .reason(reason)
+                    .trace(trace)
+                    .outcome(if receipt.failed > 0 {
+                        Outcome::Failed
+                    } else {
+                        Outcome::Ok
+                    })
+                    .after(serde_json::json!({
+                        "state": final_state,
+                        "total": receipt.total,
+                        "processed": receipt.processed,
+                        "failed": receipt.failed,
+                        "cancelled": receipt.cancelled,
+                    })),
+            )
+            .await?;
         self.job(id).await?.ok_or(AdminError::NotFound)
     }
 
     async fn write_receipt(&self, id: &str, receipt: &Receipt) -> Result<()> {
         let payload = serde_json::json!({"receipt": receipt});
-        self.store.conn().execute(
-            "UPDATE g14_job SET payload = ?2, updated_at = ?3 WHERE id = ?1",
-            params![id, payload.to_string(), now_ms()],
-        ).await?;
+        self.store
+            .conn()
+            .execute(
+                "UPDATE g14_job SET payload = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id, payload.to_string(), now_ms()],
+            )
+            .await?;
         Ok(())
     }
 

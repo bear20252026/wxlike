@@ -5,7 +5,9 @@ use super::*;
 #[tokio::test]
 async fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(fixture_probe())));
+    let service = service_at(dir.path())
+        .await
+        .with_runner(Arc::new(FixtureRunner::new(fixture_probe())));
     let done = upload(
         &service,
         "u1",
@@ -44,7 +46,9 @@ async fn budget_failures_are_terminal_and_cancellation_sticks() {
     let dir = tempfile::tempdir().unwrap();
     let mut probe = fixture_probe();
     probe.duration_ms = processing::MAX_DURATION_MS + 1;
-    let service = service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(probe)));
+    let service = service_at(dir.path())
+        .await
+        .with_runner(Arc::new(FixtureRunner::new(probe)));
     let done = upload(
         &service,
         "u1",
@@ -674,8 +678,11 @@ async fn session_ttl_expiry_closes_the_upload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
     let dir = tempfile::tempdir().unwrap();
-    let service =
-        Arc::new(service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(fixture_probe()))));
+    let service = Arc::new(
+        service_at(dir.path())
+            .await
+            .with_runner(Arc::new(FixtureRunner::new(fixture_probe()))),
+    );
     let done = upload(
         &service,
         "u1",
@@ -713,5 +720,12 @@ async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
         JobState::Succeeded,
         "worker 起了就必须把作业做完；没做完说明循环没跑或跑在错的地方"
     );
-    assert_eq!(service.job_status("u1", &job.job_id).await.unwrap().progress, 100);
+    assert_eq!(
+        service
+            .job_status("u1", &job.job_id)
+            .await
+            .unwrap()
+            .progress,
+        100
+    );
 }

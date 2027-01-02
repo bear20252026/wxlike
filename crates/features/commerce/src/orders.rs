@@ -240,55 +240,55 @@ impl Commerce {
         let order_id = order_id.to_string();
         let intent_id = intent_id.to_string();
         self.with_sqlite(move |conn| {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let order = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
-        match order.status {
-            OrderStatus::Paid | OrderStatus::Fulfilled => {
-                tx.commit()?;
-                return Ok(Some(order));
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let order = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+            match order.status {
+                OrderStatus::Paid | OrderStatus::Fulfilled => {
+                    tx.commit()?;
+                    return Ok(Some(order));
+                }
+                OrderStatus::Cancelled => {
+                    return Err(CommerceError::IllegalTransition(
+                        "order is cancelled".into(),
+                    ));
+                }
+                OrderStatus::Created => {}
             }
-            OrderStatus::Cancelled => {
-                return Err(CommerceError::IllegalTransition(
-                    "order is cancelled".into(),
-                ));
+            match order.payment_intent_id.as_deref() {
+                Some(existing) if existing == intent_id.as_str() => {
+                    tx.commit()?;
+                    return Ok(None);
+                }
+                Some(_) => {
+                    return Err(CommerceError::Conflict(
+                        "order already has another payment intent".into(),
+                    ));
+                }
+                None => {}
             }
-            OrderStatus::Created => {}
-        }
-        match order.payment_intent_id.as_deref() {
-            Some(existing) if existing == &intent_id => {
-                tx.commit()?;
-                return Ok(None);
-            }
-            Some(_) => {
-                return Err(CommerceError::Conflict(
-                    "order already has another payment intent".into(),
-                ));
-            }
-            None => {}
-        }
-        let changed = tx.execute(
-            "UPDATE commerce_orders
+            let changed = tx.execute(
+                "UPDATE commerce_orders
              SET payment_intent_id = ?1, updated_at = ?2, version = version + 1
              WHERE id = ?3 AND status = 'created' AND payment_intent_id IS NULL",
-            params![&intent_id, now, &order_id],
-        )?;
-        if changed != 1 {
-            let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
-            if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
-                tx.commit()?;
-                return Ok(Some(updated));
-            }
-            if updated.status == OrderStatus::Cancelled {
-                return Err(CommerceError::IllegalTransition(
-                    "order is cancelled".into(),
+                params![&intent_id, now, &order_id],
+            )?;
+            if changed != 1 {
+                let updated = load(&tx, &order_id)?.ok_or(CommerceError::NotFound)?;
+                if matches!(updated.status, OrderStatus::Paid | OrderStatus::Fulfilled) {
+                    tx.commit()?;
+                    return Ok(Some(updated));
+                }
+                if updated.status == OrderStatus::Cancelled {
+                    return Err(CommerceError::IllegalTransition(
+                        "order is cancelled".into(),
+                    ));
+                }
+                return Err(CommerceError::Conflict(
+                    "order payment claim raced with another writer".into(),
                 ));
             }
-            return Err(CommerceError::Conflict(
-                "order payment claim raced with another writer".into(),
-            ));
-        }
-        tx.commit()?;
-        Ok(None)
+            tx.commit()?;
+            Ok(None)
         })
         .await
     }
@@ -449,9 +449,11 @@ impl Commerce {
                     tx.commit()?;
                     Ok(updated)
                 }
-                OrderStatus::Paid | OrderStatus::Fulfilled => Err(CommerceError::IllegalTransition(
-                    "paid or fulfilled orders must be refunded".into(),
-                )),
+                OrderStatus::Paid | OrderStatus::Fulfilled => {
+                    Err(CommerceError::IllegalTransition(
+                        "paid or fulfilled orders must be refunded".into(),
+                    ))
+                }
                 OrderStatus::Created if updated.payment_intent_id.is_some() => Err(
                     CommerceError::IllegalTransition("order payment is in progress".into()),
                 ),

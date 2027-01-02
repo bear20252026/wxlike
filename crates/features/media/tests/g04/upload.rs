@@ -96,10 +96,7 @@ async fn cancel_removes_staged_chunks() {
         .join(".uploads")
         .join(format!("{}.part", start.upload_id));
     assert!(staged.is_file());
-    let canceled = service
-        .upload_cancel("u1", &start.upload_id)
-        .await
-        .unwrap();
+    let canceled = service.upload_cancel("u1", &start.upload_id).await.unwrap();
     assert_eq!(canceled.status, UploadStatus::Canceled);
     assert!(!staged.exists());
     assert!(service

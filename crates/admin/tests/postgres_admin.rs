@@ -22,7 +22,9 @@ async fn postgres_admin_schema_runtime_uses_shared_pool() {
     let pool = PostgresPool::open(&url).expect("postgres pool");
 
     // 读面复用同一共享池，以只读连接查 public 平台 schema。
-    let read = PlatformRead::from_pool(pool.clone()).await.expect("read face from shared pool");
+    let read = PlatformRead::from_pool(pool.clone())
+        .await
+        .expect("read face from shared pool");
     assert_eq!(read.open_mode(), "query_only");
     assert_eq!(
         read.missing_tables().await.expect("public schema shape"),
@@ -31,7 +33,9 @@ async fn postgres_admin_schema_runtime_uses_shared_pool() {
     );
 
     // 写面落在独立 admin schema（根迁移 0002），不再创建任何 SQLite 文件。
-    let store = Store::open_pg(pool.clone()).await.expect("admin g14 store on shared pool");
+    let store = Store::open_pg(pool.clone())
+        .await
+        .expect("admin g14 store on shared pool");
     let tables = store.tables().await.expect("admin.g14_* tables");
     for want in ["g14_audit", "g14_stepup", "g14_privacy_evidence"] {
         assert!(tables.iter().any(|t| t == want), "缺表 {want}: {tables:?}");
@@ -57,7 +61,9 @@ async fn postgres_admin_schema_runtime_uses_shared_pool() {
         );
     }
 
-    let accounts = AccountStore::open_pg(pool).await.expect("admin account store on shared pool");
+    let accounts = AccountStore::open_pg(pool)
+        .await
+        .expect("admin account store on shared pool");
     // 管理账号名上限 32 字节：保留 pid/nanos 唯一性，前缀压到 3 字节内。
     let name = format!(
         "pa-{}-{}",
@@ -80,7 +86,11 @@ async fn postgres_admin_schema_runtime_uses_shared_pool() {
         .await
         .expect("login on PG");
     assert_eq!(session.actor, name);
-    assert!(accounts.session(&token).await.expect("session lookup").is_some());
+    assert!(accounts
+        .session(&token)
+        .await
+        .expect("session lookup")
+        .is_some());
 
     // 审计追加走 RETURNING id（PG 没有 last_insert_rowid），链可验证。
     let audit = AuditLog::new(store);

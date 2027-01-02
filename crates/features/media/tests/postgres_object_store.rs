@@ -83,7 +83,10 @@ async fn postgres_object_store_bytes_are_shared_across_instances() {
         payload.len() as u64
     );
     assert!(store_b.delete(&object_id).await.expect("delete"));
-    assert_eq!(store_b.size(&object_id).await.expect("size after delete"), None);
+    assert_eq!(
+        store_b.size(&object_id).await.expect("size after delete"),
+        None
+    );
     assert!(store_b
         .open(&object_id)
         .await

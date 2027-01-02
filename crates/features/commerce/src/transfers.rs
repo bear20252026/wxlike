@@ -268,14 +268,10 @@ impl Commerce {
                 tx.commit()?;
                 return Err(CommerceError::Expired);
             }
-            let payee_wallet = store::ensure_wallet(
-                &tx,
-                &payee,
-                transfer.amount.currency(),
-                ctx.fund_class,
-                now,
-            )?;
-            let sender_wallet = store::wallet_account(&transfer.sender_id, transfer.amount.currency());
+            let payee_wallet =
+                store::ensure_wallet(&tx, &payee, transfer.amount.currency(), ctx.fund_class, now)?;
+            let sender_wallet =
+                store::wallet_account(&transfer.sender_id, transfer.amount.currency());
             let request = PostingRequest::new(
                 format!("transfer:{transfer_id}:accept"),
                 "transfer.accepted",
@@ -286,8 +282,13 @@ impl Commerce {
                 ],
             )
             .with_memo("transfer accepted");
-            wxlike_ledger::capture_hold_in(&tx, &format!("transfer:{transfer_id}:hold"), &request, now)
-                .map_err(store::map_ledger)?;
+            wxlike_ledger::capture_hold_in(
+                &tx,
+                &format!("transfer:{transfer_id}:hold"),
+                &request,
+                now,
+            )
+            .map_err(store::map_ledger)?;
             tx.execute(
                 "UPDATE commerce_transfers SET status = 'accepted', updated_at = ?1
                  WHERE id = ?2 AND status = 'pending'",

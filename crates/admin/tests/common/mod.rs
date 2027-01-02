@@ -156,7 +156,9 @@ pub fn cfg(platform_db: PathBuf, accounts_db: PathBuf, _platform_url: String) ->
 /// 只用**只读面**的装配（不需要平台进程）。
 pub async fn readonly_app(platform_db: PathBuf, accounts_db: PathBuf) -> std::sync::Arc<App> {
     let read = PlatformRead::open(&platform_db).expect("只读打开平台库");
-    let accounts = wxlike_admin::AccountStore::open(&accounts_db).await.unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&accounts_db)
+        .await
+        .unwrap();
     App::assemble(
         read,
         accounts,
@@ -302,7 +304,9 @@ pub async fn live(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let base = serve_platform(p.clone()).await;
     let read = PlatformRead::open(&db).expect("平台在线时应能严格只读打开");
     assert_eq!(read.open_mode(), "read_only");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     let app = wxlike_admin::App::assemble_with_platform(
         read,
         accounts,

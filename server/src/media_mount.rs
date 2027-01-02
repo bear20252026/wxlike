@@ -49,7 +49,6 @@ use wxlike_platform::{
     AvatarAsset, ConversationAccess, MediaAssetError, MediaAssetPort, PlatformState,
 };
 
-
 use crate::mount_common::{err_response, parse_json};
 use crate::platform_sessions::PlatformSessions;
 
@@ -140,7 +139,11 @@ impl MediaAssetPort for PlatformMediaAssets {
             .map_err(Self::map_error)
     }
 
-    async fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+    async fn verify_avatar(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
         self.media
             .verify_avatar_object(owner, object_id)
             .await
@@ -160,7 +163,10 @@ impl MediaAssetPort for PlatformMediaAssets {
     }
 
     async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
-        self.media.get_server_artifact(key).await.map_err(Self::map_error)
+        self.media
+            .get_server_artifact(key)
+            .await
+            .map_err(Self::map_error)
     }
 }
 
@@ -482,7 +488,10 @@ async fn upload_part_inner(input: UploadPartInput<'_>) -> Result<Value, Response
         offset
     };
 
-    let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256).await {
+    let progress = match media
+        .upload_chunk(actor, upload_id, offset, bytes, sha256)
+        .await
+    {
         Ok(p) => p,
         Err(e) => return Err(media_part_error(e)),
     };

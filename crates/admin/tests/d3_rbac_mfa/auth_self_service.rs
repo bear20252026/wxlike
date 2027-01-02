@@ -209,7 +209,10 @@ async fn disabled_account_kills_its_sessions_and_cannot_log_in() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    app.accounts().set_disabled("ops-doomed", true).await.unwrap();
+    app.accounts()
+        .set_disabled("ops-doomed", true)
+        .await
+        .unwrap();
     let (status, body) = call(
         &router,
         req(
@@ -274,5 +277,9 @@ async fn account_name_rules_are_enforced_over_http_too() {
             "{bad:?} 应该被拒: {err}"
         );
     }
-    assert!(app.accounts().add("legit-name_1", PW, Role::Viewer).await.is_ok());
+    assert!(app
+        .accounts()
+        .add("legit-name_1", PW, Role::Viewer)
+        .await
+        .is_ok());
 }

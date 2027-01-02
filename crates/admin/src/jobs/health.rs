@@ -32,7 +32,11 @@ pub struct HealthSummary {
 
 /// 采集健康摘要。审计链校验在同一次调用里做——健康面要是说"一切都好"，
 /// 至少得真的验过链。
-pub async fn health_summary(store: &Store, audit: &AuditLog, uptime_ms: u128) -> Result<HealthSummary> {
+pub async fn health_summary(
+    store: &Store,
+    audit: &AuditLog,
+    uptime_ms: u128,
+) -> Result<HealthSummary> {
     let mut counts = HashMap::new();
     let conn = store.conn();
     for (label, table) in [

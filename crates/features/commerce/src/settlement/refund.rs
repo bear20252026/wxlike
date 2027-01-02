@@ -64,7 +64,8 @@ impl Commerce {
         let ctx = self.sqlite_ctx();
         self.with_sqlite(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(existing) = store::replay(load_refund_by_key(&tx, &business_key)?, &digest)? {
+            if let Some(existing) = store::replay(load_refund_by_key(&tx, &business_key)?, &digest)?
+            {
                 return Ok((existing, false));
             }
             let intent = load_intent_row(&tx, &intent_id)?.ok_or(CommerceError::NotFound)?;
@@ -75,8 +76,15 @@ impl Commerce {
             ensure_refundable(&intent, &actor, amount, processing)?;
             let id = store::new_id(ctx.entropy());
             let hold_key = format!("refund:{id}:hold");
-            let wallet = store::ensure_wallet(&tx, &intent.payee_id, amount.currency(), ctx.fund_class, now)?;
-            wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now).map_err(store::map_ledger)?;
+            let wallet = store::ensure_wallet(
+                &tx,
+                &intent.payee_id,
+                amount.currency(),
+                ctx.fund_class,
+                now,
+            )?;
+            wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now)
+                .map_err(store::map_ledger)?;
             tx.execute(
                 "INSERT INTO commerce_refunds
                     (id, business_key, intent_id, actor_id, amount_minor, currency, status,

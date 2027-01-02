@@ -41,10 +41,7 @@ impl PgObjectStore {
         let conn = Connection::from_postgres_pool(pool, Some("media")).await?;
         let scratch = LocalObjectStore::new(object_root)?;
         std::fs::create_dir_all(scratch.root().join(MATERIALIZED_DIR))?;
-        Ok(Self {
-            conn,
-            scratch,
-        })
+        Ok(Self { conn, scratch })
     }
 
     #[cfg(test)]
@@ -54,10 +51,7 @@ impl PgObjectStore {
     ) -> Result<Self> {
         let scratch = LocalObjectStore::new(object_root)?;
         std::fs::create_dir_all(scratch.root().join(MATERIALIZED_DIR))?;
-        Ok(Self {
-            conn,
-            scratch,
-        })
+        Ok(Self { conn, scratch })
     }
 
     fn validate_id(object_id: &str) -> Result<()> {
@@ -69,11 +63,15 @@ impl PgObjectStore {
     }
 
     async fn select_bytes(&self, object_id: &str) -> Result<Option<Vec<u8>>> {
-        match self.conn.query_row(
-            "SELECT bytes FROM media_object_blob WHERE object_id = ?",
-            [object_id],
-            |row| row.get::<_, Vec<u8>>(0),
-        ).await {
+        match self
+            .conn
+            .query_row(
+                "SELECT bytes FROM media_object_blob WHERE object_id = ?",
+                [object_id],
+                |row| row.get::<_, Vec<u8>>(0),
+            )
+            .await
+        {
             Ok(bytes) => Ok(Some(bytes)),
             Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => Ok(None),
             Err(err) => Err(err.into()),
@@ -169,7 +167,11 @@ impl ObjectStore for PgObjectStore {
         } else {
             "SELECT length(bytes) FROM media_object_blob WHERE object_id = ?"
         };
-        match self.conn.query_row(sql, [object_id], |row| row.get::<_, i64>(0)).await {
+        match self
+            .conn
+            .query_row(sql, [object_id], |row| row.get::<_, i64>(0))
+            .await
+        {
             Ok(size) => Ok(Some(size.max(0) as u64)),
             Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => Ok(None),
             Err(err) => Err(err.into()),
@@ -180,7 +182,10 @@ impl ObjectStore for PgObjectStore {
         Self::validate_id(object_id)?;
         let removed = self
             .conn
-            .execute("DELETE FROM media_object_blob WHERE object_id = ?", [object_id])
+            .execute(
+                "DELETE FROM media_object_blob WHERE object_id = ?",
+                [object_id],
+            )
             .await?;
         Ok(removed > 0)
     }

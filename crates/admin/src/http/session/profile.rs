@@ -79,7 +79,9 @@ pub(in crate::http) async fn totp_confirm(
     ApiJson(body): ApiJson<CodeBody>,
 ) -> Result<Json<serde_json::Value>> {
     let session = incoming.writer()?;
-    app.accounts.totp_confirm(&session.actor, &body.code).await?;
+    app.accounts
+        .totp_confirm(&session.actor, &body.code)
+        .await?;
     Ok(Json(serde_json::json!({
         "mfa_enabled": true,
         "next": "重新登录（带动态码）才会得到 mfa=true 的会话，那才能写",
@@ -92,6 +94,8 @@ pub(in crate::http) async fn totp_disable(
     ApiJson(body): ApiJson<CodeBody>,
 ) -> Result<StatusCode> {
     let session = incoming.writer()?;
-    app.accounts.totp_disable(&session.actor, &body.code).await?;
+    app.accounts
+        .totp_disable(&session.actor, &body.code)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }

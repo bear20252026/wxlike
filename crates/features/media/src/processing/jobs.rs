@@ -169,7 +169,7 @@ impl MediaService {
     /// 客户端只能轮询到一个永远不动的状态。挂载路由（#295）没有暴露这一点，
     /// 因为测试是直接调用 `run_due_jobs` 才绿的。
     ///
-    /// ffmpeg 子进程等待在 [`Self::run_job`] 内部用 `spawn_blocking` 隔离到
+    /// ffmpeg 子进程等待在 `Self::run_job` 内部用 `spawn_blocking` 隔离到
     /// 阻塞池；这里的 async 循环只做调度与 DB 编排。
     pub fn spawn_job_worker(
         self: Arc<Self>,
@@ -232,9 +232,7 @@ impl MediaService {
             let budget = row.budget.clone();
             match tokio::task::spawn_blocking(move || runner.probe(&input, &budget)).await {
                 Ok(inner) => inner?,
-                Err(e) => {
-                    return Err(MediaError::internal(format!("job task join: {e}")))
-                }
+                Err(e) => return Err(MediaError::internal(format!("job task join: {e}"))),
             }
         };
         validate_probe(&probe, row.preset, &row.budget)?;
@@ -257,9 +255,7 @@ impl MediaService {
             let runner = self.runner.clone();
             match tokio::task::spawn_blocking(move || runner.transform(&request)).await {
                 Ok(inner) => inner?,
-                Err(e) => {
-                    return Err(MediaError::internal(format!("job task join: {e}")))
-                }
+                Err(e) => return Err(MediaError::internal(format!("job task join: {e}"))),
             }
         };
         self.cancels

@@ -223,7 +223,12 @@ type PreparedOp = (
 );
 
 /// 目标形状不合法：先留痕再原样返回（含路径穿越尝试）。
-async fn target_denied(app: &Shared, session: &Session, op_id: &str, err: AdminError) -> AdminError {
+async fn target_denied(
+    app: &Shared,
+    session: &Session,
+    op_id: &str,
+    err: AdminError,
+) -> AdminError {
     log_denied(
         app,
         session,
@@ -319,7 +324,9 @@ async fn run_op_prepare(
 
     let op = match auth::authorize(op_id, session.role, session.mfa, has_target) {
         Ok(op) => op,
-        Err(deny) => return Err(authorize_denied(app, &session, op_id, deny, target.as_deref()).await),
+        Err(deny) => {
+            return Err(authorize_denied(app, &session, op_id, deny, target.as_deref()).await)
+        }
     };
 
     // 参数按目录声明的形状取；缺了就 422，不猜默认值

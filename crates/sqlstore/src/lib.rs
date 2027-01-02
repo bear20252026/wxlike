@@ -79,6 +79,11 @@ impl Drop for PgConn {
     /// schedules its return on the current runtime; outside any runtime we
     /// detach the raw connection instead of panicking or calling `block_on`.
     fn drop(&mut self) {
+        // `Connection` is Clone: only the last owner may release the pinned
+        // pooled connection. Clone drops must leave the shared slot intact.
+        if Arc::strong_count(&self.conn) > 1 {
+            return;
+        }
         if let Ok(mut guard) = self.conn.try_lock() {
             if let Some(conn) = guard.take() {
                 if tokio::runtime::Handle::try_current().is_ok() {
@@ -341,15 +346,19 @@ impl Connection {
                 let gate = Arc::clone(&s.gate);
                 let sql = sql.to_owned();
                 let _g = gate.lock_owned().await;
-                blocking_sqlite(conn, move |conn| sqlite::fetch_optional(conn, &sql, &values))
-                    .await?
+                blocking_sqlite(conn, move |conn| {
+                    sqlite::fetch_optional(conn, &sql, &values)
+                })
+                .await?
             }
             #[cfg(feature = "sqlite-tests")]
             Connection::SqliteTx(conn) => {
                 let conn = Arc::clone(conn);
                 let sql = sql.to_owned();
-                blocking_sqlite(conn, move |conn| sqlite::fetch_optional(conn, &sql, &values))
-                    .await?
+                blocking_sqlite(conn, move |conn| {
+                    sqlite::fetch_optional(conn, &sql, &values)
+                })
+                .await?
             }
         };
         let Some(row) = row else {
@@ -460,9 +469,7 @@ where
     .await;
     match ran {
         Ok(result) => result,
-        Err(err) => Err(Error::Sqlite(format!(
-            "sqlite blocking task failed: {err}"
-        ))),
+        Err(err) => Err(Error::Sqlite(format!("sqlite blocking task failed: {err}"))),
     }
 }
 

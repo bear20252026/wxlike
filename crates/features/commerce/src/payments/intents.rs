@@ -209,7 +209,9 @@ impl Commerce {
         let intent_id = intent_id.to_string();
         let intent_id_read = intent_id.clone();
         let row = self
-            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .with_sqlite(move |conn| {
+                load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound)
+            })
             .await?;
         // 只有意图创建方（Order 的买家 / Topup 的本人）能发起付款；收款方与
         // 陌生人都不得代付。旧实现仅挡 Order 下 `payee == payer`，未校验
@@ -304,7 +306,9 @@ impl Commerce {
         let intent_id = intent_id.to_string();
         let intent_id_read = intent_id.clone();
         let row = self
-            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .with_sqlite(move |conn| {
+                load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound)
+            })
             .await?;
         let now = self.now();
         if expires != row.intent.expires_at
@@ -405,7 +409,9 @@ impl Commerce {
         let intent_id = intent_id.to_string();
         let intent_id_read = intent_id.clone();
         let row = self
-            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .with_sqlite(move |conn| {
+                load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound)
+            })
             .await?;
         if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
             return Err(CommerceError::Forbidden);

@@ -204,7 +204,11 @@ impl MediaService {
         (planned, missing_objects)
     }
 
-    async fn write_container(&self, package: &Path, manifest: &BackupManifest) -> Result<(String, u64)> {
+    async fn write_container(
+        &self,
+        package: &Path,
+        manifest: &BackupManifest,
+    ) -> Result<(String, u64)> {
         let manifest_bytes = serde_json::to_vec(manifest)?;
         if manifest_bytes.len() > u32::MAX as usize {
             return Err(MediaError::PayloadTooLarge);
@@ -264,7 +268,10 @@ impl MediaService {
     }
 
     pub async fn backup_package(&self, user_id: &str, backup_id: &str) -> Result<PathBuf> {
-        let stored = self.stored_backup(backup_id).await?.ok_or(MediaError::NotFound)?;
+        let stored = self
+            .stored_backup(backup_id)
+            .await?
+            .ok_or(MediaError::NotFound)?;
         let owned: i64 = self
             .db
             .conn()

@@ -8782,6 +8782,7 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "sqlx",
+ "tokio",
  "wxlike-platform",
 ]
 
@@ -8881,7 +8882,6 @@ dependencies = [
  "hmac 0.12.1",
  "libc",
  "rand 0.8.8",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8894,6 +8894,7 @@ dependencies = [
  "wxlike-client-core",
  "wxlike-core",
  "wxlike-pg-runtime",
+ "wxlike-sqlstore",
 ]
 
 [[package]]

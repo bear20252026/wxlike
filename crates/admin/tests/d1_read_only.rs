@@ -27,7 +27,9 @@ async fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
     // 平台实例必须活到只读打开之后：WAL 的 -shm 还在，才走严格的只读路径
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
     assert_eq!(read.open_mode(), "read_only", "平台在线时应走严格只读");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db"))
+        .await
+        .unwrap();
     drop(p);
     let app = wxlike_admin::App::assemble(
         read,

@@ -78,13 +78,16 @@ impl Commerce {
         let ctx = self.sqlite_ctx();
         self.with_sqlite(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if let Some(existing) = store::replay(load_withdrawal_by_key(&tx, &business_key)?, &digest)? {
+            if let Some(existing) =
+                store::replay(load_withdrawal_by_key(&tx, &business_key)?, &digest)?
+            {
                 return Ok((existing, false));
             }
             let id = store::new_id(ctx.entropy());
             let hold_key = format!("withdrawal:{id}:hold");
             let wallet = store::ensure_wallet(&tx, &actor, amount.currency(), ctx.fund_class, now)?;
-            wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now).map_err(store::map_ledger)?;
+            wxlike_ledger::hold_in(&tx, &hold_key, &wallet, amount, now)
+                .map_err(store::map_ledger)?;
             tx.execute(
                 "INSERT INTO commerce_withdrawals
                     (id, business_key, actor_id, amount_minor, currency, status, hold_key,
@@ -123,7 +126,8 @@ impl Commerce {
             let withdrawal_id = withdrawal.id.clone();
             self.with_sqlite(move |conn| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let current = load_withdrawal(&tx, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+                let current =
+                    load_withdrawal(&tx, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
                 match current.status {
                     WithdrawalStatus::Paid | WithdrawalStatus::Failed => {
                         // 并发已终态：保持现状，不释放、不覆盖。
@@ -180,7 +184,8 @@ impl Commerce {
         let actor = actor.to_string();
         let withdrawal_id = withdrawal_id.to_string();
         self.with_sqlite(move |conn| {
-            let withdrawal = load_withdrawal(conn, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+            let withdrawal =
+                load_withdrawal(conn, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
             if withdrawal.actor_id != actor {
                 return Err(CommerceError::Forbidden);
             }
@@ -281,7 +286,8 @@ impl Commerce {
                      WHERE status = 'processing'
                      ORDER BY updated_at ASC, id ASC LIMIT 50",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut ids = Vec::new();
             for row in rows {
                 ids.push(row?);
@@ -315,7 +321,8 @@ impl Commerce {
         let ctx = self.sqlite_ctx();
         self.with_sqlite(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let withdrawal = load_withdrawal(&tx, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
+            let withdrawal =
+                load_withdrawal(&tx, &withdrawal_id)?.ok_or(CommerceError::NotFound)?;
             if matches!(
                 withdrawal.status,
                 WithdrawalStatus::Paid | WithdrawalStatus::Failed

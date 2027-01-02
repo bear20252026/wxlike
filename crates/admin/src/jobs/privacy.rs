@@ -158,7 +158,9 @@ impl PrivacyService {
         kind: PrivacyKind,
         reason: &str,
     ) -> Result<(PrivacyRequest, String)> {
-        let (request, token) = self.prepare_request(actor, role, user_id, kind, reason).await?;
+        let (request, token) = self
+            .prepare_request(actor, role, user_id, kind, reason)
+            .await?;
         self.insert_request(&request, &token).await?;
         self.start_request(actor, role, trace, request, token, kind)
             .await
@@ -228,28 +230,31 @@ impl PrivacyService {
                 let id = request.id.clone();
                 let domain_job_id = job.job_id.clone();
                 attach_domain_job(&self.store.conn(), &id, &job).await?;
-                self.audit.append(
-                    Draft::new(
-                        actor,
-                        role.as_str(),
-                        "privacy.request",
-                        "privacy_request",
-                        &request.id,
+                self.audit
+                    .append(
+                        Draft::new(
+                            actor,
+                            role.as_str(),
+                            "privacy.request",
+                            "privacy_request",
+                            &request.id,
+                        )
+                        .reason(request.note.clone())
+                        .trace(trace)
+                        .after(serde_json::json!({
+                            "user_id": request.user_id,
+                            "kind": request.kind,
+                            "domain_job_id": domain_job_id,
+                        })),
                     )
-                    .reason(request.note.clone())
-                    .trace(trace)
-                    .after(serde_json::json!({
-                        "user_id": request.user_id,
-                        "kind": request.kind,
-                        "domain_job_id": domain_job_id,
-                    })),
-                ).await?;
+                    .await?;
                 let stored = self.get(&request.id).await?.unwrap_or(request);
                 Ok((stored, token))
             }
             Err(err) => {
                 self.discard_request(&request.id).await;
-                self.audit_failed_request(actor, role, trace, &request, &err).await;
+                self.audit_failed_request(actor, role, trace, &request, &err)
+                    .await;
                 Err(err)
             }
         }
@@ -272,19 +277,22 @@ impl PrivacyService {
         err: &AdminError,
     ) {
         // 审计是旁路：写失败不能覆盖真正的域侧错误（与原实现一致）。
-        let _ = self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "privacy.request",
-                "privacy_request",
-                &request.id,
+        let _ = self
+            .audit
+            .append(
+                Draft::new(
+                    actor,
+                    role.as_str(),
+                    "privacy.request",
+                    "privacy_request",
+                    &request.id,
+                )
+                .reason(request.note.clone())
+                .trace(trace)
+                .outcome(Outcome::Failed)
+                .after(serde_json::json!({"error": err.to_string()})),
             )
-            .reason(request.note.clone())
-            .trace(trace)
-            .outcome(Outcome::Failed)
-            .after(serde_json::json!({"error": err.to_string()})),
-        ).await;
+            .await;
     }
 
     /// 复读域侧终态；`done` 时把产物原文取回并落证据（摘要 + 体积 + 字节）。
@@ -322,16 +330,22 @@ impl PrivacyService {
             }
             let sha = hex::encode(Sha256::digest(&bytes));
             let size = bytes.len() as i64;
-            self.store.conn().execute(
-                "UPDATE g14_privacy_evidence SET domain_state = 'done', artifact_sha = ?2, \
+            self.store
+                .conn()
+                .execute(
+                    "UPDATE g14_privacy_evidence SET domain_state = 'done', artifact_sha = ?2, \
                  artifact_size = ?3, artifact = ?4, fetched_at = ?5 WHERE request_id = ?1",
-                params![id, sha, size, bytes, now_ms()],
-            ).await?;
+                    params![id, sha, size, bytes, now_ms()],
+                )
+                .await?;
         } else {
-            self.store.conn().execute(
-                "UPDATE g14_privacy_evidence SET domain_state = ?2 WHERE request_id = ?1",
-                params![id, job.status],
-            ).await?;
+            self.store
+                .conn()
+                .execute(
+                    "UPDATE g14_privacy_evidence SET domain_state = ?2 WHERE request_id = ?1",
+                    params![id, job.status],
+                )
+                .await?;
         }
         self.get(id).await?.ok_or(AdminError::NotFound)
     }
@@ -364,34 +378,40 @@ impl PrivacyService {
         merged: String,
     ) -> Result<PrivacyRequest> {
         let now = now_ms();
-        let changed = self.store.conn().execute(
-            "UPDATE g14_privacy_request SET state = 'fulfilled', fulfilled_at = ?2, \
+        let changed = self
+            .store
+            .conn()
+            .execute(
+                "UPDATE g14_privacy_request SET state = 'fulfilled', fulfilled_at = ?2, \
              note = ?3 WHERE id = ?1 AND state = 'pending'",
-            params![id, now, merged],
-        ).await?;
+                params![id, now, merged],
+            )
+            .await?;
         if changed == 0 {
             return Err(AdminError::bad_input(
                 "请求状态刚刚变了：只有 pending 能标记交付",
             ));
         }
         let request = self.get(id).await?.ok_or(AdminError::NotFound)?;
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "privacy.fulfill",
-                "privacy_request",
-                id,
+        self.audit
+            .append(
+                Draft::new(
+                    actor,
+                    role.as_str(),
+                    "privacy.fulfill",
+                    "privacy_request",
+                    id,
+                )
+                .reason(merged)
+                .trace(trace)
+                .after(serde_json::json!({
+                    "state": "fulfilled",
+                    "domain_job_id": request.domain_job_id,
+                    "artifact_sha": request.artifact_sha,
+                    "artifact_bytes": request.artifact_bytes,
+                })),
             )
-            .reason(merged)
-            .trace(trace)
-            .after(serde_json::json!({
-                "state": "fulfilled",
-                "domain_job_id": request.domain_job_id,
-                "artifact_sha": request.artifact_sha,
-                "artifact_bytes": request.artifact_bytes,
-            })),
-        ).await?;
+            .await?;
         Ok(request)
     }
 
@@ -503,7 +523,8 @@ impl PrivacyService {
         // 总数只数请求主表（证据表是 1:1 LEFT JOIN，不参与计数，避免重复行）。
         let total: i64 = {
             let count_sql = format!("SELECT COUNT(*) FROM g14_privacy_request r{where_sql}");
-            conn.query_row(&count_sql, args.clone(), |r| r.get(0)).await?
+            conn.query_row(&count_sql, args.clone(), |r| r.get(0))
+                .await?
         };
 
         let limit_idx = args.len() + 1;
@@ -549,7 +570,8 @@ async fn insert_privacy_row(
             request.expires_at,
             request.note
         ],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -565,11 +587,15 @@ async fn attach_domain_job(
          ON CONFLICT(request_id) DO UPDATE SET domain_job_id = excluded.domain_job_id, \
          domain_kind = excluded.domain_kind, domain_state = excluded.domain_state",
         params![id, job.job_id, job.kind, job.status],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
-async fn load_privacy(conn: &wxlike_sqlstore::Connection, id: &str) -> Result<Option<PrivacyRequest>> {
+async fn load_privacy(
+    conn: &wxlike_sqlstore::Connection,
+    id: &str,
+) -> Result<Option<PrivacyRequest>> {
     Ok(conn
         .query_row(
             &format!("SELECT {PRIVACY_COLS}{PRIVACY_FROM} WHERE r.id = ?1"),

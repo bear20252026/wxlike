@@ -423,13 +423,7 @@ fn apply_webhook_event(
     match payload.kind.as_str() {
         "payment.succeeded" => match row.intent.status {
             IntentStatus::Created | IntentStatus::Pending => {
-                apply_success(
-                    conn,
-                    ctx,
-                    &payload.intent_id,
-                    &payload.provider_ref,
-                    now,
-                )?;
+                apply_success(conn, ctx, &payload.intent_id, &payload.provider_ref, now)?;
                 Ok((1, String::new()))
             }
             IntentStatus::Succeeded => Ok((0, "already succeeded".to_string())),

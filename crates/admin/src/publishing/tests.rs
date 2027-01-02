@@ -102,7 +102,11 @@ async fn reviewer_cannot_sign_and_signer_can() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("publisher"), "{err}");
-    store.conn().execute("DELETE FROM g14_stepup", []).await.unwrap();
+    store
+        .conn()
+        .execute("DELETE FROM g14_stepup", [])
+        .await
+        .unwrap();
     let err = svc
         .sign("ops", Role::Publisher, "t3", &rel.id)
         .await
@@ -243,7 +247,11 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
         .unwrap();
     assert_eq!(approved.state, "approved");
 
-    store.conn().execute("DELETE FROM g14_stepup", []).await.unwrap();
+    store
+        .conn()
+        .execute("DELETE FROM g14_stepup", [])
+        .await
+        .unwrap();
     let err = svc
         .decide(
             "ops",
@@ -400,7 +408,11 @@ async fn service_config_updates_are_versioned() {
         .unwrap();
     assert_eq!((v1.version, v2.version), (1, 2));
     assert_eq!(v2.regions, vec!["CN".to_string(), "SG".to_string()]);
-    let log = svc.audit().query(&crate::audit::Filter::default()).await.unwrap();
+    let log = svc
+        .audit()
+        .query(&crate::audit::Filter::default())
+        .await
+        .unwrap();
     assert!(log
         .rows
         .iter()

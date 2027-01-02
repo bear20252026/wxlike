@@ -90,8 +90,9 @@ pub(super) async fn decide_item(
     let caller = write_caller(&app, &incoming, Resource::Content, Action::Write, &t).await?;
     let actor = caller.session.actor;
     let role = caller.session.role;
-    let decision = Decision::parse(&body.decision)
-        .ok_or_else(|| crate::error::AdminError::bad_input("decision 只能是 approve/reject/take_down/restore"))?;
+    let decision = Decision::parse(&body.decision).ok_or_else(|| {
+        crate::error::AdminError::bad_input("decision 只能是 approve/reject/take_down/restore")
+    })?;
     let item = publishing
         .decide(&actor, role, &trace, &id, decision, &body.reason)
         .await?;

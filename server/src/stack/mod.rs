@@ -459,7 +459,7 @@ pub async fn start_stack_with_secrets(
         handle.clone(),
         search,
     )
-        .await?;
+    .await?;
     // #683 R2 返工：发布域共享平台 PgPool（非 PG 测试走 sqlite-tests 内存域）。
     let publishing: Option<Arc<wxlike_publishing::PublishingDomain>> = platform
         .postgres_pool()

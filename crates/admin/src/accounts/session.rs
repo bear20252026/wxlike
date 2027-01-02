@@ -40,7 +40,8 @@ impl AccountStore {
         }
         let Some(row) = self.row_by_name(name).await? else {
             // 账号不存在与口令错给同一个响应：否则可以枚举账号名。
-            self.fail_login(&keys, name, ip, "unknown_account", now).await;
+            self.fail_login(&keys, name, ip, "unknown_account", now)
+                .await;
             return Err(AdminError::Unauthorized);
         };
         if row.disabled {
@@ -90,9 +91,11 @@ impl AccountStore {
             "SELECT name, ip, outcome, at_ms FROM admin_login_attempts \
              ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map([limit as i64], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        }).await?;
+        let rows = stmt
+            .query_map([limit as i64], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .await?;
         rows.collect::<std::result::Result<_, _>>()
             .map_err(Into::into)
     }
@@ -110,17 +113,25 @@ impl AccountStore {
         }
     }
 
-    async fn insert_login_attempt(&self, name: &str, ip: &str, outcome: &str, now: i64) -> Result<()> {
+    async fn insert_login_attempt(
+        &self,
+        name: &str,
+        ip: &str,
+        outcome: &str,
+        now: i64,
+    ) -> Result<()> {
         let c = self.conn();
         c.execute(
             "INSERT INTO admin_login_attempts(name, ip, outcome, at_ms) VALUES(?1, ?2, ?3, ?4)",
             params![name, ip, outcome, now],
-        ).await?;
+        )
+        .await?;
         // 30 天窗口足够了；表不随攻击次数无限长。
         c.execute(
             "DELETE FROM admin_login_attempts WHERE at_ms < ?1",
             params![now.saturating_sub(LOGIN_ATTEMPT_TTL_MS)],
-        ).await?;
+        )
+        .await?;
         Ok(())
     }
 
@@ -149,14 +160,17 @@ impl AccountStore {
             AdminError::MfaRequired("动态码不对".into()),
             AdminError::MfaRequired("动态码已使用过（防重放），请使用新的动态码".into()),
             |tx, step| async move {
-                let n = tx.execute(
-                    "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
+                let n = tx
+                    .execute(
+                        "UPDATE admin_accounts SET totp_last_step = ?2 WHERE id = ?1 \
                      AND (totp_last_step IS NULL OR totp_last_step < ?2)",
-                    params![row.id, step],
-                ).await?;
+                        params![row.id, step],
+                    )
+                    .await?;
                 Ok(n)
             },
-        ).await?;
+        )
+        .await?;
         Ok(true)
     }
 
@@ -171,18 +185,20 @@ impl AccountStore {
     ) -> Result<String> {
         let token = wxlike_platform::random_hex(32);
         let token_hash = self.secrets.session_token_hash(&token)?;
-        self.conn().execute(
-            "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip) \
+        self.conn()
+            .execute(
+                "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                token_hash,
-                row.id,
-                now,
-                now.saturating_add(ttl_ms as i64),
-                mfa as i64,
-                ip
-            ],
-        ).await?;
+                params![
+                    token_hash,
+                    row.id,
+                    now,
+                    now.saturating_add(ttl_ms as i64),
+                    mfa as i64,
+                    ip
+                ],
+            )
+            .await?;
         Ok(token)
     }
 
@@ -199,19 +215,21 @@ impl AccountStore {
                  FROM admin_sessions s JOIN admin_accounts a ON a.id = s.account_id \
                  WHERE s.token = ?1",
             )?;
-            let mut rows = stmt.query_map(params![token_hash], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)? != 0,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)? != 0,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, i64>(8)? != 0,
-                ))
-            }).await?;
+            let mut rows = stmt
+                .query_map(params![token_hash], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)? != 0,
+                    ))
+                })
+                .await?;
             rows.next().transpose()?
         };
         let Some((
@@ -229,10 +247,12 @@ impl AccountStore {
             return Ok(None);
         };
         if expires_at <= now || disabled {
-            self.conn().execute(
-                "DELETE FROM admin_sessions WHERE token = ?1",
-                params![token_hash],
-            ).await?;
+            self.conn()
+                .execute(
+                    "DELETE FROM admin_sessions WHERE token = ?1",
+                    params![token_hash],
+                )
+                .await?;
             return Ok(None);
         }
         let role = Role::parse(&role).ok_or_else(|| {
@@ -263,19 +283,21 @@ impl AccountStore {
                  FROM admin_sessions s JOIN admin_accounts a ON a.id = s.account_id \
                  WHERE s.sid = ?1 AND s.platform = 1 ORDER BY s.expires_at DESC LIMIT 1",
             )?;
-            let mut rows = stmt.query_map(params![sid], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)? != 0,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)? != 0,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, i64>(8)? != 0,
-                ))
-            }).await?;
+            let mut rows = stmt
+                .query_map(params![sid], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)? != 0,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, i64>(8)? != 0,
+                    ))
+                })
+                .await?;
             rows.next().transpose()?
         };
         let Some((
@@ -314,7 +336,10 @@ impl AccountStore {
 
     /// 把平台签发的 access token 桥接成一条本地会话行：门内 `accounts.session()`
     /// 据此识别 Bearer，无需改动既有 gate。refresh token 只存带密钥摘要，不存明文。
-    pub(crate) async fn bind_platform_session(&self, input: &BindPlatformSessionInput<'_>) -> Result<()> {
+    pub(crate) async fn bind_platform_session(
+        &self,
+        input: &BindPlatformSessionInput<'_>,
+    ) -> Result<()> {
         let BindPlatformSessionInput {
             account_id,
             mfa,
@@ -328,25 +353,27 @@ impl AccountStore {
         let access_hash = self.secrets.session_token_hash(access_token)?;
         let refresh_hash = self.secrets.session_token_hash(refresh_token)?;
         let now = crate::read::now_ms();
-        self.conn().execute(
-            "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip, \
+        self.conn()
+            .execute(
+                "INSERT INTO admin_sessions(token, account_id, created_at, expires_at, mfa, ip, \
              sid, platform_user_id, refresh_hash, platform) \
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1) \
              ON CONFLICT(token) DO UPDATE SET expires_at=excluded.expires_at, mfa=excluded.mfa, \
              sid=excluded.sid, platform_user_id=excluded.platform_user_id, \
              refresh_hash=excluded.refresh_hash, platform=1",
-            params![
-                access_hash,
-                account_id,
-                now,
-                expires_at,
-                mfa as i64,
-                ip,
-                sid,
-                platform_user_id,
-                refresh_hash,
-            ],
-        ).await?;
+                params![
+                    access_hash,
+                    account_id,
+                    now,
+                    expires_at,
+                    mfa as i64,
+                    ip,
+                    sid,
+                    platform_user_id,
+                    refresh_hash,
+                ],
+            )
+            .await?;
         Ok(())
     }
 
@@ -361,11 +388,13 @@ impl AccountStore {
     /// 记录一次已执行的 sid 吊销（幂等台账）。重复调用不报错。
     pub async fn record_revoked_sid(&self, sid: &str, by_account: &str) -> Result<()> {
         let now = crate::read::now_ms();
-        self.conn().execute(
-            "INSERT OR IGNORE INTO admin_revoked_sids(sid, revoked_at, by_account) \
+        self.conn()
+            .execute(
+                "INSERT OR IGNORE INTO admin_revoked_sids(sid, revoked_at, by_account) \
              VALUES(?1, ?2, ?3)",
-            params![sid, now, by_account],
-        ).await?;
+                params![sid, now, by_account],
+            )
+            .await?;
         Ok(())
     }
 
@@ -384,10 +413,12 @@ impl AccountStore {
 
     pub async fn logout(&self, token: &str) -> Result<()> {
         let token_hash = self.secrets.session_token_hash(token)?;
-        self.conn().execute(
-            "DELETE FROM admin_sessions WHERE token = ?1",
-            params![token_hash],
-        ).await?;
+        self.conn()
+            .execute(
+                "DELETE FROM admin_sessions WHERE token = ?1",
+                params![token_hash],
+            )
+            .await?;
         Ok(())
     }
 

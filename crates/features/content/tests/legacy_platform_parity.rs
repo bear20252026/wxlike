@@ -325,13 +325,15 @@ async fn legacy_moments_publish_validation_and_media_gate() {
     ));
     // 非法可见性被拒。
     assert!(matches!(
-        c.moment_publish("alice", &json!({"text": "x", "visibility": "bogus"})).await,
+        c.moment_publish("alice", &json!({"text": "x", "visibility": "bogus"}))
+            .await,
         Err(ContentError::BadInput(_))
     ));
     // 超过 9 张图上限（计数闸在媒体归属闸之前）。
     let many: Vec<Value> = (0..10).map(|i| json!(format!("media-{i}"))).collect();
     assert!(matches!(
-        c.moment_publish("alice", &json!({"text": "x", "media_ids": many})).await,
+        c.moment_publish("alice", &json!({"text": "x", "media_ids": many}))
+            .await,
         Err(ContentError::BadInput(_))
     ));
 
@@ -344,10 +346,12 @@ async fn legacy_moments_publish_validation_and_media_gate() {
     )
     .expect("content with deny media");
     assert!(matches!(
-        denied.moment_publish(
-            "alice",
-            &json!({"text": "x", "media_ids": ["foreign-media"]})
-        ).await,
+        denied
+            .moment_publish(
+                "alice",
+                &json!({"text": "x", "media_ids": ["foreign-media"]})
+            )
+            .await,
         Err(ContentError::Forbidden(_)) | Err(ContentError::BadInput(_))
     ));
 

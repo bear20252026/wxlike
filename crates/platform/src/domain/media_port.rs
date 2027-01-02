@@ -69,13 +69,21 @@ pub trait MediaAssetPort: Send + Sync {
     ) -> Result<AvatarAsset, MediaAssetError>;
 
     /// 只读图片校验（状态背景 / 图片状态）。
-    async fn verify_image(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+    async fn verify_image(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError> {
         self.verify_object(owner, object_id, true).await
     }
 
     /// 校验头像对象：在图片校验基础上，由实现方确保头像公开引用已登记
     /// （好友经 access→签名 URL 可读，替代旧 `media.public=1`）。
-    async fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError>;
+    async fn verify_avatar(
+        &self,
+        owner: &str,
+        object_id: &str,
+    ) -> Result<AvatarAsset, MediaAssetError>;
 
     /// 写入内容寻址的账号导出产物（`key` = 产物 zip 的 sha256 hex），返回字节数。
     async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError>;

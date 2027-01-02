@@ -30,7 +30,9 @@ async fn app_with_registration(tag: &str, registration_id: Option<String>) -> (T
     let accounts = AccountStore::open(&accounts_db).await.unwrap();
     let mut cfg = common::cfg(platform_db, accounts_db, "http://127.0.0.1:1".into());
     cfg.registration_id = registration_id;
-    let app = App::assemble(read, accounts, cfg).await.expect("装配 adminx");
+    let app = App::assemble(read, accounts, cfg)
+        .await
+        .expect("装配 adminx");
     (dir, app)
 }
 

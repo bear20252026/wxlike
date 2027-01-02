@@ -195,7 +195,10 @@ impl MediaService {
         })
     }
 
-    pub async fn in_memory(root: impl Into<PathBuf>, audience: Arc<dyn AudiencePort>) -> Result<Self> {
+    pub async fn in_memory(
+        root: impl Into<PathBuf>,
+        audience: Arc<dyn AudiencePort>,
+    ) -> Result<Self> {
         Self::open(MediaConfig::new(root), None, audience).await
     }
 
@@ -286,7 +289,9 @@ mod tests {
     #[tokio::test]
     async fn service_opens_with_the_proposal_schema() {
         let dir = std::env::temp_dir().join(format!("wxlike-media-svc-{}", ids::random_hex(4)));
-        let service = MediaService::in_memory(&dir, Arc::new(DenyAll)).await.unwrap();
+        let service = MediaService::in_memory(&dir, Arc::new(DenyAll))
+            .await
+            .unwrap();
         let count: i64 = service
             .db
             .conn()

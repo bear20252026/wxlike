@@ -510,7 +510,8 @@ impl Commerce {
             return load_refund_pg(&pg.pool, id).await;
         }
         let id = id.to_string();
-        self.with_sqlite(move |conn| load_refund_sqlite(conn, &id)).await
+        self.with_sqlite(move |conn| load_refund_sqlite(conn, &id))
+            .await
     }
 
     /// 列出退款审批请求。

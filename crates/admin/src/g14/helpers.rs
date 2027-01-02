@@ -229,7 +229,16 @@ pub(super) async fn read_role(
         Ok(role) => Ok(role),
         Err(err) => {
             let (actor, role) = actor_role(incoming);
-            record_denial(app, &actor, role.as_str(), resource, Action::Read, trace, &err).await;
+            record_denial(
+                app,
+                &actor,
+                role.as_str(),
+                resource,
+                Action::Read,
+                trace,
+                &err,
+            )
+            .await;
             Err(err)
         }
     }

@@ -49,19 +49,21 @@ impl CommerceService {
                 .resolve_recon_for_admin(actor, &diff_id, decision, note)
                 .await,
         )?);
-        self.audit.append(
-            Draft::new(
-                actor,
-                role.as_str(),
-                "commerce.resolve_diff",
-                "recon_diff",
-                &diff_id,
+        self.audit
+            .append(
+                Draft::new(
+                    actor,
+                    role.as_str(),
+                    "commerce.resolve_diff",
+                    "recon_diff",
+                    &diff_id,
+                )
+                .reason(note)
+                .trace(trace)
+                .before(serde_json::json!({"state": before.state}))
+                .after(serde_json::json!({"state": after.state})),
             )
-            .reason(note)
-            .trace(trace)
-            .before(serde_json::json!({"state": before.state}))
-            .after(serde_json::json!({"state": after.state})),
-        ).await?;
+            .await?;
         Ok(after)
     }
 }

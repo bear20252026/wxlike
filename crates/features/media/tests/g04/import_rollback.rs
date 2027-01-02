@@ -79,7 +79,9 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
         chat_messages(),
         ChatImportReport::default(),
     ));
-    let source = service_at(source_dir.path()).await.with_chat_port(source_chat);
+    let source = service_at(source_dir.path())
+        .await
+        .with_chat_port(source_chat);
     let a = upload(
         &source,
         "u1",
@@ -201,10 +203,7 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
         MediaError::NotFound
     ));
     assert!(matches!(
-        target
-            .rollback_backup_import("u1", "")
-            .await
-            .unwrap_err(),
+        target.rollback_backup_import("u1", "").await.unwrap_err(),
         MediaError::BadInput(_)
     ));
 }
@@ -303,7 +302,9 @@ async fn rollback_during_chat_handoff_is_refused() {
     let import = tokio::task::spawn_blocking({
         let target = Arc::clone(&target);
         let package = package.clone();
-        move || handle.block_on(async move { target.import_backup("u1", "device-b", &package).await })
+        move || {
+            handle.block_on(async move { target.import_backup("u1", "device-b", &package).await })
+        }
     });
     entered
         .recv_timeout(std::time::Duration::from_secs(5))
@@ -338,7 +339,10 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
     let faults = Arc::new(Faults::default());
     let target = faulty_service_at(target_dir.path(), Arc::clone(&faults))
         .await
-        .with_chat_port(Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default())));
+        .with_chat_port(Arc::new(ChatFixture::new(
+            Vec::new(),
+            ChatImportReport::default(),
+        )));
 
     // 目标机先有第一条内容的本地原件（dedup 命中）；本地这次上传占掉 put #1，
     // 导入时第一条不再写盘，第二条 put #2 失败 → 状态 failed，可回滚。
@@ -375,11 +379,7 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].file_id, local.file_id);
     assert!(target.authorize_read("u1", &ids[0]).await.is_ok());
-    assert!(target
-        .verify_object_digest(&ids[0])
-        .await
-        .unwrap()
-        .unwrap());
+    assert!(target.verify_object_digest(&ids[0]).await.unwrap().unwrap());
 }
 
 /// 并发：同一备份包同时被两个导入者落地、又赶上第三个线程申请回滚时，
@@ -389,7 +389,9 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
 async fn concurrent_imports_of_one_package_converge() {
     let source_dir = tempfile::tempdir().unwrap();
     let source_chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let source = service_at(source_dir.path()).await.with_chat_port(source_chat);
+    let source = service_at(source_dir.path())
+        .await
+        .with_chat_port(source_chat);
     upload(
         &source,
         "u1",
@@ -419,11 +421,7 @@ async fn concurrent_imports_of_one_package_converge() {
 
     let target_dir = tempfile::tempdir().unwrap();
     let chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let target = Arc::new(
-        service_at(target_dir.path())
-            .await
-            .with_chat_port(chat),
-    );
+    let target = Arc::new(service_at(target_dir.path()).await.with_chat_port(chat));
     let package = Arc::new(package);
     // 并发导入/回滚都放进独立 blocking 线程驱动 async 任务，交错语义与原
     // scope.spawn 一致；不在 runtime worker 上跑可能阻塞的 DB 编排。

@@ -168,7 +168,8 @@ impl Commerce {
                 params![&issuer, kind.as_str()],
                 |r| r.get(0),
             )?;
-            let digest = store::digest_hex(&[&issuer, kind.as_str(), &version.to_string(), &rule_json]);
+            let digest =
+                store::digest_hex(&[&issuer, kind.as_str(), &version.to_string(), &rule_json]);
             tx.execute(
                 "INSERT INTO commerce_entitlement_rules
                     (issuer_id, kind, version, rule_json, digest, created_at)
@@ -422,7 +423,14 @@ impl Commerce {
                 "INSERT INTO commerce_redemptions
                     (id, business_key, entitlement_id, actor_id, token_hash, redeemed_at)
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![&id, &business_key, &entitlement_id, &actor, &token_hash, now],
+                params![
+                    &id,
+                    &business_key,
+                    &entitlement_id,
+                    &actor,
+                    &token_hash,
+                    now
+                ],
             )?;
             mark_token_used(&tx, &token_hash, now)?;
             mark_redeemed(&tx, &ctx, &entitlement_id, now, &id)?;
