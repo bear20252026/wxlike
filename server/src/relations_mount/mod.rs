@@ -13,8 +13,8 @@
 //! * `facade`：原 `wxlike_platform::facade::social` 中 5 个关系门面 trait，
 //!   由 `RelationsService` 实现，供 server 内其它挂载与 hub 注入使用。
 //!
-//! 同步 DB 调用统一经 `offload` / `offload_api` 进入阻塞池（ADR-28 形态，
-//! 与 platform 旧 `offload` 一致），不在 async handler 内持连接锁；不引入
+//! 请求路径统一经 async `StorageConnection` 端口（`offload_port` 取 owned 连接，
+//! PG 原生 await / SQLite 阻塞闭包），不在 async handler 内持连接锁；不引入
 //! `block_on` / 独立 runtime。
 
 use std::collections::HashMap;

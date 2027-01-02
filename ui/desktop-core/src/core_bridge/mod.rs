@@ -11,7 +11,7 @@
 //! ChatMessage / Conversation / Contact。
 //!
 //! 事件：`emit_core` 以 EventEnvelope 形状发 `core://event`，同时把每条信封
-//! 记进有界环形日志；收包泵（app_state::start_recv_pump）每条入站消息都会调
+//! 记进有界环形日志；事件订阅（`client_core::Session::subscribe`）每条入站消息都会调
 //! [`forward_inbound`] 同步转发一份。`core_subscribe` 带的游标即据此补发
 //! （见 [`subscribe`] 的诚实边界：同进程能补，跨重启只报 gap）。
 //!

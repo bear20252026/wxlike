@@ -409,7 +409,7 @@ async fn rename_group(
 }
 
 // 群管理的三个读接口（group_info / list_members / my_groups）统一走
-// `offload` / `offload_api`：同步查库不再落在 await 上下文里。
+// 统一经 async 存储端口：查库不在 await 上下文里持连接锁。
 async fn group_info(
     State(state): State<crate::relations_mount::RelationsState>,
     authed: Authed,

@@ -37,12 +37,12 @@
 ### A2 单共享 PgPool + 去 sync-over-async
 
 - ~~删除 feature 自建 `PgPoolOptions::new`/`PgPool::connect`~~（2026-12-25 完成：新增 `crates/pg-runtime::SharedPg`，按 DSN 全进程复用 1 个 `PgPool` 与 1 个同步桥 runtime；commerce、content、favorites、discovery、ledger、message archive/store、net offline、platform storage、service-catalog、server mini、video 全部改走共享池，生产构造点只剩 `crates/pg-runtime`）。~~隐式 DSN 注册表改组合根显式注入~~（2026-12-26 完成：`server/src/stack/mod.rs::prepare_stack_runtime` 只创建一次 `SharedPg` 并显式注入各域，移除按 DSN 的全局注册表；单进程 1 个 `PgPool`/1 个同步桥 runtime）。
-- 2026-12-29/30 部分进展：B3 移动端已接入 Rust `Secrets` seam（Rust FFI 回调 + Android Keystore/iOS Keychain 适配，Android/iOS 冷启动优先 Rust `restore_session()`，旧壳条目经 `persist_session_now()` 迁移；Rust 4 个单测通过；移动端编译/真机证据仍缺）；B2 桌面补发泵已用 `PumpPolicy` + `Notify`，`AppState` 已持有并启动进程内 `client_core::Session`（独立 `client.db`、token 同步、后台 pump），五类带幂等键 HTTP 发送在 Session 可用时优先经 `dispatch_client_core("msg.send")`（离线/幂等键不可解析时保留旧 outbox 回退；旧 `messages.db`/outbox/接收泵尚未全量删除）；A2 已加 PostgreSQL 会话认证原生 async 路径（`AccountSessionsAsync::lookup_token_async` 覆盖 45 个 `mount_common` handler 及 mini/dev/risk 入口；`HubAuthenticator`/`VideoAuth` 改 async-trait、握手/逐帧吊销直接 await；`AccountSessionsAsync` 新增会话页/按 sid 吊销/一键下线其他设备/设备视图原生 PG async 方法并接入 `sessions.rs`、`legacy/devices.rs` HTTP handler），`StorageSqlExec`/`block_on` 全量迁移仍开放；新增生产 PG 拓扑与 RTC/NAT 预检脚本文档，但生产 PG 拓扑/备份窗口签收和 coturn 公网 NAT/TLS 签收仍开放。
-- 清理生产请求路径的 `PostgresPool::block_on` / `block_in_place`；将 commerce、ledger、platform storage 以及 identity/sessions/devices/keys/recovery、relations 剩余同步 SQL（`server/src/relations_mount/repo/*`、`server/src/identity_mount/legacy/*`、`crates/platform/src/domain/identity/repo/*`）迁为 `sqlx::PgPool` 原生 async，并删除旧同步双后端代码与 `StorageSqlExec` 方言重写桥。
-- ~~HTTP 成员快照路径的 sync-over-async 桥~~（2026-12-29 部分收口：新增 `PendingMemberSnapshot` 快照任务，社区入群/建频道/踢人（`crates/platform/src/{communities,perms}.rs`）与群建群/拉人/踢人/退群（`server/src/relations_mount/http/groups.rs`）及邀请 token 直入群/入群审批通过（`server/src/relations_mount/http/groups_admin.rs`）的 HTTP handler 改为在 offload 内收集快照任务、`.await` 后直接调信箱端口 `reset_member_snapshot`，生产请求路径不再经 `block_on_message_port`；同步 API/测试路径的 `sync_*_members` 包装与 `block_on_message_port` 保留行为不变，仍待后续统一迁 async。回归覆盖见 `crates/platform/tests/mailbox_members.rs::http_membership_mutations_refresh_mailbox_snapshot`；账户注销清理也会在提交后重置受影响群/频道的信箱快照（`account_deletion_resets_group_and_channel_mailbox_snapshots`），删除频道后同步清空该频道快照（`deleting_channel_clears_its_mailbox_snapshot`）。
+- 2027-01-01 收口：A2 已完成 media/video/admin/commerce/platform 请求路径原生 async 存储端口迁移（旧 `StorageSqlExec`/`legacy_sync` 与同步 `block_on`/`spawn_blocking` 桥清零；剩余 `block_on` 仅启动/schema 守卫、MCP stdio、测试/FFI 边界）；B2 桌面端单路径完成（唯一 `client_core::Session`，发送/接收/持久 outbox/补发全由 Session 负责，旧 `messages.db`/outbox/接收泵删除，未就绪 fail-closed）；B3 移动端 Rust `Secrets` seam 已接 Android Keystore/iOS Keychain，Android CI 真实产出三 ABI `.so` + 263 JVM 单测 + 42,475,771 字节 debug APK，iOS 仍受 macOS/Xcode/真机证据限制；生产 PG 拓扑/备份窗口与 coturn 公网 NAT/TLS 签收仍未完成（仅配置/模板/预检脚本）。
+- ~~清理生产请求路径的 `PostgresPool::block_on` / `block_in_place`；将 commerce、ledger、platform storage 以及 identity/sessions/devices/keys/recovery、relations 剩余同步 SQL（`server/src/relations_mount/repo/*`、`server/src/identity_mount/legacy/*`、`crates/platform/src/domain/identity/repo/*`）迁为 `sqlx::PgPool` 原生 async，并删除旧同步双后端代码与 `StorageSqlExec` 方言重写桥。~~（2027-01-01 完成：请求路径统一原生 async 存储端口，SQL 适配文件已改 async，旧同步桥与 `StorageSqlExec`/`legacy_sync` 清零；只保留启动/schema、MCP stdio、测试/FFI 显式同步边界。）
+- ~~HTTP 成员快照路径的 sync-over-async 桥~~（2026-12-29 起收口，2027-01-01 核对同步包装也已统一 async：新增 `PendingMemberSnapshot` 快照任务，社区入群/建频道/踢人（`crates/platform/src/{communities,perms}.rs`）与群建群/拉人/踢人/退群（`server/src/relations_mount/http/groups.rs`）及邀请 token 直入群/入群审批通过（`server/src/relations_mount/http/groups_admin.rs`）的 HTTP handler 改为在 offload 内收集快照任务、`.await` 后直接调信箱端口 `reset_member_snapshot`，生产请求路径不再经 `block_on_message_port`；同步 API 路径同样 `.await` 信箱端口，残留注释已清理。回归覆盖见 `crates/platform/tests/mailbox_members.rs::http_membership_mutations_refresh_mailbox_snapshot`；账户注销清理也会在提交后重置受影响群/频道的信箱快照（`account_deletion_resets_group_and_channel_mailbox_snapshots`），删除频道后同步清空该频道快照（`deleting_channel_clears_its_mailbox_snapshot`）。
 - 只保留根 `migrations/` 单一 PG 迁移链；admin SQLite 迁移只用于本地测试。
 
-**验收参考**：生产源码 `PgPool` 构造 = 1；请求路径 `block_on` = 0；`server/src` 中为同步 DB 服务的 `spawn_blocking` 清零（或逐项登记不可消除的 OS 阻塞并说明）；identity/relations/platform 旧同步 SQL 文件删除；`cargo check/clippy/test` 与 PG 集成/迁移 job 全绿。
+**验收参考**：生产源码 `PgPool` 构造 = 1；请求路径 `block_on` = 0；`server/src` 中为同步 DB 服务的 `spawn_blocking` 清零（或逐项登记不可消除的 OS 阻塞并说明）；identity/relations/platform 旧同步 SQL 文件删除；`cargo check/clippy/test` 与 PG 集成/迁移 job 全绿。（2027-01-01 核对：请求路径 `block_on` 仅剩启动/schema、MCP stdio、测试/FFI 边界，其余项全绿）
 
 ### A3 MqHub 运行时隔离与并发证明
 
@@ -95,7 +95,7 @@
 | `#683`（admin 内嵌/发布域） | CLOSED（#735 已合入 `1b1e8070`） |
 | `#684`（3B 残留） | OPEN；3B-5 仅在 `batch/684-3b5 @ 7d0da2da`，未编译/未测试/无 PR；归入 Phase A2 |
 | `#668`（架构收敛总 issue） | OPEN；待按本文重写为执行账本 |
-| Phase A | A1 剩 1 条 `pg_stack_blockers()`（媒体对象字节与消息信箱端口已收口；只剩多实例部署/故障切换/回滚演练签收）；A2 单共享 `PgPool`/单 runtime 已完成（`wxlike-pg-runtime`），剩同步桥去化；**A3 已完成（2026-12-28：MqHub 热路径 offload、`seq_concurrency_api` 去串行锁/恢复 4 worker、p95/p99 投递预算与本地实测）**；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成 |
+| Phase A | A1 `pg_stack_blockers()` 仅保留生产拓扑/备份窗口签收项（代码/本地 PG 演练已闭环）；A2 已完成（2027-01-01：原生 async 存储端口，去 `StorageSqlExec`/同步桥）；**A3 已完成（2026-12-28：MqHub 热路径 offload、`seq_concurrency_api` 去串行锁/恢复 4 worker、p95/p99 投递预算与本地实测）**；A4 `/ready`/`trace_id`/MqHub 优雅排空已完成 |
 | Phase B | 可与 A 并行；wire v3/客户端统一不依赖服务端 PG，可先做接口设计与小范围落地 |
 | Phase C | C1/C2 可在 FFI/RTC 接口决策后启动；C3 死重清理可随时做 |
 | Phase D | 在 C1 统一 FFI + v3 实时接口、C2 信令单轨决策后推进；不要求 A/B 全绿 |
@@ -104,5 +104,5 @@
 
 1. 更新 `#668` 账本并挂接 `#684`；其他工作照常推进。
 2. Phase A1：只剩真实多实例 PG 部署/故障切换/回滚演练签收；部署配置与备份脚本已补，需在真实 PG 环境执行并登记 RTO/RPO。
-3. Phase A2：共享 `PgPool` 与组合根显式注入已落地；下一步把 identity/relations/platform 剩余同步 SQL 迁 `sqlx::PgPool` 原生 async，并清理同步桥与 `StorageSqlExec` 方言重写层（与 `3B-5` 合并为一波，不再单独宣称 3B-5 完成）。
+3. Phase A2：已完成（2027-01-01）。共享 `PgPool`/组合根显式注入、identity/relations/platform 原生 async 存储端口、旧同步桥与 `StorageSqlExec` 清零；剩余仅生产拓扑/备份窗口签收与 coturn 公网 NAT/TLS 等非代码项。
 4. 可并行启动 B1（wire v3 统一）与 C1（移动 FFI 收口设计）；A/B/C 的接口边界不冲突时可同时推进，共享文件按正常小批量 PR 合并。
