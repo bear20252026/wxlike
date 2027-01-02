@@ -5822,7 +5822,6 @@ dependencies = [
  "wxlike-client-core",
  "wxlike-core",
  "wxlike-pg-runtime",
- "wxlike-sqlstore",
 ]
 
 [[package]]
