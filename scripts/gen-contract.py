@@ -13,6 +13,7 @@
       * 每个 action 的 `pub const ACTION_*` 与 `ALL_ACTION_IDS`（被 dispatch.rs include）
   - ui/desktop-core/src/core_bridge/support/state.rs
       * @@gen:implemented-actions / @@gen:stubbed-actions → 两张能力表（status 驱动）
+  - crates/client-core/src/bridge/error.rs
       * @@gen:bridge-error-code → `BridgeError::code()` 的显式 match（error-codes.json 驱动）
       * @@gen:error-code-meta   → 码表元数据（retriable/http_status）
 
@@ -42,6 +43,8 @@ ERROR_CODES_PATH = ROOT / "contracts/error-codes.json"
 CORE_CONTRACT_TS = ROOT / "apps/desktop-web/src/shell/core-contract.ts"
 ACTION_IDS_INC = ROOT / "ui/desktop-core/src/core_bridge/action_ids.rs"
 SUPPORT_STATE_INC = ROOT / "ui/desktop-core/src/core_bridge/support/state.rs"
+# BridgeError 错误码映射与元数据已随错误类型下沉到共享 client-core 桥契约层。
+BRIDGE_ERROR_INC = ROOT / "crates/client-core/src/bridge/error.rs"
 
 GEN_BANNER = "由 scripts/gen-contract.py 从单一源生成，勿手改；改单一源后重跑本脚本。"
 
@@ -299,17 +302,22 @@ def rust_error_meta(codes: list[dict]) -> str:
     # 多行 const 数组里的裸数字会被 quality-gate 魔法数字检查计入（新文件基线为 0），
     # 故为每个出现的 HTTP 状态码生成命名常量，数组只引用标识符；const 声明行本身豁免。
     statuses = sorted({int(c["http_status"]) for c in codes})
-    out = [
-        f"// {GEN_BANNER}",
-        "/// 错误码元数据（retriable/http_status），单一源 contracts/error-codes.json。",
-    ]
+    out = [f"// {GEN_BANNER}"]
     for status in statuses:
         out.append(f"const HTTP_STATUS_{status}: u16 = {status};")
+    out.append("/// 错误码元数据（retriable/http_status），单一源 contracts/error-codes.json。")
     out.append("pub const BRIDGE_ERROR_CODE_META: &[(&str, bool, u16)] = &[")
     for c in codes:
-        out.append(
-            f'    ("{c["code"]}", {"true" if c["retriable"] else "false"}, HTTP_STATUS_{int(c["http_status"])}),'
-        )
+        ret = "true" if c["retriable"] else "false"
+        status = f"HTTP_STATUS_{int(c['http_status'])}"
+        line = f'    ("{c["code"]}", {ret}, {status}),'
+        # rustfmt 对超长三元组折成多行；按行宽阈值同样折行，保证生成物与 `cargo fmt --check` 一致。
+        if len(line) > 68:
+            out.append(
+                f"    (\n        \"{c['code']}\",\n        {ret},\n        {status},\n    ),"
+            )
+        else:
+            out.append(line)
     out.append("];")
     return "\n".join(out)
 
@@ -483,8 +491,8 @@ def cmd_generate(check: bool) -> int:
     action_inc = rust_action_ids(entries)
     write_if_changed(ACTION_IDS_INC, action_inc, check, drift)
 
-    # 3) support/state.rs：两张能力表 + code() match + 码表元数据
-    support_text = SUPPORT_STATE_INC.read_text(encoding="utf-8")
+    # 3) 两张能力表仍在桌面壳 state.rs；BridgeError code() match 与码表元数据随错误类型
+    #    下沉到共享 client-core 桥契约层（bridge/error.rs）。
     impl_list = rust_string_list(
         "IMPLEMENTED_ACTIONS", implemented,
         "有真实实现的 action_id（capabilities 如实上报）；由 registry status=implemented 生成。",
@@ -495,17 +503,24 @@ def cmd_generate(check: bool) -> int:
     )
     code_match = rust_error_code_match(error_codes["codes"])
     meta = rust_error_meta(error_codes["codes"])
+
+    support_text = SUPPORT_STATE_INC.read_text(encoding="utf-8")
     if check:
         check_region(SUPPORT_STATE_INC, "implemented-actions", impl_list, drift)
         check_region(SUPPORT_STATE_INC, "stubbed-actions", stub_list, drift)
-        check_region(SUPPORT_STATE_INC, "bridge-error-code", code_match, drift)
-        check_region(SUPPORT_STATE_INC, "error-code-meta", meta, drift)
     else:
         support_text = replace_region(support_text, "implemented-actions", impl_list)
         support_text = replace_region(support_text, "stubbed-actions", stub_list)
-        support_text = replace_region(support_text, "bridge-error-code", code_match)
-        support_text = replace_region(support_text, "error-code-meta", meta)
         write_if_changed(SUPPORT_STATE_INC, support_text, False, drift)
+
+    bridge_error_text = BRIDGE_ERROR_INC.read_text(encoding="utf-8")
+    if check:
+        check_region(BRIDGE_ERROR_INC, "bridge-error-code", code_match, drift)
+        check_region(BRIDGE_ERROR_INC, "error-code-meta", meta, drift)
+    else:
+        bridge_error_text = replace_region(bridge_error_text, "bridge-error-code", code_match)
+        bridge_error_text = replace_region(bridge_error_text, "error-code-meta", meta)
+        write_if_changed(BRIDGE_ERROR_INC, bridge_error_text, False, drift)
 
     if drift:
         print("生成产物与单一源不一致（请运行 python3 scripts/gen-contract.py 重新生成）：", file=sys.stderr)
