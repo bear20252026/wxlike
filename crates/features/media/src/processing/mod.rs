@@ -335,12 +335,13 @@ mod tests {
         }
     }
 
-    fn test_service(dir: &Path, runner: Arc<dyn TransformRunner>) -> MediaService {
+    async fn test_service(dir: &Path, runner: Arc<dyn TransformRunner>) -> MediaService {
         MediaService::open(
             crate::MediaConfig::new(dir).with_limits(64 * MIB, MIB),
             None,
             Arc::new(DenyAll),
         )
+        .await
         .unwrap()
         .with_runner(runner)
     }
@@ -365,9 +366,11 @@ mod tests {
             .unwrap();
         service
             .upload_chunk("u1", &start.upload_id, 0, &bytes, None)
+            .await
             .unwrap();
         service
             .upload_complete("u1", &start.upload_id, Some(&ids::sha256_hex(&bytes)))
+            .await
             .unwrap()
     }
 
@@ -385,23 +388,25 @@ mod tests {
                 has_audio: false,
                 format: "fixture".into(),
             })),
-        );
+        )
+        .await;
         let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)
             .await
             .unwrap();
-        {
-            let c = service.db.lock();
-            c.execute(
+        service
+            .db
+            .conn()
+            .execute(
                 "UPDATE media_job SET state = 'running', updated_at = 0 WHERE job_id = ?1",
                 params![job.job_id],
             )
+            .await
             .unwrap();
-        }
-        assert_eq!(service.run_due_jobs(10).unwrap(), 1);
+        assert_eq!(service.run_due_jobs(10).await.unwrap(), 1);
         assert_eq!(
-            service.job_status("u1", &job.job_id).unwrap().state,
+            service.job_status("u1", &job.job_id).await.unwrap().state,
             JobState::Succeeded
         );
     }
@@ -420,21 +425,25 @@ mod tests {
                 has_audio: false,
                 format: "fixture".into(),
             })),
-        );
+        )
+        .await;
         let done = upload_png(&service).await;
         let job = service
             .submit_job("u1", &done.object_id, Preset::Thumbnail)
             .await
             .unwrap();
-        service.run_due_jobs(10).unwrap();
-        let artifact = service.job_status("u1", &job.job_id).unwrap().outputs[0]
+        service.run_due_jobs(10).await.unwrap();
+        let artifact = service.job_status("u1", &job.job_id)
+            .await
+            .unwrap()
+            .outputs[0]
             .object_id
             .clone();
-        assert!(service.open_object(&artifact).unwrap().is_some());
-        service.trash_file("u1", &done.file_id).unwrap();
-        service.purge_file("u1", &done.file_id).unwrap();
-        assert!(service.open_object(&done.object_id).unwrap().is_none());
-        assert!(service.open_object(&artifact).unwrap().is_none());
+        assert!(service.open_object(&artifact).await.unwrap().is_some());
+        service.trash_file("u1", &done.file_id).await.unwrap();
+        service.purge_file("u1", &done.file_id).await.unwrap();
+        assert!(service.open_object(&done.object_id).await.unwrap().is_none());
+        assert!(service.open_object(&artifact).await.unwrap().is_none());
     }
 
     #[test]

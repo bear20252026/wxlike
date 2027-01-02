@@ -4,7 +4,6 @@ use crate::audit::{AuditLog, Draft};
 use crate::auth::Role;
 use crate::auth::{self, Action, Resource, StepUp};
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use crate::read::{now_ms, paging, Paged};
 
 use super::helpers::{required_reason, to_item};
@@ -42,16 +41,13 @@ impl PublishingService {
         Ok(self.domain.items(None, None, 0, 0).await?.0)
     }
 
-    /// 本地审计台账仍是同步 DB 锁：统一放进 blocking 池，async handler 不持锁。
     async fn audit_append(&self, draft: Draft) -> Result<()> {
-        let audit = self.audit.clone();
-        offload(move || audit.append(draft).map(|_| ())).await
+        self.audit.append(draft).await?;
+        Ok(())
     }
 
     async fn require_stepup(&self, actor: &str, action: Action) -> Result<()> {
-        let stepup = self.stepup.clone();
-        let actor = actor.to_string();
-        offload(move || stepup.require(&actor, action)).await
+        self.stepup.require(actor, action).await
     }
 
     pub fn domain(&self) -> &Arc<wxlike_publishing::PublishingDomain> {

@@ -18,8 +18,9 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         blobs: Mutex<HashMap<String, Vec<u8>>>,
     }
 
+    #[async_trait::async_trait]
     impl MediaAssetPort for MemoryAssets {
-        fn verify_object(
+        async fn verify_object(
             &self,
             _owner: &str,
             _object_id: &str,
@@ -27,21 +28,21 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         ) -> Result<AvatarAsset, MediaAssetError> {
             Err(MediaAssetError::NotFound)
         }
-        fn verify_avatar(
+        async fn verify_avatar(
             &self,
             _owner: &str,
             _object_id: &str,
         ) -> Result<AvatarAsset, MediaAssetError> {
             Err(MediaAssetError::NotFound)
         }
-        fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .insert(key.to_string(), bytes.to_vec());
             Ok(bytes.len() as u64)
         }
-        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
             Ok(self
                 .blobs
                 .lock()
@@ -56,27 +57,30 @@ async fn export_fails_closed_when_the_media_asset_port_is_unreachable() {
         inner: Arc<dyn MediaAssetPort>,
     }
 
+    #[async_trait::async_trait]
     impl MediaAssetPort for Offline {
-        fn verify_object(
+        async fn verify_object(
             &self,
             owner: &str,
             object_id: &str,
             require_image: bool,
         ) -> Result<AvatarAsset, MediaAssetError> {
-            self.inner.verify_object(owner, object_id, require_image)
+            self.inner
+                .verify_object(owner, object_id, require_image)
+                .await
         }
-        fn verify_avatar(
+        async fn verify_avatar(
             &self,
             owner: &str,
             object_id: &str,
         ) -> Result<AvatarAsset, MediaAssetError> {
-            self.inner.verify_avatar(owner, object_id)
+            self.inner.verify_avatar(owner, object_id).await
         }
-        fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
+        async fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
             Err(MediaAssetError::Unavailable)
         }
-        fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
-            self.inner.get_artifact(key)
+        async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+            self.inner.get_artifact(key).await
         }
     }
 

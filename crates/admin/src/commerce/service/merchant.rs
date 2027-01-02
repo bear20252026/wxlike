@@ -91,7 +91,7 @@ impl CommerceService {
         )?);
         self.audit.append(Draft::new(actor, role.as_str(), "commerce.issue_card", "card", &card.id)
             .reason("发行卡券").trace(trace)
-            .after(serde_json::json!({"merchant_id": card.merchant_id, "face_value_cents": card.face_value_cents})))?;
+            .after(serde_json::json!({"merchant_id": card.merchant_id, "face_value_cents": card.face_value_cents}))).await?;
         Ok(card)
     }
 
@@ -123,7 +123,7 @@ impl CommerceService {
             .reason("核销卡券")
             .trace(trace)
             .after(serde_json::json!({"order_id": order_id, "amount_cents": face})),
-        )?;
+        ).await?;
         Ok(face)
     }
 

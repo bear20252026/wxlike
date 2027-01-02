@@ -78,14 +78,14 @@ impl Commerce {
         store::validate_key(business_key)?;
         let now = self.now();
         validate_card_input(input, now)?;
-        // 新摘要：服务端密钥 HMAC-SHA256，字段不含 CVV（CVV 永不落库、不参与摘要）。
-        let digest = card_request_digest(self, owner, input);
         // 旧版无盐 SHA-256（含 CVV）仅用于读侧重放兼容，不用于新写入。
         let legacy_digest = legacy_card_request_digest(owner, input);
         let scoped_key = format!("card:{business_key}");
         let token = format!("tok_{}", store::random_hex(self.entropy(), TOKEN_HEX_LEN));
         let last4 = input.pan[input.pan.len() - 4..].to_string();
         if let Some(pg) = &self.pg {
+            // 新摘要：服务端密钥 HMAC-SHA256，字段不含 CVV（CVV 永不落库、不参与摘要）。
+            let digest = card_request_digest(self.config.webhook_secret.as_slice(), owner, input);
             return pg
                 .card_issue(
                     input,
@@ -103,45 +103,65 @@ impl Commerce {
                 )
                 .await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let card = match load_by_key(&tx, &scoped_key)? {
-            None => {
-                let id = store::new_id(self.entropy());
-                tx.execute(
-                    "INSERT INTO commerce_cards
-                        (id, business_key, owner_id, provider, provider_token, brand, last4,
-                         exp_month, exp_year, status, request_digest, created_at, updated_at)
-                     VALUES(:id, :business_key, :owner_id, :provider, :provider_token, :brand,
-                            :last4, :exp_month, :exp_year, 'active', :digest, :now, :now)",
-                    named_params! {
-                        ":id": id,
-                        ":business_key": scoped_key,
-                        ":owner_id": owner,
-                        ":provider": self.provider_name(),
-                        ":provider_token": token,
-                        ":brand": input.brand,
-                        ":last4": last4,
-                        ":exp_month": i64::from(input.exp_month),
-                        ":exp_year": i64::from(input.exp_year),
-                        ":digest": digest,
-                        ":now": now,
-                    },
-                )?;
-                load_by_id(&tx, &id)?.ok_or(CommerceError::NotFound)?
-            }
-            Some((stored_digest, card)) => {
-                if stored_digest == digest || stored_digest == legacy_digest {
-                    // 新 HMAC 同参，或旧版无盐摘要（含 CVV）命中：幂等返回既有卡，
-                    // 不重写摘要、不新建行。
-                    card
-                } else {
-                    return Err(CommerceError::IdempotencyConflict);
+        let owner = owner.to_string();
+        let pan = input.pan.to_string();
+        let cvv = input.cvv.to_string();
+        let brand = input.brand.to_string();
+        let exp_month = input.exp_month;
+        let exp_year = input.exp_year;
+        let secret = self.config.webhook_secret.clone();
+        let provider = self.provider_name();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let card_input = CardInput {
+                pan: &pan,
+                cvv: &cvv,
+                brand: &brand,
+                exp_month,
+                exp_year,
+            };
+            // 新摘要：服务端密钥 HMAC-SHA256，字段不含 CVV。
+            let digest = card_request_digest(secret.as_slice(), &owner, &card_input);
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let card = match load_by_key(&tx, &scoped_key)? {
+                None => {
+                    let id = store::new_id(ctx.entropy());
+                    tx.execute(
+                        "INSERT INTO commerce_cards
+                            (id, business_key, owner_id, provider, provider_token, brand, last4,
+                             exp_month, exp_year, status, request_digest, created_at, updated_at)
+                         VALUES(:id, :business_key, :owner_id, :provider, :provider_token, :brand,
+                                :last4, :exp_month, :exp_year, 'active', :digest, :now, :now)",
+                        named_params! {
+                            ":id": id,
+                            ":business_key": scoped_key,
+                            ":owner_id": owner,
+                            ":provider": provider,
+                            ":provider_token": token,
+                            ":brand": brand,
+                            ":last4": last4,
+                            ":exp_month": i64::from(exp_month),
+                            ":exp_year": i64::from(exp_year),
+                            ":digest": digest,
+                            ":now": now,
+                        },
+                    )?;
+                    load_by_id(&tx, &id)?.ok_or(CommerceError::NotFound)?
                 }
-            }
-        };
-        tx.commit()?;
-        Ok(card)
+                Some((stored_digest, card)) => {
+                    if stored_digest == digest || stored_digest == legacy_digest {
+                        // 新 HMAC 同参，或旧版无盐摘要（含 CVV）命中：幂等返回既有卡，
+                        // 不重写摘要、不新建行。
+                        card
+                    } else {
+                        return Err(CommerceError::IdempotencyConflict);
+                    }
+                }
+            };
+            tx.commit()?;
+            Ok(card)
+        })
+        .await
     }
 
     /// 当前用户名下的有效卡。
@@ -153,39 +173,42 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.card_list(owner).await;
         }
-        let conn = self.lock();
-        let mut stmt = conn.prepare(
-            "SELECT id, owner_id, brand, last4, exp_month, exp_year, status, created_at
-             FROM commerce_cards WHERE owner_id = ?1 AND status = 'active'
-             ORDER BY created_at DESC, id DESC",
-        )?;
-        let rows = stmt.query_map(params![owner], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, String>(6)?,
-                r.get::<_, i64>(7)?,
-            ))
-        })?;
-        let mut cards = Vec::new();
-        for row in rows {
-            let (id, owner_id, brand, last4, month, year, status, created_at) = row?;
-            cards.push(BoundCard {
-                id,
-                owner_id,
-                brand,
-                last4,
-                exp_month: month as u32,
-                exp_year: year as u32,
-                status: parse_status(&status)?,
-                created_at,
-            });
-        }
-        Ok(cards)
+        let owner = owner.to_string();
+        self.with_sqlite(move |conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, owner_id, brand, last4, exp_month, exp_year, status, created_at
+                 FROM commerce_cards WHERE owner_id = ?1 AND status = 'active'
+                 ORDER BY created_at DESC, id DESC",
+            )?;
+            let rows = stmt.query_map(params![owner], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, i64>(7)?,
+                ))
+            })?;
+            let mut cards = Vec::new();
+            for row in rows {
+                let (id, owner_id, brand, last4, month, year, status, created_at) = row?;
+                cards.push(BoundCard {
+                    id,
+                    owner_id,
+                    brand,
+                    last4,
+                    exp_month: month as u32,
+                    exp_year: year as u32,
+                    status: parse_status(&status)?,
+                    created_at,
+                });
+            }
+            Ok(cards)
+        })
+        .await
     }
 
     /// 解绑；重复解绑幂等。
@@ -198,33 +221,38 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.card_unbind(owner, card_id, self.now()).await;
         }
-        let conn = self.lock();
-        let owner_of: Option<String> = conn
-            .query_row(
-                "SELECT owner_id FROM commerce_cards WHERE id = ?1",
-                params![card_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match owner_of {
-            Some(stored) if stored == owner => {}
-            Some(_) => return Err(CommerceError::Forbidden),
-            None => return Err(CommerceError::NotFound),
-        }
-        conn.execute(
-            "UPDATE commerce_cards SET status = 'unbound', updated_at = ?1
-             WHERE id = ?2 AND status = 'active'",
-            params![self.now(), card_id],
-        )?;
-        Ok(())
+        let owner = owner.to_string();
+        let card_id = card_id.to_string();
+        let now = self.now();
+        self.with_sqlite(move |conn| {
+            let owner_of: Option<String> = conn
+                .query_row(
+                    "SELECT owner_id FROM commerce_cards WHERE id = ?1",
+                    params![&card_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match owner_of {
+                Some(stored) if stored == owner => {}
+                Some(_) => return Err(CommerceError::Forbidden),
+                None => return Err(CommerceError::NotFound),
+            }
+            conn.execute(
+                "UPDATE commerce_cards SET status = 'unbound', updated_at = ?1
+                 WHERE id = ?2 AND status = 'active'",
+                params![now, &card_id],
+            )?;
+            Ok(())
+        })
+        .await
     }
 }
 
 /// 新版绑卡请求摘要：服务端密钥 HMAC-SHA256，字段不含 CVV。
 /// CVV 只在本次请求内存中参与校验，绝不落库、也不进入摘要。
-fn card_request_digest(commerce: &Commerce, owner: &str, input: &CardInput<'_>) -> String {
+fn card_request_digest(secret: &[u8], owner: &str, input: &CardInput<'_>) -> String {
     store::hmac_hex(
-        commerce.config.webhook_secret.as_slice(),
+        secret,
         &[
             "card-request-digest-v1",
             owner,
@@ -432,36 +460,41 @@ mod tests {
             .await
             .expect("bind");
 
-        let conn = commerce.lock();
-        let mut stmt = conn
-            .prepare("SELECT * FROM commerce_cards WHERE owner_id = 'alice'")
-            .expect("prepare");
-        let column_count = stmt.column_count();
-        let mut rows = stmt.query([]).expect("query");
-        let row = rows.next().expect("row").expect("some");
-        for index in 0..column_count {
-            let raw = row.get_ref(index).expect("column");
-            let value = match raw {
-                rusqlite::types::ValueRef::Null => String::new(),
-                rusqlite::types::ValueRef::Integer(number) => number.to_string(),
-                rusqlite::types::ValueRef::Real(number) => number.to_string(),
-                rusqlite::types::ValueRef::Text(bytes) => {
-                    String::from_utf8_lossy(bytes).into_owned()
+        let (digest, token, last4) = commerce
+            .with_sqlite(move |conn| {
+                let mut stmt = conn
+                    .prepare("SELECT * FROM commerce_cards WHERE owner_id = 'alice'")
+                    .expect("prepare");
+                let column_count = stmt.column_count();
+                let mut rows = stmt.query([]).expect("query");
+                let row = rows.next().expect("row").expect("some");
+                for index in 0..column_count {
+                    let raw = row.get_ref(index).expect("column");
+                    let value = match raw {
+                        rusqlite::types::ValueRef::Null => String::new(),
+                        rusqlite::types::ValueRef::Integer(number) => number.to_string(),
+                        rusqlite::types::ValueRef::Real(number) => number.to_string(),
+                        rusqlite::types::ValueRef::Text(bytes) => {
+                            String::from_utf8_lossy(bytes).into_owned()
+                        }
+                        rusqlite::types::ValueRef::Blob(bytes) => {
+                            String::from_utf8_lossy(bytes).into_owned()
+                        }
+                    };
+                    assert!(!value.contains(pan), "column {index} leaked the PAN");
+                    assert_ne!(value, cvv, "column {index} stored the CVV verbatim");
                 }
-                rusqlite::types::ValueRef::Blob(bytes) => {
-                    String::from_utf8_lossy(bytes).into_owned()
-                }
-            };
-            assert!(!value.contains(pan), "column {index} leaked the PAN");
-            assert_ne!(value, cvv, "column {index} stored the CVV verbatim");
-        }
-        // 3 位 CVV 可能偶然出现在 64 位十六进制摘要里，所以只校验摘要形态。
-        let digest: String = row.get(10).expect("digest");
+                // 3 位 CVV 可能偶然出现在 64 位十六进制摘要里，所以只校验摘要形态。
+                let digest: String = row.get(10).expect("digest");
+                let token: String = row.get(4).expect("token");
+                let last4: String = row.get(6).expect("last4");
+                Ok::<_, CommerceError>((digest, token, last4))
+            })
+            .await
+            .expect("inspect raw row");
         assert_eq!(digest.len(), 64);
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()));
-        let token: String = row.get(4).expect("token");
         assert!(token.starts_with("tok_"));
-        let last4: String = row.get(6).expect("last4");
         assert_eq!(last4, "4242");
     }
 
@@ -483,14 +516,17 @@ mod tests {
 
         // 把新 HMAC 摘要改写成旧版无盐 SHA-256（含 CVV），模拟历史行。
         let legacy = super::legacy_card_request_digest("alice", &input);
-        {
-            let conn = commerce.lock();
-            conn.execute(
-                "UPDATE commerce_cards SET request_digest = ?1 WHERE id = ?2",
-                rusqlite::params![legacy, card.id],
-            )
+        let card_id = card.id.clone();
+        commerce
+            .with_sqlite(move |conn| {
+                conn.execute(
+                    "UPDATE commerce_cards SET request_digest = ?1 WHERE id = ?2",
+                    rusqlite::params![legacy, card_id],
+                )?;
+                Ok::<_, CommerceError>(())
+            })
+            .await
             .expect("rewrite digest");
-        }
 
         // 同参重放命中旧摘要：返回同一卡，不重写、不新建。
         let replayed = commerce
@@ -498,15 +534,17 @@ mod tests {
             .await
             .expect("legacy replay");
         assert_eq!(replayed.id, card.id);
-        let count: i64 = {
-            let conn = commerce.lock();
-            conn.query_row(
-                "SELECT COUNT(*) FROM commerce_cards WHERE owner_id = 'alice'",
-                [],
-                |r| r.get(0),
-            )
-            .expect("count")
-        };
+        let count: i64 = commerce
+            .with_sqlite(|conn| {
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM commerce_cards WHERE owner_id = 'alice'",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok::<_, CommerceError>(count)
+            })
+            .await
+            .expect("count");
         assert_eq!(count, 1, "legacy replay must not insert a duplicate row");
 
         // 同键但 CVV 不同：旧摘要含 CVV，重算不匹配 → 幂等冲突，不静默新建。

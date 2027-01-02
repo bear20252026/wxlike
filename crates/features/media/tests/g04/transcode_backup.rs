@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path()).with_runner(Arc::new(FixtureRunner::new(fixture_probe())));
+    let service = service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(fixture_probe())));
     let done = upload(
         &service,
         "u1",
@@ -24,8 +24,8 @@ async fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
         .await
         .unwrap();
     assert_eq!(first.job_id, again.job_id);
-    assert_eq!(service.run_due_jobs(10).unwrap(), 1);
-    let view = service.job_status("u1", &first.job_id).unwrap();
+    assert_eq!(service.run_due_jobs(10).await.unwrap(), 1);
+    let view = service.job_status("u1", &first.job_id).await.unwrap();
     assert_eq!(view.state, JobState::Succeeded);
     assert_eq!(view.progress, 100);
     assert_eq!(view.outputs.len(), 1);
@@ -35,8 +35,8 @@ async fn transcode_jobs_are_idempotent_and_publish_derived_objects() {
         .authorize_read("u1", &artifact.object_id)
         .await
         .is_ok());
-    assert_eq!(service.run_due_jobs(10).unwrap(), 0);
-    assert!(service.job_status("u2", &first.job_id).is_err());
+    assert_eq!(service.run_due_jobs(10).await.unwrap(), 0);
+    assert!(service.job_status("u2", &first.job_id).await.is_err());
 }
 
 #[tokio::test]
@@ -44,7 +44,7 @@ async fn budget_failures_are_terminal_and_cancellation_sticks() {
     let dir = tempfile::tempdir().unwrap();
     let mut probe = fixture_probe();
     probe.duration_ms = processing::MAX_DURATION_MS + 1;
-    let service = service_at(dir.path()).with_runner(Arc::new(FixtureRunner::new(probe)));
+    let service = service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(probe)));
     let done = upload(
         &service,
         "u1",
@@ -58,25 +58,25 @@ async fn budget_failures_are_terminal_and_cancellation_sticks() {
         .submit_job("u1", &done.object_id, Preset::Thumbnail)
         .await
         .unwrap();
-    service.run_due_jobs(10).unwrap();
-    let failed = service.job_status("u1", &job.job_id).unwrap();
+    service.run_due_jobs(10).await.unwrap();
+    let failed = service.job_status("u1", &job.job_id).await.unwrap();
     assert_eq!(failed.state, JobState::Failed);
     assert_eq!(failed.attempts, 1);
-    assert_eq!(service.run_due_jobs(10).unwrap(), 0);
+    assert_eq!(service.run_due_jobs(10).await.unwrap(), 0);
 
     let canceled = service
         .submit_job("u1", &done.object_id, Preset::Playback720)
         .await
         .unwrap();
-    let canceled = service.cancel_job("u1", &canceled.job_id).unwrap();
+    let canceled = service.cancel_job("u1", &canceled.job_id).await.unwrap();
     assert_eq!(canceled.state, JobState::Canceled);
-    assert_eq!(service.run_due_jobs(10).unwrap(), 0);
+    assert_eq!(service.run_due_jobs(10).await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let shared = b"same bytes for two owners";
 
     let alice = upload(
@@ -103,9 +103,11 @@ async fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
 
     let alice_plan = service
         .plan_backup_export("alice", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     let bob_plan = service
         .plan_backup_export("bob", "device-b", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert_eq!(alice_plan.entries.len(), 1);
     assert_eq!(
@@ -123,14 +125,19 @@ async fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
 
     let bob_summary = service
         .export_backup("bob", "device-b", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert_eq!(bob_summary.entries, 1);
     let package = service
         .backup_package("bob", &bob_summary.backup_id)
+        .await
         .unwrap();
     let target_dir = tempfile::tempdir().unwrap();
-    let target = service_at(target_dir.path());
-    let outcome = target.import_backup("bob", "device-c", &package).unwrap();
+    let target = service_at(target_dir.path()).await;
+    let outcome = target
+        .import_backup("bob", "device-c", &package)
+        .await
+        .unwrap();
     assert_eq!(outcome.imported, 1);
     assert_eq!(
         target
@@ -146,7 +153,7 @@ async fn backup_includes_a_second_owners_logical_file_for_the_same_blob() {
 #[tokio::test]
 async fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     upload(
         &service,
         "u1",
@@ -158,10 +165,12 @@ async fn client_side_encryption_is_rejected_when_payload_is_plaintext() {
     .await;
     let err = service
         .plan_backup_export("u1", "device-a", EncryptionMeta::client_side("kms-1"))
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Unsupported(_)), "{err:?}");
     let err = service
         .export_backup("u1", "device-a", EncryptionMeta::client_side("kms-1"))
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Unsupported(_)), "{err:?}");
 }
@@ -181,6 +190,7 @@ async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
         seen: Mutex::new(Vec::new()),
     });
     let source = service_at(source_dir.path())
+        .await
         .with_chat_port(chat.clone())
         .with_key_port(keys.clone());
     let first = upload(
@@ -203,9 +213,13 @@ async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert_eq!(summary.entries, 2);
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
     let verified = source.verify_backup(&package).unwrap();
     assert_eq!(verified.entries, 2);
     // 明文包没有 escrow key，恢复密钥必须明确拒绝。
@@ -215,8 +229,13 @@ async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
     assert!(keys.seen.lock().unwrap().is_empty());
 
     let target_dir = tempfile::tempdir().unwrap();
-    let target = service_at(target_dir.path()).with_chat_port(chat.clone());
-    let outcome = target.import_backup("u1", "device-b", &package).unwrap();
+    let target = service_at(target_dir.path())
+        .await
+        .with_chat_port(chat.clone());
+    let outcome = target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .unwrap();
     assert_eq!(outcome.imported, 2);
     assert_eq!(outcome.state, "completed");
     assert_eq!(outcome.chat_imported, 2);
@@ -231,7 +250,10 @@ async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
         .await
         .unwrap();
     assert_eq!(page.items.len(), 2);
-    let rerun = target.import_backup("u1", "device-b", &package).unwrap();
+    let rerun = target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .unwrap();
     assert_eq!(rerun.skipped, 2);
     assert_eq!(rerun.imported, 0);
 
@@ -262,7 +284,7 @@ async fn backup_roundtrip_preserves_ids_and_rejects_tampering() {
 #[tokio::test]
 async fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let done = upload(
         &service,
         "u1",
@@ -308,6 +330,7 @@ async fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
     assert!(service.authorize_read("u1", &done.object_id).await.is_ok());
     assert!(service
         .verify_object_digest(&done.object_id)
+        .await
         .unwrap()
         .unwrap());
 }
@@ -315,7 +338,7 @@ async fn cache_plan_protects_unique_objects_and_keeps_history_downloadable() {
 #[tokio::test]
 async fn cache_execute_rejects_foreign_and_unbacked_entries() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let done = upload(
         &service,
         "u1",
@@ -383,7 +406,7 @@ async fn cache_execute_rejects_foreign_and_unbacked_entries() {
 #[tokio::test]
 async fn cache_scoped_paths_isolate_users_and_objects() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
     let o2 = upload(&service, "u2", "b.txt", "text/plain", Purpose::File, b"two").await;
     // 同 key `download-1`，但分属不同 user+object 作用域。
@@ -455,7 +478,7 @@ async fn cache_scoped_paths_isolate_users_and_objects() {
 #[tokio::test]
 async fn cache_dot_key_is_rejected_and_never_touches_invalid_sink() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
     let cache_root = dir.path().join("cache");
 
@@ -503,7 +526,7 @@ async fn cache_symlink_is_preserved_and_not_counted() {
     use std::os::unix::fs::symlink;
 
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let o1 = upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"one").await;
     let link = service
         .cache_entry_path("u1", &o1.object_id, "download-1")
@@ -546,7 +569,7 @@ async fn cache_symlink_is_preserved_and_not_counted() {
 #[tokio::test]
 async fn cache_plan_overflowing_bytes_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     // 两个 u64::MAX 候选求和必然溢出：必须显式报错，不能 panic/wrap。
     let candidates = vec![
         backup::CacheCandidate {
@@ -616,7 +639,9 @@ async fn session_ttl_expiry_closes_the_upload() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = MediaConfig::new(dir.path());
     config.session_ttl_ms = -1;
-    let service = MediaService::open(config, None, Arc::new(Port::default())).unwrap();
+    let service = MediaService::open(config, None, Arc::new(Port::default()))
+        .await
+        .unwrap();
     let start = service
         .upload_start(
             "u1",
@@ -632,11 +657,12 @@ async fn session_ttl_expiry_closes_the_upload() {
         )
         .await
         .unwrap();
-    std::thread::sleep(Duration::from_millis(2));
-    let status = service.upload_status("u1", &start.upload_id).unwrap();
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let status = service.upload_status("u1", &start.upload_id).await.unwrap();
     assert_eq!(status.status, UploadStatus::Expired);
     assert!(service
         .upload_chunk("u1", &start.upload_id, 0, b"data", None)
+        .await
         .is_err());
 }
 
@@ -649,7 +675,7 @@ async fn session_ttl_expiry_closes_the_upload() {
 async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
     let dir = tempfile::tempdir().unwrap();
     let service =
-        Arc::new(service_at(dir.path()).with_runner(Arc::new(FixtureRunner::new(fixture_probe()))));
+        Arc::new(service_at(dir.path()).await.with_runner(Arc::new(FixtureRunner::new(fixture_probe()))));
     let done = upload(
         &service,
         "u1",
@@ -664,7 +690,7 @@ async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
         .await
         .unwrap();
     assert_eq!(
-        service.job_status("u1", &job.job_id).unwrap().state,
+        service.job_status("u1", &job.job_id).await.unwrap().state,
         JobState::Pending,
         "提交后只入队，不该有东西替测试执行它"
     );
@@ -672,9 +698,9 @@ async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
     let worker = Arc::clone(&service).spawn_job_worker(Duration::from_millis(5), 4);
     // 有界轮询而不是"睡一个够长的时间"：轮询次数用完仍不是 Succeeded 就红，
     // 不会因为 CI 慢就假失败，也不会因为本机快就假通过。
-    let mut final_state = service.job_status("u1", &job.job_id).unwrap().state;
+    let mut final_state = service.job_status("u1", &job.job_id).await.unwrap().state;
     for _ in 0..400 {
-        let state = service.job_status("u1", &job.job_id).unwrap().state;
+        let state = service.job_status("u1", &job.job_id).await.unwrap().state;
         if state == JobState::Succeeded {
             final_state = state;
             break;
@@ -687,5 +713,5 @@ async fn submitted_jobs_finish_without_the_test_calling_run_due_jobs() {
         JobState::Succeeded,
         "worker 起了就必须把作业做完；没做完说明循环没跑或跑在错的地方"
     );
-    assert_eq!(service.job_status("u1", &job.job_id).unwrap().progress, 100);
+    assert_eq!(service.job_status("u1", &job.job_id).await.unwrap().progress, 100);
 }

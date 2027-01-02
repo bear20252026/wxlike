@@ -32,8 +32,9 @@ struct AdminExportAssets {
     blobs: Mutex<HashMap<String, Vec<u8>>>,
 }
 
+#[async_trait::async_trait]
 impl MediaAssetPort for AdminExportAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         _owner: &str,
         _object_id: &str,
@@ -41,21 +42,21 @@ impl MediaAssetPort for AdminExportAssets {
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn verify_avatar(
+    async fn verify_avatar(
         &self,
         _owner: &str,
         _object_id: &str,
     ) -> Result<AvatarAsset, MediaAssetError> {
         Err(MediaAssetError::NotFound)
     }
-    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
         self.blobs
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .insert(key.to_string(), bytes.to_vec());
         Ok(bytes.len() as u64)
     }
-    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+    async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
         Ok(self
             .blobs
             .lock()

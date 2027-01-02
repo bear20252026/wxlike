@@ -30,30 +30,13 @@ async fn create_job(
     if size == 0 {
         return Err(ApiError::unprocessable("empty upload"));
     }
-    // PG 后端直接在 async 上下文走 `PgVideo`（哈希/rename 是同步 FS，本 crate
-    // async worker 也直接做 `std::fs`）；SQLite 后端保留 `spawn_blocking`，避免
-    // 阻塞 rusqlite 写与文件哈希。两条路都不引入 block_on / 独立 runtime。
-    let submit = if state.store.pg().is_some() {
-        state
-            .store
-            .submit_job_file_pg(source.path(), &caller, callback_url.as_deref())
-            .await
-            .map_err(reject_or_internal)?
-    } else {
-        let store = state.store.clone();
-        let path = source.path().to_path_buf();
-        let caller = caller.clone();
-        let callback_url = callback_url.clone();
-        tokio::task::spawn_blocking(move || {
-            store.submit_job_file(&path, &caller, callback_url.as_deref())
-        })
+    // 提交在 async 上下文直接走统一存储端口：PG 由 `PgVideo` 承接，SQLite 由
+    // sqlstore 端口承接；哈希/rename 是同步 FS，与 async worker 里的 `std::fs` 同口径。
+    let submit = state
+        .store
+        .submit_job_file(source.path(), &caller, callback_url.as_deref())
         .await
-        .map_err(|err| {
-            tracing::error!(error = %err, "submit task panicked");
-            ApiError::internal("submit failed")
-        })?
-        .map_err(reject_or_internal)?
-    };
+        .map_err(reject_or_internal)?;
     // 后台执行器随第一次提交起来（见 `VideoStore::start_worker`）
     state.store.start_worker();
     let status = if submit.newly_queued {
@@ -73,14 +56,14 @@ async fn get_job(
     crate::check_id(&job_id)?;
     let job = state
         .store
-        .job_async(&job_id)
+        .job(&job_id)
         .await
         .map_err(|e| internal_logged("video job lookup failed", e))?
         .ok_or_else(|| ApiError::not_found("no such job"))?;
     // 别人的作业一律 404：不确认它存在，也不泄露它的状态
     let also_uploaded = state
         .store
-        .owns_video_async(&job_id, &caller)
+        .owns_video(&job_id, &caller)
         .await
         .map_err(|e| internal_logged("video ownership lookup failed", e))?;
     // 授权 + 最小响应：属主拿全量；仅因同字节上传（owns_video）放行的协作者
@@ -140,7 +123,7 @@ async fn retry_job(
     crate::check_id(&job_id)?;
     let current = state
         .store
-        .job_async(&job_id)
+        .job(&job_id)
         .await
         .map_err(|e| internal_logged("video job lookup failed", e))?
         .ok_or_else(|| ApiError::not_found("no such job"))?;
@@ -156,7 +139,7 @@ async fn retry_job(
     }
     state
         .store
-        .requeue_job_async(&job_id)
+        .requeue_job(&job_id)
         .await
         .map_err(|e| internal_logged("video job requeue failed", e))?
         .map(Json)
@@ -227,8 +210,8 @@ mod tests {
     use super::*;
     use crate::{CallbackPolicy, VideoPolicy, VideoStore};
 
-    #[test]
-    fn job_view_authorization_and_minimization() {
+    #[tokio::test]
+    async fn job_view_authorization_and_minimization() {
         let dir = std::env::temp_dir().join(format!(
             "wxlike-video-job-view-{}-{}",
             std::process::id(),
@@ -240,6 +223,7 @@ mod tests {
         let store = VideoStore::new(dir.clone()).with_policy(policy);
         let job = store
             .submit_job(b"shared-bytes", "bob", Some("https://hooks.example.com/x"))
+            .await
             .unwrap()
             .job;
 

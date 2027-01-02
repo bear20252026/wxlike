@@ -21,9 +21,9 @@ use std::sync::Arc;
 use wxlike_admin::auth::Role;
 
 /// 只读 app（平台库已由 seed 写好；写它的进程已经退出）。
-fn app_for(db: &std::path::Path, accounts: &std::path::Path) -> Arc<wxlike_admin::App> {
+async fn app_for(db: &std::path::Path, accounts: &std::path::Path) -> Arc<wxlike_admin::App> {
     let read = wxlike_admin::PlatformRead::open(db).unwrap();
-    let store = wxlike_admin::AccountStore::open(accounts).unwrap();
+    let store = wxlike_admin::AccountStore::open(accounts).await.unwrap();
     wxlike_admin::App::assemble(
         read,
         store,
@@ -33,6 +33,7 @@ fn app_for(db: &std::path::Path, accounts: &std::path::Path) -> Arc<wxlike_admin
             "http://127.0.0.1:1".into(),
         ),
     )
+    .await
     .unwrap()
 }
 
@@ -82,7 +83,7 @@ async fn command_id_finds_what_the_agent_actually_wrote() {
     assert_eq!(status, 200);
 
     // adminx 后开：证明它读得到"打开之后才提交"的行（WAL 快照不是开库时冻结的）
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
 
     let (status, hits) = call(
@@ -140,7 +141,7 @@ async fn audit_filters_combine_and_narrow() {
     let db = dir.join("wxlike.db");
     let p = platform(&db);
     let s = seed(&p).await;
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
 
     // 基线：seed 落的审计条数（4 次 register + 4 次手工 + report.create）。
@@ -287,7 +288,7 @@ async fn audit_rejects_bad_parameters_instead_of_returning_empty() {
     let db = dir.join("wxlike.db");
     let p = platform(&db);
     seed(&p).await;
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
 
     // 区间反了：这是用法错误，静默返回空列表会让人以为"没人干过这事"
@@ -350,7 +351,7 @@ async fn audit_sql_injection_shaped_input_stays_inert() {
     let db = dir.join("wxlike.db");
     let p = platform(&db);
     seed(&p).await;
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
     // 值只会进绑定，不会进 SQL 形状
     let nasty = "' OR 1=1 --";
@@ -406,7 +407,7 @@ async fn report_queue_defaults_to_unfinished_and_carries_the_state_machine() {
     p.triage_report(&closed.id, "ops", "看过了").await.unwrap();
     p.close_report(&closed.id, "ops", "已处理").await.unwrap();
 
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
 
     // 默认只看未终结
@@ -483,10 +484,10 @@ async fn overdue_follows_the_configured_sla_not_a_hardcoded_number() {
     for (sla, expect) in [(0u64, true), (365 * 86_400_000, false)] {
         let read = wxlike_admin::PlatformRead::open(&db).unwrap();
         let accounts_db = dir.join(&format!("adminx-{sla}.db"));
-        let store = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
+        let store = wxlike_admin::AccountStore::open(&accounts_db).await.unwrap();
         let mut c = cfg(db.clone(), accounts_db.clone(), "http://127.0.0.1:1".into());
         c.report_sla_ms = sla;
-        let app = wxlike_admin::App::assemble(read, store, c).unwrap();
+        let app = wxlike_admin::App::assemble(read, store, c).await.unwrap();
         let (_, queue) = call(
             &app.router(),
             req("GET", "/api/reports", None, Some(ADMIN_TOKEN)),
@@ -520,7 +521,7 @@ async fn report_detail_validates_its_id_and_404s_cleanly() {
     let db = dir.join("wxlike.db");
     let p = platform(&db);
     let s = seed(&p).await;
-    let app = app_for(&db, &dir.join("adminx.db"));
+    let app = app_for(&db, &dir.join("adminx.db")).await;
     let router = app.router();
 
     let (status, _) = call(
@@ -564,18 +565,19 @@ async fn session_token_can_read_the_search_surface_too() {
     let db = dir.join("wxlike.db");
     let p = platform(&db);
     seed(&p).await;
-    let app = app_for(&db, &dir.join("adminx.db"));
-    let token = login(&app, "auditor", Role::Viewer);
+    let app = app_for(&db, &dir.join("adminx.db")).await;
+    let token = login(&app, "auditor", Role::Viewer).await;
     let router = app.router();
     for path in ["/api/audit?command=msg.send", "/api/reports", "/api/oplog"] {
         let (status, _) = call(&router, req("GET", path, None, Some(&token))).await;
         assert_eq!(status, StatusCode::OK, "{path}");
     }
     // 过期会话读不了：用 ttl=0 再造一个
-    app.accounts().add("shorty", PW, Role::Viewer).unwrap();
+    app.accounts().add("shorty", PW, Role::Viewer).await.unwrap();
     let (_, expired) = app
         .accounts()
         .login("shorty", PW, None, 0, "")
+        .await
         .expect("ttl=0 也该发得出会话，只是立刻过期");
     let (status, _) = call(&router, req("GET", "/api/stats", None, Some(&expired))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "过期会话必须重新登录");

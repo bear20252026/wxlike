@@ -29,7 +29,7 @@ async fn poll_until_done(store: &VideoStore, job_id: &str, rounds: u32) -> Job {
     for _ in 0..rounds {
         // 自己驱动轮次，不等后台 worker：这样断言的是"这一轮之后作业到哪一步"
         store.run_worker_round().await.unwrap();
-        let job = store.job(job_id).unwrap().unwrap();
+        let job = store.job(job_id).await.unwrap().unwrap();
         if matches!(job.state, JobState::Succeeded | JobState::Failed) {
             return job;
         }
@@ -53,6 +53,7 @@ async fn submitted_job_transcodes_becomes_playable_and_calls_back() {
     let submit = st
         .store
         .submit_job(&sample, "tester", Some(url.as_str()))
+        .await
         .unwrap();
     assert!(submit.newly_queued);
     assert_eq!(submit.job.state, JobState::Pending);
@@ -100,7 +101,7 @@ async fn submitted_job_transcodes_becomes_playable_and_calls_back() {
 
     // 回调：作业成功后 worker 的一轮把结果 POST 出去
     st.store.run_worker_round().await.unwrap();
-    let delivered = st.store.job(&job_id).unwrap().unwrap();
+    let delivered = st.store.job(&job_id).await.unwrap().unwrap();
     assert_eq!(delivered.callback_state, CallbackState::Delivered);
     let logged = sink.lock().unwrap().join("\n");
     assert!(logged.starts_with("POST /cb"), "{logged}");
@@ -114,7 +115,7 @@ async fn submitted_job_transcodes_becomes_playable_and_calls_back() {
     );
 
     // 同一份字节再提交：直接可播，不再转一遍
-    let again = st.store.submit_job(&sample, "tester", None).unwrap();
+    let again = st.store.submit_job(&sample, "tester", None).await.unwrap();
     assert!(!again.newly_queued);
     assert_eq!(again.job.state, JobState::Succeeded);
     assert_eq!(again.job.result.as_ref(), Some(&result));
@@ -128,6 +129,7 @@ async fn garbage_upload_fails_with_a_readable_error_and_can_be_retried() {
     let job = st
         .store
         .submit_job(b"this is not a video", "tester", None)
+        .await
         .unwrap()
         .job;
 
@@ -138,9 +140,9 @@ async fn garbage_upload_fails_with_a_readable_error_and_can_be_retried() {
             break;
         }
         // 退避：把作业的到点时间拉到"未来"，不等真时间
-        let due = st.store.due_jobs(i64::MAX, 4).unwrap();
+        let due = st.store.due_jobs(i64::MAX, 4).await.unwrap();
         if let Some(next) = due.first() {
-            last = st.store.job(&next.job_id).unwrap().unwrap();
+            last = st.store.job(&next.job_id).await.unwrap().unwrap();
         }
     }
     assert_eq!(last.state, JobState::Failed, "{last:?}");
@@ -155,7 +157,7 @@ async fn garbage_upload_fails_with_a_readable_error_and_can_be_retried() {
     );
     // 终态保留源字节，人工重试不需要客户端重传
     assert!(st.store.pending_dir(&job.job_id).join("source").is_file());
-    let requeued = st.store.requeue_job(&job.job_id).unwrap().unwrap();
+    let requeued = st.store.requeue_job(&job.job_id).await.unwrap().unwrap();
     assert_eq!(requeued.state, JobState::Pending);
     assert_eq!(requeued.attempts, 0);
 }
@@ -170,7 +172,7 @@ async fn job_result_and_sync_upload_agree_on_every_field() {
 
     // 同一条字节：同步上传（老路径）与作业（新路径）必须给出完全一致的引用
     let uploaded: Ingested = st.store.ingest(&sample).await.unwrap();
-    let submit = st.store.submit_job(&sample, "tester", None).unwrap();
+    let submit = st.store.submit_job(&sample, "tester", None).await.unwrap();
     let job = poll_until_done(&st.store, &submit.job.job_id, 10).await;
     assert_eq!(job.state, JobState::Succeeded);
     assert_eq!(

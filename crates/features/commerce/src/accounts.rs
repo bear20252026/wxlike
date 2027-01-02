@@ -3,7 +3,7 @@
 //! 余额永远由不可变分录与冻结锁额导出，没有可直接改写的余额列。沙箱
 //! 注资走"外部世界 → 钱包"的复式分录，只在虚拟资金模式下开放。
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 use wxlike_ledger::{Currency, Money, PostingLine, PostingRequest, StatementPage};
 
 use crate::error::{CommerceError, Result};
@@ -40,17 +40,6 @@ impl WalletBalance {
 }
 
 impl Commerce {
-    /// 幂等建用户钱包（同一事务内调用）。
-    pub(crate) fn ensure_wallet_conn(
-        &self,
-        conn: &Connection,
-        owner: &str,
-        currency: Currency,
-        now: i64,
-    ) -> Result<String> {
-        store::ensure_wallet(conn, owner, currency, self.config.fund_class, now)
-    }
-
     /// 查询余额；不存在的钱包视为 0，但不会隐式开户。
     ///
     /// # Errors
@@ -61,23 +50,25 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.wallet_balance(&name, currency).await;
         }
-        let conn = self.lock();
-        let total = match wxlike_ledger::load_account(&conn, &name) {
-            Ok(Some(_)) => wxlike_ledger::balance_minor(&conn, &name)?,
-            Ok(None) => 0,
-            Err(error) => return Err(error.into()),
-        };
-        let locked = if total == 0 {
-            0
-        } else {
-            wxlike_ledger::locked_minor(&conn, &name)?
-        };
-        Ok(WalletBalance {
-            currency,
-            total_minor: total,
-            locked_minor: locked,
-            available_minor: total - locked,
+        self.with_sqlite(move |conn| {
+            let total = match wxlike_ledger::load_account(conn, &name) {
+                Ok(Some(_)) => wxlike_ledger::balance_minor(conn, &name)?,
+                Ok(None) => 0,
+                Err(error) => return Err(error.into()),
+            };
+            let locked = if total == 0 {
+                0
+            } else {
+                wxlike_ledger::locked_minor(conn, &name)?
+            };
+            Ok(WalletBalance {
+                currency,
+                total_minor: total,
+                locked_minor: locked,
+                available_minor: total - locked,
+            })
         })
+        .await
     }
 
     /// 钱包流水（按分录 ID 升序分页）。
@@ -96,16 +87,18 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.wallet_statement(&name, currency, cursor, limit).await;
         }
-        let conn = self.lock();
-        if wxlike_ledger::load_account(&conn, &name)?.is_none() {
-            return Ok(StatementPage {
-                items: Vec::new(),
-                next_cursor: None,
-                has_more: false,
-                currency,
-            });
-        }
-        wxlike_ledger::statement_in(&conn, &name, cursor, limit).map_err(Into::into)
+        self.with_sqlite(move |conn| {
+            if wxlike_ledger::load_account(conn, &name)?.is_none() {
+                return Ok(StatementPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    has_more: false,
+                    currency,
+                });
+            }
+            wxlike_ledger::statement_in(conn, &name, cursor, limit).map_err(Into::into)
+        })
+        .await
     }
 
     /// 沙箱注资：仅虚拟资金 + 沙箱供应商可用。
@@ -127,7 +120,6 @@ impl Commerce {
         store::validate_key(business_key)?;
         store::check_limit(amount, self.config.max_payment_minor)?;
         let now = self.now();
-        let provider = self.provider_name();
         if let Some(pg) = &self.pg {
             return pg
                 .sandbox_credit(
@@ -140,36 +132,41 @@ impl Commerce {
                 )
                 .await;
         }
+        let owner = owner.to_string();
+        let business_key = business_key.to_string();
         let key = format!("grant:{owner}:{business_key}");
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let wallet = self.ensure_wallet_conn(&tx, owner, amount.currency(), now)?;
-        let external = store::ensure_external(
-            &tx,
-            provider,
-            amount.currency(),
-            self.config.fund_class,
-            now,
-        )?;
-        let req = PostingRequest::new(
-            key,
-            "wallet.grant",
-            amount.currency(),
-            vec![
-                PostingLine::debit(external, amount.minor()),
-                PostingLine::credit(wallet.clone(), amount.minor()),
-            ],
-        )
-        .with_memo("sandbox credit");
-        wxlike_ledger::post_in(&tx, &req, now)?;
-        let total = wxlike_ledger::balance_minor(&tx, &wallet)?;
-        let locked = wxlike_ledger::locked_minor(&tx, &wallet)?;
-        tx.commit()?;
-        Ok(WalletBalance {
-            currency: amount.currency(),
-            total_minor: total,
-            locked_minor: locked,
-            available_minor: total - locked,
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let wallet = store::ensure_wallet(&tx, &owner, amount.currency(), ctx.fund_class, now)?;
+            let external = store::ensure_external(
+                &tx,
+                ctx.provider,
+                amount.currency(),
+                ctx.fund_class,
+                now,
+            )?;
+            let req = PostingRequest::new(
+                key,
+                "wallet.grant",
+                amount.currency(),
+                vec![
+                    PostingLine::debit(external, amount.minor()),
+                    PostingLine::credit(wallet.clone(), amount.minor()),
+                ],
+            )
+            .with_memo("sandbox credit");
+            wxlike_ledger::post_in(&tx, &req, now)?;
+            let total = wxlike_ledger::balance_minor(&tx, &wallet)?;
+            let locked = wxlike_ledger::locked_minor(&tx, &wallet)?;
+            tx.commit()?;
+            Ok(WalletBalance {
+                currency: amount.currency(),
+                total_minor: total,
+                locked_minor: locked,
+                available_minor: total - locked,
+            })
         })
+        .await
     }
 }

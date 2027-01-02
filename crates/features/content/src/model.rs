@@ -39,13 +39,14 @@ pub trait RelationGraph: Send + Sync {
 }
 
 /// 媒体/转码端口（G04 上传与 video_refs 转码状态）。
+#[async_trait]
 pub trait MediaGate: Send + Sync {
     /// 媒体是否本人上传（防引用他人对象）。
-    fn owns_uploaded(&self, user: &str, media_id: &str) -> bool;
+    async fn owns_uploaded(&self, user: &str, media_id: &str) -> bool;
     /// 视频媒体是否转码 succeeded（视频发布唯一门禁）。
-    fn transcode_succeeded(&self, media_id: &str) -> bool;
+    async fn transcode_succeeded(&self, media_id: &str) -> bool;
     /// 图片媒体是否本人上传（状态背景/朋友圈相册）。
-    fn image_owned(&self, user: &str, media_id: &str) -> bool;
+    async fn image_owned(&self, user: &str, media_id: &str) -> bool;
 }
 
 /// 服务端时钟（到期/窗口一律以它为准）。
@@ -100,14 +101,15 @@ impl RelationGraph for DenyRelations {
 
 /// 默认媒体闸：全部拒绝（G04 未接入时发布/背景一律不放行）。
 pub struct DenyMedia;
+#[async_trait]
 impl MediaGate for DenyMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         false
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
 }

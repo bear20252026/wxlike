@@ -43,7 +43,7 @@ impl SessionResolver for AdminAccountSessions {
                 audience: Audience::Admin,
             }));
         }
-        match self.accounts.session(token) {
+        match self.accounts.session(token).await {
             Ok(Some(session)) => Ok(Some(SessionInfo {
                 user_id: session.account_id,
                 audience: Audience::Admin,

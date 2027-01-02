@@ -146,8 +146,10 @@ pub fn pg_stack_blockers() -> &'static [&'static str] {
          消息信箱端口已补齐 MessageStorePort::{sender_of, reset_member_snapshot, sync_plan, \
          conversation_prefs}，platform 不再保留具体 SQLite 句柄或过渡注入接口；\
          2026-12-26 本机真实 PostgreSQL 14 已完成物理恢复、PITR、流复制主备切换、\
-         逻辑回滚与停写窗口演练，但生产拓扑/生产备份窗口尚未签收，且 platform/server \
-         的同步 .block_on/spawn_blocking 桥尚未迁移为原生 async，故 PG 仍不能作为生产唯一库",
+         逻辑回滚与停写窗口演练，但生产拓扑/生产备份窗口尚未签收；platform/server \
+         请求路径已迁到原生 async 存储端口（旧同步 .block_on/spawn_blocking 桥已删除，\
+         仅保留组合根启动/schema 守卫的 startup_block_on 与 MCP stdio 同步入口等显式边界），\
+         故 PG 仍不能作为生产唯一库",
     ]
 }
 

@@ -265,20 +265,22 @@ pub const STICKER_MAX_PER_PACK: usize = 100;
 ///
 /// 真实实现由 G04 媒体域在服务端挂载层注入（查 `media`/`video_refs` 表）；
 /// 未注入时默认 [`DenyMedia`]——**拒绝**而非放行，避免引用他人媒体。
+#[async_trait]
 pub trait MediaAuthority: Send + Sync {
     /// 该 media 是否为 `user` 本人上传的图片。
-    fn owns_image(&self, user: &str, media_id: &str) -> bool;
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool;
     /// 媒体字节数（用于 5MiB 上限）；查不到返回 `None`。
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64>;
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64>;
 }
 
 /// 默认拒绝所有媒体引用（G04 未接入时的诚实降级）。
 pub struct DenyMedia;
+#[async_trait]
 impl MediaAuthority for DenyMedia {
-    fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
         false
     }
-    fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         None
     }
 }
@@ -289,11 +291,12 @@ pub struct InMemoryMedia {
     pub owned: std::collections::HashMap<String, String>,
     pub sizes: std::collections::HashMap<String, u64>,
 }
+#[async_trait]
 impl MediaAuthority for InMemoryMedia {
-    fn owns_image(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool {
         self.owned.get(media_id).map(String::as_str) == Some(user)
     }
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
         self.sizes.get(media_id).copied()
     }
 }

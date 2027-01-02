@@ -178,8 +178,11 @@ impl SharedPg {
         &self.pool
     }
 
-    /// Drive a sqlx future on the shared dedicated runtime.
-    pub fn block_on<F>(&self, future: F) -> F::Output
+    /// Startup/sync-API-only bridge: drive one sqlx future on the shared
+    /// dedicated runtime during composition-root startup or a synchronous
+    /// health probe. Request paths must use native `.await` on the pool, never
+    /// this method.
+    pub fn startup_block_on<F>(&self, future: F) -> F::Output
     where
         F: Future + Send,
         F::Output: Send,
@@ -187,8 +190,15 @@ impl SharedPg {
         block_on_dedicated(&self.runtime, future)
     }
 
+    /// Runtime handle for spawn-only cleanup (e.g. returning pooled
+    /// connections from synchronous `Drop` without blocking any thread).
+    #[must_use]
+    pub fn handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
     pub fn health(&self) -> Result<(), sqlx::Error> {
-        self.block_on(async {
+        self.startup_block_on(async {
             sqlx::query("SELECT 1")
                 .execute(&self.pool)
                 .await

@@ -23,7 +23,7 @@ pub(super) async fn list_merchants(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    read_role(&app, &incoming, Resource::Merchant, &t)?;
+    read_role(&app, &incoming, Resource::Merchant, &t).await?;
     let merchants = app.g14().commerce.merchants().await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
@@ -44,7 +44,7 @@ pub(super) async fn list_cards(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    read_role(&app, &incoming, Resource::Merchant, &t)?;
+    read_role(&app, &incoming, Resource::Merchant, &t).await?;
     let merchant_id = qstr(&q, "merchant_id");
     let cards = app.g14().commerce.cards(merchant_id.as_deref()).await?;
     Ok(Json(serde_json::json!({
@@ -60,7 +60,7 @@ pub(super) async fn list_orders(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let role = read_role(&app, &incoming, Resource::Order, &t)?;
+    let role = read_role(&app, &incoming, Resource::Order, &t).await?;
     let scope = scope_of(&q, role)?;
     let filter = OrderFilter {
         merchant_id: qstr(&q, "merchant_id"),
@@ -84,7 +84,7 @@ pub(super) async fn export_orders(
     // #669 HIGH #2：导出含个人信息（ExportPii），必须与其他 g14 写入口走同一
     // 鉴权守卫：静态令牌拒绝、限流、session.mfa、RBAC、以及绑定当前会话的
     // step-up（require_session）。旧实现只用 actor_of 取身份，跳过了这整道闸。
-    let caller = write_caller(&app, &incoming, Resource::Order, Action::ExportPii, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Order, Action::ExportPii, &t).await?;
     let scope = scope_of(&q, caller.session.role)?;
     let filter = OrderFilter {
         merchant_id: qstr(&q, "merchant_id"),
@@ -117,7 +117,7 @@ pub(super) async fn request_refund(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let caller = write_caller(&app, &incoming, Resource::Order, Action::Write, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Order, Action::Write, &t).await?;
     let refund = app
         .g14()
         .commerce
@@ -143,7 +143,7 @@ pub(super) async fn list_refunds(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    read_role(&app, &incoming, Resource::Order, &t)?;
+    read_role(&app, &incoming, Resource::Order, &t).await?;
     let refunds = app.g14().commerce.refunds().await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
@@ -159,7 +159,7 @@ pub(super) async fn approve_refund(
     let trace = new_trace();
     let commerce = app.g14().commerce.clone();
     let t = trace.clone();
-    let caller = write_caller(&app, &incoming, Resource::Order, Action::ApproveMoney, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Order, Action::ApproveMoney, &t).await?;
     let refund = commerce
         .approve_refund(
             &caller.session.actor,
@@ -181,7 +181,7 @@ pub(super) async fn list_recon(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    read_role(&app, &incoming, Resource::Recon, &t)?;
+    read_role(&app, &incoming, Resource::Recon, &t).await?;
     let batch = qstr(&q, "batch");
     let diffs = app.g14().commerce.diffs(batch.as_deref()).await?;
     Ok(Json(serde_json::json!({
@@ -197,7 +197,7 @@ pub(super) async fn resolve_recon(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let caller = write_caller(&app, &incoming, Resource::Recon, Action::ApproveMoney, &t)?;
+    let caller = write_caller(&app, &incoming, Resource::Recon, Action::ApproveMoney, &t).await?;
     let diff = app
         .g14()
         .commerce

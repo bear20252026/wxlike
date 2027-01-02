@@ -197,15 +197,15 @@ impl PostgresPool {
 
     /// 启动期专用：在共享专属 runtime 上驱动一个 sqlx future。
     ///
-    /// 仅用于打开连接时的探活 / schema 守卫 / 启动 DDL（这些发生在组合根的
-    /// 同步装配阶段，不在 async 请求上下文里）；业务请求路径一律走端口原生
-    /// `.await`，不经此桥。
+    /// 明确收窄：只允许组合根同步装配阶段的连接探活 / schema 守卫 / DDL
+    /// 脚本调用。任何 async handler、仓储方法或业务请求路径一律走端口原生
+    /// `.await`，不得经过此桥。
     fn startup_block_on<F>(&self, future: F) -> F::Output
     where
         F: Future + Send,
         F::Output: Send,
     {
-        self.inner.block_on(future)
+        self.inner.startup_block_on(future)
     }
 
     pub fn health(&self) -> Result<()> {

@@ -28,7 +28,7 @@ impl FavoriteRevokePort for NoopFavoriteRevoke {}
 
 impl Content {
     /// 发布朋友圈。
-    pub fn moment_publish(&self, viewer: &str, p: &Value) -> Result<Value> {
+    pub async fn moment_publish(&self, viewer: &str, p: &Value) -> Result<Value> {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
         validate_moment_text(text)?;
         let (visibility, audience_group) = parse_visibility(p)?;
@@ -44,19 +44,40 @@ impl Content {
                 "朋友圈正文与媒体不能同时为空".into(),
             ));
         }
-        self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸")?;
+        self.assert_media_owned(viewer, &media_ids, "媒体必须是本人上传且已通过上传闸").await?;
 
         let now = self.now();
-        let mut conn = self.lock();
-        let tx = conn.transaction()?;
         let draft_id = p.get("draft_id").and_then(Value::as_str);
-        let (moment_id, idempotent) = insert_published_moment(
-            &tx,
+        self.moment_publish_tx(
             viewer,
             text,
             &visibility,
             &audience_group,
             &media_ids,
+            now,
+            draft_id,
+        )
+    }
+
+    fn moment_publish_tx(
+        &self,
+        viewer: &str,
+        text: &str,
+        visibility: &str,
+        audience_group: &str,
+        media_ids: &[String],
+        now: i64,
+        draft_id: Option<&str>,
+    ) -> Result<Value> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let (moment_id, idempotent) = insert_published_moment(
+            &tx,
+            viewer,
+            text,
+            visibility,
+            audience_group,
+            media_ids,
             now,
             draft_id,
         )?;
@@ -75,11 +96,11 @@ impl Content {
     }
 
     /// 保存草稿（允许空内容，但 media 必须已存在）。
-    pub fn moment_draft_save(&self, viewer: &str, p: &Value) -> Result<Value> {
+    pub async fn moment_draft_save(&self, viewer: &str, p: &Value) -> Result<Value> {
         let text = p.get("text").and_then(Value::as_str).unwrap_or("");
         let (visibility, audience_group) = parse_visibility(p)?;
         let media_ids = parse_media_ids(p)?;
-        self.assert_media_owned(viewer, &media_ids, "草稿媒体必须是本人上传")?;
+        self.assert_media_owned(viewer, &media_ids, "草稿媒体必须是本人上传").await?;
         let now = self.now();
         let id = p
             .get("draft_id")
@@ -400,9 +421,9 @@ impl Content {
     }
 
     /// 校验一批媒体均为 viewer 本人上传（发布与草稿共用，错误文案按场景区分）。
-    fn assert_media_owned(&self, viewer: &str, media_ids: &[String], denied: &str) -> Result<()> {
+    async fn assert_media_owned(&self, viewer: &str, media_ids: &[String], denied: &str) -> Result<()> {
         for mid in media_ids {
-            if !self.media.owns_uploaded(viewer, mid) {
+            if !self.media.owns_uploaded(viewer, mid).await {
                 return Err(ContentError::Forbidden(denied.to_string()));
             }
         }
@@ -700,17 +721,19 @@ mod security_tests {
     use super::*;
 
     /// #654 HIGH content IDOR：草稿覆盖必须限定 author_id，他人 draft_id 不可被覆盖。
-    #[test]
-    fn draft_save_cannot_overwrite_other_users_draft() {
+    #[tokio::test]
+    async fn draft_save_cannot_overwrite_other_users_draft() {
         let content = Content::in_memory().unwrap();
         let alice = content
             .moment_draft_save("alice", &json!({"text": "alice 草稿"}))
+            .await
             .unwrap();
         let draft_id = alice["draft_id"].as_str().unwrap().to_string();
 
         // bob 传入 alice 的 draft_id 尝试覆盖：UPSERT 的 author_id 守卫使影响 0 行 → 报错。
         let cross =
-            content.moment_draft_save("bob", &json!({"text": "bob 篡改", "draft_id": draft_id}));
+            content.moment_draft_save("bob", &json!({"text": "bob 篡改", "draft_id": draft_id}))
+                .await;
         assert!(cross.is_err(), "跨用户覆盖草稿必须拒绝");
 
         // 原草稿属主与内容未被篡改。
@@ -731,6 +754,7 @@ mod security_tests {
                 "alice",
                 &json!({"text": "alice 改稿", "draft_id": draft_id}),
             )
+            .await
             .unwrap();
         assert_eq!(updated["draft_id"].as_str(), Some(draft_id.as_str()));
         let text: String = content

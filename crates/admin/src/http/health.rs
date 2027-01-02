@@ -29,7 +29,7 @@ pub(super) async fn health(State(app): State<Shared>) -> Response {
         Ok(v) => v,
         Err(err) => vec![format!("<查询失败: {err}>")],
     };
-    let accounts_present = app.accounts.has_any_account().unwrap_or(false);
+    let accounts_present = app.accounts.has_any_account().await.unwrap_or(false);
     let body = Health {
         ok: missing.is_empty(),
         version: env!("CARGO_PKG_VERSION"),

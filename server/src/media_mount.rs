@@ -49,6 +49,7 @@ use wxlike_platform::{
     AvatarAsset, ConversationAccess, MediaAssetError, MediaAssetPort, PlatformState,
 };
 
+
 use crate::mount_common::{err_response, parse_json};
 use crate::platform_sessions::PlatformSessions;
 
@@ -120,8 +121,9 @@ impl PlatformMediaAssets {
     }
 }
 
+#[async_trait]
 impl MediaAssetPort for PlatformMediaAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         owner: &str,
         object_id: &str,
@@ -129,6 +131,7 @@ impl MediaAssetPort for PlatformMediaAssets {
     ) -> Result<AvatarAsset, MediaAssetError> {
         self.media
             .verify_owned_object(owner, object_id, require_image)
+            .await
             .map(|(object_id, mime, size)| AvatarAsset {
                 object_id,
                 mime,
@@ -137,9 +140,10 @@ impl MediaAssetPort for PlatformMediaAssets {
             .map_err(Self::map_error)
     }
 
-    fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+    async fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
         self.media
             .verify_avatar_object(owner, object_id)
+            .await
             .map(|(object_id, mime, size)| AvatarAsset {
                 object_id,
                 mime,
@@ -148,14 +152,15 @@ impl MediaAssetPort for PlatformMediaAssets {
             .map_err(Self::map_error)
     }
 
-    fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, key: &str, bytes: &[u8]) -> Result<u64, MediaAssetError> {
         self.media
             .put_server_artifact(key, bytes)
+            .await
             .map_err(Self::map_error)
     }
 
-    fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
-        self.media.get_server_artifact(key).map_err(Self::map_error)
+    async fn get_artifact(&self, key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+        self.media.get_server_artifact(key).await.map_err(Self::map_error)
     }
 }
 
@@ -174,7 +179,7 @@ impl MediaAssetPort for PlatformMediaAssets {
 /// 留在组合根**，与 `spawn_redpacket_sweeper` / `spawn_reconciler` 同一个口径
 /// （见 `server/src/lib.rs`）。不把句柄交出去是为了避免这里偷偷常驻一条任务：
 /// 本仓对"裸 `mem::forget` 起的常驻"是有记录的（M-11 补的就是停机钩子）。
-pub fn assemble(
+pub async fn assemble(
     platform: &PlatformState,
     db_path: Option<&str>,
 ) -> anyhow::Result<(Router, Arc<MediaService>)> {
@@ -191,8 +196,8 @@ pub fn assemble(
     let config = MediaConfig::new(object_root(db_path)).with_signing_key(secret.as_bytes());
     let audience: Arc<dyn AudiencePort> = Arc::new(PlatformAudience::new(platform.clone()));
     let service = Arc::new(match platform.postgres_pool() {
-        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience)?,
-        None => MediaService::open(config, db_path, audience)?,
+        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience).await?,
+        None => MediaService::open(config, db_path, audience).await?,
     });
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     // #683：platform 域的头像校验 / 账号导出产物经端口接到同一个 MediaService
@@ -405,23 +410,20 @@ async fn upload_part(
     let media = state.media.clone();
     let parts_map = state.parts.clone();
     let id = upload_id.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        upload_part_blocking(UploadPartInput {
-            media: &media,
-            parts: &parts_map,
-            upload_id: &id,
-            actor: &actor,
-            part_no,
-            total,
-            bytes: &bytes,
-            sha256: sha256.as_deref(),
-        })
+    let ran = upload_part_inner(UploadPartInput {
+        media: &media,
+        parts: &parts_map,
+        upload_id: &id,
+        actor: &actor,
+        part_no,
+        total,
+        bytes: &bytes,
+        sha256: sha256.as_deref(),
     })
     .await;
     match ran {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err(r)) => r,
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(r) => r,
     }
 }
 
@@ -438,7 +440,7 @@ struct UploadPartInput<'a> {
     sha256: Option<&'a str>,
 }
 
-fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
+async fn upload_part_inner(input: UploadPartInput<'_>) -> Result<Value, Response> {
     let UploadPartInput {
         media,
         parts,
@@ -450,7 +452,7 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
         sha256,
     } = input;
     // 权威归属校验：media 服务按 owner 过滤；foreign/missing 均报 NotFound。
-    let status = match media.upload_status(actor, upload_id) {
+    let status = match media.upload_status(actor, upload_id).await {
         Ok(s) => s,
         Err(MediaError::NotFound) => {
             // MediaService::upload_status 已按 owner 过滤：他人/不存在的上传会话统一
@@ -480,7 +482,7 @@ fn upload_part_blocking(input: UploadPartInput<'_>) -> Result<Value, Response> {
         offset
     };
 
-    let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256) {
+    let progress = match media.upload_chunk(actor, upload_id, offset, bytes, sha256).await {
         Ok(p) => p,
         Err(e) => return Err(media_part_error(e)),
     };
@@ -527,8 +529,8 @@ async fn complete_parts(
     let media = state.media.clone();
     let parts = state.parts.clone();
     let id = upload_id.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        match media.upload_complete(&actor, &id, digest.as_deref()) {
+    let ran = async {
+        match media.upload_complete(&actor, &id, digest.as_deref()).await {
             Ok(done) => {
                 // 完成即释放该 upload_id 的整个进程内 parts 会话（外层条目连同 parts）。
                 remove_completed_session(&parts, &id);
@@ -559,12 +561,11 @@ async fn complete_parts(
             )),
             Err(_) => Err(err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL")),
         }
-    })
+    }
     .await;
     match ran {
-        Ok(Ok(v)) => (StatusCode::OK, Json(v)).into_response(),
-        Ok(Err(r)) => r,
-        Err(_) => err_response(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(r) => r,
     }
 }
 
@@ -769,7 +770,7 @@ mod tests {
     #[tokio::test]
     async fn mounted_router_gates_anonymous_and_serves_the_session_owner() {
         let platform = platform();
-        let (app, _service) = assemble(&platform, None).unwrap();
+        let (app, _service) = assemble(&platform, None).await.unwrap();
         let user_id = platform.register("mounted", "pw").await.unwrap();
         let token = platform
             .create_session(&user_id, TEST_TTL_MS)
@@ -829,7 +830,7 @@ mod tests {
     #[tokio::test]
     async fn parts_routes_default_deny_without_valid_session() {
         let platform = platform();
-        let (app, _service) = assemble(&platform, None).unwrap();
+        let (app, _service) = assemble(&platform, None).await.unwrap();
         let user_id = platform.register("parts", "pw").await.unwrap();
         let token = platform
             .create_session(&user_id, TEST_TTL_MS)
@@ -913,6 +914,7 @@ mod tests {
         .shared();
         assert_eq!(weak.options().media_signing_key, "abc", "非空即原样保留");
         let err = assemble(&weak, None)
+            .await
             .map(|(router, _service)| router)
             .expect_err("3 字节密钥不该装出 media 域");
         assert!(
@@ -933,6 +935,6 @@ mod tests {
             empty.options().media_signing_key.len(),
             MIN_SECRET_BYTES * 2
         );
-        assert!(assemble(&empty, None).is_ok());
+        assert!(assemble(&empty, None).await.is_ok());
     }
 }

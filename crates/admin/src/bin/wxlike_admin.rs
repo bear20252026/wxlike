@@ -69,24 +69,24 @@ fn print_help() {
 
 /// 子命令一律先解析配置（`--check` 之外不猜默认令牌，所以 account 也要带
 /// `WXLIKE_ADMIN_TOKEN`：同一份"必须显式配置"的纪律）。
-fn account_command(args: &[String]) -> anyhow::Result<()> {
+async fn account_command(args: &[String]) -> anyhow::Result<()> {
     let Some(action) = args.first().map(|s| s.as_str()) else {
         anyhow::bail!("account 后面要跟动作：add | list | passwd | disable | enable | totp-init | totp-confirm");
     };
     let cfg = Config::from_env()?;
     if action == "list" {
-        return list_accounts(&cfg);
+        return list_accounts(&cfg).await;
     }
     let name = flag(&args[1..], "--name")
         .ok_or_else(|| anyhow::anyhow!("account {action} 需要 --name <账号名>"))?;
-    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db)?;
-    run_account_action(action, &store, &name, args)
+    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).await?;
+    run_account_action(action, &store, &name, args).await
 }
 
 /// `account list`：空表要明确说"写操作不可用"，不是静默的空输出。
-fn list_accounts(cfg: &Config) -> anyhow::Result<()> {
-    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db)?;
-    let rows = store.list()?;
+async fn list_accounts(cfg: &Config) -> anyhow::Result<()> {
+    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).await?;
+    let rows = store.list().await?;
     if rows.is_empty() {
         println!(
             "{} 里还没有账号：任何写操作都不可用",
@@ -112,7 +112,7 @@ fn list_accounts(cfg: &Config) -> anyhow::Result<()> {
 }
 
 /// 除 `list` 外的六个动作；每个都只动一个账号。
-fn run_account_action(
+async fn run_account_action(
     action: &str,
     store: &wxlike_admin::AccountStore,
     name: &str,
@@ -125,7 +125,7 @@ fn run_account_action(
                 anyhow::anyhow!("角色 {role:?} 不认识（viewer | moderator | superadmin）")
             })?;
             let pw = new_password_from_env()?;
-            let acc = store.add(name, &pw, role)?;
+            let acc = store.add(name, &pw, role).await?;
             println!(
                 "已创建 {}（角色 {}）。接下来：\n  1) account totp-init --name {}\n  2) account totp-confirm --name {} --code <6 位码>\n  没开 MFA 的账号只能读，任何写操作都会被拒。",
                 acc.name, acc.role.as_str(), acc.name, acc.name
@@ -133,27 +133,27 @@ fn run_account_action(
         }
         "passwd" => {
             let pw = new_password_from_env()?;
-            let acc = store.set_password(name, &pw)?;
+            let acc = store.set_password(name, &pw).await?;
             println!("已更新 {} 的口令，并且吊销了它的全部会话", acc.name);
         }
         "disable" => {
-            let acc = store.set_disabled(name, true)?;
-            let revoked = store.revoke_sessions(&acc.id)?;
+            let acc = store.set_disabled(name, true).await?;
+            let revoked = store.revoke_sessions(&acc.id).await?;
             println!("已停用 {}（吊销 {revoked} 个会话）", acc.name);
         }
         "enable" => {
-            let acc = store.set_disabled(name, false)?;
+            let acc = store.set_disabled(name, false).await?;
             println!("已启用 {}", acc.name);
         }
         "totp-init" => {
-            let secret = store.totp_enroll(name)?;
+            let secret = store.totp_enroll(name).await?;
             println!("把下面这个密钥录进验证器 App（只打印这一次）：\n  {secret}\n  otpauth://totp/wxlike-admin:{name}?secret={secret}&issuer=wxlike-admin");
             println!("录好后执行：account totp-confirm --name {name} --code <当前码>");
         }
         "totp-confirm" => {
             let code = flag(&args[1..], "--code")
                 .ok_or_else(|| anyhow::anyhow!("totp-confirm 需要 --code <6 位动态码>"))?;
-            store.totp_confirm(name, &code)?;
+            store.totp_confirm(name, &code).await?;
             println!("{name} 的 MFA 已激活。重新登录（带码）才会拿到可写的会话。");
         }
         other => anyhow::bail!("未知子命令 account {other}"),
@@ -219,7 +219,7 @@ async fn shutdown_signal() {
 }
 
 async fn run(cfg: Config) -> anyhow::Result<()> {
-    let app = wxlike_admin::App::open(&cfg)?;
+    let app = wxlike_admin::App::open(&cfg).await?;
     let missing = app.read().missing_tables().await?;
     if !missing.is_empty() {
         anyhow::bail!(
@@ -227,7 +227,7 @@ async fn run(cfg: Config) -> anyhow::Result<()> {
              请先用同版本的 wxlike-server 打开过一次这个库，或检查 WXLIKE_DB 是否指错。"
         );
     }
-    if !app.accounts().has_any_account()? {
+    if !app.accounts().has_any_account().await? {
         eprintln!(
             "[adminx] 提示：{} 里还没有管理员账号，写面不可用（读面正常）。\n  \
              建号：WXLIKE_ADMIN_NEW_PASSWORD=… wxlike-admin account add --name ops --role superadmin",
@@ -270,7 +270,7 @@ fn init_tracing() {
 }
 
 /// 不需要读配置的子命令；`None` = 继续走服务器启动。
-fn early_command(args: &[String]) -> Option<ExitCode> {
+async fn early_command(args: &[String]) -> Option<ExitCode> {
     match args.first().map(|s| s.as_str()) {
         Some("--help") | Some("-h") | Some("help") => {
             print_help();
@@ -282,7 +282,7 @@ fn early_command(args: &[String]) -> Option<ExitCode> {
             Some(ExitCode::SUCCESS)
         }
         Some("account") => {
-            if let Err(err) = account_command(&args[1..]) {
+            if let Err(err) = account_command(&args[1..]).await {
                 return Some(die(&format!("account 子命令失败: {err:#}")));
             }
             Some(ExitCode::SUCCESS)
@@ -302,7 +302,7 @@ async fn check_config(cfg: &Config) -> ExitCode {
     };
     println!("  平台库可读      是（打开方式 {}）", read.open_mode());
     report_table_state(&read).await;
-    report_accounts(cfg);
+    report_accounts(cfg).await;
     ExitCode::SUCCESS
 }
 
@@ -316,10 +316,10 @@ async fn report_table_state(read: &wxlike_admin::PlatformRead) {
     }
 }
 
-fn report_accounts(cfg: &Config) {
-    match wxlike_admin::AccountStore::open(&cfg.accounts_db) {
+async fn report_accounts(cfg: &Config) {
+    match wxlike_admin::AccountStore::open(&cfg.accounts_db).await {
         Ok(store) => {
-            let n = store.list().map(|v| v.len()).unwrap_or_default();
+            let n = store.list().await.map(|v| v.len()).unwrap_or_default();
             println!("  账号库可写      是（{n} 个管理员账号）");
         }
         Err(err) => println!("  账号库可写      否: {err}"),
@@ -330,7 +330,7 @@ fn report_accounts(cfg: &Config) {
 async fn main() -> ExitCode {
     init_tracing();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = early_command(&args) {
+    if let Some(code) = early_command(&args).await {
         return code;
     }
     let cfg = match Config::from_env() {

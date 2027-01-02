@@ -185,6 +185,7 @@ async fn a_fresh_database_gets_all_media_tables() {
         Some(&path),
         std::sync::Arc::new(DenyAll),
     )
+    .await
     .expect("MediaService::open 必须在已有 M009 的库上跑通");
     // 服务能读写这张表 = 它连的就是同一个库（不是又一个内存库）。
     let session = service

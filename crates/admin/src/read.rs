@@ -6,7 +6,7 @@
 //! 的既有公开路径不变。
 
 use serde::Serialize;
-use wxlike_sqlstore::{Row, ToSql};
+use wxlike_sqlstore::{Row, Value};
 
 use crate::error::{AdminError, Result};
 
@@ -106,12 +106,15 @@ impl Clause {
         sql
     }
 
-    fn refs(&self) -> Vec<&dyn ToSql> {
+    /// Owned bound values for the async SQL port. Borrowed `&dyn ToSql`
+    /// handles are not `Send`/`Sync`, and must not live across `.await` inside
+    /// axum handler futures.
+    fn values(&self) -> Vec<Value> {
         self.binds
             .iter()
             .map(|b| match b {
-                Bind::Text(s) => s as &dyn ToSql,
-                Bind::Int(i) => i as &dyn ToSql,
+                Bind::Text(s) => Value::Text(s.clone()),
+                Bind::Int(i) => Value::Integer(*i),
             })
             .collect()
     }
@@ -126,7 +129,7 @@ pub struct Paged<T> {
 }
 
 impl<T> Paged<T> {
-    pub(crate) fn query<F>(
+    pub(crate) async fn query<F>(
         conn: &wxlike_sqlstore::Connection,
         clause: &mut Clause,
         table: &str,
@@ -137,21 +140,21 @@ impl<T> Paged<T> {
         row: F,
     ) -> Result<Self>
     where
-        F: FnMut(&Row) -> std::result::Result<T, wxlike_sqlstore::Error>,
+        F: FnMut(&Row) -> std::result::Result<T, wxlike_sqlstore::Error> + Send,
+        T: Send,
     {
         let total = {
             let sql = format!("SELECT count(*) FROM {table}{}", clause.sql);
-            let refs = clause.refs();
-            conn.query_row(&sql, refs.as_slice(), |r| r.get(0))?
+            conn.query_row(&sql, clause.values(), |r| r.get(0)).await?
         };
         let sql = format!(
             "SELECT {cols} FROM {table}{}",
             clause.finish(order, limit, offset)
         );
-        let refs = clause.refs();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(refs.as_slice(), row)?
+            .query_map(clause.values(), row)
+            .await?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(Self::new(total, limit, offset, rows))
     }
@@ -215,8 +218,8 @@ mod tests {
         let path = dir.join("wxlike.db");
         drop(Platform::open(Some(path.to_str().unwrap())).unwrap());
         let conn = Connection::open_sqlite_read_write(&path).unwrap();
-        conn.pragma_update(None, "query_only", "ON").unwrap();
-        let err = conn.execute("DELETE FROM audit_log", []).unwrap_err();
+        conn.pragma_update(None, "query_only", "ON").await.unwrap();
+        let err = conn.execute("DELETE FROM audit_log", []).await.unwrap_err();
         assert!(
             err.to_string().to_lowercase().contains("readonly")
                 || err.to_string().to_lowercase().contains("read only"),
@@ -231,7 +234,7 @@ mod tests {
         let path = dir.join("bare.db");
         {
             let c = Connection::open(&path).unwrap();
-            c.execute("CREATE TABLE users(id TEXT)", []).unwrap();
+            c.execute("CREATE TABLE users(id TEXT)", []).await.unwrap();
         }
         let read = PlatformRead::open(&path).unwrap();
         let missing = read.missing_tables().await.unwrap();

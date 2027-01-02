@@ -24,7 +24,7 @@ async fn login_once(
 #[tokio::test]
 async fn repeated_bad_passwords_are_throttled_and_audited() {
     let (_dir, _p, app, _base) = live("m06-throttle").await;
-    app.accounts().add("ops", PW, Role::Viewer).unwrap();
+    app.accounts().add("ops", PW, Role::Viewer).await.unwrap();
 
     // 前 5 次自由失败：401，且账号存在与否同样对待
     for i in 0..5 {
@@ -50,7 +50,7 @@ async fn repeated_bad_passwords_are_throttled_and_audited() {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 
     // 留痕：至少 5 条 bad_password + 1 条 blocked，且 ip 不是 body 里那个
-    let rows = app.accounts().recent_login_attempts(20).unwrap();
+    let rows = app.accounts().recent_login_attempts(20).await.unwrap();
     let bad = rows.iter().filter(|r| r.2 == "bad_password").count();
     let blocked = rows.iter().filter(|r| r.2 == "blocked").count();
     assert_eq!(bad, 5, "{rows:?}");
@@ -64,7 +64,7 @@ async fn repeated_bad_passwords_are_throttled_and_audited() {
 #[tokio::test]
 async fn a_successful_login_resets_the_counter() {
     let (_dir, _p, app, _base) = live("m06-reset").await;
-    app.accounts().add("ops2", PW, Role::Viewer).unwrap();
+    app.accounts().add("ops2", PW, Role::Viewer).await.unwrap();
 
     for _ in 0..3 {
         let (status, _) = login_once(&app, json!({"username": "ops2", "password": "nope"})).await;
@@ -85,8 +85,8 @@ async fn a_successful_login_resets_the_counter() {
 #[tokio::test]
 async fn throttling_is_per_account() {
     let (_dir, _p, app, _base) = live("m06-per-account").await;
-    app.accounts().add("locked", PW, Role::Viewer).unwrap();
-    app.accounts().add("innocent", PW, Role::Viewer).unwrap();
+    app.accounts().add("locked", PW, Role::Viewer).await.unwrap();
+    app.accounts().add("innocent", PW, Role::Viewer).await.unwrap();
 
     for _ in 0..6 {
         let _ = login_once(&app, json!({"username": "locked", "password": "nope"})).await;

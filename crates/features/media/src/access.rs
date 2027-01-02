@@ -73,7 +73,7 @@ pub struct RefSpec<'a> {
     pub purpose: Purpose,
 }
 
-pub fn object_by_id_conn(c: &Connection, object_id: &str) -> Result<Option<ObjectRecord>> {
+pub async fn object_by_id_conn(c: &Connection, object_id: &str) -> Result<Option<ObjectRecord>> {
     Ok(c.query_row(
         "SELECT object_id, owner, size, digest, mime, status, access_epoch, created_at FROM media_object WHERE object_id = ?1",
         params![object_id],
@@ -90,12 +90,18 @@ pub fn object_by_id_conn(c: &Connection, object_id: &str) -> Result<Option<Objec
             })
         },
     )
+    .await
     .optional()?)
 }
 
 /// Insert a logical reference. The partial unique index makes a retried
 /// message/file operation a no-op instead of a second retention count.
-pub fn add_ref_conn(c: &Connection, object_id: &str, spec: &RefSpec<'_>, now: i64) -> Result<()> {
+pub async fn add_ref_conn(
+    c: &Connection,
+    object_id: &str,
+    spec: &RefSpec<'_>,
+    now: i64,
+) -> Result<()> {
     let ref_id = ids::opaque_id("ref");
     c.execute(
         "INSERT OR IGNORE INTO media_ref
@@ -111,11 +117,12 @@ pub fn add_ref_conn(c: &Connection, object_id: &str, spec: &RefSpec<'_>, now: i6
             spec.purpose.as_str(),
             now
         ],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
-pub fn remove_ref_conn(
+pub async fn remove_ref_conn(
     c: &Connection,
     object_id: &str,
     ref_type: RefType,
@@ -125,7 +132,8 @@ pub fn remove_ref_conn(
     Ok(c.execute(
         "UPDATE media_ref SET deleted_at = ?1 WHERE object_id = ?2 AND ref_type = ?3 AND ref_id_ext = ?4 AND deleted_at IS NULL",
         params![now, object_id, ref_type.as_str(), ext_id],
-    )?)
+    )
+    .await?)
 }
 
 async fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[String]) -> bool {
@@ -147,22 +155,26 @@ async fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[St
 }
 
 impl MediaService {
-    pub fn object(&self, object_id: &str) -> Result<ObjectRecord> {
+    pub async fn object(&self, object_id: &str) -> Result<ObjectRecord> {
         ids::validate_object_id(object_id)?;
-        object_by_id_conn(&self.db.lock(), object_id)?.ok_or(MediaError::NotFound)
+        object_by_id_conn(&self.db.conn(), object_id)
+            .await?
+            .ok_or(MediaError::NotFound)
     }
 
     /// 该对象在任意未删除引用上登记的用途（取第一条）。语音发送用它做
     /// "purpose=voice 或 MIME=audio/*" 的二选一归属校验；没有引用时返回 `None`。
     /// 只读，不做鉴权——调用方已先通过 [`MediaService::object`] 拿到 owner。
-    pub fn object_purpose(&self, object_id: &str) -> Result<Option<Purpose>> {
-        let c = self.db.lock();
-        let raw: Option<String> = c
+    pub async fn object_purpose(&self, object_id: &str) -> Result<Option<Purpose>> {
+        let raw: Option<String> = self
+            .db
+            .conn()
             .query_row(
                 "SELECT purpose FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL LIMIT 1",
                 params![object_id],
-                |row| row.get(0),
+                |row| row.get::<_, String>(0),
             )
+            .await
             .optional()?;
         match raw {
             Some(value) => Ok(Some(Purpose::parse(&value)?)),
@@ -174,24 +186,21 @@ impl MediaService {
     /// reference all surface as `NotFound`/`Forbidden` without leaking which.
     pub async fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {
         ids::validate_object_id(object_id)?;
-        // Take the DB guard inside a block so the non-`Send` `MutexGuard` is
-        // dropped before we await the injected audience port.
-        let (object, audiences) = {
-            let c = self.db.lock();
-            let Some(object) = object_by_id_conn(&c, object_id)? else {
-                return Err(MediaError::NotFound);
-            };
-            if !object.ready() {
-                return Err(MediaError::NotFound);
-            }
-            let audiences: Vec<String> = {
-                let mut stmt = c.prepare(
-                    "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-                )?;
-                let rows = stmt.query_map(params![object_id], |row| row.get(0))?;
-                rows.collect::<std::result::Result<_, _>>()?
-            };
-            (object, audiences)
+        let conn = self.db.conn();
+        let Some(object) = object_by_id_conn(&conn, object_id).await? else {
+            return Err(MediaError::NotFound);
+        };
+        if !object.ready() {
+            return Err(MediaError::NotFound);
+        }
+        let audiences: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
+            )?;
+            let rows = stmt
+                .query_map(params![object_id], |row| row.get(0))
+                .await?;
+            rows.collect::<std::result::Result<_, _>>()?
         };
         if object.owner == user_id {
             return Ok(AccessGrant {
@@ -231,13 +240,12 @@ impl MediaService {
     /// 并幂等登记 `Audience::Public` 头像引用（替代旧 platform `media.public=1`：
     /// 好友经 `POST /api/v1/objects/{id}/access` 取短期签名 URL 读取）。
     /// 返回 `(object_id, mime, size)`。
-    pub fn verify_avatar_object(
+    pub async fn verify_avatar_object(
         &self,
         owner: &str,
         object_id: &str,
     ) -> Result<(String, String, u64)> {
-        let (object_id, mime, size) = self.verify_owned_object(owner, object_id, true)?;
-        let c = self.db.lock();
+        let (object_id, mime, size) = self.verify_owned_object(owner, object_id, true).await?;
         let spec = RefSpec {
             ref_type: RefType::Avatar,
             ext_id: owner,
@@ -245,21 +253,22 @@ impl MediaService {
             audience: &Audience::Public,
             purpose: Purpose::Avatar,
         };
-        add_ref_conn(&c, &object_id, &spec, crate::db::now_ms())?;
+        add_ref_conn(&self.db.conn(), &object_id, &spec, crate::db::now_ms()).await?;
         Ok((object_id, mime, size))
     }
 
     /// #683 校验对象存在、`ready`、属主匹配；`require_image=true` 时额外要求
     /// `image/*` MIME（状态背景 / 视频状态等平台域场景）。只读，不写引用。
-    pub fn verify_owned_object(
+    pub async fn verify_owned_object(
         &self,
         owner: &str,
         object_id: &str,
         require_image: bool,
     ) -> Result<(String, String, u64)> {
         ids::validate_object_id(object_id)?;
-        let c = self.db.lock();
-        let object = object_by_id_conn(&c, object_id)?.ok_or(MediaError::NotFound)?;
+        let object = object_by_id_conn(&self.db.conn(), object_id)
+            .await?
+            .ok_or(MediaError::NotFound)?;
         if !object.ready() {
             return Err(MediaError::NotFound);
         }
@@ -272,7 +281,7 @@ impl MediaService {
         Ok((object.object_id, object.mime, object.size))
     }
 
-    pub fn verify_signed(
+    pub async fn verify_signed(
         &self,
         object_id: &str,
         exp: i64,
@@ -280,7 +289,7 @@ impl MediaService {
         sig: &str,
         now: i64,
     ) -> Result<ObjectRecord> {
-        let object = self.object(object_id)?;
+        let object = self.object(object_id).await?;
         if now > exp || epoch != object.access_epoch {
             return Err(MediaError::Gone("access link expired or revoked".into()));
         }
@@ -292,16 +301,19 @@ impl MediaService {
         }
     }
 
-    pub fn revoke_object_access(&self, owner_id: &str, object_id: &str) -> Result<i64> {
-        let c = self.db.lock();
-        let changed = c.execute(
-            "UPDATE media_object SET access_epoch = access_epoch + 1 WHERE object_id = ?1 AND owner = ?2 AND status = 'ready'",
-            params![object_id, owner_id],
-        )?;
+    pub async fn revoke_object_access(&self, owner_id: &str, object_id: &str) -> Result<i64> {
+        let conn = self.db.conn();
+        let changed = conn
+            .execute(
+                "UPDATE media_object SET access_epoch = access_epoch + 1 WHERE object_id = ?1 AND owner = ?2 AND status = 'ready'",
+                params![object_id, owner_id],
+            )
+            .await?;
         if changed == 0 {
             return Err(MediaError::NotFound);
         }
-        Ok(object_by_id_conn(&c, object_id)?
+        Ok(object_by_id_conn(&conn, object_id)
+            .await?
             .map(|row| row.access_epoch)
             .unwrap_or_default())
     }

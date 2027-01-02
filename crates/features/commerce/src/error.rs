@@ -48,6 +48,8 @@ pub enum CommerceError {
     Storage(#[from] rusqlite::Error),
     #[error("postgres storage error")]
     PgStorage(#[from] sqlx::Error),
+    #[error("internal: {0}")]
+    Internal(String),
 }
 
 /// commerce 结果。

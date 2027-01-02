@@ -45,14 +45,14 @@ pub struct Env {
 }
 
 impl Env {
-    pub fn new(tag: &str) -> Self {
+    pub async fn new(tag: &str) -> Self {
         let dir = common::TempDir::create(tag);
         let platform_db = dir.join("wxlike.db");
         // 平台库用真迁移建出来：G14 的读面不走它，但 App 需要一个真的只读连接。
         let _ = common::platform(&platform_db);
         let accounts_db = dir.join("adminx.db");
-        let accounts = AccountStore::open(&accounts_db).unwrap();
-        let store = Store::open(&accounts_db).unwrap();
+        let accounts = AccountStore::open(&accounts_db).await.unwrap();
+        let store = Store::open(&accounts_db).await.unwrap();
         let cfg = common::cfg(
             platform_db.clone(),
             accounts_db.clone(),
@@ -77,12 +77,12 @@ impl Env {
 
         let mut secrets = HashMap::new();
         for (name, role) in ROLES {
-            app.accounts().add(name, common::PW, *role).unwrap();
-            let secret = app.accounts().totp_enroll(name).unwrap();
+            app.accounts().add(name, common::PW, *role).await.unwrap();
+            let secret = app.accounts().totp_enroll(name).await.unwrap();
             // confirm 用 S-1 步：给同窗口内随后的 login(S) 与 step-up(S+1)
             // 留出三个严格递增且都在 ±1 skew 内的步码（#669 #3 原子消费）。
             let code = common::code_at_offset(&secret, -1);
-            app.accounts().totp_confirm(name, &code).unwrap();
+            app.accounts().totp_confirm(name, &code).await.unwrap();
             secrets.insert((*name).to_string(), secret);
         }
 
@@ -114,7 +114,7 @@ impl Env {
 
     /// 登录拿到 `mfa=true` 的会话令牌（走真登录，不是塞一条会话进库）。
     /// Env 初始化 confirm 消费 S-1，登录用当前步 S（#669 #3 登录原子消费）。
-    pub fn token(&mut self, name: &str) -> String {
+    pub async fn token(&mut self, name: &str) -> String {
         if let Some(t) = self.tokens.get(name) {
             return t.clone();
         }
@@ -130,6 +130,7 @@ impl Env {
                 self.app.config().session_ttl_ms,
                 "",
             )
+            .await
             .unwrap();
         assert!(session.mfa, "{name} 的会话必须 mfa=true");
         self.tokens.insert(name.to_string(), token.clone());
@@ -154,7 +155,7 @@ impl Env {
     /// 完成一次步进验证（敏感动作的前置条件）。
     /// confirm(S-1) + login(S) 已消费，step-up 用 S+1（#669 #3 原子消费防重放）。
     pub async fn step_up(&mut self, name: &str) {
-        let token = self.token(name);
+        let token = self.token(name).await;
         let secret = self.secrets.get(name).expect("账号已初始化");
         let code = common::code_at_offset(secret, 1);
         let (status, body) = self
@@ -170,7 +171,7 @@ impl Env {
 
     /// 一次性完成"登录 + 步进验证"，返回令牌。
     pub async fn ready(&mut self, name: &str) -> String {
-        let token = self.token(name);
+        let token = self.token(name).await;
         self.step_up(name).await;
         token
     }

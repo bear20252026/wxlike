@@ -80,12 +80,13 @@ impl ContentMediaAuthority {
     }
 }
 
+#[async_trait]
 impl MediaAuthority for ContentMediaAuthority {
-    fn owns_image(&self, user: &str, media_id: &str) -> bool {
-        self.content.media.image_owned(user, media_id)
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool {
+        self.content.media.image_owned(user, media_id).await
     }
 
-    fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         None
     }
 }
@@ -143,6 +144,7 @@ mod tests {
                 "alice",
                 &json!({"text":"adapter-label","visibility":"public"}),
             )
+            .await
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()

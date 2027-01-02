@@ -64,18 +64,19 @@ struct FavoritesMediaAuthority {
     media: Arc<MediaService>,
 }
 
+#[async_trait]
 impl MediaAuthority for FavoritesMediaAuthority {
-    fn owns_image(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_image(&self, user: &str, media_id: &str) -> bool {
         // 归属 + 图片 MIME 白名单双重校验；对象查不到一律 false（fail-closed）。
-        let Ok(o) = self.media.object(media_id) else {
+        let Ok(o) = self.media.object(media_id).await else {
             return false;
         };
         o.owner == user && is_allowed_sticker_mime(&o.mime)
     }
 
-    fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, media_id: &str) -> Option<u64> {
         // 查不到/取大小失败返回 None；收藏域 sticker_pack_create 对 None  fail-closed。
-        self.media.object(media_id).ok().map(|o| o.size)
+        self.media.object(media_id).await.ok().map(|o| o.size)
     }
 }
 

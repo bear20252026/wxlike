@@ -205,13 +205,12 @@ impl AdminAuth {
     }
 }
 
-/// 凭据 → 身份。同步版本：给已经在 blocking 上下文里的调用点用
-/// （`crate::g14` 的老准入助手就走在这一条上）。
-pub fn authenticate(app: &App, credential: Option<&str>) -> Result<AdminAuth> {
+/// 凭据 → 身份。
+pub async fn authenticate(app: &App, credential: Option<&str>) -> Result<AdminAuth> {
     let Some(presented) = credential else {
         return Err(AdminError::Unauthorized);
     };
-    let session = app.accounts().session(presented)?;
+    let session = app.accounts().session(presented).await?;
     let audience = audience_of(presented, &app.config().token, session.is_some());
     require_admin_audience(audience, &app.config().audience)?;
     Ok(AdminAuth {
@@ -234,11 +233,11 @@ pub async fn from_parts(
     if let Some(incoming) = parts.extensions.get::<AdminAuth>() {
         return Ok(incoming.clone());
     }
-    // 头解析是纯内存操作，留在 async 上下文里；会碰 SQLite 的那一段进池。
+    // 头解析是纯内存操作，留在 async 上下文里；会话查询走原生 async 端口。
     let Some(credential) = bearer(&parts.headers).map(str::to_owned) else {
         return Err(AdminError::Unauthorized);
     };
-    admission_in_blocking_pool(state.clone(), credential).await
+    admission(state.clone(), credential).await
 }
 
 impl FromRequestParts<Arc<App>> for AdminAuth {
@@ -265,20 +264,9 @@ impl FromRequestParts<crate::http::AdminSessionState> for AdminAuth {
     }
 }
 
-/// [`authenticate`] 的 blocking 池版本。
-///
-/// `JoinError`（池里的任务 panic 或被取消）一律**拒绝**并留日志：
-/// 认证结论不可信时没有任何一条路径应该继续往下走。
-async fn admission_in_blocking_pool(app: Arc<App>, credential: String) -> Result<AdminAuth> {
-    let ran =
-        tokio::task::spawn_blocking(move || authenticate(app.as_ref(), Some(&credential))).await;
-    match ran {
-        Ok(result) => result,
-        Err(err) => {
-            tracing::error!(%err, "管理面准入任务异常结束（blocking 池 panic 或被取消）");
-            Err(AdminError::Admission)
-        }
-    }
+/// 准入判定：直接走原生 async 存储端口，不再进阻塞池。
+async fn admission(app: Arc<App>, credential: String) -> Result<AdminAuth> {
+    authenticate(app.as_ref(), Some(&credential)).await
 }
 
 /// 管理面**不需要后台凭据**的精确路径。每一条都要写清"为什么可以不认证"：
@@ -641,7 +629,7 @@ impl StepUp {
     ///
     /// `session_key` 把窗口绑定到**当前会话**（平台 sid；本地回退为
     /// `local:<account_id>`），同一账号的其它会话不能继承（#654 HIGH 7）。
-    pub fn verify(
+    pub async fn verify(
         &self,
         accounts: &AccountStore,
         actor: &str,
@@ -653,15 +641,15 @@ impl StepUp {
                 "敏感操作需要动态码：请求体带 {\"code\":\"6位数字\"}".into(),
             ));
         }
-        accounts.verify_second_factor(actor, code.trim())?;
+        accounts.verify_second_factor(actor, code.trim()).await?;
         let now = now_ms();
-        self.store.lock().execute(
+        self.store.conn().execute(
             "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
              VALUES (?1, ?2, ?3, 'totp') \
              ON CONFLICT(account_id) DO UPDATE SET session_key = excluded.session_key, \
              verified_at_ms = excluded.verified_at_ms, method = excluded.method",
             wxlike_sqlstore::params![actor, session_key, now],
-        )?;
+        ).await?;
         Ok(StepUpState {
             actor: actor.to_string(),
             verified_at_ms: now,
@@ -672,14 +660,15 @@ impl StepUp {
     }
 
     /// 当前窗口（可能已过期，过期由 [`StepUp::require`] 判定）。
-    pub fn state(&self, actor: &str) -> Result<Option<StepUpState>> {
-        let conn = self.store.lock();
+    pub async fn state(&self, actor: &str) -> Result<Option<StepUpState>> {
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT verified_at_ms, method FROM g14_stepup WHERE account_id = ?1",
                 [actor],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
+            .await
             .ok();
         Ok(row.map(|(verified_at_ms, method)| StepUpState {
             actor: actor.to_string(),
@@ -691,11 +680,11 @@ impl StepUp {
     }
 
     /// 敏感动作的闸门。过期消息要说清"还剩多久 / 怎么续"。
-    pub fn require(&self, actor: &str, action: Action) -> Result<()> {
+    pub async fn require(&self, actor: &str, action: Action) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
-        let Some(state) = self.state(actor)? else {
+        let Some(state) = self.state(actor).await? else {
             return Err(AdminError::MfaRequired(format!(
                 "{} 是敏感动作，需要先做步进验证：POST /api/g14/session/stepup {{\"code\":\"…\"}}\
                  （窗口 {} 分钟）",
@@ -717,17 +706,18 @@ impl StepUp {
     /// 匹配）且未过期。与按账号的 [`StepUp::require`] 不同，它拒绝"同账号另一会话
     /// 继承窗口"（#654 HIGH 7：旧实现只按 account_id 查，会话 A 验过的码在会话 B
     /// 直接放行）。非敏感动作直接放行。
-    pub fn require_session(&self, actor: &str, session_key: &str, action: Action) -> Result<()> {
+    pub async fn require_session(&self, actor: &str, session_key: &str, action: Action) -> Result<()> {
         if !action.needs_step_up() {
             return Ok(());
         }
-        let conn = self.store.lock();
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT session_key, verified_at_ms FROM g14_stepup WHERE account_id = ?1",
                 [actor],
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
             )
+            .await
             .optional()?;
         let Some((stored_key, verified_at_ms)) = row else {
             return Err(AdminError::MfaRequired(format!(
@@ -750,8 +740,8 @@ impl StepUp {
     }
 
     /// 会话维度的窗口状态（GET stepup 用）：只返回绑定到该会话的窗口。
-    pub fn state_for_session(&self, actor: &str, session_key: &str) -> Result<Option<StepUpState>> {
-        let conn = self.store.lock();
+    pub async fn state_for_session(&self, actor: &str, session_key: &str) -> Result<Option<StepUpState>> {
+        let conn = self.store.conn();
         let row = conn
             .query_row(
                 "SELECT verified_at_ms, method FROM g14_stepup \
@@ -759,6 +749,7 @@ impl StepUp {
                 wxlike_sqlstore::params![actor, session_key],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
             )
+            .await
             .optional()?;
         Ok(row.map(|(verified_at_ms, method)| StepUpState {
             actor: actor.to_string(),
@@ -921,79 +912,82 @@ mod tests {
 
     #[tokio::test]
     async fn step_up_window_expires_and_must_be_renewed() {
-        let store = Store::open_memory().unwrap();
+        let store = Store::open_memory().await.unwrap();
         let step = StepUp::with_ttl(store.clone(), 1_000);
         let action = Action::SignPackage;
 
         // 没验过：拒绝，并给出续期办法
-        let err = step.require("ops", action).unwrap_err();
+        let err = step.require("ops", action).await.unwrap_err();
         assert!(err.to_string().contains("/api/g14/session/stepup"), "{err}");
         // 非敏感动作不需要窗口
-        assert!(step.require("ops", Action::Read).is_ok());
+        assert!(step.require("ops", Action::Read).await.is_ok());
 
         // 手工写入一个已过期的窗口（不依赖真实 TOTP）
         store
-            .lock()
+            .conn()
             .execute(
                 "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES ('ops', ?1)",
                 wxlike_sqlstore::params![now_ms() - 2_000],
             )
+            .await
             .unwrap();
-        let err = step.require("ops", action).unwrap_err();
+        let err = step.require("ops", action).await.unwrap_err();
         assert!(err.to_string().contains("过期"), "{err}");
-        assert!(step.state("ops").unwrap().is_some());
+        assert!(step.state("ops").await.unwrap().is_some());
 
         // 窗口内的判定
         store
-            .lock()
+            .conn()
             .execute(
                 "UPDATE g14_stepup SET verified_at_ms = ?1 WHERE account_id = 'ops'",
                 wxlike_sqlstore::params![now_ms()],
             )
+            .await
             .unwrap();
-        assert!(step.require("ops", action).is_ok());
+        assert!(step.require("ops", action).await.is_ok());
     }
 
     #[tokio::test]
     async fn empty_code_never_opens_a_window() {
-        let store = Store::open_memory().unwrap();
+        let store = Store::open_memory().await.unwrap();
         let tmp = crate::tmp::TmpDir::create("auth-stepup");
-        let accounts = AccountStore::open(&tmp.join("adminx.db")).unwrap();
+        let accounts = AccountStore::open(&tmp.join("adminx.db")).await.unwrap();
         let step = StepUp::new(store);
-        let err = step.verify(&accounts, "ops", "sess-a", "  ").unwrap_err();
+        let err = step.verify(&accounts, "ops", "sess-a", "  ").await.unwrap_err();
         assert!(err.to_string().contains("动态码"), "{err}");
-        assert!(step.state("ops").unwrap().is_none());
+        assert!(step.state("ops").await.unwrap().is_none());
     }
 
     #[tokio::test]
     async fn step_up_window_is_bound_to_the_session_not_just_account() {
-        let store = Store::open_memory().unwrap();
+        let store = Store::open_memory().await.unwrap();
         let step = StepUp::with_ttl(store.clone(), 60_000);
         let action = Action::SignPackage;
 
         // 会话 A 验码开窗口（直接写库模拟 verify 成功后的行，避免依赖真实 TOTP）。
         store
-            .lock()
+            .conn()
             .execute(
                 "INSERT INTO g14_stepup (account_id, session_key, verified_at_ms, method) \
                  VALUES ('ops', 'sid-A', ?1, 'totp')",
                 wxlike_sqlstore::params![now_ms()],
             )
+            .await
             .unwrap();
 
         // 同一会话 A：放行。
-        assert!(step.require_session("ops", "sid-A", action).is_ok());
+        assert!(step.require_session("ops", "sid-A", action).await.is_ok());
         // 同账号的另一个会话 B：不得继承窗口（#654 HIGH 7）。
-        let err = step.require_session("ops", "sid-B", action).unwrap_err();
+        let err = step.require_session("ops", "sid-B", action).await.unwrap_err();
         assert!(
             err.to_string().contains("另一个会话"),
             "跨会话复用 step-up 必须拒绝：{err}"
         );
         // 非敏感动作不校验会话绑定。
-        assert!(step.require_session("ops", "sid-B", Action::Read).is_ok());
+        assert!(step.require_session("ops", "sid-B", Action::Read).await.is_ok());
         // 会话维度状态只返回本会话窗口。
-        assert!(step.state_for_session("ops", "sid-A").unwrap().is_some());
-        assert!(step.state_for_session("ops", "sid-B").unwrap().is_none());
+        assert!(step.state_for_session("ops", "sid-A").await.unwrap().is_some());
+        assert!(step.state_for_session("ops", "sid-B").await.unwrap().is_none());
     }
 
     // --- #245 顺序契约的三块地基：header 解析、公开面表、认证结论的读法 ---

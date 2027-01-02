@@ -149,14 +149,15 @@ impl RelationGraph for BlockRelations {
 }
 
 struct AllowMedia;
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }
@@ -209,11 +210,12 @@ impl MessageAuthority for StubMessages {
 }
 
 struct AllowFavMedia;
+#[async_trait]
 impl MediaAuthority for AllowFavMedia {
-    fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_image(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
+    async fn image_size_bytes(&self, _media_id: &str) -> Option<u64> {
         Some(1024)
     }
 }

@@ -1,4 +1,4 @@
-//! G14 运营域的存储层：**一张库、一套迁移、一个写锁**。
+//! G14 运营域的存储层：**一张库、一套迁移、一个异步连接**。
 //!
 //! 为什么不是每个子域各开一条连接：SQLite 在同一文件上开多条连接没问题，
 //! 但"谁在什么时候写了什么"会散成六份 WAL 状态，回滚和备份都要拼。
@@ -15,7 +15,7 @@
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
 use wxlike_sqlstore::Connection;
 
@@ -79,30 +79,34 @@ const CONNECTION_PRAGMAS: &str = concat!(
 
 /// 旧库幂等补 `g14_stepup.session_key`（#654 HIGH 7 会话绑定）。
 /// 表尚不存在（迁移未跑/异常库）时跳过，由迁移正本负责建表。
-fn ensure_stepup_session_key(conn: &Connection) -> Result<()> {
-    let exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='g14_stepup'",
-        [],
-        |r| r.get(0),
-    )?;
+async fn ensure_stepup_session_key(conn: &Connection) -> Result<()> {
+    let exists: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='g14_stepup'",
+            [],
+            |r| r.get(0),
+        )
+        .await?;
     if exists == 0 {
         return Ok(());
     }
     let mut stmt = conn.prepare("PRAGMA table_info(g14_stepup)")?;
     let cols: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(1))?
+        .query_map([], |r| r.get::<_, String>(1))
+        .await?
         .collect::<std::result::Result<_, _>>()?;
     if !cols.iter().any(|c| c == "session_key") {
         conn.execute_batch(
             "ALTER TABLE g14_stepup ADD COLUMN session_key TEXT NOT NULL DEFAULT '';",
-        )?;
+        )
+        .await?;
     }
     Ok(())
 }
 
 #[derive(Clone)]
 pub struct Store {
-    conn: Arc<Mutex<Connection>>,
+    conn: Connection,
     /// 审计留痕写入失败次数。放在库里而不是 [`crate::audit::AuditLog`] 上：
     /// 六个子域各持一个 `AuditLog` 实例，写的是同一张 `g14_audit`，
     /// 所以"掉了多少条留痕"必须是一个进程级总数，而不是六份各自计数。
@@ -111,39 +115,43 @@ pub struct Store {
 
 impl Store {
     /// 打开（必要时创建）adminx 库并跑迁移。迁移是幂等的：`CREATE ... IF NOT EXISTS`。
-    pub fn open(path: &Path) -> Result<Self> {
+    pub async fn open(path: &Path) -> Result<Self> {
         crate::ensure_parent(path)?;
         let conn = Connection::open(path)?;
-        Self::prepare(conn)
+        Self::prepare(conn).await
     }
 
     /// PostgreSQL 运行时：复用进程共享 PgPool，连接固定到独立 `admin` schema。
     /// 表结构由根迁移 `migrations/0002_admin_native.sql` 建好，不再跑 SQLite
     /// pragma/迁移链。
-    pub fn open_pg(pool: wxlike_sqlstore::PostgresPool) -> Result<Self> {
-        let conn = Connection::from_postgres_pool(pool, Some("admin"))?;
-        let persisted_failures: i64 = conn.query_row(
-            "SELECT failures FROM g14_audit_failures WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )?;
+    pub async fn open_pg(pool: wxlike_sqlstore::PostgresPool) -> Result<Self> {
+        let conn = Connection::from_postgres_pool(pool, Some("admin")).await?;
+        let persisted_failures: i64 = conn
+            .query_row(
+                "SELECT failures FROM g14_audit_failures WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .await?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn,
             audit_write_failures: Arc::new(AtomicU64::new(persisted_failures.max(0) as u64)),
         })
     }
 
     /// 内存库：只给测试用。
     /// 因为 adminx 自己就是这份库的唯一进程；平台库才禁止内存（见 config.rs）。
-    pub fn open_memory() -> Result<Self> {
-        Self::prepare(Connection::open_in_memory()?)
+    pub async fn open_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?).await
     }
 
-    fn prepare(conn: Connection) -> Result<Self> {
-        conn.execute_batch(CONNECTION_PRAGMAS)?;
+    async fn prepare(conn: Connection) -> Result<Self> {
+        conn.execute_batch(CONNECTION_PRAGMAS).await?;
         // 先读**既有**版本再决定是否迁移：反过来的话，迁移脚本里的
         // `PRAGMA user_version = 1` 会把"这是个更新的库"这个事实直接抹掉。
-        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let found: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .await?;
         if found > SCHEMA_VERSION {
             return Err(crate::error::AdminError::bad_input(format!(
                 "adminx 库的 schema 版本是 {found}，本进程只认识到 {SCHEMA_VERSION}：\
@@ -152,69 +160,47 @@ impl Store {
         }
         for (version, sql) in MIGRATIONS {
             if found < *version {
-                conn.execute_batch(sql)?;
+                conn.execute_batch(sql).await?;
             }
         }
         // #654 HIGH 7：旧库 g14_stepup 没有 session_key（会话绑定），幂等补列。
-        ensure_stepup_session_key(&conn)?;
+        ensure_stepup_session_key(&conn).await?;
         // M-09：失败计数从库里接着数，重启不归零。
-        let persisted_failures: i64 = conn.query_row(
-            "SELECT failures FROM g14_audit_failures WHERE id = 1",
-            [],
-            |r| r.get(0),
-        )?;
+        let persisted_failures: i64 = conn
+            .query_row(
+                "SELECT failures FROM g14_audit_failures WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .await?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            conn,
             audit_write_failures: Arc::new(AtomicU64::new(persisted_failures.max(0) as u64)),
         })
     }
 
-    /// 锁中毒只可能发生在一次 panic 中途，连接本身还活着：恢复守卫比整进程崩掉好。
-    pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// ADR-28：一个同步 SQLite 临界区整段进 blocking 池。
-    ///
-    /// 锁在闭包**里面**取、在闭包里面放：调用方拿不到守卫，也就没法把它
-    /// 带过 `await`。需要原子性的整段（例如审计哈希链的"读尾 + 插入"）必须
-    /// 整个放进一个 `f`——搬线程不许搬原子边界。形状与
-    /// `wxlike_platform::Db::blocking` 逐字对齐。
-    pub async fn blocking<F, T>(&self, f: F) -> Result<T>
-    where
-        F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
-        T: Send + 'static,
-    {
-        let conn = Arc::clone(&self.conn);
-        let ran = tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().unwrap_or_else(PoisonError::into_inner);
-            f(&mut guard)
-        })
-        .await;
-        match ran {
-            Ok(inner) => inner,
-            Err(err) => {
-                tracing::error!(%err, "adminx 阻塞库任务异常结束（blocking 池 panic 或被取消）");
-                Err(crate::error::AdminError::Admission)
-            }
-        }
+    /// 取一份连接克隆。连接本身是 owned、`Clone`、`Send + Sync` 的异步端口；
+    /// 调用方不再上锁、不再把同步段搬进 blocking 池。
+    pub fn conn(&self) -> Connection {
+        self.conn.clone()
     }
 
     /// 记一次留痕写入失败，返回累计值（1-based，日志里直接可读）。
     ///
-    /// 必须在**已持有锁的连接**上调用：失败通常就发生在同一次 `append` 的
-    /// 临界区里，这里再 `lock()` 会自锁。持久化是尽力而为——写留痕都失败了，
-    /// 这次 `UPDATE` 也可能失败；那就保留内存计数并报错，不能因为
-    /// "记不上失败次数"把原始错误吞掉。
-    pub(crate) fn note_audit_write_failure(&self, conn: &Connection) -> u64 {
+    /// 持久化是尽力而为——写留痕都失败了，这次 `UPDATE` 也可能失败；那就保留
+    /// 内存计数并报错，不能因为"记不上失败次数"把原始错误吞掉。
+    pub(crate) async fn note_audit_write_failure(&self, conn: &Connection) -> Result<u64> {
         let seen = self.audit_write_failures.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Err(err) = conn.execute(
-            "UPDATE g14_audit_failures SET failures = ?1, last_at_ms = ?2 WHERE id = 1",
-            wxlike_sqlstore::params![seen as i64, wxlike_core::types::now_ms() as i64],
-        ) {
+        if let Err(err) = conn
+            .execute(
+                "UPDATE g14_audit_failures SET failures = ?1, last_at_ms = ?2 WHERE id = 1",
+                wxlike_sqlstore::params![seen as i64, wxlike_core::types::now_ms() as i64],
+            )
+            .await
+        {
             tracing::error!(%err, failures = seen, "留痕失败次数没能持久化（内存计数仍然有效）");
         }
-        seen
+        Ok(seen)
     }
 
     /// 累计留痕写入失败次数。`/api/g14/audit/verify` 与健康面都读它。
@@ -222,35 +208,37 @@ impl Store {
         self.audit_write_failures.load(Ordering::Relaxed)
     }
 
-    pub fn user_version(&self) -> Result<i64> {
-        let conn = self.lock();
-        if conn.is_postgres() {
+    pub async fn user_version(&self) -> Result<i64> {
+        if self.conn.is_postgres() {
             return Ok(SCHEMA_VERSION);
         }
-        Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .await?)
     }
 
     /// 执行回滚脚本。**会丢数据**，只给测试与人工回滚用（生产先快照）。
-    pub fn rollback_all(&self) -> Result<()> {
-        let conn = self.lock();
-        conn.execute_batch(DOWN_SQL_V5)?;
-        conn.execute_batch(DOWN_SQL_V4)?;
-        conn.execute_batch(DOWN_SQL_V3)?;
-        conn.execute_batch(DOWN_SQL_V2)?;
-        conn.execute_batch(DOWN_SQL)?;
+    pub async fn rollback_all(&self) -> Result<()> {
+        self.conn.execute_batch(DOWN_SQL_V5).await?;
+        self.conn.execute_batch(DOWN_SQL_V4).await?;
+        self.conn.execute_batch(DOWN_SQL_V3).await?;
+        self.conn.execute_batch(DOWN_SQL_V2).await?;
+        self.conn.execute_batch(DOWN_SQL).await?;
         Ok(())
     }
 
     /// 库里的表名快照。给 `/health/summary` 与迁移用例核对"该建的都建了"。
-    pub fn tables(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
-        let sql = if conn.is_postgres() {
+    pub async fn tables(&self) -> Result<Vec<String>> {
+        let sql = if self.conn.is_postgres() {
             "SELECT tablename FROM pg_tables WHERE schemaname = 'admin' AND tablename LIKE 'g14_%' ORDER BY tablename"
         } else {
             "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'g14_%' ORDER BY name"
         };
-        let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .await?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 }
@@ -261,9 +249,9 @@ mod tests {
 
     #[tokio::test]
     async fn migration_is_idempotent_and_brings_every_table() {
-        let store = Store::open_memory().unwrap();
-        let before = store.tables().unwrap();
-        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+        let store = Store::open_memory().await.unwrap();
+        let before = store.tables().await.unwrap();
+        assert_eq!(store.user_version().await.unwrap(), SCHEMA_VERSION);
         for want in [
             "g14_audit",
             "g14_stepup",
@@ -275,52 +263,56 @@ mod tests {
             assert!(before.iter().any(|t| t == want), "缺表 {want}");
         }
         // 再跑一遍迁移：不该报错，也不该多出表
+        let conn = store.conn();
         for (_, sql) in MIGRATIONS {
-            store.lock().execute_batch(sql).unwrap();
+            conn.execute_batch(sql).await.unwrap();
         }
-        assert_eq!(store.tables().unwrap(), before);
+        assert_eq!(store.tables().await.unwrap(), before);
     }
 
     #[tokio::test]
     async fn rollback_removes_only_its_own_tables() {
-        let store = Store::open_memory().unwrap();
+        let store = Store::open_memory().await.unwrap();
         // 模拟 D3 既有表存在
         store
-            .lock()
+            .conn()
             .execute_batch("CREATE TABLE admin_oplog (id INTEGER PRIMARY KEY);")
+            .await
             .unwrap();
-        store.rollback_all().unwrap();
-        assert!(store.tables().unwrap().is_empty());
-        assert_eq!(store.user_version().unwrap(), 0);
+        store.rollback_all().await.unwrap();
+        assert!(store.tables().await.unwrap().is_empty());
+        assert_eq!(store.user_version().await.unwrap(), 0);
         // 既有表必须还在：回滚不碰别人的对象
-        let keep: i64 = store
-            .lock()
+        let conn = store.conn();
+        let keep: i64 = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE name='admin_oplog'",
                 [],
                 |r| r.get(0),
             )
+            .await
             .unwrap();
         assert_eq!(keep, 1);
         // 回滚后还能重新迁移（降级-升级往返）
         for (_, sql) in MIGRATIONS {
-            store.lock().execute_batch(sql).unwrap();
+            conn.execute_batch(sql).await.unwrap();
         }
-        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(store.user_version().await.unwrap(), SCHEMA_VERSION);
     }
 
     #[tokio::test]
     async fn audit_is_append_only_at_the_database_level() {
-        let store = Store::open_memory().unwrap();
-        let conn = store.lock();
+        let store = Store::open_memory().await.unwrap();
+        let conn = store.conn();
         conn.execute(
             "INSERT INTO g14_audit (at_ms, actor, role, action, object_kind, object_id, reason, \
              trace, outcome, prev_hash, hash) VALUES (1,'ops','viewer','x','y','z','','t','ok','p','h1')",
             [],
         )
+        .await
         .unwrap();
         for sql in ["UPDATE g14_audit SET actor='evil'", "DELETE FROM g14_audit"] {
-            let err = conn.execute(sql, []).unwrap_err();
+            let err = conn.execute(sql, []).await.unwrap_err();
             assert!(
                 err.to_string().contains("append-only"),
                 "{sql} 必须被数据库自己拦下，实际 {err}"
@@ -337,21 +329,22 @@ mod tests {
             wxlike_platform::random_hex(8)
         ));
         {
-            let store = Store::open(&path).unwrap();
+            let store = Store::open(&path).await.unwrap();
             store
-                .lock()
+                .conn()
                 .execute_batch(&format!(
                     "{UP_SQL}\n{UP_SQL_V2}\n\
                      INSERT INTO g14_journal (id, entry_no, line_no, account, direction, amount_cents, memo, \
                      source, created_by, created_at) VALUES ('j1','E1',1,'acct','debit',100,'m','manual','ops',1);\n\
                      PRAGMA user_version = 2;"
                 ))
+                .await
                 .unwrap();
         }
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.user_version().unwrap(), SCHEMA_VERSION);
+        let store = Store::open(&path).await.unwrap();
+        assert_eq!(store.user_version().await.unwrap(), SCHEMA_VERSION);
         assert!(
-            !store.tables().unwrap().iter().any(|t| t == "g14_journal"),
+            !store.tables().await.unwrap().iter().any(|t| t == "g14_journal"),
             "升级后 g14_journal 必须被删除"
         );
         let _ = std::fs::remove_file(&path);
@@ -365,27 +358,25 @@ mod tests {
             wxlike_platform::random_hex(8)
         ));
         {
-            let store = Store::open(&path).unwrap();
-            {
-                let conn = store.lock();
-                assert_eq!(store.note_audit_write_failure(&conn), 1);
-                assert_eq!(store.note_audit_write_failure(&conn), 2);
-            }
+            let store = Store::open(&path).await.unwrap();
+            assert_eq!(store.note_audit_write_failure(&store.conn()).await.unwrap(), 1);
+            assert_eq!(store.note_audit_write_failure(&store.conn()).await.unwrap(), 2);
             assert_eq!(store.audit_write_failures(), 2);
         }
-        let store = Store::open(&path).unwrap();
+        let store = Store::open(&path).await.unwrap();
         assert_eq!(
             store.audit_write_failures(),
             2,
             "重启不许把已经发生的缺口归零"
         );
         let persisted: i64 = store
-            .lock()
+            .conn()
             .query_row(
                 "SELECT failures FROM g14_audit_failures WHERE id = 1",
                 [],
                 |r| r.get(0),
             )
+            .await
             .unwrap();
         assert_eq!(persisted, 2);
     }
@@ -397,13 +388,14 @@ mod tests {
             wxlike_platform::random_hex(8)
         ));
         {
-            let store = Store::open(&path).unwrap();
+            let store = Store::open(&path).await.unwrap();
             store
-                .lock()
+                .conn()
                 .execute_batch("PRAGMA user_version = 9;")
+                .await
                 .unwrap();
         }
-        let err = match Store::open(&path) {
+        let err = match Store::open(&path).await {
             Ok(_) => panic!("更新的 schema 必须被拒"),
             Err(err) => err,
         };

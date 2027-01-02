@@ -10,8 +10,9 @@ fn svc() -> Content {
     Content::in_memory().expect("in-memory content store")
 }
 
-fn publish_moment(c: &Content, viewer: &str, text: &str, visibility: &str) -> String {
+async fn publish_moment(c: &Content, viewer: &str, text: &str, visibility: &str) -> String {
     c.moment_publish(viewer, &json!({"text": text, "visibility": visibility}))
+        .await
         .expect("publish moment")["moment_id"]
         .as_str()
         .expect("moment_id")
@@ -29,26 +30,32 @@ fn publish_article(c: &Content, viewer: &str, title: &str, publish: bool) -> Str
         .to_string()
 }
 
-#[test]
-fn moment_publish_rejects_oversized_text_and_bad_visibility() {
+#[tokio::test]
+async fn moment_publish_rejects_oversized_text_and_bad_visibility() {
     let c = svc();
     // 长度校验（>5000 字拒绝）；空文本/纯空白的拒绝由 legacy_platform_parity 的
     // legacy_moments_publish_validation_and_media_gate 覆盖。
     let oversized = "x".repeat(5001);
-    let too_long = c.moment_publish("alice", &json!({"text": oversized, "visibility": "public"}));
+    let too_long = c
+        .moment_publish("alice", &json!({"text": oversized, "visibility": "public"}))
+        .await;
     assert!(
         matches!(too_long, Err(ContentError::BadInput(_))),
         "text over 5000 chars must be rejected"
     );
-    let bad_vis = c.moment_publish("alice", &json!({"text": "hi", "visibility": "bogus"}));
+    let bad_vis = c
+        .moment_publish("alice", &json!({"text": "hi", "visibility": "bogus"}))
+        .await;
     assert!(
         matches!(bad_vis, Err(ContentError::BadInput(_))),
         "bad visibility must be rejected"
     );
-    let groups_without_audience = c.moment_publish(
-        "alice",
-        &json!({"text": "hi", "visibility": "groups", "audience_group": "  "}),
-    );
+    let groups_without_audience = c
+        .moment_publish(
+            "alice",
+            &json!({"text": "hi", "visibility": "groups", "audience_group": "  "}),
+        )
+        .await;
     assert!(
         matches!(groups_without_audience, Err(ContentError::BadInput(_))),
         "groups visibility without audience_group must be rejected"
@@ -58,7 +65,7 @@ fn moment_publish_rejects_oversized_text_and_bad_visibility() {
 #[tokio::test]
 async fn moment_comment_validates_text_target_and_reply_parent() {
     let c = svc();
-    let mid = publish_moment(&c, "alice", "hello", "public");
+    let mid = publish_moment(&c, "alice", "hello", "public").await;
 
     let blank = c.moment_comment("bob", &mid, "   ", None).await;
     assert!(
@@ -121,6 +128,7 @@ async fn status_set_clears_previous_active_and_is_searchable() {
             "alice",
             &json!({"kind": "text", "text": "first", "audience": "public"}),
         )
+        .await
         .expect("first status");
     let id1 = first["status_id"].as_str().unwrap().to_string();
 
@@ -129,6 +137,7 @@ async fn status_set_clears_previous_active_and_is_searchable() {
             "alice",
             &json!({"kind": "text", "text": "second", "audience": "public"}),
         )
+        .await
         .expect("second status");
     let id2 = second["status_id"].as_str().unwrap().to_string();
     assert_ne!(id1, id2);
@@ -146,9 +155,11 @@ async fn status_set_clears_previous_active_and_is_searchable() {
     // 非法类型 / 受众在写库前被拒。
     assert!(c
         .status_set("alice", &json!({"kind": "bogus", "text": "x"}))
+        .await
         .is_err());
     assert!(c
         .status_set("alice", &json!({"kind": "text", "audience": "nope"}))
+        .await
         .is_err());
 }
 

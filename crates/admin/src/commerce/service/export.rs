@@ -12,7 +12,7 @@ impl CommerceService {
         filter: &OrderFilter,
     ) -> Result<String> {
         auth::require(role, Resource::Order, Action::ExportPii)?;
-        self.stepup.require(actor, Action::ExportPii)?;
+        self.stepup.require(actor, Action::ExportPii).await?;
         let page = self.orders(scope, filter).await?;
         let mut csv =
             String::from("order_id,merchant_id,internal_no,external_no,amount_cents,state\n");
@@ -32,7 +32,7 @@ impl CommerceService {
                 .reason("导出订单报表（含个人信息）")
                 .trace(trace)
                 .detail(serde_json::json!({"rows": page.rows.len()})),
-        )?;
+        ).await?;
         Ok(csv)
     }
 }

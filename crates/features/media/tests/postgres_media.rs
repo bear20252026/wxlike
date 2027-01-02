@@ -41,6 +41,7 @@ async fn postgres_media_metadata_owner_and_signature_roundtrip() {
         pool,
         Arc::new(AllowAll),
     )
+    .await
     .expect("open media on shared PG pool");
 
     let owner = format!(
@@ -76,9 +77,11 @@ async fn postgres_media_metadata_owner_and_signature_roundtrip() {
             bytes,
             Some(&ids::sha256_hex(bytes)),
         )
+        .await
         .expect("upload_chunk on PG");
     let done = service
         .upload_complete(&owner, &start.upload_id, Some(&ids::sha256_hex(bytes)))
+        .await
         .expect("upload_complete on PG");
     assert!(done.newly_stored);
 
@@ -96,6 +99,7 @@ async fn postgres_media_metadata_owner_and_signature_roundtrip() {
             &grant.signature(),
             wxlike_media::db::now_ms(),
         )
+        .await
         .expect("owner signed access verifies on PG");
     assert_eq!(signed.object_id, done.object_id);
     assert!(service
@@ -127,6 +131,7 @@ async fn postgres_media_metadata_owner_and_signature_roundtrip() {
             &other_grant.signature(),
             wxlike_media::db::now_ms(),
         )
+        .await
         .expect("verify signed on PG");
     assert_eq!(verified.object_id, done.object_id);
     assert_eq!(verified.owner, owner);

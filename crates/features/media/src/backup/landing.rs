@@ -16,7 +16,7 @@ use crate::model::{Audience, Purpose, RefType};
 /// (that is the dedup path), while a row previously *deleted by a rollback of
 /// this same backup* is revived — otherwise re-importing after a rollback
 /// would publish a `ready` cursor over soft-deleted garbage.
-pub(super) fn restored_object_conn(
+pub(super) async fn restored_object_conn(
     c: &wxlike_sqlstore::Connection,
     user_id: &str,
     backup_id: &str,
@@ -38,7 +38,8 @@ pub(super) fn restored_object_conn(
                  status = 'ready', deleted_at = NULL
              WHERE media_object.status = 'deleted'",
         params![entry.object_id, user_id, entry.size as i64, entry.mime, now],
-    )?;
+    )
+    .await?;
     let audience = Audience::User {
         id: user_id.to_string(),
     };
@@ -49,7 +50,7 @@ pub(super) fn restored_object_conn(
         audience: &audience,
         purpose: Purpose::File,
     };
-    add_ref_conn(c, &entry.object_id, &spec, now)?;
+    add_ref_conn(c, &entry.object_id, &spec, now).await?;
     c.execute(
         "INSERT OR IGNORE INTO media_file
             (file_id, object_id, owner, name, folder, category, size, created_at, updated_at)
@@ -63,7 +64,8 @@ pub(super) fn restored_object_conn(
             entry.size as i64,
             now
         ],
-    )?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -73,7 +75,7 @@ pub(super) fn restored_object_conn(
 /// the caller's ref-counted GC), the ids of entries whose cursor never
 /// advanced but whose bytes may have survived a crash (checked unclaimed here,
 /// freed after commit) and how many file rows were removed.
-pub(super) fn undo_landed_entries(
+pub(super) async fn undo_landed_entries(
     tx: &wxlike_sqlstore::Connection,
     user_id: &str,
     backup_id: &str,
@@ -83,25 +85,28 @@ pub(super) fn undo_landed_entries(
             "SELECT entry_idx, object_id FROM media_backup_entry
              WHERE backup_id = ?1 AND imported = 1 ORDER BY entry_idx",
         )?;
-        let rows = stmt.query_map(params![backup_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let rows = stmt.query_map(params![backup_id], |row| Ok((row.get(0)?, row.get(1)?))).await?;
         rows.collect::<std::result::Result<_, _>>()?
     };
     let mut removed_files = 0u32;
     let now = now_ms();
     for (index, object_id) in &landed {
         let file_id = format!("restore_{backup_id}_{index}");
-        remove_ref_conn(tx, object_id, RefType::File, &file_id, now)?;
-        removed_files += tx.execute(
-            "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2",
-            params![file_id, user_id],
-        )? as u32;
+        remove_ref_conn(tx, object_id, RefType::File, &file_id, now).await?;
+        removed_files += tx
+            .execute(
+                "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2",
+                params![file_id, user_id],
+            )
+            .await? as u32;
         tx.execute(
             "UPDATE media_backup_entry SET imported = 0
              WHERE backup_id = ?1 AND entry_idx = ?2",
             params![backup_id, index],
-        )?;
+        )
+        .await?;
     }
-    let orphaned = unclaimed_uncursored_entries(tx, backup_id, now)?;
+    let orphaned = unclaimed_uncursored_entries(tx, backup_id, now).await?;
     Ok((
         landed.into_iter().map(|(_, id)| id).collect(),
         orphaned,
@@ -115,7 +120,7 @@ pub(super) fn undo_landed_entries(
 /// genuinely unclaimed may be freed, so content the local library already owns
 /// (a dedup hit, another user's object, a still-live ref or share) is left
 /// alone. Decided inside the write transaction, next to the cursor reset.
-fn unclaimed_uncursored_entries(
+async fn unclaimed_uncursored_entries(
     tx: &wxlike_sqlstore::Connection,
     backup_id: &str,
     now: i64,
@@ -125,12 +130,14 @@ fn unclaimed_uncursored_entries(
             "SELECT object_id FROM media_backup_entry
              WHERE backup_id = ?1 AND imported = 0 ORDER BY entry_idx",
         )?;
-        let rows = stmt.query_map(params![backup_id], |row| row.get::<_, String>(0))?;
+        let rows = stmt
+            .query_map(params![backup_id], |row| row.get::<_, String>(0))
+            .await?;
         rows.collect::<std::result::Result<_, _>>()?
     };
     let mut orphaned = Vec::new();
     for object_id in pending {
-        if object_is_unclaimed(tx, &object_id, now)? {
+        if object_is_unclaimed(tx, &object_id, now).await? {
             orphaned.push(object_id);
         }
     }
@@ -140,25 +147,35 @@ fn unclaimed_uncursored_entries(
 /// Nothing — not this restore, not the rest of the library — owns this content
 /// address: no `media_object` row (live or soft-deleted), no retention ref, no
 /// file row, no unexpired share.
-fn object_is_unclaimed(c: &wxlike_sqlstore::Connection, object_id: &str, now: i64) -> Result<bool> {
-    if object_by_id_conn(c, object_id)?.is_some() {
+async fn object_is_unclaimed(
+    c: &wxlike_sqlstore::Connection,
+    object_id: &str,
+    now: i64,
+) -> Result<bool> {
+    if object_by_id_conn(c, object_id).await?.is_some() {
         return Ok(false);
     }
-    let live_refs: i64 = c.query_row(
-        "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-        params![object_id],
-        |row| row.get(0),
-    )?;
-    let live_files: i64 = c.query_row(
-        "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
-        params![object_id],
-        |row| row.get(0),
-    )?;
-    let live_shares: i64 = c.query_row(
-        "SELECT COUNT(*) FROM media_share
-         WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-        params![object_id, now],
-        |row| row.get(0),
-    )?;
+    let live_refs: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
+            params![object_id],
+            |row| row.get(0),
+        )
+        .await?;
+    let live_files: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
+            params![object_id],
+            |row| row.get(0),
+        )
+        .await?;
+    let live_shares: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM media_share
+             WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+            params![object_id, now],
+            |row| row.get(0),
+        )
+        .await?;
     Ok(live_refs + live_files + live_shares == 0)
 }

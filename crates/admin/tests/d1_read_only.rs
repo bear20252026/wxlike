@@ -27,7 +27,7 @@ async fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
     // 平台实例必须活到只读打开之后：WAL 的 -shm 还在，才走严格的只读路径
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
     assert_eq!(read.open_mode(), "read_only", "平台在线时应走严格只读");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
     drop(p);
     let app = wxlike_admin::App::assemble(
         read,
@@ -38,6 +38,7 @@ async fn app_with(tag: &str) -> (TempDir, Arc<wxlike_admin::App>) {
             "http://127.0.0.1:1".into(),
         ),
     )
+    .await
     .unwrap();
     (dir, app)
 }
@@ -84,7 +85,7 @@ async fn reads_require_a_credential_and_reject_a_wrong_one() {
     let (status, body) = call(&router, req("GET", "/api/stats", None, Some(ADMIN_TOKEN))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     // 会话令牌同样能读：登录后不该再要求填一次静态令牌
-    let session = login(&app, "ops-read", Role::Viewer);
+    let session = login(&app, "ops-read", Role::Viewer).await;
     let (status, _) = call(&router, req("GET", "/api/stats", None, Some(&session))).await;
     assert_eq!(status, StatusCode::OK);
     // 但会话不能冒充静态令牌去写（这条在 D3 展开）
@@ -227,7 +228,7 @@ async fn a_full_read_battery_leaves_the_platform_db_bytes_untouched() {
     };
     let before = snapshot();
 
-    let app = common::readonly_app(db.clone(), dir.join("adminx.db"));
+    let app = common::readonly_app(db.clone(), dir.join("adminx.db")).await;
     let router = app.router();
     for path in [
         "/health",
@@ -243,7 +244,7 @@ async fn a_full_read_battery_leaves_the_platform_db_bytes_untouched() {
         assert_eq!(status, StatusCode::OK, "{path}");
     }
     // 一次被拒的写（viewer）也不许留下任何平台库痕迹
-    let session = login(&app, "ops-audit", Role::Viewer);
+    let session = login(&app, "ops-audit", Role::Viewer).await;
     let (status, _) = call(
         &router,
         req(

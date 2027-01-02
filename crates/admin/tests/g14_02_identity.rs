@@ -11,7 +11,7 @@ use serde_json::json;
 
 #[tokio::test]
 async fn ban_revokes_sessions_and_unban_restores_with_trail() {
-    let mut env = Env::new("g14-02-ban");
+    let mut env = Env::new("g14-02-ban").await;
     let token = env.ready("mod").await;
     env.identity.set_sessions_revoked(4);
 
@@ -66,7 +66,7 @@ async fn ban_revokes_sessions_and_unban_restores_with_trail() {
     assert_eq!(st, StatusCode::OK, "{body}");
 
     // 两次动作都留痕，且理由可读
-    let root = env.token("root");
+    let root = env.token("root").await;
     let (_, body) = env
         .call("GET", "/api/g14/audit?object_id=u_7", Some(&root), None)
         .await;
@@ -84,7 +84,7 @@ async fn ban_revokes_sessions_and_unban_restores_with_trail() {
 
 #[tokio::test]
 async fn confirmation_token_is_single_use() {
-    let mut env = Env::new("g14-02-replay");
+    let mut env = Env::new("g14-02-replay").await;
     let token = env.ready("mod").await;
     let (_, preview) = env
         .call(
@@ -131,7 +131,7 @@ async fn confirmation_token_is_single_use() {
 
 #[tokio::test]
 async fn state_change_between_preview_and_confirm_aborts_before_domain() {
-    let mut env = Env::new("g14-02-current-race");
+    let mut env = Env::new("g14-02-current-race").await;
     let token = env.ready("mod").await;
     env.identity
         .set_current("user", "u_9", json!({"user_id":"u_9","state":"active"}));
@@ -167,7 +167,7 @@ async fn state_change_between_preview_and_confirm_aborts_before_domain() {
 
 #[tokio::test]
 async fn case_can_be_reviewed_end_to_end_with_reasons() {
-    let mut env = Env::new("g14-02-case");
+    let mut env = Env::new("g14-02-case").await;
     let token = env.ready("mod").await;
 
     let (st, body) = env
@@ -225,7 +225,7 @@ async fn case_can_be_reviewed_end_to_end_with_reasons() {
     assert_eq!(body["case"]["state"], "closed");
 
     // 复核：审计里三步都有理由
-    let root = env.token("root");
+    let root = env.token("root").await;
     let (_, body) = env
         .call(
             "GET",
@@ -243,7 +243,7 @@ async fn case_can_be_reviewed_end_to_end_with_reasons() {
 
 #[tokio::test]
 async fn admin_never_sees_message_plaintext() {
-    let mut env = Env::new("g14-02-e2ee");
+    let mut env = Env::new("g14-02-e2ee").await;
     let token = env.ready("mod").await;
     // 服务端复读到的才是权威状态；客户端 body 里的 current 只是伪造输入。
     env.identity.set_current(
@@ -299,7 +299,7 @@ async fn admin_never_sees_message_plaintext() {
 
 #[tokio::test]
 async fn device_revoke_and_group_govern_hit_the_domain_once() {
-    let mut env = Env::new("g14-02-device");
+    let mut env = Env::new("g14-02-device").await;
     let token = env.ready("mod").await;
 
     let (_, preview) = env
@@ -359,7 +359,7 @@ async fn device_revoke_and_group_govern_hit_the_domain_once() {
 
 #[tokio::test]
 async fn invalid_group_verb_is_refused_before_any_call() {
-    let mut env = Env::new("g14-02-verb");
+    let mut env = Env::new("g14-02-verb").await;
     let token = env.ready("mod").await;
     let (st, body) = env
         .call(
@@ -375,8 +375,8 @@ async fn invalid_group_verb_is_refused_before_any_call() {
 
 #[tokio::test]
 async fn batch_requires_step_up_and_a_single_use_confirmation() {
-    let mut env = Env::new("g14-02-batch-confirm");
-    let mod_token = env.token("mod"); // mfa=true，但没有 step-up
+    let mut env = Env::new("g14-02-batch-confirm").await;
+    let mod_token = env.token("mod").await; // mfa=true，但没有 step-up
     let (st, body) = env
         .call(
             "POST",
@@ -451,7 +451,7 @@ async fn batch_requires_step_up_and_a_single_use_confirmation() {
 
 #[tokio::test]
 async fn batch_suspend_reports_per_item_and_audits_each_target() {
-    let mut env = Env::new("g14-02-batch");
+    let mut env = Env::new("g14-02-batch").await;
     let token = env.ready("mod").await;
     let (st, body) = env
         .batch(&token, "同批刷屏账号", &["u_21", "u_22", "u_23"])
@@ -468,7 +468,7 @@ async fn batch_suspend_reports_per_item_and_audits_each_target() {
     assert_eq!(env.identity.calls().len(), 3);
 
     // 逐条鉴权/审计：每个目标都要有自己的审计行（不是只记一条"批量"）
-    let root = env.token("root");
+    let root = env.token("root").await;
     let (_, audit) = env
         .call(
             "GET",

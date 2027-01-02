@@ -1,6 +1,6 @@
 //! 视频域原生 async PostgreSQL 仓储（#684 Stage 3B-3c）。
 //!
-//! 把节点本地 `video.db`（`crate::db` 的 rusqlite 三表
+//! 把节点本地 `video.db`（`crate::db` 的三表
 //! `watch_events` / `video_jobs` / `video_owners`）迁移到 PG 原生存储：
 //!
 //! * `watch`：播放事件写入（幂等键去重）、聚合统计、按人名册、保留期清理；
@@ -8,10 +8,10 @@
 //!   （pending/running/succeeded/failed）、指数退避、出站回调记账；
 //! * `owners`：同步上传多对多归属、归属校验与个人字节配额原语。
 //!
-//! 与 SQLite 同步实现的关系：本模块**只做原生 async sqlx**，池由 server 组合根
+//! 与 SQLite 路径的关系：本模块**只做原生 async sqlx**，池由 server 组合根
 //! 经 [`PgVideo::new`] 注入；函数内不建 tokio Runtime、不 `block_on`、不
-//! `spawn_blocking`。SQLite 后端仍走 [`crate::VideoStore`] 的既有同步方法，
-//! 由 server 在 PG 后端缺省（`WXLIKE_MESSAGE_BACKEND` 非 postgres）时保留零回归。
+//! `spawn_blocking`。SQLite 后端走统一 async SQL 端口 [`wxlike_sqlstore::Connection`]，
+//! 由 server 在 PG 后端缺省（`WXLIKE_MESSAGE_BACKEND` 非 postgres）时承接。
 //!
 //! 对象二进制（源文件 / HLS / 缩略图）仍在本地盘或对象存储，本模块只迁三张
 //! 元数据表，不碰任何字节对象。

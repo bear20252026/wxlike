@@ -15,8 +15,8 @@ fn pg_url() -> Option<String> {
         .filter(|s| !s.trim().is_empty())
 }
 
-#[test]
-fn postgres_object_store_bytes_are_shared_across_instances() {
+#[tokio::test]
+async fn postgres_object_store_bytes_are_shared_across_instances() {
     let Some(url) = pg_url() else {
         eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
         return;
@@ -25,8 +25,12 @@ fn postgres_object_store_bytes_are_shared_across_instances() {
     let instance_b = PostgresPool::open(&url).expect("pool b");
     let scratch_a = tempfile::tempdir().expect("scratch a");
     let scratch_b = tempfile::tempdir().expect("scratch b");
-    let store_a = PgObjectStore::from_pool(instance_a, scratch_a.path()).expect("store a");
-    let store_b = PgObjectStore::from_pool(instance_b, scratch_b.path()).expect("store b");
+    let store_a = PgObjectStore::from_pool(instance_a, scratch_a.path())
+        .await
+        .expect("store a");
+    let store_b = PgObjectStore::from_pool(instance_b, scratch_b.path())
+        .await
+        .expect("store b");
 
     let payload = format!(
         "pg shared media object {} {}",
@@ -40,11 +44,12 @@ fn postgres_object_store_bytes_are_shared_across_instances() {
     assert_eq!(
         store_a
             .put_bytes(&object_id, payload.as_bytes())
+            .await
             .expect("put"),
         payload.len() as u64
     );
     assert_eq!(
-        store_b.size(&object_id).expect("size"),
+        store_b.size(&object_id).await.expect("size"),
         Some(payload.len() as u64)
     );
 
@@ -55,12 +60,14 @@ fn postgres_object_store_bytes_are_shared_across_instances() {
 
     let range = store_b
         .read_range(&object_id, 3, 6)
+        .await
         .expect("read_range")
         .expect("object exists");
     assert_eq!(range, payload.as_bytes()[3..9].to_vec());
 
     let mut file = store_b
         .open(&object_id)
+        .await
         .expect("open")
         .expect("object exists");
     let mut opened = Vec::new();
@@ -71,13 +78,15 @@ fn postgres_object_store_bytes_are_shared_across_instances() {
     assert_eq!(
         store_b
             .put_bytes(&object_id, payload.as_bytes())
+            .await
             .expect("idempotent put"),
         payload.len() as u64
     );
-    assert!(store_b.delete(&object_id).expect("delete"));
-    assert_eq!(store_b.size(&object_id).expect("size after delete"), None);
+    assert!(store_b.delete(&object_id).await.expect("delete"));
+    assert_eq!(store_b.size(&object_id).await.expect("size after delete"), None);
     assert!(store_b
         .open(&object_id)
+        .await
         .expect("open after delete")
         .is_none());
 }

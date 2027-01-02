@@ -7,7 +7,7 @@ use super::*;
 async fn mfa_triage_reaches_the_platform_and_is_attributed_to_the_operator() {
     let (_dir, _p, app, _base) = live("d3-triage").await;
     let router = app.router();
-    let token = login_mfa(&app, "mod-primary", Role::Moderator);
+    let token = login_mfa(&app, "mod-primary", Role::Moderator).await;
 
     let (_, queue) = call(&router, req("GET", "/api/reports", None, Some(ADMIN_TOKEN))).await;
     let id = queue["rows"][0]["id"].as_str().unwrap().to_string();
@@ -86,7 +86,7 @@ async fn mode_switch_reaches_the_running_process_not_just_a_file() {
         "平台默认先审后发: {before:?}"
     );
 
-    let superadmin = login_mfa(&app, "s5", Role::Superadmin);
+    let superadmin = login_mfa(&app, "s5", Role::Superadmin).await;
     let (status, resp) = call(
         &router,
         req(
@@ -130,7 +130,7 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
     let mut cfg = app.config().clone();
     cfg.platform_token = "wrong-token".into();
     let read = wxlike_admin::PlatformRead::open(&cfg.platform_db).unwrap();
-    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).unwrap();
+    let store = wxlike_admin::AccountStore::open(&cfg.accounts_db).await.unwrap();
     let broken = wxlike_admin::App::assemble_with_platform(
         read,
         store,
@@ -138,9 +138,10 @@ async fn platform_refusing_the_token_is_reported_not_swallowed() {
         p,
         std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
     )
+    .await
     .unwrap();
     let router = broken.router();
-    let superadmin = login_mfa(&broken, "s6", Role::Superadmin);
+    let superadmin = login_mfa(&broken, "s6", Role::Superadmin).await;
     let (status, body) = call(
         &router,
         req(
@@ -181,7 +182,7 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
     common::seed(&p).await;
     drop(p);
     let read = wxlike_admin::PlatformRead::open(&db).unwrap();
-    let store = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
+    let store = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
     let app = wxlike_admin::App::assemble(
         read,
         store,
@@ -191,9 +192,10 @@ async fn dead_platform_is_a_transport_error_with_a_trail() {
             "http://127.0.0.1:1".into(), // 一定连不上
         ),
     )
+    .await
     .unwrap();
     let router = app.router();
-    let superadmin = login_mfa(&app, "s7", Role::Superadmin);
+    let superadmin = login_mfa(&app, "s7", Role::Superadmin).await;
     let (status, body) = call(
         &router,
         req(

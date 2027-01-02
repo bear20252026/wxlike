@@ -118,7 +118,7 @@ async fn assert_video_visible(
 
 async fn publish(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, ContentError> {
     let media_id = req_str(p, "media_id")?;
-    if !d.media.transcode_succeeded(&media_id) {
+    if !d.media.transcode_succeeded(&media_id).await {
         return Err(ContentError::Forbidden(
             "视频媒体未转码成功，禁止发布".into(),
         ));

@@ -33,12 +33,18 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_handle_webhook(self, &payload, &digest, now).await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (applied, _reason, status) = apply_webhook_effect(&tx, self, &payload, &digest, now)?;
-        tx.commit()?;
+        let event_id = payload.event_id.clone();
+        let ctx = self.sqlite_ctx();
+        let (applied, _reason, status) = self
+            .with_sqlite(move |conn| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let effect = apply_webhook_effect(&tx, &ctx, &payload, &digest, now)?;
+                tx.commit()?;
+                Ok(effect)
+            })
+            .await?;
         Ok(WebhookOutcome {
-            event_id: payload.event_id,
+            event_id,
             applied: applied == 1,
             status,
         })
@@ -75,6 +81,7 @@ impl Commerce {
         let digest = envelope.digest();
         let event_digest = envelope.event_digest();
         let payload = envelope.payload();
+        let skew_ms = self.config.callback_skew_ms;
         if let Some(pg) = &self.pg {
             return pg
                 .pay_handle_provider_callback(
@@ -87,48 +94,56 @@ impl Commerce {
                 )
                 .await;
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let stored_callback = load_callback(&tx, &scoped_key)?;
-        let stored_event = stored_event_digest(&tx, &payload.event_id)?;
-        let replayed = store::replay_legs(&[
-            store::Leg {
-                name: "provider callback",
-                stored: stored_callback.as_ref().map(|(d, _)| d.as_str()),
-                digest: &digest,
-            },
-            store::Leg {
-                name: "provider event",
-                stored: stored_event.as_deref(),
-                digest: &event_digest,
-            },
-        ])?;
-        if replayed {
-            let previous = store::replay(stored_callback, &digest)?
-                .ok_or_else(|| CommerceError::BadInput("callback ledger row vanished".into()))?;
+        let ctx = self.sqlite_ctx();
+        let operation_id = envelope.operation_id.clone();
+        let event_id = envelope.event_id.clone();
+        let intent_id = envelope.intent_id.clone();
+        let kind = envelope.kind.clone();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let stored_callback = load_callback(&tx, &scoped_key)?;
+            let stored_event = stored_event_digest(&tx, &payload.event_id)?;
+            let replayed = store::replay_legs(&[
+                store::Leg {
+                    name: "provider callback",
+                    stored: stored_callback.as_ref().map(|(d, _)| d.as_str()),
+                    digest: &digest,
+                },
+                store::Leg {
+                    name: "provider event",
+                    stored: stored_event.as_deref(),
+                    digest: &event_digest,
+                },
+            ])?;
+            if replayed {
+                let previous = store::replay(stored_callback, &digest)?.ok_or_else(|| {
+                    CommerceError::BadInput("callback ledger row vanished".into())
+                })?;
+                tx.commit()?;
+                return Ok(previous.mark_replayed());
+            }
+            // 时间窗只约束"新效果"那一次：重试可能发生在很久以后，此时命中重放
+            // 应当原样返回首次结果，而不是把合法重试误判成伪造。
+            if skew_abs_ms(now, envelope.timestamp_ms)? > skew_ms {
+                return Err(CommerceError::InvalidSignature);
+            }
+            let (applied, reason, status) =
+                apply_webhook_effect(&tx, &ctx, &payload, &event_digest, now)?;
+            let outcome = CallbackOutcome {
+                operation_id,
+                event_id,
+                intent_id,
+                kind,
+                applied: applied == 1,
+                replayed: false,
+                status: status.as_str().to_string(),
+                reason,
+            };
+            insert_callback(&tx, ctx.entropy(), &envelope, &digest, &outcome, now)?;
             tx.commit()?;
-            return Ok(previous.mark_replayed());
-        }
-        // 时间窗只约束"新效果"那一次：重试可能发生在很久以后，此时命中重放
-        // 应当原样返回首次结果，而不是把合法重试误判成伪造。
-        if skew_abs_ms(now, envelope.timestamp_ms)? > self.config.callback_skew_ms {
-            return Err(CommerceError::InvalidSignature);
-        }
-        let (applied, reason, status) =
-            apply_webhook_effect(&tx, self, &payload, &event_digest, now)?;
-        let outcome = CallbackOutcome {
-            operation_id: envelope.operation_id.clone(),
-            event_id: envelope.event_id.clone(),
-            intent_id: envelope.intent_id.clone(),
-            kind: envelope.kind.clone(),
-            applied: applied == 1,
-            replayed: false,
-            status: status.as_str().to_string(),
-            reason,
-        };
-        insert_callback(&tx, self.entropy(), &envelope, &digest, &outcome, now)?;
-        tx.commit()?;
-        Ok(outcome)
+            Ok(outcome)
+        })
+        .await
     }
 
     /// 按 `operation_id` 读回回调台账（值班排障、对账与端到端重放取证）。
@@ -140,9 +155,11 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_provider_callback(operation_id).await;
         }
-        let conn = self.lock();
-        load_callback_by_operation(&conn, operation_id)
+        let operation_id = operation_id.to_string();
+        self.with_sqlite(move |conn| load_callback_by_operation(conn, &operation_id))
+            .await
     }
+
     /// 验签、解析与时间窗校验；返回载荷与载荷摘要。
     fn verify_webhook(&self, raw_body: &str, signature: &str) -> Result<(WebhookPayload, String)> {
         if !store::hmac_verify(
@@ -225,7 +242,7 @@ fn skew_abs_ms(now: i64, ts: i64) -> Result<i64> {
 /// 因此只有一个语义来源；回调端点不会另造一套"看起来一样"的入账路径。
 fn apply_webhook_effect(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     payload: &WebhookPayload,
     event_digest: &str,
     now: i64,
@@ -233,7 +250,7 @@ fn apply_webhook_effect(
     let row = load_intent(conn, &payload.intent_id)?.ok_or(CommerceError::NotFound)?;
     ensure_webhook_matches(&row.intent, payload)?;
     record_event(conn, payload, event_digest, now)?;
-    let (applied, reason) = apply_webhook_event(conn, commerce, payload, now)?;
+    let (applied, reason) = apply_webhook_event(conn, ctx, payload, now)?;
     conn.execute(
         "UPDATE commerce_payment_events SET applied = ?1, reason = ?2 WHERE event_id = ?3",
         params![applied, reason, payload.event_id],
@@ -398,7 +415,7 @@ fn record_event(conn: &Connection, payload: &WebhookPayload, digest: &str, now: 
 /// 按事件类别推进意图状态；返回 (是否生效, 原因)。
 fn apply_webhook_event(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     payload: &WebhookPayload,
     now: i64,
 ) -> Result<(i64, String)> {
@@ -408,7 +425,7 @@ fn apply_webhook_event(
             IntentStatus::Created | IntentStatus::Pending => {
                 apply_success(
                     conn,
-                    commerce,
+                    ctx,
                     &payload.intent_id,
                     &payload.provider_ref,
                     now,

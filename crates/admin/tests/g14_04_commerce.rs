@@ -57,11 +57,11 @@ async fn seed(env: &Env, merchant: &str, amount: i64) -> String {
 
 #[tokio::test]
 async fn merchant_scope_is_enforced_at_the_service_layer() {
-    let mut env = Env::new("g14-04-scope");
+    let mut env = Env::new("g14-04-scope").await;
     let o1 = seed(&env, "m1", 10_000).await;
     let _o2 = seed(&env, "m2", 20_000).await;
-    let fin = env.token("fin");
-    let root = env.token("root");
+    let fin = env.token("fin").await;
+    let root = env.token("root").await;
     let (st, body) = env
         .call("GET", "/api/g14/commerce/orders", Some(&fin), None)
         .await;
@@ -87,7 +87,7 @@ async fn merchant_scope_is_enforced_at_the_service_layer() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
-    let view = env.token("view");
+    let view = env.token("view").await;
     let (st, _) = env
         .call("GET", "/api/g14/commerce/orders", Some(&view), None)
         .await;
@@ -105,7 +105,7 @@ async fn merchant_scope_is_enforced_at_the_service_layer() {
 
 #[tokio::test]
 async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
-    let mut env = Env::new("g14-04-refund");
+    let mut env = Env::new("g14-04-refund").await;
     let order = seed(&env, "m1", 900_000).await;
     let fin = env.ready("fin").await;
     let root = env.ready("root").await;
@@ -211,7 +211,7 @@ async fn refund_over_threshold_needs_two_different_approvers_and_really_pays() {
 
 #[tokio::test]
 async fn small_refund_needs_only_one_approval() {
-    let mut env = Env::new("g14-04-small");
+    let mut env = Env::new("g14-04-small").await;
     let order = seed(&env, "m1", 50_000).await;
     let fin = env.ready("fin").await;
     let (_, body) = env
@@ -255,7 +255,7 @@ async fn small_refund_needs_only_one_approval() {
 
 #[tokio::test]
 async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
-    let mut env = Env::new("g14-04-recon");
+    let mut env = Env::new("g14-04-recon").await;
     let fin = env.ready("fin").await;
     env.sandbox.set_statement(vec![ProviderStatementRow {
         provider_ref: "ghost-1".into(),
@@ -321,11 +321,11 @@ async fn recon_diff_resolution_posts_real_ledger_and_converges_batch() {
 
 #[tokio::test]
 async fn csv_export_needs_pii_scope_and_blocks_formula_injection() {
-    let mut env = Env::new("g14-04-export");
+    let mut env = Env::new("g14-04-export").await;
     let _o1 = seed_quote(&env, "m1", 1_000, "normal-quote").await;
     let _o2 = seed_quote(&env, "m1", 2_000, "second-quote-2").await;
     let root = env.ready("root").await;
-    let fin = env.token("fin");
+    let fin = env.token("fin").await;
     let (st, body) = env
         .call(
             "GET",
@@ -352,9 +352,9 @@ async fn csv_export_needs_pii_scope_and_blocks_formula_injection() {
 
 #[tokio::test]
 async fn export_orders_rejects_missing_and_foreign_session_stepup() {
-    let mut env = Env::new("g14-04-export-session");
+    let mut env = Env::new("g14-04-export-session").await;
     let _o = seed(&env, "m1", 1_000).await;
-    let root = env.token("root");
+    let root = env.token("root").await;
     let (st, body) = env
         .call(
             "GET",
@@ -374,6 +374,7 @@ async fn export_orders_rejects_missing_and_foreign_session_stepup() {
             "local:attacker-session",
             &foreign_code,
         )
+        .await
         .unwrap();
     let (st, body) = env
         .call(
@@ -413,9 +414,9 @@ async fn export_orders_rejects_missing_and_foreign_session_stepup() {
 
 #[tokio::test]
 async fn refund_request_is_idempotent_and_capped_by_order_amount() {
-    let mut env = Env::new("g14-04-cap");
+    let mut env = Env::new("g14-04-cap").await;
     let order = seed(&env, "m1", 5_000).await;
-    let fin = env.token("fin");
+    let fin = env.token("fin").await;
     let (st, body) = env
         .call(
             "POST",

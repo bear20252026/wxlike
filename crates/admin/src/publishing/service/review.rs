@@ -1,7 +1,6 @@
 //! 发布审核服务职责子模块（#683 R2：状态全部落 wxlike-publishing 域）。
 use super::*;
 use crate::audit::{Draft, Outcome};
-use crate::offload::offload;
 
 struct DecideFinishInput<'a> {
     actor: &'a str,
@@ -42,26 +41,15 @@ impl PublishingService {
             )
             .await
         {
-            let svc = self.clone();
-            let (item_id, err_text, a, t, r) = (
-                item.id.clone(),
-                err.to_string(),
-                actor.to_string(),
-                trace.to_string(),
-                reason.to_string(),
-            );
-            offload(move || {
-                svc.audit.append(
-                    Draft::new(&a, role.as_str(), "publish.decide", "review_item", &item_id)
-                        .reason(&r)
-                        .trace(&t)
-                        .outcome(Outcome::Failed)
-                        .detail(
-                            serde_json::json!({"decision": decision.as_str(), "error": err_text}),
-                        ),
-                )
-            })
-            .await?;
+            self.audit.append(
+                Draft::new(actor, role.as_str(), "publish.decide", "review_item", &item.id)
+                    .reason(reason)
+                    .trace(trace)
+                    .outcome(Outcome::Failed)
+                    .detail(
+                        serde_json::json!({"decision": decision.as_str(), "error": err.to_string()}),
+                    ),
+            ).await?;
             return Err(err);
         }
         Ok(())

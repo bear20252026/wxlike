@@ -26,14 +26,14 @@ async fn setup(tag: &str) -> (TempDir, PlatformState, Arc<App>, String) {
     let p = platform(&db);
     let seed = seed(&p).await;
     let read = wxlike_admin::PlatformRead::open(&db).expect("只读打开平台库");
-    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&dir.join("adminx.db")).await.unwrap();
     let mut config = cfg(
         db.clone(),
         dir.join("adminx.db"),
         "http://127.0.0.1:1".into(),
     );
     config.platform_admin_user_id = Some(seed.alice.clone());
-    let app = App::assemble(read, accounts, config).unwrap();
+    let app = App::assemble(read, accounts, config).await.unwrap();
     app.attach_session_issuer(p.clone());
     (dir, p, app, seed.alice)
 }
@@ -55,7 +55,7 @@ async fn http_login(router: &axum::Router, username: &str, password: &str) -> (S
 async fn login_issues_real_admin_pair_and_gate_accepts_access_token() {
     let (_dir, p, app, _alice) = setup("login-pair").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
 
     let (status, body) = http_login(&router, "ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -108,9 +108,9 @@ async fn login_without_platform_issuer_falls_back_to_local_session() {
     let dir = TempDir::create("login-local");
     let db = dir.join("wxlike.db");
     let _p = platform(&db); // 迁移出平台库；本用例不挂 issuer
-    let app = common::readonly_app(db.clone(), dir.join("adminx.db"));
+    let app = common::readonly_app(db.clone(), dir.join("adminx.db")).await;
     let router = app.router();
-    app.accounts().add("local-ops", PW, Role::Viewer).unwrap();
+    app.accounts().add("local-ops", PW, Role::Viewer).await.unwrap();
 
     let (status, body) = http_login(&router, "local-ops", PW).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -185,7 +185,7 @@ async fn refresh_unknown_token_is_invalid() {
 async fn refresh_admin_rotation_issues_new_pair_same_sid() {
     let (_dir, _p, app, _alice) = setup("refresh-rotate").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_access = login["access_token"].as_str().unwrap().to_string();
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
@@ -231,9 +231,9 @@ async fn refresh_admin_rotation_issues_new_pair_same_sid() {
 
 #[tokio::test]
 async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
-    let (dir, p, app, _alice) = setup("refresh-replay").await;
+    let (_dir, p, app, _alice) = setup("refresh-replay").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let old_refresh = login["refresh_token"].as_str().unwrap().to_string();
     let first_access = login["access_token"].as_str().unwrap().to_string();
@@ -311,22 +311,15 @@ async fn refresh_admin_replay_revokes_whole_sid_chain_and_access() {
     assert!(revoked.is_some(), "重放后整条 sid refresh 链必须被吊销");
 
     // adminx 本地台账（adminx.db，与平台库不同文件）也记录了这次重放吊销。
-    let admin_conn = rusqlite::Connection::open(dir.join("adminx.db")).unwrap();
-    let ledger: i64 = admin_conn
-        .query_row(
-            "SELECT COUNT(*) FROM admin_revoked_sids WHERE sid = ?1",
-            rusqlite::params![sid],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert!(ledger >= 1, "重放吊销应同步写入 adminx 本地台账");
+    let ledger = app.accounts().was_revoked_sid(&sid).await.unwrap();
+    assert!(ledger, "重放吊销应同步写入 adminx 本地台账");
 }
 
 #[tokio::test]
 async fn refresh_concurrent_only_one_succeeds() {
     let (_dir, _p, app, _alice) = setup("refresh-concurrent").await;
     let router = app.router();
-    app.accounts().add("ops", PW, Role::Superadmin).unwrap();
+    app.accounts().add("ops", PW, Role::Superadmin).await.unwrap();
     let (_, login) = http_login(&router, "ops", PW).await;
     let refresh = login["refresh_token"].as_str().unwrap().to_string();
 
@@ -383,9 +376,9 @@ async fn refresh_concurrent_only_one_succeeds() {
 async fn revoke_explicit_idempotent_404_and_403() {
     let (_dir, _p, app, _alice) = setup("revoke-authz").await;
     let router = app.router();
-    app.accounts().add("boss", PW, Role::Superadmin).unwrap();
-    app.accounts().add("boss2", PW, Role::Superadmin).unwrap();
-    app.accounts().add("clerk", PW, Role::Moderator).unwrap();
+    app.accounts().add("boss", PW, Role::Superadmin).await.unwrap();
+    app.accounts().add("boss2", PW, Role::Superadmin).await.unwrap();
+    app.accounts().add("clerk", PW, Role::Moderator).await.unwrap();
 
     let (_, boss) = http_login(&router, "boss", PW).await;
     let boss_sid = boss["sid"].as_str().unwrap().to_string();

@@ -74,7 +74,6 @@ pub mod http;
 pub mod identity;
 pub mod jobs;
 pub mod mount;
-mod offload;
 pub mod platform_sessions;
 pub mod privacy_port;
 pub mod publishing;

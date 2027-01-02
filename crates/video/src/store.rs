@@ -2,10 +2,11 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use anyhow::Context as _;
 use sha2::Digest as _;
+use tokio::sync::Mutex;
 
 use super::media::VideoMeta;
 use crate::db;
@@ -99,16 +100,20 @@ impl VideoStore {
         &self.inner.root
     }
 
-    /// 播放统计与转码作业共用的库（`{root}/video.db`）。
-    pub(crate) fn db(&self) -> anyhow::Result<Arc<db::VideoDb>> {
-        let mut guard = self.inner.db.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(db) = guard.as_ref() {
+    /// 播放统计与转码作业共用的库（`{root}/video.db`）。懒初始化：第一个
+    /// 统计/作业请求才开库；先查一次（无锁快路径），开库期间不持锁，
+    /// 落库时再拿锁，避免守卫跨 await。
+    pub(crate) async fn db(&self) -> anyhow::Result<Arc<db::VideoDb>> {
+        if let Some(db) = self.inner.db.lock().await.as_ref() {
             return Ok(Arc::clone(db));
         }
         std::fs::create_dir_all(self.root())
             .with_context(|| format!("create video root {}", self.root().display()))?;
-        let opened = Arc::new(db::VideoDb::open(&self.root().join("video.db"))?);
-        *guard = Some(Arc::clone(&opened));
+        let opened = Arc::new(db::VideoDb::open(&self.root().join("video.db")).await?);
+        let mut guard = self.inner.db.lock().await;
+        if guard.is_none() {
+            *guard = Some(Arc::clone(&opened));
+        }
         Ok(opened)
     }
 

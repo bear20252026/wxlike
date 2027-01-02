@@ -6,7 +6,6 @@ use wxlike_ledger::{Currency, PostingLine, PostingRequest};
 
 use crate::error::{CommerceError, Result};
 use crate::store;
-use crate::Commerce;
 
 use super::store::load_intent;
 use super::IntentStatus;
@@ -14,7 +13,7 @@ use super::IntentStatus;
 /// 成功入账：外部世界 → 收款钱包。业务键保证重复回调只入账一次。
 pub(super) fn apply_success(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     intent_id: &str,
     provider_ref: &str,
     now: i64,
@@ -35,7 +34,7 @@ pub(super) fn apply_success(
     let currency = row.intent.amount.currency();
     post_capture(
         conn,
-        commerce,
+        ctx,
         intent_id,
         &row.intent.payee_id,
         row.intent.amount.minor(),
@@ -53,7 +52,7 @@ pub(super) fn apply_success(
     )?;
     store::emit(
         conn,
-        commerce.entropy(),
+        ctx.entropy(),
         "payment.succeeded",
         intent_id,
         &serde_json::json!({
@@ -69,19 +68,19 @@ pub(super) fn apply_success(
 /// 把一笔成功的支付记成复式分录：借记外部世界、贷记收款钱包。
 fn post_capture(
     conn: &Connection,
-    commerce: &Commerce,
+    ctx: &store::SqliteCtx,
     intent_id: &str,
     payee_id: &str,
     amount_minor: i64,
     currency: Currency,
     now: i64,
 ) -> Result<()> {
-    let payee = commerce.ensure_wallet_conn(conn, payee_id, currency, now)?;
+    let payee = store::ensure_wallet(conn, payee_id, currency, ctx.fund_class, now)?;
     let external = store::ensure_external(
         conn,
-        commerce.provider_name(),
+        ctx.provider,
         currency,
-        commerce.config.fund_class,
+        ctx.fund_class,
         now,
     )?;
     let request = PostingRequest::new(

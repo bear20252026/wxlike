@@ -601,13 +601,15 @@ impl PgReadConn {
     }
 }
 
-#[async_trait::async_trait]
 impl Drop for PgReadConn {
+    /// Return the pooled connection asynchronously on the pool's runtime;
+    /// `Drop` itself never blocks (`spawn` is fire-and-forget cleanup).
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
             if let Ok(conn) = Arc::try_unwrap(conn) {
                 let conn = conn.into_inner();
-                self.pool.shared().block_on(async move { drop(conn) });
+                let handle = self.pool.shared().handle();
+                let _ = handle.spawn(async move { drop(conn) });
             }
         }
     }
@@ -638,24 +640,20 @@ impl AdminRead {
         }
     }
 
-    pub fn from_pool(pool: PostgresPool) -> Result<Self> {
-        let pool_for_acquire = pool.clone();
-        let conn = pool.shared().block_on(async move {
-            let mut conn = pool_for_acquire
-                .pool()
-                .acquire()
-                .await
-                .map_err(|e| PlatformError::Storage(format!("postgres connect: {e}")))?;
-            sqlx::query("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| PlatformError::Storage(format!("postgres read-only: {e}")))?;
-            sqlx::query("SET search_path TO public")
-                .execute(&mut *conn)
-                .await
-                .map_err(|e| PlatformError::Storage(format!("postgres search_path: {e}")))?;
-            Ok::<_, PlatformError>(conn)
-        })?;
+    pub async fn from_pool(pool: PostgresPool) -> Result<Self> {
+        let mut conn = pool
+            .pool()
+            .acquire()
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres connect: {e}")))?;
+        sqlx::query("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres read-only: {e}")))?;
+        sqlx::query("SET search_path TO public")
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| PlatformError::Storage(format!("postgres search_path: {e}")))?;
         Ok(Self {
             inner: Arc::new(ReadInner {
                 backend: ReadBackend::Postgres {
@@ -960,10 +958,8 @@ impl AdminRead {
             }
             ReadBackend::Postgres { conn } => {
                 let port = conn.port();
-                let sql = sql.to_string();
-                let pool = conn.pool.clone();
-                pool.shared()
-                    .block_on(async move { port.execute(&sql, Params::new(Vec::new())).await })
+                port.execute(sql, Params::new(Vec::new()))
+                    .await
                     .map(|_| 0)
                     .map_err(AdminReadError::from)
             }

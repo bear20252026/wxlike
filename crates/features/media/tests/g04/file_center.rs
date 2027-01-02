@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn file_center_projects_lists_and_pages() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     upload(&service, "u1", "b.txt", "text/plain", Purpose::File, b"b").await;
     upload(&service, "u1", "a.txt", "text/plain", Purpose::File, b"a").await;
     upload(&service, "u1", "c.txt", "text/plain", Purpose::File, b"c").await;
@@ -54,7 +54,7 @@ async fn file_center_projects_lists_and_pages() {
 #[tokio::test]
 async fn file_center_does_not_leak_other_users_names() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     upload(
         &service,
         "u1",
@@ -74,7 +74,7 @@ async fn file_center_does_not_leak_other_users_names() {
 #[tokio::test]
 async fn trash_keeps_history_refs_and_purge_collects() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let done = upload(
         &service,
         "u1",
@@ -97,31 +97,48 @@ async fn trash_keeps_history_refs_and_purge_collects() {
         .unwrap();
     service
         .rename_file("u1", &done.file_id, "renamed.txt")
+        .await
         .unwrap();
-    service.move_file("u1", &done.file_id, "2026/docs").unwrap();
-    service.trash_file("u1", &done.file_id).unwrap();
+    service
+        .move_file("u1", &done.file_id, "2026/docs")
+        .await
+        .unwrap();
+    service
+        .trash_file("u1", &done.file_id)
+        .await
+        .unwrap();
     service.authorize_read("u2", &done.object_id).await.unwrap();
-    assert!(service.open_object(&done.object_id).unwrap().is_some());
-    service.restore_file("u1", &done.file_id).unwrap();
+    assert!(service.open_object(&done.object_id).await.unwrap().is_some());
+    service
+        .restore_file("u1", &done.file_id)
+        .await
+        .unwrap();
     let page = service
         .list_files("u1", FileListQuery::default())
         .await
         .unwrap();
     assert_eq!(page.items.len(), 1);
-    service.trash_file("u1", &done.file_id).unwrap();
-    service.purge_file("u1", &done.file_id).unwrap();
+    service
+        .trash_file("u1", &done.file_id)
+        .await
+        .unwrap();
+    service
+        .purge_file("u1", &done.file_id)
+        .await
+        .unwrap();
     service.authorize_read("u2", &done.object_id).await.unwrap();
     service
         .remove_reference(&done.object_id, RefType::Message, "m-9")
+        .await
         .unwrap();
     assert!(service.authorize_read("u2", &done.object_id).await.is_err());
-    assert!(service.open_object(&done.object_id).unwrap().is_none());
+    assert!(service.open_object(&done.object_id).await.unwrap().is_none());
 }
 
 #[tokio::test]
 async fn reupload_revives_a_gc_deleted_object() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let first = upload(
         &service,
         "u1",
@@ -131,11 +148,17 @@ async fn reupload_revives_a_gc_deleted_object() {
         b"revive",
     )
     .await;
-    service.trash_file("u1", &first.file_id).unwrap();
-    service.purge_file("u1", &first.file_id).unwrap();
-    let deleted = service.object(&first.object_id).unwrap();
+    service
+        .trash_file("u1", &first.file_id)
+        .await
+        .unwrap();
+    service
+        .purge_file("u1", &first.file_id)
+        .await
+        .unwrap();
+    let deleted = service.object(&first.object_id).await.unwrap();
     assert_eq!(deleted.status, "deleted");
-    assert!(service.open_object(&first.object_id).unwrap().is_none());
+    assert!(service.open_object(&first.object_id).await.unwrap().is_none());
 
     let second = upload(
         &service,
@@ -151,8 +174,8 @@ async fn reupload_revives_a_gc_deleted_object() {
         second.newly_stored,
         "the deleted row must not count as a usable hit"
     );
-    assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
-    assert!(service.open_object(&first.object_id).unwrap().is_some());
+    assert_eq!(service.object(&first.object_id).await.unwrap().status, "ready");
+    assert!(service.open_object(&first.object_id).await.unwrap().is_some());
     service
         .authorize_read("u1", &first.object_id)
         .await
@@ -168,6 +191,7 @@ async fn restore_refuses_an_object_marked_deleted() {
         Some(db_path.to_str().unwrap()),
         Arc::new(Port::default()),
     )
+    .await
     .unwrap();
     let done = upload(
         &service,
@@ -178,7 +202,10 @@ async fn restore_refuses_an_object_marked_deleted() {
         b"gone",
     )
     .await;
-    service.trash_file("u1", &done.file_id).unwrap();
+    service
+        .trash_file("u1", &done.file_id)
+        .await
+        .unwrap();
     {
         let conn = rusqlite::Connection::open(&db_path).unwrap();
         conn.execute(
@@ -188,7 +215,10 @@ async fn restore_refuses_an_object_marked_deleted() {
         )
         .unwrap();
     }
-    let error = service.restore_file("u1", &done.file_id).unwrap_err();
+    let error = service
+        .restore_file("u1", &done.file_id)
+        .await
+        .unwrap_err();
     assert!(matches!(error, MediaError::Gone(_)), "{error:?}");
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let trashed: i64 = conn
@@ -232,6 +262,7 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
             Some(db.to_str().unwrap()),
             Arc::new(Port::default()),
         )
+        .await
         .unwrap()
         .with_store(store),
     );
@@ -256,6 +287,7 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
     assert_eq!(second.status, UploadStatus::Open);
     service
         .upload_chunk("u1", &second.upload_id, 0, b"race", None)
+        .await
         .unwrap();
     let first = upload(
         &service,
@@ -266,12 +298,18 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
         b"race",
     )
     .await;
-    service.trash_file("u1", &first.file_id).unwrap();
-    let purge = {
+    service
+        .trash_file("u1", &first.file_id)
+        .await
+        .unwrap();
+    // GC 的物理 unlink 在 GcBlockStore::delete 里用条件变量阻塞等待；该阻塞点
+    // 必须离开 runtime worker，放进独立 blocking 线程里驱动 async purge_file。
+    let handle = tokio::runtime::Handle::current();
+    let purge = tokio::task::spawn_blocking({
         let service = Arc::clone(&service);
         let file_id = first.file_id.clone();
-        std::thread::spawn(move || service.purge_file("u1", &file_id))
-    };
+        move || handle.block_on(async move { service.purge_file("u1", &file_id).await })
+    });
     wait_for(&entered);
 
     let releaser = {
@@ -283,22 +321,24 @@ async fn upload_waits_for_gc_unlink_and_never_leaves_a_dangling_file() {
             cv.notify_all();
         })
     };
-    let first_attempt =
-        service.upload_complete("u1", &second.upload_id, Some(&ids::sha256_hex(b"race")));
+    let first_attempt = service
+        .upload_complete("u1", &second.upload_id, Some(&ids::sha256_hex(b"race")))
+        .await;
     releaser.join().unwrap();
-    purge.join().unwrap().unwrap();
+    purge.await.unwrap().unwrap();
     let completed = match first_attempt {
         Ok(completed) => completed,
         Err(error) => {
             assert!(matches!(error, MediaError::Gone(_)), "{error:?}");
             service
                 .upload_complete("u1", &second.upload_id, Some(&ids::sha256_hex(b"race")))
+                .await
                 .unwrap()
         }
     };
     assert_eq!(completed.object_id, first.object_id);
-    assert_eq!(service.object(&first.object_id).unwrap().status, "ready");
-    assert!(service.open_object(&first.object_id).unwrap().is_some());
+    assert_eq!(service.object(&first.object_id).await.unwrap().status, "ready");
+    assert!(service.open_object(&first.object_id).await.unwrap().is_some());
     service
         .authorize_read("u1", &first.object_id)
         .await

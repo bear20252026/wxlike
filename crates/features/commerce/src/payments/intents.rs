@@ -38,13 +38,15 @@ impl Commerce {
                 .pay_create_intent(self, direction, actor, payee, amount, business_key, now)
                 .await;
         }
-        let row = self.prepare_intent(direction, actor, payee, amount, business_key, now)?;
+        let row = self
+            .prepare_intent(direction, actor, payee, amount, business_key, now)
+            .await?;
         let ticket = self.ticket(&row)?;
         let intent = self.advance_provider(&row).await?;
         Ok((intent, ticket))
     }
 
-    fn prepare_intent(
+    async fn prepare_intent(
         &self,
         direction: IntentDirection,
         actor: &str,
@@ -61,48 +63,53 @@ impl Commerce {
             &amount.minor().to_string(),
             amount.currency().as_str(),
         ]);
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_by_business_key(&tx, &scoped_key)? {
-            if existing.0 != digest {
-                return Err(CommerceError::IdempotencyConflict);
-            }
-            return Ok(existing.1);
-        }
-        let id = store::new_id(self.entropy());
-        let mut nonce = [0u8; 16];
-        self.entropy().fill(&mut nonce);
-        let nonce_hash = store::digest_hex(&["nonce", &hex::encode(nonce)]);
+        let actor = actor.to_string();
+        let payee = payee.to_string();
         let expires_at = now + self.config.payment_ttl_ms;
-        self.ensure_wallet_conn(&tx, actor, amount.currency(), now)?;
-        self.ensure_wallet_conn(&tx, payee, amount.currency(), now)?;
-        tx.execute(
-            "INSERT INTO commerce_payment_intents
-                (id, business_key, request_digest, direction, actor_id, payee_id,
-                 amount_minor, currency, status, provider, provider_ref, nonce_hash,
-                 qr_token_hash, expires_at, created_at, updated_at)
-             VALUES(:id, :business_key, :digest, :direction, :actor_id, :payee_id,
-                    :amount_minor, :currency, 'created', :provider, NULL, :nonce_hash,
-                    :qr_token_hash, :expires_at, :now, :now)",
-            named_params! {
-                ":id": id,
-                ":business_key": scoped_key,
-                ":digest": digest,
-                ":direction": direction.as_str(),
-                ":actor_id": actor,
-                ":payee_id": payee,
-                ":amount_minor": amount.minor(),
-                ":currency": amount.currency().as_str(),
-                ":provider": self.provider_name(),
-                ":nonce_hash": nonce_hash,
-                ":qr_token_hash": String::new(),
-                ":expires_at": expires_at,
-                ":now": now,
-            },
-        )?;
-        let row = load_intent(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(row)
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = load_by_business_key(&tx, &scoped_key)? {
+                if existing.0 != digest {
+                    return Err(CommerceError::IdempotencyConflict);
+                }
+                return Ok(existing.1);
+            }
+            let id = store::new_id(ctx.entropy());
+            let mut nonce = [0u8; 16];
+            ctx.entropy().fill(&mut nonce);
+            let nonce_hash = store::digest_hex(&["nonce", &hex::encode(nonce)]);
+            store::ensure_wallet(&tx, &actor, amount.currency(), ctx.fund_class, now)?;
+            store::ensure_wallet(&tx, &payee, amount.currency(), ctx.fund_class, now)?;
+            tx.execute(
+                "INSERT INTO commerce_payment_intents
+                    (id, business_key, request_digest, direction, actor_id, payee_id,
+                     amount_minor, currency, status, provider, provider_ref, nonce_hash,
+                     qr_token_hash, expires_at, created_at, updated_at)
+                 VALUES(:id, :business_key, :digest, :direction, :actor_id, :payee_id,
+                        :amount_minor, :currency, 'created', :provider, NULL, :nonce_hash,
+                        :qr_token_hash, :expires_at, :now, :now)",
+                named_params! {
+                    ":id": id,
+                    ":business_key": scoped_key,
+                    ":digest": digest,
+                    ":direction": direction.as_str(),
+                    ":actor_id": actor,
+                    ":payee_id": payee,
+                    ":amount_minor": amount.minor(),
+                    ":currency": amount.currency().as_str(),
+                    ":provider": ctx.provider,
+                    ":nonce_hash": nonce_hash,
+                    ":qr_token_hash": String::new(),
+                    ":expires_at": expires_at,
+                    ":now": now,
+                },
+            )?;
+            let row = load_intent(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(row)
+        })
+        .await
     }
 
     /// 推进供应商侧状态（网络调用在事务外）。
@@ -118,23 +125,30 @@ impl Commerce {
         };
         match self.ports.provider.create_intent(&request) {
             Ok(created) => {
+                let now = self.now();
+                let intent_id = row.intent.id.clone();
+                let provider_ref = created.provider_ref.clone();
                 if created.status == ProviderPaymentStatus::Succeeded {
-                    let mut guard = self.lock();
-                    let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    apply_success(&tx, self, &row.intent.id, &created.provider_ref, self.now())?;
-                    tx.commit()?;
+                    let ctx = self.sqlite_ctx();
+                    self.with_sqlite(move |conn| {
+                        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                        apply_success(&tx, &ctx, &intent_id, &provider_ref, now)?;
+                        tx.commit()?;
+                        Ok::<_, CommerceError>(())
+                    })
+                    .await?;
                 } else {
-                    let now = self.now();
-                    let mut guard = self.lock();
-                    let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                    tx.execute(
-                        "UPDATE commerce_payment_intents
-                         SET status = 'pending', provider_ref = ?1, updated_at = ?2,
-                             version = version + 1
-                         WHERE id = ?3 AND status = 'created'",
-                        params![created.provider_ref, now, row.intent.id],
-                    )?;
-                    tx.commit()?;
+                    self.with_sqlite(move |conn| {
+                        conn.execute(
+                            "UPDATE commerce_payment_intents
+                             SET status = 'pending', provider_ref = ?1, updated_at = ?2,
+                                 version = version + 1
+                             WHERE id = ?3 AND status = 'created'",
+                            params![provider_ref, now, intent_id],
+                        )?;
+                        Ok::<_, CommerceError>(())
+                    })
+                    .await?;
                 }
                 self.payment_intent(&row.intent.actor_id, &row.intent.id)
                     .await
@@ -142,13 +156,17 @@ impl Commerce {
             Err(error) => {
                 if error == crate::ProviderError::Rejected {
                     let now = self.now();
-                    let guard = self.lock();
-                    guard.execute(
-                        "UPDATE commerce_payment_intents
-                         SET status = 'failed', updated_at = ?1, version = version + 1
-                         WHERE id = ?2 AND status = 'created'",
-                        params![now, row.intent.id],
-                    )?;
+                    let intent_id = row.intent.id.clone();
+                    self.with_sqlite(move |conn| {
+                        conn.execute(
+                            "UPDATE commerce_payment_intents
+                             SET status = 'failed', updated_at = ?1, version = version + 1
+                             WHERE id = ?2 AND status = 'created'",
+                            params![now, intent_id],
+                        )?;
+                        Ok::<_, CommerceError>(())
+                    })
+                    .await?;
                 }
                 Err(map_provider(error))
             }
@@ -165,12 +183,16 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_intent(self, viewer, intent_id).await;
         }
-        let conn = self.lock();
-        let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
-        if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
-            return Err(CommerceError::Forbidden);
-        }
-        Ok(row.intent)
+        let viewer = viewer.to_string();
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| {
+            let row = load_intent(conn, &intent_id)?.ok_or(CommerceError::NotFound)?;
+            if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
+                return Err(CommerceError::Forbidden);
+            }
+            Ok(row.intent)
+        })
+        .await
     }
 
     /// 付款（沙箱按钮或钱包确认）。金额与收款人已在意图里冻结。
@@ -184,10 +206,11 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_pay_intent(self, payer, intent_id).await;
         }
-        let row = {
-            let conn = self.lock();
-            load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let intent_id = intent_id.to_string();
+        let intent_id_read = intent_id.clone();
+        let row = self
+            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         // 只有意图创建方（Order 的买家 / Topup 的本人）能发起付款；收款方与
         // 陌生人都不得代付。旧实现仅挡 Order 下 `payee == payer`，未校验
         // `actor_id`，任意第三方都能对他人订单发起付款。
@@ -201,7 +224,7 @@ impl Commerce {
             return Ok(settled);
         }
         if now >= row.intent.expires_at {
-            self.expire_intent(intent_id)?;
+            self.expire_intent(&intent_id).await?;
             return Err(CommerceError::Expired);
         }
         let provider_ref = match row.intent.provider_ref.clone() {
@@ -224,21 +247,24 @@ impl Commerce {
                 "provider amount does not match the intent".into(),
             ));
         }
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        match payment.status {
-            ProviderPaymentStatus::Succeeded => {
-                apply_success(&tx, self, intent_id, &provider_ref, self.now())?;
+        let ctx = self.sqlite_ctx();
+        let provider_ref = provider_ref.clone();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            match payment.status {
+                ProviderPaymentStatus::Succeeded => {
+                    apply_success(&tx, &ctx, &intent_id, &provider_ref, now)?;
+                }
+                ProviderPaymentStatus::Failed => {
+                    mark_intent_failed_conn(&tx, &intent_id, now)?;
+                }
+                ProviderPaymentStatus::Pending => {}
             }
-            ProviderPaymentStatus::Failed => {
-                let now = self.now();
-                mark_intent_failed_conn(&tx, intent_id, now)?;
-            }
-            ProviderPaymentStatus::Pending => {}
-        }
-        let row = load_intent(&tx, intent_id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok(row.intent)
+            let row = load_intent(&tx, &intent_id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok(row.intent)
+        })
+        .await
     }
 
     /// 扫码付款：票据绑定意图 ID、金额、币种、收款方与过期时间。
@@ -275,8 +301,11 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_verify_ticket(self, ticket).await;
         }
-        let conn = self.lock();
-        let row = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
+        let intent_id = intent_id.to_string();
+        let intent_id_read = intent_id.clone();
+        let row = self
+            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         let now = self.now();
         if expires != row.intent.expires_at
             || amount != row.intent.amount.minor()
@@ -321,25 +350,31 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_expire_intents(now).await;
         }
-        let conn = self.lock();
-        Ok(conn.execute(
-            "UPDATE commerce_payment_intents
-             SET status = 'expired', updated_at = ?1, version = version + 1
-             WHERE status IN ('created', 'pending') AND expires_at <= ?1",
-            params![now],
-        )?)
+        self.with_sqlite(move |conn| {
+            let changed = conn.execute(
+                "UPDATE commerce_payment_intents
+                 SET status = 'expired', updated_at = ?1, version = version + 1
+                 WHERE status IN ('created', 'pending') AND expires_at <= ?1",
+                params![now],
+            )?;
+            Ok::<_, CommerceError>(changed)
+        })
+        .await
     }
 
-    fn expire_intent(&self, intent_id: &str) -> Result<()> {
+    async fn expire_intent(&self, intent_id: &str) -> Result<()> {
         let now = self.now();
-        let conn = self.lock();
-        conn.execute(
-            "UPDATE commerce_payment_intents
-             SET status = 'expired', updated_at = ?1, version = version + 1
-             WHERE id = ?2 AND status IN ('created', 'pending')",
-            params![now, intent_id],
-        )?;
-        Ok(())
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| {
+            conn.execute(
+                "UPDATE commerce_payment_intents
+                 SET status = 'expired', updated_at = ?1, version = version + 1
+                 WHERE id = ?2 AND status IN ('created', 'pending')",
+                params![now, intent_id],
+            )?;
+            Ok::<_, CommerceError>(())
+        })
+        .await
     }
 
     /// 用供应商查询解决"未知状态"（验收：超时不能本地写已支付）。
@@ -367,10 +402,11 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.pay_refresh_intent(self, viewer, intent_id).await;
         }
-        let row = {
-            let conn = self.lock();
-            load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let intent_id = intent_id.to_string();
+        let intent_id_read = intent_id.clone();
+        let row = self
+            .with_sqlite(move |conn| load_intent(conn, &intent_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         if row.intent.actor_id != viewer && row.intent.payee_id != viewer {
             return Err(CommerceError::Forbidden);
         }
@@ -380,8 +416,12 @@ impl Commerce {
         let Some(provider_ref) = row.intent.provider_ref.clone() else {
             // 创建时就超时的单：先幂等补建，再按本地状态回读（鉴权已在上一步做过）。
             self.advance_provider(&row).await?;
-            let conn = self.lock();
-            let updated = load_intent(&conn, intent_id)?.ok_or(CommerceError::NotFound)?;
+            let intent_id = intent_id.clone();
+            let updated = self
+                .with_sqlite(move |conn| {
+                    load_intent(conn, &intent_id)?.ok_or(CommerceError::NotFound)
+                })
+                .await?;
             return Ok(updated.intent);
         };
         let payment = self
@@ -397,27 +437,31 @@ impl Commerce {
         match payment.status {
             ProviderPaymentStatus::Pending => Ok(row.intent),
             ProviderPaymentStatus::Succeeded => {
-                let mut guard = self.lock();
-                let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                apply_success(&tx, self, intent_id, &provider_ref, self.now())?;
-                let updated = load_intent(&tx, intent_id)?.ok_or(CommerceError::NotFound)?;
-                tx.commit()?;
-                Ok(updated.intent)
+                let now = self.now();
+                let provider_ref = provider_ref.clone();
+                let ctx = self.sqlite_ctx();
+                self.with_sqlite(move |conn| {
+                    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    apply_success(&tx, &ctx, &intent_id, &provider_ref, now)?;
+                    let updated = load_intent(&tx, &intent_id)?.ok_or(CommerceError::NotFound)?;
+                    tx.commit()?;
+                    Ok(updated.intent)
+                })
+                .await
             }
             ProviderPaymentStatus::Failed => {
-                self.mark_intent_failed(intent_id)?;
-                self.payment_intent(viewer, intent_id).await
+                self.mark_intent_failed(&intent_id).await?;
+                self.payment_intent(viewer, &intent_id).await
             }
         }
     }
 
     /// 供应商证据确认失败时前进为失败态：可支付态之外的状态一律不动。
-    ///
-    /// 连接守卫在本函数内释放，调用方随后还要再次取锁回读意图。
-    fn mark_intent_failed(&self, intent_id: &str) -> Result<()> {
+    async fn mark_intent_failed(&self, intent_id: &str) -> Result<()> {
         let now = self.now();
-        let conn = self.lock();
-        mark_intent_failed_conn(&conn, intent_id, now)
+        let intent_id = intent_id.to_string();
+        self.with_sqlite(move |conn| mark_intent_failed_conn(conn, &intent_id, now))
+            .await
     }
 }
 

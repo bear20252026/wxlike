@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use wxlike_sqlstore::Value;
-use wxlike_sqlstore::{params, params_from_iter, OptionalExtension as _, TransactionBehavior};
+use wxlike_sqlstore::{params, params_from_iter, OptionalExtension as _};
 
 use crate::access::{add_ref_conn, remove_ref_conn, RefSpec};
 use crate::db::now_ms;
@@ -244,7 +244,7 @@ impl MediaService {
         let mut sql = list_sql(sort, &mut args, &query, cursor.as_ref());
         args.push(Value::Integer(i64::from(limit) + 1));
         sql.push_str(" LIMIT ?");
-        let items = self.query_files(&sql, args)?;
+        let items = self.query_files(&sql, args).await?;
         Ok(page_from_items(items, limit, sort))
     }
 
@@ -273,36 +273,39 @@ impl MediaService {
         out
     }
 
-    fn query_files(&self, sql: &str, args: Vec<Value>) -> Result<Vec<FileItem>> {
-        let c = self.db.lock();
-        let mut stmt = c.prepare(sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), file_from_row)?;
+    async fn query_files(&self, sql: &str, args: Vec<Value>) -> Result<Vec<FileItem>> {
+        let mut stmt = self.db.conn().prepare(sql)?;
+        let rows = stmt
+            .query_map(params_from_iter(args.iter()), file_from_row)
+            .await?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    fn file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
-        let c = self.db.lock();
+    async fn file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
         let sql = format!(
             "SELECT {FILE_COLUMNS} FROM media_file f
              JOIN media_object o ON o.object_id = f.object_id
              WHERE f.file_id = ?1 AND f.owner = ?2 AND f.trashed_at IS NULL"
         );
-        c.query_row(&sql, params![file_id, user_id], file_from_row)
+        self.db
+            .conn()
+            .query_row(&sql, params![file_id, user_id], file_from_row)
+            .await
             .optional()?
             .ok_or(MediaError::NotFound)
     }
 
-    pub fn rename_file(&self, user_id: &str, file_id: &str, name: &str) -> Result<FileItem> {
+    pub async fn rename_file(&self, user_id: &str, file_id: &str, name: &str) -> Result<FileItem> {
         let name = ids::validate_name(name)?;
-        self.update_file_text(user_id, file_id, "name", &name)
+        self.update_file_text(user_id, file_id, "name", &name).await
     }
 
-    pub fn move_file(&self, user_id: &str, file_id: &str, folder: &str) -> Result<FileItem> {
+    pub async fn move_file(&self, user_id: &str, file_id: &str, folder: &str) -> Result<FileItem> {
         let folder = ids::validate_folder(folder)?;
-        self.update_file_text(user_id, file_id, "folder", &folder)
+        self.update_file_text(user_id, file_id, "folder", &folder).await
     }
 
-    fn update_file_text(
+    async fn update_file_text(
         &self,
         user_id: &str,
         file_id: &str,
@@ -313,109 +316,122 @@ impl MediaService {
             "UPDATE media_file SET {column} = ?1, updated_at = ?2
              WHERE file_id = ?3 AND owner = ?4 AND trashed_at IS NULL"
         );
-        let changed = {
-            let c = self.db.lock();
-            c.execute(&sql, params![value, now_ms(), file_id, user_id])?
-        };
+        let changed = self
+            .db
+            .conn()
+            .execute(&sql, params![value, now_ms(), file_id, user_id])
+            .await?;
         if changed == 0 {
             return Err(MediaError::NotFound);
         }
-        self.file_row(user_id, file_id)
+        self.file_row(user_id, file_id).await
     }
 
     /// Move a file to the recycle bin and drop its file reference. Message
     /// references stay, so chat history keeps its attachment.
-    pub fn trash_file(&self, user_id: &str, file_id: &str) -> Result<()> {
-        let file = self.file_row(user_id, file_id)?;
+    pub async fn trash_file(&self, user_id: &str, file_id: &str) -> Result<()> {
+        let file = self.file_row(user_id, file_id).await?;
         let now = now_ms();
-        {
-            let c = self.db.lock();
-            let changed = c.execute(
+        let changed = self
+            .db
+            .conn()
+            .execute(
                 "UPDATE media_file SET trashed_at = ?1, updated_at = ?1
                  WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NULL",
                 params![now, file_id, user_id],
-            )?;
-            if changed == 0 {
-                return Err(MediaError::NotFound);
-            }
-            remove_ref_conn(&c, &file.object_id, RefType::File, file_id, now)?;
-        }
-        self.gc_object(&file.object_id).map(|_| ())
-    }
-
-    pub fn restore_file(&self, user_id: &str, file_id: &str) -> Result<()> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let file = self.trashed_file_row(user_id, file_id)?;
-        let now = now_ms();
-        let object = self.object(&file.object_id)?;
-        if !object.ready() {
-            return Err(MediaError::Gone("the object is no longer available".into()));
-        }
-        if self.store.size(&file.object_id)?.is_none() {
-            return Err(MediaError::Gone("the object bytes are missing".into()));
-        }
-        let c = self.db.lock();
-        let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = tx.execute(
-            "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
-             WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NOT NULL",
-            params![now, file_id, user_id],
-        )?;
+            )
+            .await?;
         if changed == 0 {
             return Err(MediaError::NotFound);
         }
-        let audience = Audience::User {
-            id: user_id.to_string(),
-        };
-        let spec = RefSpec {
-            ref_type: RefType::File,
-            ext_id: file_id,
-            owner: user_id,
-            audience: &audience,
-            purpose: Purpose::File,
-        };
-        add_ref_conn(&tx, &file.object_id, &spec, now)?;
-        tx.commit()?;
+        remove_ref_conn(
+            &self.db.conn(),
+            &file.object_id,
+            RefType::File,
+            file_id,
+            now,
+        )
+        .await?;
+        self.gc_object(&file.object_id).await.map(|_| ())
+    }
+
+    pub async fn restore_file(&self, user_id: &str, file_id: &str) -> Result<()> {
+        let _lifecycle = self.object_lifecycle.lock().await;
+        let file = self.trashed_file_row(user_id, file_id).await?;
+        let now = now_ms();
+        let object = self.object(&file.object_id).await?;
+        if !object.ready() {
+            return Err(MediaError::Gone("the object is no longer available".into()));
+        }
+        if self.store.size(&file.object_id).await?.is_none() {
+            return Err(MediaError::Gone("the object bytes are missing".into()));
+        }
+        self.db
+            .with_tx(|tx| async move {
+                let changed = tx
+                    .execute(
+                        "UPDATE media_file SET trashed_at = NULL, updated_at = ?1
+                         WHERE file_id = ?2 AND owner = ?3 AND trashed_at IS NOT NULL",
+                        params![now, file_id, user_id],
+                    )
+                    .await?;
+                if changed == 0 {
+                    return Err(MediaError::NotFound);
+                }
+                let audience = Audience::User {
+                    id: user_id.to_string(),
+                };
+                let spec = RefSpec {
+                    ref_type: RefType::File,
+                    ext_id: file_id,
+                    owner: user_id,
+                    audience: &audience,
+                    purpose: Purpose::File,
+                };
+                add_ref_conn(&tx, &file.object_id, &spec, now).await?;
+                Ok(())
+            })
+            .await?;
         Ok(())
     }
 
     /// Hard delete from the recycle bin. Only this removes the file row and the
     /// object reference; GC then frees the blob if nothing else needs it.
-    pub fn purge_file(&self, user_id: &str, file_id: &str) -> Result<()> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let file = self.trashed_file_row(user_id, file_id)?;
+    pub async fn purge_file(&self, user_id: &str, file_id: &str) -> Result<()> {
+        let _lifecycle = self.object_lifecycle.lock().await;
+        let file = self.trashed_file_row(user_id, file_id).await?;
+        let object_id = file.object_id.clone();
+        let object_id_tx = object_id.clone();
         let now = now_ms();
-        {
-            let c = self.db.lock();
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let changed = tx.execute(
-                "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2 AND trashed_at IS NOT NULL",
-                params![file_id, user_id],
-            )?;
-            if changed == 0 {
-                return Err(MediaError::NotFound);
-            }
-            remove_ref_conn(&tx, &file.object_id, RefType::File, file_id, now)?;
-            tx.commit()?;
-        }
+        self.db
+            .with_tx(|tx| async move {
+                let changed = tx
+                    .execute(
+                        "DELETE FROM media_file WHERE file_id = ?1 AND owner = ?2 AND trashed_at IS NOT NULL",
+                        params![file_id, user_id],
+                    )
+                    .await?;
+                if changed == 0 {
+                    return Err(MediaError::NotFound);
+                }
+                remove_ref_conn(&tx, &object_id_tx, RefType::File, file_id, now).await?;
+                Ok(())
+            })
+            .await?;
         drop(_lifecycle);
-        self.gc_object(&file.object_id).map(|_| ())
+        self.gc_object(&object_id).await.map(|_| ())
     }
 
-    fn trashed_file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
-        let c = self.db.lock();
+    async fn trashed_file_row(&self, user_id: &str, file_id: &str) -> Result<FileItem> {
         let sql = format!(
             "SELECT {FILE_COLUMNS} FROM media_file f
              JOIN media_object o ON o.object_id = f.object_id
              WHERE f.file_id = ?1 AND f.owner = ?2"
         );
-        c.query_row(&sql, params![file_id, user_id], file_from_row)
+        self.db
+            .conn()
+            .query_row(&sql, params![file_id, user_id], file_from_row)
+            .await
             .optional()?
             .ok_or(MediaError::NotFound)
     }
@@ -423,54 +439,58 @@ impl MediaService {
     /// Reference-safe physical deletion. The transaction is the last word:
     /// an object is marked deleted only when no active ref, non-trashed file
     /// or live share points at it. The blob is removed after commit.
-    pub fn gc_object(&self, object_id: &str) -> Result<bool> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let (changed, should_delete) = {
-            let c = self.db.lock();
-            let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let live_refs: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-                params![object_id],
-                |row| row.get(0),
-            )?;
-            let live_files: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
-                params![object_id],
-                |row| row.get(0),
-            )?;
-            let live_shares: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM media_share
-                 WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-                params![object_id, now_ms()],
-                |row| row.get(0),
-            )?;
-            if live_refs + live_files + live_shares > 0 {
-                tx.commit()?;
-                return Ok(false);
-            }
-            let status: Option<String> = tx
-                .query_row(
-                    "SELECT status FROM media_object WHERE object_id = ?1",
-                    params![object_id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let changed = if status.as_deref() == Some("ready") {
-                tx.execute(
-                    "UPDATE media_object SET status = 'deleted', deleted_at = ?1
-                     WHERE object_id = ?2 AND status = 'ready'",
-                    params![now_ms(), object_id],
-                )?
-            } else {
-                0
-            };
-            let should_delete = changed > 0 || status.as_deref() == Some("deleted");
-            tx.commit()?;
-            (changed, should_delete)
-        };
+    pub async fn gc_object(&self, object_id: &str) -> Result<bool> {
+        let _lifecycle = self.object_lifecycle.lock().await;
+        let (changed, should_delete) = self
+            .db
+            .with_tx(|tx| async move {
+                let live_refs: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
+                        params![object_id],
+                        |row| row.get(0),
+                    )
+                    .await?;
+                let live_files: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM media_file WHERE object_id = ?1",
+                        params![object_id],
+                        |row| row.get(0),
+                    )
+                    .await?;
+                let live_shares: i64 = tx
+                    .query_row(
+                        "SELECT COUNT(*) FROM media_share
+                         WHERE object_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+                        params![object_id, now_ms()],
+                        |row| row.get(0),
+                    )
+                    .await?;
+                if live_refs + live_files + live_shares > 0 {
+                    return Ok((0, false));
+                }
+                let status: Option<String> = tx
+                    .query_row(
+                        "SELECT status FROM media_object WHERE object_id = ?1",
+                        params![object_id],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .await
+                    .optional()?;
+                let changed = if status.as_deref() == Some("ready") {
+                    tx.execute(
+                        "UPDATE media_object SET status = 'deleted', deleted_at = ?1
+                         WHERE object_id = ?2 AND status = 'ready'",
+                        params![now_ms(), object_id],
+                    )
+                    .await?
+                } else {
+                    0
+                };
+                let should_delete = changed > 0 || status.as_deref() == Some("deleted");
+                Ok((changed, should_delete))
+            })
+            .await?;
         if !should_delete {
             return Ok(false);
         }
@@ -478,24 +498,21 @@ impl MediaService {
         // `finish_upload` that tries to revive the row waits here; if it
         // arrives after the bytes are gone it sees `Gone` instead of
         // publishing a file row over a missing blob.
-        let removed = self.store.delete(object_id)?;
+        let removed = self.store.delete(object_id).await?;
         drop(_lifecycle);
-        self.purge_derived_for_source(object_id)?;
+        Box::pin(self.purge_derived_for_source(object_id)).await?;
         Ok(changed > 0 || removed)
     }
 
-    pub fn create_share(
+    pub async fn create_share(
         &self,
         user_id: &str,
         file_id: &str,
         ttl_ms: i64,
         audience: Option<Audience>,
     ) -> Result<ShareGrant> {
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let file = self.file_row(user_id, file_id)?;
+        let _lifecycle = self.object_lifecycle.lock().await;
+        let file = self.file_row(user_id, file_id).await?;
         let ttl = ttl_ms.clamp(SHARE_MIN_TTL_MS, self.config.share_ttl_ms);
         let now = now_ms();
         let token = ids::random_hex(SHARE_TOKEN_BYTES);
@@ -503,9 +520,9 @@ impl MediaService {
         let share_id = ids::opaque_id("share");
         let audience = audience.unwrap_or(Audience::Public);
         let expires_at = now + ttl;
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "INSERT INTO media_share
                     (share_id, token_hash, object_id, owner, audience, expires_at, created_at)
                  VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -518,8 +535,8 @@ impl MediaService {
                     expires_at,
                     now
                 ],
-            )?;
-        }
+            )
+            .await?;
         Ok(ShareGrant {
             share_id,
             url: format!("{SIGNED_SHARE_PREFIX}/{}?share={token}", file.object_id),
@@ -528,15 +545,16 @@ impl MediaService {
         })
     }
 
-    pub fn revoke_share(&self, user_id: &str, share_id: &str) -> Result<()> {
-        let changed = {
-            let c = self.db.lock();
-            c.execute(
+    pub async fn revoke_share(&self, user_id: &str, share_id: &str) -> Result<()> {
+        let changed = self
+            .db
+            .conn()
+            .execute(
                 "UPDATE media_share SET revoked_at = ?1
                  WHERE share_id = ?2 AND owner = ?3 AND revoked_at IS NULL",
                 params![now_ms(), share_id, user_id],
-            )?
-        };
+            )
+            .await?;
         if changed == 0 {
             return Err(MediaError::NotFound);
         }
@@ -552,16 +570,17 @@ impl MediaService {
         caller: Option<&str>,
     ) -> Result<crate::model::ObjectRecord> {
         let token_hash = ids::sha256_hex(token.as_bytes());
-        let row: Option<(String, String, String, i64, Option<i64>)> = {
-            let c = self.db.lock();
-            c.query_row(
+        let row: Option<(String, String, String, i64, Option<i64>)> = self
+            .db
+            .conn()
+            .query_row(
                 "SELECT object_id, owner, audience, expires_at, revoked_at FROM media_share
                  WHERE token_hash = ?1",
                 params![token_hash],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
-            .optional()?
-        };
+            .await
+            .optional()?;
         let (object_id, owner, audience, expires_at, revoked_at) =
             row.ok_or(MediaError::NotFound)?;
         if revoked_at.is_some() || expires_at < now_ms() {
@@ -586,7 +605,7 @@ impl MediaService {
         if !allowed && caller != Some(owner.as_str()) {
             return Err(MediaError::Forbidden);
         }
-        self.object(&object_id)
+        self.object(&object_id).await
     }
 
     /// Attach a logical reference (messaging, content, avatar). The caller must
@@ -602,12 +621,8 @@ impl MediaService {
         purpose: Purpose,
     ) -> Result<()> {
         self.authorize_read(user_id, object_id).await?;
-        let _lifecycle = self
-            .object_lifecycle
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _lifecycle = self.object_lifecycle.lock().await;
         let now = now_ms();
-        let c = self.db.lock();
         let spec = RefSpec {
             ref_type,
             ext_id,
@@ -615,23 +630,27 @@ impl MediaService {
             audience: &audience,
             purpose,
         };
-        add_ref_conn(&c, object_id, &spec, now)
+        add_ref_conn(&self.db.conn(), object_id, &spec, now).await
     }
 
-    pub fn remove_reference(&self, object_id: &str, ref_type: RefType, ext_id: &str) -> Result<()> {
-        {
-            let c = self.db.lock();
-            remove_ref_conn(&c, object_id, ref_type, ext_id, now_ms())?;
-        }
-        self.gc_object(object_id)?;
+    pub async fn remove_reference(&self, object_id: &str, ref_type: RefType, ext_id: &str) -> Result<()> {
+        remove_ref_conn(
+            &self.db.conn(),
+            object_id,
+            ref_type,
+            ext_id,
+            now_ms(),
+        )
+        .await?;
+        self.gc_object(object_id).await?;
         Ok(())
     }
 
     /// Verify a stored object against its content address. The bytes are
     /// streamed through SHA-256 in constant memory; a missing blob is `None`,
     /// a mismatch is `false`, never `Ok(true)` by assumption.
-    pub fn verify_object_digest(&self, object_id: &str) -> Result<Option<bool>> {
-        let Some(mut source) = self.store.open(object_id)? else {
+    pub async fn verify_object_digest(&self, object_id: &str) -> Result<Option<bool>> {
+        let Some(mut source) = self.store.open(object_id).await? else {
             return Ok(None);
         };
         let scratch = self

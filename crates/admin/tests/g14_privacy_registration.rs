@@ -21,22 +21,22 @@ use wxlike_admin::{AccountStore, App, PlatformRead};
 use common::TempDir;
 
 /// 用 common harness 装配一个只读 App，并可覆盖 registration id。
-fn app_with_registration(tag: &str, registration_id: Option<String>) -> (TempDir, Arc<App>) {
+async fn app_with_registration(tag: &str, registration_id: Option<String>) -> (TempDir, Arc<App>) {
     let dir = TempDir::create(tag);
     let platform_db = dir.join("wxlike.db");
     let _ = common::platform(&platform_db);
     let accounts_db = dir.join("adminx.db");
     let read = PlatformRead::open(&platform_db).expect("只读打开平台库");
-    let accounts = AccountStore::open(&accounts_db).unwrap();
+    let accounts = AccountStore::open(&accounts_db).await.unwrap();
     let mut cfg = common::cfg(platform_db, accounts_db, "http://127.0.0.1:1".into());
     cfg.registration_id = registration_id;
-    let app = App::assemble(read, accounts, cfg).expect("装配 adminx");
+    let app = App::assemble(read, accounts, cfg).await.expect("装配 adminx");
     (dir, app)
 }
 
 #[tokio::test]
 async fn privacy_requests_are_paginated_with_compat_requests_field() {
-    let mut env = g14::Env::new("g14-priv-page");
+    let mut env = g14::Env::new("g14-priv-page").await;
     let root = env.ready("root").await;
 
     // 全新 adminx 库：造 3 条隐私请求（root 有 ExportPii 权限且已 step-up）。
@@ -111,7 +111,7 @@ async fn privacy_requests_are_paginated_with_compat_requests_field() {
 
 #[tokio::test]
 async fn end_user_token_is_rejected_with_audience_mismatch_code() {
-    let env = g14::Env::new("g14-audience");
+    let env = g14::Env::new("g14-audience").await;
     // wxu_ 前缀被识别为终端用户凭据；门内（非另起中间件）直接 401 AUDIENCE_MISMATCH。
     let (status, body) = env
         .call("GET", "/api/g14/audit", Some("wxu_deadbeef"), None)
@@ -127,7 +127,7 @@ async fn end_user_token_is_rejected_with_audience_mismatch_code() {
 #[tokio::test]
 async fn registration_introspection_reports_pending_then_registered() {
     // 未提供 registration id：200 + available:false + 原因 + 描述符。
-    let (_dir1, app1) = app_with_registration("g14-reg-pending", None);
+    let (_dir1, app1) = app_with_registration("g14-reg-pending", None).await;
     let (status, body) = common::call(
         &app1.router(),
         common::req("GET", "/api/admin/registration", None, None),
@@ -152,7 +152,7 @@ async fn registration_introspection_reports_pending_then_registered() {
     );
 
     // 显式提供 id（模拟 G00 登记后由运维回填）：available:true + id，不伪造其它字段。
-    let (_dir2, app2) = app_with_registration("g14-reg-ok", Some("reg-g00-123".to_string()));
+    let (_dir2, app2) = app_with_registration("g14-reg-ok", Some("reg-g00-123".to_string())).await;
     let (status, body) = common::call(
         &app2.router(),
         common::req("GET", "/api/admin/registration", None, None),
@@ -167,7 +167,7 @@ async fn registration_introspection_reports_pending_then_registered() {
 
 #[tokio::test]
 async fn registration_endpoint_is_public_but_other_admin_api_still_gated() {
-    let (_dir, app) = app_with_registration("g14-reg-public", None);
+    let (_dir, app) = app_with_registration("g14-reg-public", None).await;
     // 自省端点公开（无令牌可达）。
     let (status, _) = common::call(
         &app.router(),

@@ -15,7 +15,7 @@ async fn export_plan_matches_the_package_and_flags_missing_blobs() {
             preserved_local_seq: 0,
         },
     ));
-    let service = service_at(dir.path()).with_chat_port(chat);
+    let service = service_at(dir.path()).await.with_chat_port(chat);
     let a = upload(
         &service,
         "u1",
@@ -36,6 +36,7 @@ async fn export_plan_matches_the_package_and_flags_missing_blobs() {
     .await;
     let plan = service
         .plan_backup_export("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert_eq!(plan.entries.len(), 2);
     assert!(plan.within_budget && plan.publishable);
@@ -44,6 +45,7 @@ async fn export_plan_matches_the_package_and_flags_missing_blobs() {
     assert!(plan.entries.iter().all(|entry| entry.present));
     let summary = service
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert_eq!(summary.total_bytes, plan.payload_bytes);
     assert_eq!(summary.entries as usize, plan.entries.len());
@@ -54,6 +56,7 @@ async fn export_plan_matches_the_package_and_flags_missing_blobs() {
     std::fs::remove_file(dir.path().join(&a.object_id[..2]).join(&a.object_id)).unwrap();
     let plan = service
         .plan_backup_export("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert!(!plan.publishable);
     assert_eq!(plan.missing_objects, vec![a.object_id.clone()]);
@@ -61,6 +64,7 @@ async fn export_plan_matches_the_package_and_flags_missing_blobs() {
     // 空库用户的计划是平凡可发布的空包。
     let empty = service
         .plan_backup_export("u9", "device-z", EncryptionMeta::plaintext())
+        .await
         .unwrap();
     assert!(empty.entries.is_empty() && empty.publishable);
 }
@@ -75,7 +79,7 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
         chat_messages(),
         ChatImportReport::default(),
     ));
-    let source = service_at(source_dir.path()).with_chat_port(source_chat);
+    let source = service_at(source_dir.path()).await.with_chat_port(source_chat);
     let a = upload(
         &source,
         "u1",
@@ -96,15 +100,22 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
     let flaky = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
     flaky.fail.store(true, std::sync::atomic::Ordering::SeqCst);
-    let target = service_at(target_dir.path()).with_chat_port(flaky.clone());
+    let target = service_at(target_dir.path())
+        .await
+        .with_chat_port(flaky.clone());
     let err = target
         .import_backup("u1", "device-b", &package)
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Unsupported(_)));
 
@@ -129,6 +140,7 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     let verified = target.verify_backup(&package).unwrap();
     let err = target
         .rollback_backup_import("u1", &verified.backup_id)
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Conflict(_)), "{err:?}");
     for id in [&a.object_id, &b.object_id] {
@@ -151,7 +163,10 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     // 端口恢复 → 重跑 = 从 chat 交接点继续；已落盘条目走 skipped，
     // 交给 G05 端口的消息必须保持包内原始 seq/message_id（不许本地重编号）。
     flaky.fail.store(false, std::sync::atomic::Ordering::SeqCst);
-    let rerun = target.import_backup("u1", "device-b", &package).unwrap();
+    let rerun = target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .unwrap();
     assert_eq!(rerun.imported, 0, "已落盘条目不应重复计数");
     assert_eq!(rerun.skipped, 2);
     {
@@ -165,6 +180,7 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     // completed 拒绝回滚；他人/未知 id 一律 404 形状，不泄存在性。
     let err = target
         .rollback_backup_import("u1", &rerun.backup_id)
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Conflict(_)));
     for id in [&a.object_id, &b.object_id] {
@@ -173,15 +189,22 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
     assert!(matches!(
         target
             .rollback_backup_import("u9", &rerun.backup_id)
+            .await
             .unwrap_err(),
         MediaError::NotFound
     ));
     assert!(matches!(
-        target.rollback_backup_import("u1", "bk_nope").unwrap_err(),
+        target
+            .rollback_backup_import("u1", "bk_nope")
+            .await
+            .unwrap_err(),
         MediaError::NotFound
     ));
     assert!(matches!(
-        target.rollback_backup_import("u1", "").unwrap_err(),
+        target
+            .rollback_backup_import("u1", "")
+            .await
+            .unwrap_err(),
         MediaError::BadInput(_)
     ));
 }
@@ -190,10 +213,12 @@ async fn failed_chat_import_is_not_rollbackable_and_resumes() {
 #[tokio::test]
 async fn import_with_chat_messages_requires_a_configured_chat_port() {
     let source_dir = tempfile::tempdir().unwrap();
-    let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
-        chat_messages(),
-        ChatImportReport::default(),
-    )));
+    let source = service_at(source_dir.path())
+        .await
+        .with_chat_port(Arc::new(ChatFixture::new(
+            chat_messages(),
+            ChatImportReport::default(),
+        )));
     let a = upload(
         &source,
         "u1",
@@ -205,13 +230,18 @@ async fn import_with_chat_messages_requires_a_configured_chat_port() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
-    let target = service_at(target_dir.path()); // 默认 NoChatSnapshot
+    let target = service_at(target_dir.path()).await; // 默认 NoChatSnapshot
     let err = target
         .import_backup("u1", "device-b", &package)
+        .await
         .unwrap_err();
     assert!(matches!(err, MediaError::Unsupported(_)), "{err:?}");
     assert!(
@@ -234,10 +264,12 @@ async fn import_with_chat_messages_requires_a_configured_chat_port() {
 #[tokio::test]
 async fn rollback_during_chat_handoff_is_refused() {
     let source_dir = tempfile::tempdir().unwrap();
-    let source = service_at(source_dir.path()).with_chat_port(Arc::new(ChatFixture::new(
-        chat_messages(),
-        ChatImportReport::default(),
-    )));
+    let source = service_at(source_dir.path())
+        .await
+        .with_chat_port(Arc::new(ChatFixture::new(
+            chat_messages(),
+            ChatImportReport::default(),
+        )));
     let a = upload(
         &source,
         "u1",
@@ -249,35 +281,49 @@ async fn rollback_during_chat_handoff_is_refused() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
     let (chat, entered) = BlockingChat::new();
     let chat = Arc::new(chat);
-    let target = service_at(target_dir.path()).with_chat_port(chat.clone());
+    let target = Arc::new(
+        service_at(target_dir.path())
+            .await
+            .with_chat_port(chat.clone()),
+    );
 
-    std::thread::scope(|scope| {
-        let import = scope.spawn(|| target.import_backup("u1", "device-b", &package));
-        entered
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("聊天端口应在 5 秒内进入 import");
-        let err = target
-            .rollback_backup_import("u1", &summary.backup_id)
-            .unwrap_err();
-        assert!(matches!(err, MediaError::Conflict(_)), "{err:?}");
-        assert!(
-            target_dir
-                .path()
-                .join(&a.object_id[..2])
-                .join(&a.object_id)
-                .is_file(),
-            "交接期间回滚不许删 blob"
-        );
-        chat.release();
-        let outcome = import.join().unwrap().unwrap();
-        assert_eq!(outcome.state, "completed");
+    // import 在聊天交接端口上阻塞（条件变量等待）；该阻塞点离开 runtime worker，
+    // 放进独立 blocking 线程里驱动 async import_backup，避免卡住 tokio worker。
+    let handle = tokio::runtime::Handle::current();
+    let import = tokio::task::spawn_blocking({
+        let target = Arc::clone(&target);
+        let package = package.clone();
+        move || handle.block_on(async move { target.import_backup("u1", "device-b", &package).await })
     });
+    entered
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("聊天端口应在 5 秒内进入 import");
+    let err = target
+        .rollback_backup_import("u1", &summary.backup_id)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, MediaError::Conflict(_)), "{err:?}");
+    assert!(
+        target_dir
+            .path()
+            .join(&a.object_id[..2])
+            .join(&a.object_id)
+            .is_file(),
+        "交接期间回滚不许删 blob"
+    );
+    chat.release();
+    let outcome = import.await.unwrap().unwrap();
+    assert_eq!(outcome.state, "completed");
 }
 
 /// 去重内容在回滚时必须保留：目标机上本地原件先引用着同一内容地址，
@@ -290,9 +336,9 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
 
     let target_dir = tempfile::tempdir().unwrap();
     let faults = Arc::new(Faults::default());
-    let target = faulty_service_at(target_dir.path(), Arc::clone(&faults)).with_chat_port(
-        Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default())),
-    );
+    let target = faulty_service_at(target_dir.path(), Arc::clone(&faults))
+        .await
+        .with_chat_port(Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default())));
 
     // 目标机先有第一条内容的本地原件（dedup 命中）；本地这次上传占掉 put #1，
     // 导入时第一条不再写盘，第二条 put #2 失败 → 状态 failed，可回滚。
@@ -307,10 +353,16 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
     .await;
     assert_eq!(local.object_id, ids[0]);
     faults.fail_at(2, false);
-    assert!(target.import_backup("u1", "device-b", &package).is_err());
+    assert!(target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .is_err());
     faults.heal();
 
-    let outcome = target.rollback_backup_import("u1", &backup_id).unwrap();
+    let outcome = target
+        .rollback_backup_import("u1", &backup_id)
+        .await
+        .unwrap();
     assert_eq!(outcome.reset_entries, 1);
     assert_eq!(outcome.removed_objects, 0);
     assert_eq!(outcome.kept_objects, 1);
@@ -323,7 +375,11 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
     assert_eq!(page.items.len(), 1);
     assert_eq!(page.items[0].file_id, local.file_id);
     assert!(target.authorize_read("u1", &ids[0]).await.is_ok());
-    assert!(target.verify_object_digest(&ids[0]).unwrap().unwrap());
+    assert!(target
+        .verify_object_digest(&ids[0])
+        .await
+        .unwrap()
+        .unwrap());
 }
 
 /// 并发：同一备份包同时被两个导入者落地、又赶上第三个线程申请回滚时，
@@ -333,7 +389,7 @@ async fn rollback_keeps_content_the_local_library_still_needs() {
 async fn concurrent_imports_of_one_package_converge() {
     let source_dir = tempfile::tempdir().unwrap();
     let source_chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let source = service_at(source_dir.path()).with_chat_port(source_chat);
+    let source = service_at(source_dir.path()).await.with_chat_port(source_chat);
     upload(
         &source,
         "u1",
@@ -354,30 +410,51 @@ async fn concurrent_imports_of_one_package_converge() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
     let chat = Arc::new(ChatFixture::new(Vec::new(), ChatImportReport::default()));
-    let target = Arc::new(service_at(target_dir.path()).with_chat_port(chat));
+    let target = Arc::new(
+        service_at(target_dir.path())
+            .await
+            .with_chat_port(chat),
+    );
     let package = Arc::new(package);
-    let (imports, rollback) = std::thread::scope(|scope| {
-        // 第三个线程赌一把回滚：抢到 importing/failed 就真回滚；抢不到必须
-        // 干脆地拒绝（Conflict），早于任何 register 落地时是 NotFound。
-        let rollback = scope.spawn(|| {
-            target
-                .rollback_backup_import("u1", &summary.backup_id)
-                .map(|outcome| outcome.state)
-        });
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let target = Arc::clone(&target);
-            let package = Arc::clone(&package);
-            handles.push(scope.spawn(move || target.import_backup("u1", "device-b", &package)));
-        }
-        let imports = handles.into_iter().map(|h| h.join()).collect::<Vec<_>>();
-        (imports, rollback.join())
-    });
+    // 并发导入/回滚都放进独立 blocking 线程驱动 async 任务，交错语义与原
+    // scope.spawn 一致；不在 runtime worker 上跑可能阻塞的 DB 编排。
+    let rt_handle = tokio::runtime::Handle::current();
+    let rollback = {
+        let target = Arc::clone(&target);
+        let backup_id = summary.backup_id.clone();
+        let rt = rt_handle.clone();
+        tokio::task::spawn_blocking(move || {
+            rt.block_on(async move {
+                target
+                    .rollback_backup_import("u1", &backup_id)
+                    .await
+                    .map(|outcome| outcome.state)
+            })
+        })
+    };
+    let mut handles = Vec::new();
+    for _ in 0..2 {
+        let target = Arc::clone(&target);
+        let package = Arc::clone(&package);
+        let rt = rt_handle.clone();
+        handles.push(tokio::task::spawn_blocking(move || {
+            rt.block_on(async move { target.import_backup("u1", "device-b", &package).await })
+        }));
+    }
+    let mut imports = Vec::with_capacity(handles.len());
+    for handle in handles {
+        imports.push(handle.await);
+    }
+    let rollback = rollback.await;
     for outcome in imports.iter().filter_map(|res| res.as_ref().ok()) {
         match outcome {
             Ok(ok) => assert_eq!(ok.state, "completed"),
@@ -397,7 +474,10 @@ async fn concurrent_imports_of_one_package_converge() {
     }
     // 不论交错顺序如何，收尾必须是完整一致的状态：把回滚后的局面重导一遍，
     // 第三次顺序导入总能得到 2 个可下载对象、2 条文件行。
-    let final_outcome = target.import_backup("u1", "device-b", &package).unwrap();
+    let final_outcome = target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .unwrap();
     assert_eq!(final_outcome.state, "completed");
     let page = target
         .list_files("u1", FileListQuery::default())
@@ -429,7 +509,7 @@ async fn concurrent_imports_of_one_package_converge() {
 #[tokio::test]
 async fn foreign_user_cannot_reset_another_users_backup_import_state() {
     let source_dir = tempfile::tempdir().unwrap();
-    let source = service_at(source_dir.path());
+    let source = service_at(source_dir.path()).await;
     upload(
         &source,
         "u1",
@@ -441,17 +521,25 @@ async fn foreign_user_cannot_reset_another_users_backup_import_state() {
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
 
     let target_dir = tempfile::tempdir().unwrap();
-    let target = service_at(target_dir.path());
-    let first = target.import_backup("u1", "device-b", &package).unwrap();
+    let target = service_at(target_dir.path()).await;
+    let first = target
+        .import_backup("u1", "device-b", &package)
+        .await
+        .unwrap();
     assert_eq!(first.state, "completed");
 
     // u2 持同一备份包重复导入：必须在写 state 前被属主闸门拒绝。
     let err = target
         .import_backup("u2", "device-c", &package)
+        .await
         .unwrap_err();
     assert!(
         matches!(err, MediaError::Forbidden),
@@ -462,6 +550,7 @@ async fn foreign_user_cannot_reset_another_users_backup_import_state() {
     // 把状态重置为 importing，u1 的回滚会进入执行路径而不是在终态闸门处 Conflict。
     let rollback_err = target
         .rollback_backup_import("u1", &summary.backup_id)
+        .await
         .unwrap_err();
     assert!(
         matches!(rollback_err, MediaError::Conflict(_)),

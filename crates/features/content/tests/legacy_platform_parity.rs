@@ -44,14 +44,15 @@ use wxlike_content::{
 /// 测试媒体闸：本人上传 + 转码成功（与 parity_actions.rs 同形，独立 test crate 需自带）。
 struct AllowMedia;
 
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }
@@ -108,8 +109,9 @@ fn content_default() -> Content {
     content_with(Arc::new(DenyRelations))
 }
 
-fn publish_moment(c: &Content, author: &str, text: &str, visibility: &str) -> String {
+async fn publish_moment(c: &Content, author: &str, text: &str, visibility: &str) -> String {
     c.moment_publish(author, &json!({"text": text, "visibility": visibility}))
+        .await
         .expect("publish moment")["moment_id"]
         .as_str()
         .expect("moment_id")
@@ -257,9 +259,9 @@ async fn legacy_favorites_message_snapshot_paging_and_privacy() {
 #[tokio::test]
 async fn legacy_moments_feed_order_paging_and_unknown_404() {
     let c = content_default();
-    let m1 = publish_moment(&c, "alice", "first", "public");
-    let m2 = publish_moment(&c, "alice", "second", "public");
-    let m3 = publish_moment(&c, "alice", "third", "public");
+    let m1 = publish_moment(&c, "alice", "first", "public").await;
+    let m2 = publish_moment(&c, "alice", "second", "public").await;
+    let m3 = publish_moment(&c, "alice", "third", "public").await;
 
     // 最新在前（created_at DESC），limit 钳制。
     let feed = c.moment_feed("alice", None, 2).await.expect("feed");
@@ -300,7 +302,7 @@ async fn legacy_moments_feed_order_paging_and_unknown_404() {
         Err(ContentError::NotFound(_))
     ));
     // 他人私密内容对陌生人同样 404（不确认存在性）。
-    let priv_id = publish_moment(&c, "alice", "secret", "private");
+    let priv_id = publish_moment(&c, "alice", "secret", "private").await;
     assert!(matches!(
         c.moment_detail("carol", &priv_id).await,
         Err(ContentError::NotFound(_))
@@ -312,24 +314,24 @@ async fn legacy_moments_feed_order_paging_and_unknown_404() {
 // 3) 旧 moments/publish_media.rs
 // ---------------------------------------------------------------------------
 
-#[test]
-fn legacy_moments_publish_validation_and_media_gate() {
+#[tokio::test]
+async fn legacy_moments_publish_validation_and_media_gate() {
     let c = content_default();
 
     // 空文本被拒。
     assert!(matches!(
-        c.moment_publish("alice", &json!({"text": "  "})),
+        c.moment_publish("alice", &json!({"text": "  "})).await,
         Err(ContentError::BadInput(_))
     ));
     // 非法可见性被拒。
     assert!(matches!(
-        c.moment_publish("alice", &json!({"text": "x", "visibility": "bogus"})),
+        c.moment_publish("alice", &json!({"text": "x", "visibility": "bogus"})).await,
         Err(ContentError::BadInput(_))
     ));
     // 超过 9 张图上限（计数闸在媒体归属闸之前）。
     let many: Vec<Value> = (0..10).map(|i| json!(format!("media-{i}"))).collect();
     assert!(matches!(
-        c.moment_publish("alice", &json!({"text": "x", "media_ids": many})),
+        c.moment_publish("alice", &json!({"text": "x", "media_ids": many})).await,
         Err(ContentError::BadInput(_))
     ));
 
@@ -345,12 +347,12 @@ fn legacy_moments_publish_validation_and_media_gate() {
         denied.moment_publish(
             "alice",
             &json!({"text": "x", "media_ids": ["foreign-media"]})
-        ),
+        ).await,
         Err(ContentError::Forbidden(_)) | Err(ContentError::BadInput(_))
     ));
 
     // 合法发布（公开、无媒体）成功并回 id。
-    let id = publish_moment(&c, "alice", "ok", "public");
+    let id = publish_moment(&c, "alice", "ok", "public").await;
     assert!(!id.is_empty());
 }
 
@@ -365,18 +367,19 @@ async fn legacy_moments_friend_public_private_and_block() {
     rel.set_group("alice", "bob", "close");
     let c = content_with(Arc::new(rel));
 
-    let pub_m = publish_moment(&c, "alice", "public note", "public");
-    let friend_m = publish_moment(&c, "alice", "friends note", "friends");
+    let pub_m = publish_moment(&c, "alice", "public note", "public").await;
+    let friend_m = publish_moment(&c, "alice", "friends note", "friends").await;
     let group_m = c
         .moment_publish(
             "alice",
             &json!({"text": "group note", "visibility": "groups", "audience_group": "close"}),
         )
+        .await
         .expect("publish groups moment")["moment_id"]
         .as_str()
         .expect("moment_id")
         .to_string();
-    let priv_m = publish_moment(&c, "alice", "private note", "private");
+    let priv_m = publish_moment(&c, "alice", "private note", "private").await;
 
     // bob（好友、close 分组）：公开 + 好友 + 分组可见，私密不可见。
     let bob_feed = c.moment_feed("bob", None, 50).await.expect("bob feed");
@@ -410,7 +413,7 @@ async fn legacy_moments_friend_public_private_and_block() {
     rel2.add_friend("alice", "bob");
     rel2.block("bob", "alice");
     let c2 = content_with(Arc::new(rel2));
-    let pub2 = publish_moment(&c2, "alice", "blocked public", "public");
+    let pub2 = publish_moment(&c2, "alice", "blocked public", "public").await;
     let blocked = c2.moment_feed("bob", None, 50).await.expect("blocked feed");
     assert!(
         blocked["items"].as_array().unwrap().is_empty(),
@@ -426,7 +429,7 @@ async fn legacy_moments_friend_public_private_and_block() {
     let mut rel3 = MockRelations::default();
     rel3.add_friend("alice", "bob");
     let c3 = content_with(Arc::new(rel3));
-    let pub3 = publish_moment(&c3, "alice", "restored", "public");
+    let pub3 = publish_moment(&c3, "alice", "restored", "public").await;
     assert_eq!(
         c3.moment_feed("bob", None, 50).await.expect("restored")["items"]
             .as_array()
@@ -444,7 +447,7 @@ async fn legacy_moments_friend_public_private_and_block() {
 #[tokio::test]
 async fn legacy_moments_like_idempotent_and_comment_delete() {
     let c = content_default();
-    let mid = publish_moment(&c, "alice", "like me", "public");
+    let mid = publish_moment(&c, "alice", "like me", "public").await;
 
     // 点赞幂等：重复点赞计数不重复；取消后归零。
     let l1 = c.moment_like("bob", &mid).await.expect("like");
@@ -494,7 +497,7 @@ async fn legacy_g05_moments_and_article_lifecycle() {
     let c = content_default();
 
     // 朋友圈发布 + 详情可读。
-    let mid = publish_moment(&c, "alice", "article companion", "public");
+    let mid = publish_moment(&c, "alice", "article companion", "public").await;
     let detail = c.moment_detail("alice", &mid).await.expect("moment detail");
     assert_eq!(detail["text"], "article companion");
 

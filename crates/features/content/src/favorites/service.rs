@@ -518,7 +518,7 @@ impl Favorites {
     // ------------------------------------------------------------------
 
     /// 创建表情集合：license 白名单 + 媒体本人图片/大小 + 包内 ≤100 张。
-    pub fn sticker_pack_create(&self, user: &str, input: &StickerPackInput) -> Result<StickerPack> {
+    pub async fn sticker_pack_create(&self, user: &str, input: &StickerPackInput) -> Result<StickerPack> {
         if input.name.trim().is_empty() {
             return Err(FavError::BadInput("表情包名称必填".into()));
         }
@@ -543,13 +543,13 @@ impl Favorites {
             }
         };
         for s in &input.stickers {
-            if !self.media.owns_image(user, &s.media_id) {
+            if !self.media.owns_image(user, &s.media_id).await {
                 return Err(FavError::Forbidden(
                     "贴纸媒体必须是创建者本人上传的图片".into(),
                 ));
             }
             // 尺寸查不到（None）一律 fail-closed：不能因无法确认大小就跳过 5MiB 上限。
-            let size = self.media.image_size_bytes(&s.media_id).ok_or_else(|| {
+            let size = self.media.image_size_bytes(&s.media_id).await.ok_or_else(|| {
                 FavError::Forbidden("无法确认表情图字节大小，拒绝创建（尺寸未知）".into())
             })?;
             if size > STICKER_MAX_BYTES {
@@ -972,8 +972,8 @@ mod tests {
         assert!(!versions.is_empty());
     }
 
-    #[test]
-    fn sticker_license_and_ownership_gate() {
+    #[tokio::test]
+    async fn sticker_license_and_ownership_gate() {
         let s = svc();
         let bad = s.sticker_pack_create(
             "creator",
@@ -986,7 +986,8 @@ mod tests {
                     name: "c".into(),
                 }],
             },
-        );
+        )
+        .await;
         assert!(matches!(bad, Err(FavError::BadInput(_))));
         let foreign = s.sticker_pack_create(
             "creator",
@@ -999,7 +1000,8 @@ mod tests {
                     name: "c".into(),
                 }],
             },
-        );
+        )
+        .await;
         assert!(matches!(foreign, Err(FavError::Forbidden(_))));
         let pack = s
             .sticker_pack_create(
@@ -1014,6 +1016,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         let added = s.sticker_install("fan", &pack.id).unwrap();
         assert_eq!(added, 1);
@@ -1115,8 +1118,8 @@ mod tests {
         assert_eq!(f.sent_at_ms, 1);
     }
 
-    #[test]
-    fn sticker_private_pack_cannot_be_installed_by_other_user() {
+    #[tokio::test]
+    async fn sticker_private_pack_cannot_be_installed_by_other_user() {
         let s = svc();
         let pack = s
             .sticker_pack_create(
@@ -1131,6 +1134,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         // 他人不能安装私密包（旧实现只查存在性，可凭 pack_id 安装）。
         let denied = s.sticker_install("fan", &pack.id);
@@ -1141,8 +1145,8 @@ mod tests {
         assert!(s.sticker_pack_get("fan", &pack.id).is_err());
     }
 
-    #[test]
-    fn sticker_pack_list_includes_installed_pack_via_sticker_join() {
+    #[tokio::test]
+    async fn sticker_pack_list_includes_installed_pack_via_sticker_join() {
         let s = svc();
         let pack = s
             .sticker_pack_create(
@@ -1157,6 +1161,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         s.sticker_install("fan", &pack.id).unwrap();
         let list = s.sticker_pack_list("fan").unwrap();
@@ -1179,6 +1184,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap();
         let list2 = s.sticker_pack_list("fan").unwrap();
         assert!(
@@ -1187,8 +1193,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sticker_create_rejects_when_size_unknown_fail_closed() {
+    #[tokio::test]
+    async fn sticker_create_rejects_when_size_unknown_fail_closed() {
         let mut media = InMemoryMedia::default();
         media.owned.insert("m2".into(), "creator".into());
         // 故意不写 sizes：image_size_bytes 返回 None。
@@ -1206,6 +1212,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap_err();
         assert!(
             matches!(err, FavError::Forbidden(_)),
@@ -1213,8 +1220,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sticker_pack_create_rejects_unknown_visibility() {
+    #[tokio::test]
+    async fn sticker_pack_create_rejects_unknown_visibility() {
         let s = svc();
         let err = s
             .sticker_pack_create(
@@ -1229,6 +1236,7 @@ mod tests {
                     }],
                 },
             )
+            .await
             .unwrap_err();
         assert!(matches!(err, FavError::BadInput(_)));
     }

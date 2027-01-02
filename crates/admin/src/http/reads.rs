@@ -10,7 +10,6 @@ use crate::accounts::OpLogQuery;
 use crate::auth::AdminAuth;
 use crate::auth::OPS;
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use crate::read::{AuditFilter, AuditQuery, ListFilter, ReportFilter, ReportQuery, TicketRow};
 
 use super::Shared;
@@ -130,18 +129,15 @@ pub(super) async fn oplog(
     _incoming: AdminAuth,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>> {
-    let page = offload(move || {
-        let query = OpLogQuery {
-            actor: qstr(&q, "actor"),
-            op: qstr(&q, "op"),
-            status: qstr(&q, "status"),
-            from: qint(&q, "from")?,
-            limit: qusize(&q, "limit")?,
-            offset: qint(&q, "offset")?,
-        };
-        app.accounts.ops(&query)
-    })
-    .await?;
+    let query = OpLogQuery {
+        actor: qstr(&q, "actor"),
+        op: qstr(&q, "op"),
+        status: qstr(&q, "status"),
+        from: qint(&q, "from")?,
+        limit: qusize(&q, "limit")?,
+        offset: qint(&q, "offset")?,
+    };
+    let page = app.accounts.ops(&query).await?;
     Ok(Json(to_value(page)?))
 }
 

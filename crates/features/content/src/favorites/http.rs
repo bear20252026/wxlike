@@ -181,7 +181,7 @@ async fn dispatch_sticker(
         "sticker.pack.create" => {
             let input: StickerPackInput = serde_json::from_value(params.clone())
                 .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
-            json!(svc.sticker_pack_create(viewer, &input)?)
+            json!(svc.sticker_pack_create(viewer, &input).await?)
         }
         "sticker.pack.list" => json!({ "items": svc.sticker_pack_list(viewer)? }),
         "sticker.pack.get" => json!(svc.sticker_pack_get(viewer, s(params, "id")?)?),

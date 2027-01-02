@@ -10,7 +10,6 @@ use crate::auth::Role;
 use crate::auth::{self, Action, Resource};
 use crate::error::{AdminError, Result};
 use crate::identity::{CaseFilter, CaseState, DangerRequest, NewCase};
-use crate::offload::offload;
 use wxlike_platform::extract::ApiJson;
 
 use super::helpers::{new_trace, qint, qstr, qusize, read_role, record_denial, write_caller};
@@ -28,18 +27,15 @@ pub(super) async fn list_cases(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let page = offload(move || {
-        read_role(&app, &incoming, Resource::Case, &t)?;
-        let filter = CaseFilter {
-            state: qstr(&q, "state").and_then(|v| CaseState::parse(&v)),
-            kind: qstr(&q, "kind"),
-            subject_id: qstr(&q, "subject_id"),
-            limit: qusize(&q, "limit"),
-            offset: qint(&q, "offset"),
-        };
-        app.g14().identity.cases(&filter)
-    })
-    .await?;
+    read_role(&app, &incoming, Resource::Case, &t).await?;
+    let filter = CaseFilter {
+        state: qstr(&q, "state").and_then(|v| CaseState::parse(&v)),
+        kind: qstr(&q, "kind"),
+        subject_id: qstr(&q, "subject_id"),
+        limit: qusize(&q, "limit"),
+        offset: qint(&q, "offset"),
+    };
+    let page = app.g14().identity.cases(&filter).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "page": page}),
     ))
@@ -51,9 +47,11 @@ pub(super) async fn create_case(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let case = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Case, Action::Write, &t)?;
-        app.g14().identity.create_case(
+    let caller = write_caller(&app, &incoming, Resource::Case, Action::Write, &t).await?;
+    let case = app
+        .g14()
+        .identity
+        .create_case(
             &caller.session.actor,
             caller.session.role,
             &t,
@@ -66,8 +64,7 @@ pub(super) async fn create_case(
                 appeal_of: body.appeal_of,
             },
         )
-    })
-    .await?;
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "case": case}),
     ))
@@ -80,11 +77,13 @@ pub(super) async fn get_case(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let case = offload(move || {
-        read_role(&app, &incoming, Resource::Case, &t)?;
-        app.g14().identity.case(&id)?.ok_or(AdminError::NotFound)
-    })
-    .await?;
+    read_role(&app, &incoming, Resource::Case, &t).await?;
+    let case = app
+        .g14()
+        .identity
+        .case(&id)
+        .await?
+        .ok_or(AdminError::NotFound)?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "case": case}),
     ))
@@ -97,12 +96,14 @@ pub(super) async fn transition_case(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    let case = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Case, Action::Write, &t)?;
-        let next = CaseState::parse(&body.state).ok_or_else(|| {
-            AdminError::bad_input("state 只能是 open/triaged/actioned/rejected/closed")
-        })?;
-        app.g14().identity.transition(
+    let caller = write_caller(&app, &incoming, Resource::Case, Action::Write, &t).await?;
+    let next = CaseState::parse(&body.state).ok_or_else(|| {
+        AdminError::bad_input("state 只能是 open/triaged/actioned/rejected/closed")
+    })?;
+    let case = app
+        .g14()
+        .identity
+        .transition(
             &caller.session.actor,
             caller.session.role,
             &t,
@@ -111,13 +112,12 @@ pub(super) async fn transition_case(
             &body.reason,
             body.assignee.as_deref(),
         )
-    })
-    .await?;
+        .await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "case": case}),
     ))
 }
-fn danger_request(
+async fn danger_request(
     app: &Shared,
     incoming: &auth::AdminAuth,
     id: &str,
@@ -130,7 +130,8 @@ fn danger_request(
         Resource::Identity,
         Action::Destructive,
         trace,
-    )?;
+    )
+    .await?;
     Ok(DangerRequest {
         actor: caller.session.actor,
         role: caller.session.role,
@@ -151,7 +152,7 @@ pub(super) async fn suspend_user(
     let trace = new_trace();
     let svc = app.g14().identity.clone();
     let t = trace.clone();
-    let req = offload(move || danger_request(&app, &incoming, &id, body, &t)).await?;
+    let req = danger_request(&app, &incoming, &id, body, &t).await?;
     let out = svc.suspend(req).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "result": out}),
@@ -167,7 +168,7 @@ pub(super) async fn unsuspend_user(
     let trace = new_trace();
     let svc = app.g14().identity.clone();
     let t = trace.clone();
-    let req = offload(move || danger_request(&app, &incoming, &id, body, &t)).await?;
+    let req = danger_request(&app, &incoming, &id, body, &t).await?;
     let out = svc.unsuspend(req).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "result": out}),
@@ -183,7 +184,7 @@ pub(super) async fn revoke_device(
     let trace = new_trace();
     let svc = app.g14().identity.clone();
     let t = trace.clone();
-    let req = offload(move || danger_request(&app, &incoming, &id, body, &t)).await?;
+    let req = danger_request(&app, &incoming, &id, body, &t).await?;
     let out = svc.revoke_device(req).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "result": out}),
@@ -205,7 +206,7 @@ pub(super) async fn govern_group(
     }
     let svc = app.g14().identity.clone();
     let t = trace.clone();
-    let req = offload(move || danger_request(&app, &incoming, &id, body, &t)).await?;
+    let req = danger_request(&app, &incoming, &id, body, &t).await?;
     let out = svc.govern_group(req, &verb).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "result": out}),
@@ -255,27 +256,19 @@ pub(super) async fn prepare_batch(
     confirm: Option<String>,
     trace: Arc<str>,
 ) -> Result<(String, Role, crate::identity::BatchPrep)> {
-    let gate_app = app.clone();
-    let gate_trace = trace.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(
-            &gate_app,
-            &incoming,
-            Resource::Identity,
-            Action::Destructive,
-            &gate_trace,
-        )?;
-        Ok((caller.session.actor, caller.session.role))
-    })
+    let caller = write_caller(
+        &app,
+        &incoming,
+        Resource::Identity,
+        Action::Destructive,
+        &trace,
+    )
     .await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
 
     let svc = app.g14().identity.clone();
-    let actor_for_prep = actor.clone();
-    match offload(move || {
-        svc.batch_prepare(&actor_for_prep, role, &reason, &targets, confirm.as_deref())
-    })
-    .await
-    {
+    match svc.batch_prepare(&actor, role, &reason, &targets, confirm.as_deref()).await {
         Ok(prep) => Ok((actor, role, prep)),
         Err(err) => {
             record_denial(
@@ -286,7 +279,8 @@ pub(super) async fn prepare_batch(
                 Action::Destructive,
                 &trace,
                 &err,
-            );
+            )
+            .await;
             Err(err)
         }
     }

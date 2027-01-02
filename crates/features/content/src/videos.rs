@@ -18,7 +18,7 @@ use crate::Content;
 
 impl Content {
     /// 发布视频（转码门禁 + 幂等）。
-    pub fn video_publish(
+    pub async fn video_publish(
         &self,
         viewer: &str,
         media_id: &str,
@@ -28,10 +28,10 @@ impl Content {
         if media_id.trim().is_empty() {
             return Err(ContentError::BadInput("media_id 必填".into()));
         }
-        if !self.media.owns_uploaded(viewer, media_id) {
+        if !self.media.owns_uploaded(viewer, media_id).await {
             return Err(ContentError::Forbidden("视频媒体必须是本人上传".into()));
         }
-        if !self.media.transcode_succeeded(media_id) {
+        if !self.media.transcode_succeeded(media_id).await {
             return Err(ContentError::Forbidden(
                 "视频尚未转码成功（video_refs.state != succeeded），禁止发布".into(),
             ));

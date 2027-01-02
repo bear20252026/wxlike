@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::accounts::{BindPlatformSessionInput, Session};
 use crate::config::Config;
 use crate::error::{AdminError, Result};
-use crate::offload::offload;
 use wxlike_platform::extract::{ApiJson, PeerAddr};
 use wxlike_platform::SessionDevice;
 
@@ -129,19 +128,17 @@ pub(in crate::http) async fn login(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     // 本地口令/TOTP/会话写入整段进阻塞池；平台签发是原生 async，在池外 await。
-    let app_login = app.clone();
-    let ip_login = ip.clone();
     let ttl_ms = app.cfg.session_ttl_ms;
-    let (local_session, legacy_token) = offload(move || {
-        app_login.accounts.login(
+    let (local_session, legacy_token) = app
+        .accounts
+        .login(
             &body.username,
             &body.password,
             body.totp.as_deref(),
             ttl_ms,
-            &ip_login,
+            &ip,
         )
-    })
-    .await?;
+        .await?;
     tracing::info!(
         actor = %local_session.actor,
         role = local_session.role.as_str(),
@@ -185,7 +182,7 @@ async fn issue_platform_login_reply(
 
     // 5) 用平台 access token 桥接一条本地会话行，门内既有 accounts.session()
     //    即可识别 Bearer；删掉第 1 步的临时本地令牌行，避免两枚有效会话。
-    let _ = app.accounts.logout(legacy_token);
+    let _ = app.accounts.logout(legacy_token).await;
     app.accounts
         .bind_platform_session(&BindPlatformSessionInput {
             account_id: &local_session.account_id,
@@ -196,10 +193,12 @@ async fn issue_platform_login_reply(
             sid: &pair.sid,
             platform_user_id: &pair.user_id,
             refresh_token: &pair.refresh_token,
-        })?;
+        })
+        .await?;
     let bridged = app
         .accounts
-        .session(&pair.access_token)?
+        .session(&pair.access_token)
+        .await?
         .unwrap_or(local_session);
     Ok(LoginReply::platform(
         pair.access_token,

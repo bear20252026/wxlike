@@ -431,7 +431,7 @@ impl PgFavoritesDispatcher {
         let input: StickerPackInput = serde_json::from_value(p.clone())
             .map_err(|e| FavError::BadInput(format!("参数形状错误: {e}")))?;
         // 媒体归属 + 5MiB 上限（与 SQLite 服务语义一致）。
-        self.validate_sticker_media(viewer, &input)?;
+        self.validate_sticker_media(viewer, &input).await?;
         let pack = self
             .store
             .create_sticker_pack(viewer, &input)
@@ -440,19 +440,19 @@ impl PgFavoritesDispatcher {
         Ok(json!(pack))
     }
 
-    fn validate_sticker_media(
+    async fn validate_sticker_media(
         &self,
         viewer: &str,
         input: &StickerPackInput,
     ) -> Result<(), FavError> {
         for s in &input.stickers {
-            if !self.media.owns_image(viewer, &s.media_id) {
+            if !self.media.owns_image(viewer, &s.media_id).await {
                 return Err(FavError::Forbidden(format!(
                     "表情包媒体 {} 非本人上传",
                     s.media_id
                 )));
             }
-            if let Some(size) = self.media.image_size_bytes(&s.media_id) {
+            if let Some(size) = self.media.image_size_bytes(&s.media_id).await {
                 if size > 5 * 1024 * 1024 {
                     return Err(FavError::BadInput("表情包图片超过 5MiB".into()));
                 }

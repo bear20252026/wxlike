@@ -165,7 +165,7 @@ async fn call_raw(
 #[tokio::test]
 async fn unauthenticated_body_never_reaches_the_422_path() -> Result<(), Box<dyn std::error::Error>>
 {
-    let env = Env::new("g14-01-order-unauth");
+    let env = Env::new("g14-01-order-unauth").await;
     let mut checked = 0usize;
     let mut failures: Vec<String> = Vec::new();
 
@@ -214,8 +214,8 @@ async fn unauthenticated_body_never_reaches_the_422_path() -> Result<(), Box<dyn
 /// "先认证"不能把参数校验一起砍掉。
 #[tokio::test]
 async fn authenticated_requests_still_get_actionable_parameter_errors() {
-    let mut env = Env::new("g14-01-order-422");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-order-422").await;
+    let root = env.token("root").await;
     let (status, resp) = env
         .call(
             "POST",
@@ -243,7 +243,7 @@ async fn authenticated_requests_still_get_actionable_parameter_errors() {
 /// 3：门外的只有三条精确路径 + 一条按形状判定的隐私交付路由。
 #[tokio::test]
 async fn public_surface_is_exact_and_everything_else_is_behind_the_gate() {
-    let env = Env::new("g14-01-order-public");
+    let env = Env::new("g14-01-order-public").await;
 
     // /health 公开；旧内置登录页已删除（#683），根路径明确 404，不返回任何页面。
     let (status, _) = env.call("GET", "/health", None, None).await;
@@ -292,7 +292,7 @@ async fn public_surface_is_exact_and_everything_else_is_behind_the_gate() {
 /// 带后台会话也不能代替它（否则"门外的路由"就成了绕过 step-up 的侧门）。
 #[tokio::test]
 async fn privacy_download_stays_token_bound() {
-    let mut env = Env::new("g14-01-order-privacy");
+    let mut env = Env::new("g14-01-order-privacy").await;
     let root = env.ready("root").await;
 
     let (status, body) = env
@@ -403,9 +403,9 @@ async fn privacy_download_stays_token_bound() {
 /// "运维令牌被人捡到之后试过哪些动作"这条线索根本不存在。
 #[tokio::test]
 async fn operator_token_write_attempt_leaves_a_denied_audit_row() {
-    let mut env = Env::new("g14-01-order-operator");
+    let mut env = Env::new("g14-01-order-operator").await;
     let operator = env.app.config().token.clone();
-    let root = env.token("root");
+    let root = env.token("root").await;
 
     let (status, resp) = env
         .call(
@@ -449,8 +449,8 @@ async fn operator_token_write_attempt_leaves_a_denied_audit_row() {
 /// 但掉了几条留痕必须能被运维看到（`/api/g14/audit/verify`）。
 #[tokio::test]
 async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
-    let mut env = Env::new("g14-01-order-broken-audit");
-    let view = env.token("view");
+    let mut env = Env::new("g14-01-order-broken-audit").await;
+    let view = env.token("view").await;
 
     // 先证明计数是 0：否则下面的 >=1 可能一直为真（用例自己就成了空转）
     let (status, before) = env
@@ -459,7 +459,7 @@ async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
     assert_eq!(status, StatusCode::OK, "{before}");
     assert_eq!(before["chain"]["append_failures"], 0, "{before}");
 
-    env.app.store().rollback_all().unwrap(); // 拆掉全部 g14_* 表
+    env.app.store().rollback_all().await.unwrap(); // 拆掉全部 g14_* 表
 
     let (status, resp) = env
         .call(
@@ -485,7 +485,7 @@ async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
     );
 
     // 重新迁移（同库文件，另一个连接），再问健康面
-    Store::open(&env.accounts_db()).unwrap();
+    Store::open(&env.accounts_db()).await.unwrap();
     let (status, after) = env
         .call("GET", "/api/g14/audit/verify", Some(&view), None)
         .await;
@@ -506,8 +506,8 @@ async fn denial_stands_and_is_counted_when_the_audit_table_is_gone() {
 /// 扫描兜底：新写路由必须先在 `BODY_ROUTES` 登记，才会被鉴权顺序扫描覆盖。
 #[tokio::test]
 async fn every_body_route_in_the_registry_is_registered() {
-    let mut env = Env::new("g14-01-order-registry");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-order-registry").await;
+    let root = env.token("root").await;
     let mut problems: Vec<String> = Vec::new();
     for (method, path) in BODY_ROUTES {
         let (status, resp) = env.call(method, path, Some(&root), Some(json!({}))).await;
@@ -531,9 +531,9 @@ async fn every_body_route_in_the_registry_is_registered() {
 /// 这个不对称钉死——顺带确认它没把留痕失败计数器碰脏。
 #[tokio::test]
 async fn denied_read_leaves_a_traceable_audit_row() {
-    let mut env = Env::new("g14-01-order-denied-read");
-    let publisher = env.token("pub");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-order-denied-read").await;
+    let publisher = env.token("pub").await;
+    let root = env.token("root").await;
 
     // publisher 的读面是 content / miniapp / service / config，不含 case
     let (status, resp) = env

@@ -17,13 +17,13 @@ use super::model::mask_payout;
 use super::service::refund::RequestRefundInput;
 use super::*;
 
-fn service() -> (
+async fn service() -> (
     CommerceService,
     Arc<wxlike_commerce::Commerce>,
     Store,
     wxlike_commerce::infrastructure::SandboxHandle,
 ) {
-    let store = Store::open_memory().unwrap();
+    let store = Store::open_memory().await.unwrap();
     let audit = AuditLog::new(store.clone());
     let (inner, handle) = wxlike_commerce::Commerce::sandbox_in_memory_with_handle().unwrap();
     let domain = Arc::new(inner);
@@ -36,14 +36,15 @@ fn service() -> (
     (svc, domain, store, handle)
 }
 
-fn open_step_up(store: &Store, actor: &str) {
+async fn open_step_up(store: &Store, actor: &str) {
     store
-        .lock()
+        .conn()
         .execute(
             "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES (?1, ?2) \
          ON CONFLICT(account_id) DO UPDATE SET verified_at_ms = excluded.verified_at_ms",
             params![actor, now_ms()],
         )
+        .await
         .unwrap();
 }
 
@@ -86,7 +87,7 @@ async fn seed(
 async fn payout_details_are_masked() {
     assert_eq!(mask_payout("6222 0000 1234 5678"), "****5678");
     assert_eq!(mask_payout("123"), "***");
-    let (svc, _d, _s, _h) = service();
+    let (svc, _d, _s, _h) = service().await;
     let m = svc
         .open_merchant("m1", "店铺", "6222000012345678")
         .await
@@ -99,7 +100,7 @@ async fn payout_details_are_masked() {
 
 #[tokio::test]
 async fn merchant_scope_hides_other_peoples_orders() {
-    let (svc, domain, _s, _h) = service();
+    let (svc, domain, _s, _h) = service().await;
     let o1 = seed(&svc, &domain, "m1", 1_000).await;
     let _o2 = seed(&svc, &domain, "m2", 2_000).await;
     let all = svc
@@ -136,10 +137,10 @@ async fn merchant_scope_hides_other_peoples_orders() {
 
 #[tokio::test]
 async fn refund_dual_approval_uses_real_commerce_and_idempotent() {
-    let (svc, domain, store, _h) = service();
+    let (svc, domain, store, _h) = service().await;
     let order = seed(&svc, &domain, "m1", 900_000).await;
-    open_step_up(&store, "fin");
-    open_step_up(&store, "root");
+    open_step_up(&store, "fin").await;
+    open_step_up(&store, "root").await;
     let req = svc
         .request_refund(&RequestRefundInput {
             actor: "fin",
@@ -203,7 +204,7 @@ async fn refund_dual_approval_uses_real_commerce_and_idempotent() {
 
 #[tokio::test]
 async fn cumulative_refunds_cannot_exceed_the_order() {
-    let (svc, domain, _s, _h) = service();
+    let (svc, domain, _s, _h) = service().await;
     let order = seed(&svc, &domain, "m1", 10_000).await;
     svc.request_refund(&RequestRefundInput {
         actor: "fin",
@@ -235,7 +236,7 @@ async fn cumulative_refunds_cannot_exceed_the_order() {
 
 #[tokio::test]
 async fn refund_request_is_idempotent() {
-    let (svc, domain, _s, _h) = service();
+    let (svc, domain, _s, _h) = service().await;
     let order = seed(&svc, &domain, "m1", 5_000).await;
     let a = svc
         .request_refund(&RequestRefundInput {
@@ -269,8 +270,8 @@ async fn refund_request_is_idempotent() {
 
 #[tokio::test]
 async fn csv_export_blocks_formula_injection() {
-    let (svc, domain, store, _h) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store, _h) = service().await;
+    open_step_up(&store, "ops").await;
     let order = seed(&svc, &domain, "m1", 1_000).await;
     // 真实订单断言导出含表头与真实行；公式转义在 csv_cell 单测里覆盖。
     let csv = svc
@@ -294,7 +295,7 @@ async fn csv_export_blocks_formula_injection() {
 
 #[tokio::test]
 async fn export_without_step_up_is_refused() {
-    let (svc, domain, _s, _h) = service();
+    let (svc, domain, _s, _h) = service().await;
     let _ = seed(&svc, &domain, "m1", 1_000).await;
     let err = svc
         .export_orders(
@@ -311,8 +312,8 @@ async fn export_without_step_up_is_refused() {
 
 #[tokio::test]
 async fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
-    let (svc, domain, store, handle) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store, handle) = service().await;
+    open_step_up(&store, "ops").await;
     handle.set_statement(vec![wxlike_commerce::ProviderStatementRow {
         provider_ref: "ghost".into(),
         kind: wxlike_commerce::StatementKind::Payment,
@@ -335,7 +336,7 @@ async fn recon_diff_resolve_uses_real_exception_and_cannot_repeat() {
 
 #[tokio::test]
 async fn card_redeem_cannot_cross_merchants() {
-    let (svc, domain, _s, _h) = service();
+    let (svc, domain, _s, _h) = service().await;
     let o1 = seed(&svc, &domain, "m1", 1_000).await;
     let o2 = seed(&svc, &domain, "m2", 1_000).await;
     let card = svc
@@ -361,13 +362,14 @@ async fn card_redeem_cannot_cross_merchants() {
 
 #[tokio::test]
 async fn no_parallel_admin_g14_tables_in_sqlite_migration() {
-    let store = Store::open_memory().unwrap();
-    let conn = store.lock();
+    let store = Store::open_memory().await.unwrap();
+    let conn = store.conn();
     let mut stmt = conn
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")
         .unwrap();
     let names: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(0))
+        .await
         .unwrap()
         .collect::<std::result::Result<Vec<_>, _>>()
         .unwrap();

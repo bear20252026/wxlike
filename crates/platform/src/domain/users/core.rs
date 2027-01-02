@@ -330,6 +330,7 @@ impl Platform {
             .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
         // 存在 / 属主 / MIME / 公开头像引用由 media 适配层一次完成。
         port.verify_avatar(user_id, media_id)
+            .await
             .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
         let c = self.db().acquire();
         BackendUsersRepo::new(&c)

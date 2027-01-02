@@ -458,7 +458,8 @@ pub async fn start_stack_with_secrets(
         message_port,
         handle.clone(),
         search,
-    )?;
+    )
+        .await?;
     // #683 R2 返工：发布域共享平台 PgPool（非 PG 测试走 sqlite-tests 内存域）。
     let publishing: Option<Arc<wxlike_publishing::PublishingDomain>> = platform
         .postgres_pool()
@@ -580,7 +581,7 @@ async fn build_backend_handles(
 
 /// 装配 media 域并构造 history 处理器依赖 [`HistoryDeps`]。media 服务句柄同时供
 /// `FeatureApps` 与 history 图片发送归属校验复用，只装配一次，避免双份迁移/作业/路由。
-fn assemble_media_and_history_deps(
+async fn assemble_media_and_history_deps(
     platform: &PlatformState,
     db_path: Option<&str>,
     archive: Arc<dyn HistoryArchivePort>,
@@ -588,7 +589,7 @@ fn assemble_media_and_history_deps(
     hub: HubHandle,
     search: Arc<dyn MessageSearchPort>,
 ) -> anyhow::Result<(Router, Arc<wxlike_media::MediaService>, Arc<HistoryDeps>)> {
-    let (media_app, media_service) = media_mount::assemble(platform, db_path)?;
+    let (media_app, media_service) = media_mount::assemble(platform, db_path).await?;
     let deps = Arc::new(HistoryDeps {
         platform: platform.clone(),
         archive,

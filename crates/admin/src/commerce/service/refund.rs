@@ -37,7 +37,7 @@ impl CommerceService {
         )?);
         self.audit.append(Draft::new(actor, role.as_str(), "commerce.refund_request", "refund", &refund.id)
             .reason(&refund.reason).trace(trace)
-            .after(serde_json::json!({"order_id": refund.order_id, "amount_cents": refund.amount_cents})))?;
+            .after(serde_json::json!({"order_id": refund.order_id, "amount_cents": refund.amount_cents}))).await?;
         Ok(refund)
     }
 
@@ -50,7 +50,7 @@ impl CommerceService {
         note: &str,
     ) -> Result<Refund> {
         auth::require(role, Resource::Order, Action::ApproveMoney)?;
-        self.stepup.require(actor, Action::ApproveMoney)?;
+        self.stepup.require(actor, Action::ApproveMoney).await?;
         if note.trim().is_empty() {
             return Err(AdminError::bad_input("审批必须写意见"));
         }
@@ -68,7 +68,7 @@ impl CommerceService {
         self.audit.append(Draft::new(actor, role.as_str(), "commerce.refund_approve", "refund", refund_id)
             .reason(note).trace(trace)
             .before(serde_json::json!({"state": before.state}))
-            .after(serde_json::json!({"state": refund.state, "dual_required": dual_required, "upstream": approval.reference})))?;
+            .after(serde_json::json!({"state": refund.state, "dual_required": dual_required, "upstream": approval.reference}))).await?;
         Ok(refund)
     }
 

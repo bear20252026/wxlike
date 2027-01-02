@@ -5,7 +5,7 @@
 //! The optional `sqlite-tests` feature keeps the historical in-memory/file
 //! SQLite fixtures executable for unit and integration tests.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::future::Future;
 
 use wxlike_sqlstore::Connection;
 use wxlike_sqlstore::PostgresPool;
@@ -18,39 +18,43 @@ pub const SCHEMA_SQL: &str = include_str!("../../../../schema/proposals/G04/0001
 pub const BUSY_TIMEOUT_MS: u64 = 5000;
 pub const PG_SCHEMA: &str = "media";
 
+/// Owned, cloneable async connection handle. There is no internal sync mutex:
+/// [`Connection`] is itself `Clone + Send + Sync`, so callers hold a clone and
+/// run every statement through the async native port.
 #[derive(Clone)]
 pub struct MediaDb {
-    inner: Arc<Mutex<Connection>>,
+    inner: Connection,
 }
 
 impl MediaDb {
     /// Production PG backend: pinned connection in the `media` schema from the
     /// shared process pool. Schema must be applied by root migrations.
-    pub fn from_pool(pool: PostgresPool) -> Result<Self> {
-        let conn = Connection::from_postgres_pool(pool, Some(PG_SCHEMA))?;
-        let missing: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM information_schema.tables \
-             WHERE table_schema = 'media' AND table_name IN \
-             ('media_object','media_ref','media_upload','media_upload_chunk','media_file',\
-              'media_share','media_job','media_backup','media_backup_entry','media_object_blob')",
-            (),
-            |r| r.get(0),
-        )?;
+    pub async fn from_pool(pool: PostgresPool) -> Result<Self> {
+        let conn = Connection::from_postgres_pool(pool, Some(PG_SCHEMA)).await?;
+        let missing: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM information_schema.tables \
+                 WHERE table_schema = 'media' AND table_name IN \
+                 ('media_object','media_ref','media_upload','media_upload_chunk','media_file',\
+                  'media_share','media_job','media_backup','media_backup_entry','media_object_blob')",
+                (),
+                |r| r.get(0),
+            )
+            .await?;
         if missing != 10 {
             return Err(MediaError::internal(format!(
                 "media PG schema incomplete: expected 10 tables, found {missing}; run migrations/0003_media_native.sql and migrations/0009_media_object_blob.sql"
             )));
         }
-        Ok(Self {
-            inner: Arc::new(Mutex::new(conn)),
-        })
+        Ok(Self { inner: conn })
     }
 
-    pub fn open_memory() -> Result<Self> {
+    /// In-memory SQLite fixture backend. Disabled in production builds.
+    pub async fn open_memory() -> Result<Self> {
         #[cfg(feature = "sqlite-tests")]
         {
-            let conn = Connection::open_sqlite_in_memory()?;
-            Self::from_sqlite(conn)
+            let conn = Connection::open_in_memory()?;
+            Self::from_sqlite(conn).await
         }
         #[cfg(not(feature = "sqlite-tests"))]
         {
@@ -61,19 +65,19 @@ impl MediaDb {
     }
 
     /// Test/dev SQLite path. Disabled in production builds; PG uses [`Self::from_pool`].
-    pub fn open(path: Option<&str>) -> Result<Self> {
+    pub async fn open(path: Option<&str>) -> Result<Self> {
         #[cfg(feature = "sqlite-tests")]
         {
             let Some(path) = path else {
-                return Self::open_memory();
+                return Self::open_memory().await;
             };
             if let Some(dir) = std::path::Path::new(path).parent() {
                 if !dir.as_os_str().is_empty() {
                     std::fs::create_dir_all(dir)?;
                 }
             }
-            let conn = Connection::open_sqlite(std::path::Path::new(path))?;
-            Self::from_sqlite(conn)
+            let conn = Connection::open(std::path::Path::new(path))?;
+            Self::from_sqlite(conn).await
         }
         #[cfg(not(feature = "sqlite-tests"))]
         {
@@ -85,18 +89,31 @@ impl MediaDb {
     }
 
     #[cfg(feature = "sqlite-tests")]
-    fn from_sqlite(conn: Connection) -> Result<Self> {
+    async fn from_sqlite(conn: Connection) -> Result<Self> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
-        )?;
-        conn.execute_batch(SCHEMA_SQL)?;
-        Ok(Self {
-            inner: Arc::new(Mutex::new(conn)),
-        })
+        )
+        .await?;
+        conn.execute_batch(SCHEMA_SQL).await?;
+        Ok(Self { inner: conn })
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, Connection> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Borrow a clone of the underlying async connection for one statement.
+    pub fn conn(&self) -> Connection {
+        self.inner.clone()
+    }
+
+    /// Native async transaction over the shared connection. The body receives an
+    /// owned [`Connection`]; errors roll the transaction back. `MediaError`
+    /// implements `From<wxlike_sqlstore::Error>`, so `Connection::with_tx`'s
+    /// generic error channel preserves domain variants (`Conflict`/`NotFound`).
+    pub async fn with_tx<T, F, Fut>(&self, body: F) -> Result<T>
+    where
+        F: FnOnce(Connection) -> Fut,
+        Fut: Future<Output = Result<T>> + Send,
+        T: Send,
+    {
+        self.inner.with_tx(move |tx| async move { body(tx).await }).await
     }
 }
 
@@ -108,16 +125,20 @@ pub fn now_ms() -> i64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_idempotent_and_has_the_expected_tables() {
-        let db = MediaDb::open_memory().unwrap();
-        db.lock().execute_batch(SCHEMA_SQL).unwrap();
+    #[tokio::test]
+    async fn schema_is_idempotent_and_has_the_expected_tables() {
+        let db = MediaDb::open_memory().await.unwrap();
+        db.conn()
+            .execute_batch(SCHEMA_SQL)
+            .await
+            .unwrap();
         let tables: Vec<String> = {
-            let c = db.lock();
-            let mut stmt = c
+            let mut stmt = db
+                .conn()
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
                 .unwrap();
             stmt.query_map((), |r| r.get(0))
+                .await
                 .unwrap()
                 .collect::<std::result::Result<_, _>>()
                 .unwrap()

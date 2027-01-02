@@ -96,7 +96,7 @@ async fn upload(
     }
     state
         .store
-        .check_upload_quota_async(&caller, size)
+        .check_upload_quota(&caller, size)
         .await
         .map_err(|err| match err.downcast_ref::<jobs::Rejected>() {
             Some(rejected) => ApiError::new(
@@ -112,7 +112,7 @@ async fn upload(
         .map_err(|e| internal_error(&e, "video ingest failed"))?;
     state
         .store
-        .set_owner_async(&ingested.video_id, &caller, size)
+        .set_owner(&ingested.video_id, &caller, size)
         .await
         .map_err(|e| internal_error(&e, "video owner write failed"))?;
     Ok(Json(ingested))

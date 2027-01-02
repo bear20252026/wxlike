@@ -79,8 +79,8 @@ impl MediaService {
                     false
                 } else {
                     // 就绪探测的意外错误（DB/存储）直接上抛，不静默当成"不可回收"。
-                    let object = self.object(id)?;
-                    object.ready() && self.store.size(id)?.is_some()
+                    let object = self.object(id).await?;
+                    object.ready() && self.store.size(id).await?.is_some()
                 }
             }
             _ => false,
@@ -137,8 +137,8 @@ impl MediaService {
                 Err(other) => return Err(other),
             }
             // 就绪复核的意外错误上抛（不静默跳过）；未就绪则跳过删除（fail-closed）。
-            let object = self.object(id)?;
-            let ready = object.ready() && self.store.size(id)?.is_some();
+            let object = self.object(id).await?;
+            let ready = object.ready() && self.store.size(id).await?.is_some();
             if !ready {
                 continue;
             }

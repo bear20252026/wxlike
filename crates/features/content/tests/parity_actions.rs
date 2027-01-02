@@ -22,14 +22,15 @@ use wxlike_content::{
 /// 测试用媒体闸：本人上传 + 转码成功（视频发布唯一门禁）。
 struct AllowMedia;
 
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }
@@ -78,16 +79,18 @@ fn video_svc(report: Option<Arc<dyn ContentReportPort>>) -> Content {
     }
 }
 
-fn publish_video(c: &Content, author: &str) -> String {
+async fn publish_video(c: &Content, author: &str) -> String {
     c.video_publish(author, "media-1", "caption", 1000)
+        .await
         .expect("publish video")["video_id"]
         .as_str()
         .expect("video_id")
         .to_string()
 }
 
-fn publish_public_moment(c: &Content, author: &str) -> String {
+async fn publish_public_moment(c: &Content, author: &str) -> String {
     c.moment_publish(author, &json!({"text": "hello", "visibility": "public"}))
+        .await
         .expect("publish moment")["moment_id"]
         .as_str()
         .expect("moment_id")
@@ -97,7 +100,7 @@ fn publish_public_moment(c: &Content, author: &str) -> String {
 #[tokio::test]
 async fn channel_comments_list_and_soft_delete() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
 
     let cid = c
         .video_comment("bob", &vid, "nice video", None)
@@ -144,7 +147,7 @@ async fn channel_comments_list_and_soft_delete() {
 #[tokio::test]
 async fn channel_comment_delete_authorization() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let cid = c
         .video_comment("bob", &vid, "comment by bob", None)
         .await
@@ -176,8 +179,8 @@ async fn channel_comments_missing_video_is_404() {
 #[tokio::test]
 async fn channel_report_and_moment_report_use_injected_port() {
     let c = video_svc(Some(Arc::new(MockReport { fail: false })));
-    let vid = publish_video(&c, "alice");
-    let mid = publish_public_moment(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
+    let mid = publish_public_moment(&c, "alice").await;
 
     // 经 action dispatch 走 channel.report（旧 POST /api/videos/{id}/report）。
     let out = dispatch(
@@ -216,7 +219,7 @@ async fn channel_report_and_moment_report_use_injected_port() {
 #[tokio::test]
 async fn report_backend_failure_is_500_not_404_or_success() {
     let c = video_svc(Some(Arc::new(MockReport { fail: true })));
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.report",
@@ -232,7 +235,7 @@ async fn report_backend_failure_is_500_not_404_or_success() {
 #[tokio::test]
 async fn report_without_port_is_honest_501() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.report",
@@ -248,7 +251,7 @@ async fn report_without_port_is_honest_501() {
 #[tokio::test]
 async fn channel_review_is_honest_501_without_fake_success() {
     let c = video_svc(None);
-    let vid = publish_video(&c, "alice");
+    let vid = publish_video(&c, "alice").await;
     let err = dispatch(
         &c,
         "channel.review",

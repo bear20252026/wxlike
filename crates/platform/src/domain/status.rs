@@ -292,7 +292,7 @@ fn check_status_text(text: &str, kind: &str) -> Result<()> {
 
 /// 状态媒体经 media 资产端口校验存在、属主（图片额外要求 `image/*` MIME）。
 /// 端口未装配时 fail-closed（`Unavailable`），不接受未校验 id。
-fn verify_status_media(
+async fn verify_status_media(
     platform: &Platform,
     owner: &str,
     media_id: &str,
@@ -302,13 +302,14 @@ fn verify_status_media(
         .media_asset()
         .ok_or(PlatformError::Unavailable("media asset port not wired"))?;
     port.verify_object(owner, media_id, require_image)
+        .await
         .map_err(crate::domain::media_port::MediaAssetError::into_platform)?;
     Ok(())
 }
 
 /// 状态图片（背景 / 图片状态）校验。
 async fn verify_status_image(platform: &Platform, owner: &str, media_id: &str) -> Result<()> {
-    verify_status_media(platform, owner, media_id, true)
+    verify_status_media(platform, owner, media_id, true).await
 }
 
 /// 背景是"草稿消费"：给定了 media 就先验证归属/图片类型，设置成功后由
@@ -344,7 +345,7 @@ async fn resolve_status_media(
         "video" => {
             let media_id = validate::id(&body.media_id)?.to_string();
             // 属主/存在走 media 端口；转码可播状态仍查 video_refs。
-            verify_status_media(platform, owner, &media_id, false)?;
+            verify_status_media(platform, owner, &media_id, false).await?;
             let c = platform.db().acquire();
             check_video_media(&c, &media_id).await?;
             media_id

@@ -13,12 +13,12 @@ use crate::store::Store;
 use super::model::rule_version_for;
 use super::*;
 
-fn service() -> (
+async fn service() -> (
     PublishingService,
     Arc<wxlike_publishing::PublishingDomain>,
     Store,
 ) {
-    let store = Store::open_memory().unwrap();
+    let store = Store::open_memory().await.unwrap();
     let audit = AuditLog::new(store.clone());
     let domain = Arc::new(wxlike_publishing::PublishingDomain::in_memory().unwrap());
     let port = Arc::new(DomainContentPort::new(domain.clone()));
@@ -26,14 +26,15 @@ fn service() -> (
     (svc, domain, store)
 }
 
-fn open_step_up(store: &Store, actor: &str) {
+async fn open_step_up(store: &Store, actor: &str) {
     store
-        .lock()
+        .conn()
         .execute(
             "INSERT INTO g14_stepup (account_id, verified_at_ms) VALUES (?1, ?2) \
                  ON CONFLICT(account_id) DO UPDATE SET verified_at_ms = excluded.verified_at_ms",
             params![actor, now_ms()],
         )
+        .await
         .unwrap();
 }
 
@@ -48,7 +49,7 @@ fn sub(idem: &str) -> Submission {
 
 #[tokio::test]
 async fn submitted_by_is_always_the_authenticated_actor() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let item = svc
         .submit("ops", Role::Moderator, "t1", sub("idem-actor"))
         .await
@@ -58,7 +59,7 @@ async fn submitted_by_is_always_the_authenticated_actor() {
 
 #[tokio::test]
 async fn duplicate_submission_does_not_create_a_second_version() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let a = svc
         .submit("ops", Role::Moderator, "t1", sub("idem-1"))
         .await
@@ -78,7 +79,7 @@ async fn duplicate_submission_does_not_create_a_second_version() {
 
 #[tokio::test]
 async fn unknown_kind_is_rejected_with_the_allowed_list() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let mut bad = sub("x");
     bad.kind = "podcast".into();
     let err = svc
@@ -90,8 +91,8 @@ async fn unknown_kind_is_rejected_with_the_allowed_list() {
 
 #[tokio::test]
 async fn reviewer_cannot_sign_and_signer_can() {
-    let (svc, domain, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store) = service().await;
+    open_step_up(&store, "ops").await;
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-a")
         .await
@@ -101,13 +102,13 @@ async fn reviewer_cannot_sign_and_signer_can() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("publisher"), "{err}");
-    store.lock().execute("DELETE FROM g14_stepup", []).unwrap();
+    store.conn().execute("DELETE FROM g14_stepup", []).await.unwrap();
     let err = svc
         .sign("ops", Role::Publisher, "t3", &rel.id)
         .await
         .unwrap_err();
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
-    open_step_up(&store, "ops");
+    open_step_up(&store, "ops").await;
     let signed = svc
         .sign("ops", Role::Publisher, "t4", &rel.id)
         .await
@@ -125,8 +126,8 @@ async fn reviewer_cannot_sign_and_signer_can() {
 
 #[tokio::test]
 async fn publish_is_idempotent_and_records_domain_command() {
-    let (svc, domain, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store) = service().await;
+    open_step_up(&store, "ops").await;
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-a")
         .await
@@ -161,8 +162,8 @@ async fn publish_is_idempotent_and_records_domain_command() {
 
 #[tokio::test]
 async fn release_transitions_are_cas_guarded_and_reconcile_returns_to_retryable() {
-    let (svc, domain, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store) = service().await;
+    open_step_up(&store, "ops").await;
     let rel = svc
         .create_release("ops", Role::Publisher, "t1", "app_1", "1.0.0", "idem-cas")
         .await
@@ -223,8 +224,8 @@ async fn release_transitions_are_cas_guarded_and_reconcile_returns_to_retryable(
 
 #[tokio::test]
 async fn takedown_changes_visibility_and_restore_reverts_it() {
-    let (svc, domain, store) = service();
-    open_step_up(&store, "ops");
+    let (svc, domain, store) = service().await;
+    open_step_up(&store, "ops").await;
     let item = svc
         .submit("ops", Role::Moderator, "t1", sub("idem-t"))
         .await
@@ -242,7 +243,7 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
         .unwrap();
     assert_eq!(approved.state, "approved");
 
-    store.lock().execute("DELETE FROM g14_stepup", []).unwrap();
+    store.conn().execute("DELETE FROM g14_stepup", []).await.unwrap();
     let err = svc
         .decide(
             "ops",
@@ -255,7 +256,7 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
         .await
         .unwrap_err();
     assert!(matches!(err, AdminError::MfaRequired(_)), "{err:?}");
-    open_step_up(&store, "ops");
+    open_step_up(&store, "ops").await;
 
     let down = svc
         .decide(
@@ -298,7 +299,7 @@ async fn takedown_changes_visibility_and_restore_reverts_it() {
 
 #[tokio::test]
 async fn illegal_transitions_are_refused() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let item = svc
         .submit("ops", Role::Moderator, "t", sub("idem-i"))
         .await
@@ -341,7 +342,7 @@ async fn illegal_transitions_are_refused() {
 
 #[tokio::test]
 async fn service_config_never_accepts_or_returns_plaintext_secrets() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let mut patch = ServicePatch {
         title: "翻译".into(),
         category: "ai".into(),
@@ -372,7 +373,7 @@ async fn service_config_never_accepts_or_returns_plaintext_secrets() {
 
 #[tokio::test]
 async fn service_config_updates_are_versioned() {
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let base = ServicePatch {
         title: "地图".into(),
         category: "tools".into(),
@@ -399,7 +400,7 @@ async fn service_config_updates_are_versioned() {
         .unwrap();
     assert_eq!((v1.version, v2.version), (1, 2));
     assert_eq!(v2.regions, vec!["CN".to_string(), "SG".to_string()]);
-    let log = svc.audit().query(&crate::audit::Filter::default()).unwrap();
+    let log = svc.audit().query(&crate::audit::Filter::default()).await.unwrap();
     assert!(log
         .rows
         .iter()
@@ -410,7 +411,7 @@ async fn service_config_updates_are_versioned() {
 async fn rule_versions_are_pinned_per_kind() {
     assert_eq!(rule_version_for("content"), Some("content-policy-2026.10"));
     assert_eq!(rule_version_for("podcast"), None);
-    let (svc, _p, _s) = service();
+    let (svc, _p, _s) = service().await;
     let item = svc
         .submit("ops", Role::Moderator, "t", sub("idem-r"))
         .await

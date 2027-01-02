@@ -106,14 +106,15 @@ impl RelationGraph for BlockRelations {
 }
 
 struct AllowMedia;
+#[async_trait]
 impl MediaGate for AllowMedia {
-    fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
+    async fn owns_uploaded(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
-    fn transcode_succeeded(&self, _media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, _media_id: &str) -> bool {
         true
     }
-    fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
+    async fn image_owned(&self, _user: &str, _media_id: &str) -> bool {
         true
     }
 }

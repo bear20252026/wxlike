@@ -41,36 +41,42 @@ impl Commerce {
         );
         let scoped_key = format!("topup:{business_key}");
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(existing) = load_topup_by_key(&tx, &scoped_key)? {
-            if existing.0 != digest {
-                return Err(CommerceError::IdempotencyConflict);
-            }
-            return Ok((existing.1, ticket));
-        }
-        let id = store::new_id(self.entropy());
+        let actor = actor.to_string();
+        let intent_id = intent.id.clone();
+        let provider_ref = intent.provider_ref.clone();
         let status = map_intent_status(intent.status);
-        tx.execute(
-            "INSERT INTO commerce_topups
-                (id, business_key, actor_id, intent_id, amount_minor, currency, status,
-                 provider_ref, created_at, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-            params![
-                id,
-                scoped_key,
-                actor,
-                intent.id,
-                amount.minor(),
-                amount.currency().as_str(),
-                status.as_str(),
-                intent.provider_ref,
-                now
-            ],
-        )?;
-        let topup = load_topup(&tx, &id)?.ok_or(CommerceError::NotFound)?;
-        tx.commit()?;
-        Ok((topup, ticket))
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(existing) = load_topup_by_key(&tx, &scoped_key)? {
+                if existing.0 != digest {
+                    return Err(CommerceError::IdempotencyConflict);
+                }
+                return Ok((existing.1, ticket));
+            }
+            let id = store::new_id(ctx.entropy());
+            tx.execute(
+                "INSERT INTO commerce_topups
+                    (id, business_key, actor_id, intent_id, amount_minor, currency, status,
+                     provider_ref, created_at, updated_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                params![
+                    id,
+                    scoped_key,
+                    actor,
+                    intent_id,
+                    amount.minor(),
+                    amount.currency().as_str(),
+                    status.as_str(),
+                    provider_ref,
+                    now
+                ],
+            )?;
+            let topup = load_topup(&tx, &id)?.ok_or(CommerceError::NotFound)?;
+            tx.commit()?;
+            Ok((topup, ticket))
+        })
+        .await
     }
 
     /// 查充值单。
@@ -82,12 +88,16 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.topup_get(actor, topup_id).await;
         }
-        let conn = self.lock();
-        let topup = load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)?;
-        if topup.actor_id != actor {
-            return Err(CommerceError::Forbidden);
-        }
-        Ok(topup)
+        let actor = actor.to_string();
+        let topup_id = topup_id.to_string();
+        self.with_sqlite(move |conn| {
+            let topup = load_topup(conn, &topup_id)?.ok_or(CommerceError::NotFound)?;
+            if topup.actor_id != actor {
+                return Err(CommerceError::Forbidden);
+            }
+            Ok(topup)
+        })
+        .await
     }
 
     /// 以支付意图的真实状态刷新充值单。
@@ -99,24 +109,28 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.topup_confirm(self, actor, topup_id).await;
         }
-        let topup = {
-            let conn = self.lock();
-            load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let topup_id = topup_id.to_string();
+        let topup_id_read = topup_id.clone();
+        let topup = self
+            .with_sqlite(move |conn| load_topup(conn, &topup_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         if topup.actor_id != actor {
             return Err(CommerceError::Forbidden);
         }
         let intent = self.payment_intent(actor, &topup.intent_id).await?;
         let status = map_intent_status(intent.status);
         let now = self.now();
-        let conn = self.lock();
-        conn.execute(
-            "UPDATE commerce_topups
-             SET status = ?1, provider_ref = COALESCE(?2, provider_ref), updated_at = ?3
-             WHERE id = ?4",
-            params![status.as_str(), intent.provider_ref, now, topup_id],
-        )?;
-        load_topup(&conn, topup_id)?.ok_or(CommerceError::NotFound)
+        let provider_ref = intent.provider_ref.clone();
+        self.with_sqlite(move |conn| {
+            conn.execute(
+                "UPDATE commerce_topups
+                 SET status = ?1, provider_ref = COALESCE(?2, provider_ref), updated_at = ?3
+                 WHERE id = ?4",
+                params![status.as_str(), provider_ref, now, topup_id],
+            )?;
+            load_topup(conn, &topup_id)?.ok_or(CommerceError::NotFound)
+        })
+        .await
     }
 }
 

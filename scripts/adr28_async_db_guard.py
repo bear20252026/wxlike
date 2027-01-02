@@ -142,6 +142,10 @@ WAIVER = "TODO(ADR-28)"
 # scripts/guard_scope_guard.py 判红。
 NON_DB_IMPL_TYPES = {
     ("crates/admin/src/identity/model.rs", "FixturePort"),
+    # Confirmer 只锁进程内令牌池（HashMap），不持 SQLite 连接。
+    ("crates/admin/src/identity/model.rs", "Confirmer"),
+    # 通话房间注册表是纯进程内 HashMap；通话状态不落库。
+    ("crates/platform/src/domain/call.rs", "CallRegistry"),
     # M-07：隐私作业的测试替身只锁作业台账（HashMap）与故障注入开关，
     # 没有 SQLite 连接；生产装配只用 `HttpPrivacyPort`。
     ("crates/admin/src/privacy_port.rs", "FixturePrivacyPort"),
@@ -181,6 +185,12 @@ WITH_TX = re.compile(r"\bwith_tx\s*\(")
 # `with_tx(..)` 才是会把同步连接守卫带进 async 上下文的漏检形状。
 SAFE_DB_WITH_TX = re.compile(
     r"(?:\bdb\s*\(\s*\)|\bdb)\s*\.\s*with_tx\s*\("
+)
+# 原生 async 存储端口（sqlstore::Connection / MediaDb）的事务是 owned 句柄 +
+# async 闭包：`conn.with_tx(|tx| async move { ... }).await` 不持有同步守卫，
+# 与旧的同步 `HasTx::with_tx(FnOnce(&Transaction))` 形状有本质区别。
+SAFE_ASYNC_WITH_TX = re.compile(
+    r"\.\s*with_tx\s*\(\s*(?:move\s+)?\|[^|]*\|\s*async\b"
 )
 BLOCK_ON = re.compile(r"\bblock_on\s*\(")
 # 搬进阻塞池的调用：这些括号里的同步代码不算违规。`offload_api` 是
@@ -502,6 +512,7 @@ def remove_offloaded(code: str, start: int, end: int) -> str:
 def _unsafe_with_tx(body: str) -> bool:
     """存在不在安全 `db().with_tx(` 链上的 `with_tx(` 调用（持有连接/裸调用）。"""
     safe_spans = [m.span() for m in SAFE_DB_WITH_TX.finditer(body)]
+    safe_spans.extend(m.span() for m in SAFE_ASYNC_WITH_TX.finditer(body))
     for match in WITH_TX.finditer(body):
         if not any(lo <= match.start() < hi for lo, hi in safe_spans):
             return True
@@ -575,6 +586,12 @@ HANDLE_ROOTS = frozenset({
 # （post/calls/len/acquire）经闭包膨胀进种子集，反而制造误报。泄漏检测阶段
 # （async 体）才用更宽的 HANDLE_ROOTS 覆盖 handler 里的非白名单句柄变量。
 SEED_HANDLE_ROOTS = frozenset({"self", "this", "platform", "state", "p"})
+# 标准库/常见容器方法名不是“同步查库方法”，不得作为种子闭包的传播边；
+# 否则 `Confirmer::prepare` 经 std `len`/`clone` 之类会把同名 async 端口方法
+# （如 `Connection::prepare`、`Vec::is_empty`）拖进同步名单造成误报。
+STD_PROPAGATION_NAMES = frozenset({
+    "len", "is_empty", "clone", "iter", "get", "to_string", "contains", "clear",
+})
 # 捕获 `root.method(`（root 可为 `a::b` 路径）；方法名在 group(2)。
 HANDLE_CALL = re.compile(
     r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)"
@@ -620,12 +637,24 @@ def sync_db_names(files) -> set:
     for path in files:
         code = code_of(path)
         posix = path.as_posix()
+        rel = posix
+        for marker in ("/crates/", "/server/", "/ui/"):
+            at = posix.find(marker)
+            if at >= 0:
+                rel = posix[at + 1:]
+                break
+        skip_spans = non_db_impl_spans(code, rel)
         # 种子来源：platform 与 adminx 的服务方法（带 self 接收者且体内持锁）。
         seed_root = "/platform/src/" in posix or "/admin/src/" in posix
         for name, _, sig, (start, end) in iter_fns(code, SYNC_FN):
+            if any(s <= sig < e for s, e in skip_spans):
+                continue
             body = code[start:end]
             # 种子闭包用窄根，保持种子集精确（见 SEED_HANDLE_ROOTS 注释）。
-            bodies.setdefault(name, []).append(handle_calls(body, SEED_HANDLE_ROOTS))
+            calls = handle_calls(body, SEED_HANDLE_ROOTS) - STD_PROPAGATION_NAMES
+            bodies.setdefault(name, []).append(calls)
+            # 种子：platform/admin 中带 self 接收者且体内真实持同步锁的方法；
+            # 纯内存替身 impl 已在上面按 skip_spans 跳过，不会成为种子。
             locks = ANY_LOCK.search(body) or DB_LOCK.search(body)
             if (
                 locks
@@ -708,7 +737,23 @@ def check_async_fn(
 def leaked_call(body: str, sync_names: set) -> str:
     """挖掉 `offload(..)` / `blocking(..)` 之后，还剩哪些同步查库调用裸在 await 里。"""
     stripped = remove_offloaded(body, 0, len(body))
-    hits = handle_calls(stripped, skip_awaited=True) & sync_names
+    # 闭包参数（如 `.filter(|p| !p.is_empty())`）遮蔽同名句柄根时不能当查库调用。
+    shadowed = set()
+    for m in re.finditer(r"\|([^|]{1,120})\|", stripped):
+        for ident in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", m.group(1)):
+            shadowed.add(ident)
+    hits = set()
+    for match in HANDLE_CALL.finditer(stripped):
+        root = match.group(1).split("::")[0]
+        if root not in HANDLE_ROOTS or root in shadowed:
+            continue
+        open_index = stripped.find("(", match.start())
+        if open_index >= 0:
+            tail = stripped[balanced_end(stripped, open_index):].lstrip()
+            if tail.startswith(".await"):
+                continue
+        hits.add(match.group(2))
+    hits &= sync_names
     return sorted(hits)[0] if hits else ""
 
 

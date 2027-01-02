@@ -352,10 +352,11 @@ async fn watch_events_are_recorded_aggregated_and_gated() {
                 event_id: String::new(),
             },
         )
+        .await
         .unwrap();
     assert_eq!(record.session_id, "explicit-session");
     assert!(record.event_id > 0);
-    let stats = state.store.watch_stats(&id).unwrap();
+    let stats = state.store.watch_stats(&id).await.unwrap();
     assert_eq!(stats.events, 4);
     assert_eq!(stats.unique_viewers, 3);
 }
@@ -584,13 +585,14 @@ async fn expired_watch_events_are_pruned_on_write() {
     let now = wxlike_core::types::now_ms() as i64;
     let ancient = now - 91 * 24 * 60 * 60 * 1000;
     {
-        let conn = rusqlite::Connection::open(state.store.root().join("video.db")).unwrap();
+        let conn = wxlike_sqlstore::Connection::open(&state.store.root().join("video.db")).unwrap();
         conn.execute(
             "INSERT INTO watch_events(video_id, viewer, session_id, watched_ms,
                                       position_ms, completed, created_at)
              VALUES(?1, 'ancient', 's-old', 1000, 1000, 0, ?2)",
-            rusqlite::params![id, ancient],
+            wxlike_sqlstore::params![id, ancient],
         )
+        .await
         .unwrap();
     }
 

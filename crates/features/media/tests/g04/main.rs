@@ -72,13 +72,17 @@ impl AudiencePort for Port {
     }
 }
 
-fn service_at(root: &Path) -> MediaService {
-    MediaService::open(MediaConfig::new(root), None, Arc::new(Port::default())).unwrap()
+async fn service_at(root: &Path) -> MediaService {
+    MediaService::open(MediaConfig::new(root), None, Arc::new(Port::default()))
+        .await
+        .unwrap()
 }
 
-fn chunked_service(root: &Path, chunk: u64) -> MediaService {
+async fn chunked_service(root: &Path, chunk: u64) -> MediaService {
     let config = MediaConfig::new(root).with_limits(GIB, chunk);
-    MediaService::open(config, None, Arc::new(Port::default())).unwrap()
+    MediaService::open(config, None, Arc::new(Port::default()))
+        .await
+        .unwrap()
 }
 
 async fn upload(
@@ -109,6 +113,7 @@ async fn upload(
     if matches!(start.status, UploadStatus::Completed) {
         return service
             .upload_complete(owner, &start.upload_id, Some(&ids::sha256_hex(bytes)))
+            .await
             .unwrap();
     }
     let step = start.chunk_size as usize;
@@ -121,10 +126,12 @@ async fn upload(
                 chunk,
                 Some(&ids::sha256_hex(chunk)),
             )
+            .await
             .unwrap();
     }
     service
         .upload_complete(owner, &start.upload_id, Some(&ids::sha256_hex(bytes)))
+        .await
         .unwrap()
 }
 
@@ -308,8 +315,9 @@ struct FaultStore {
     faults: Arc<Faults>,
 }
 
+#[async_trait]
 impl ObjectStore for FaultStore {
-    fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
+    async fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
         let nth = self
             .faults
             .puts
@@ -327,33 +335,33 @@ impl ObjectStore for FaultStore {
                 .load(std::sync::atomic::Ordering::SeqCst)
             {
                 // 字节真的落盘了，只是"落盘成功"这个回执没跑回来。
-                self.inner.put_file(object_id, source)?;
+                self.inner.put_file(object_id, source).await?;
             }
             return Err(MediaError::Io(std::io::Error::other(
                 "injected disk failure",
             )));
         }
-        self.inner.put_file(object_id, source)
+        self.inner.put_file(object_id, source).await
     }
 
-    fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
-        self.inner.put_bytes(object_id, bytes)
+    async fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
+        self.inner.put_bytes(object_id, bytes).await
     }
 
-    fn open(&self, object_id: &str) -> Result<Option<std::fs::File>> {
-        self.inner.open(object_id)
+    async fn open(&self, object_id: &str) -> Result<Option<std::fs::File>> {
+        self.inner.open(object_id).await
     }
 
-    fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
-        self.inner.read_range(object_id, start, len)
+    async fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        self.inner.read_range(object_id, start, len).await
     }
 
-    fn size(&self, object_id: &str) -> Result<Option<u64>> {
-        self.inner.size(object_id)
+    async fn size(&self, object_id: &str) -> Result<Option<u64>> {
+        self.inner.size(object_id).await
     }
 
-    fn delete(&self, object_id: &str) -> Result<bool> {
-        self.inner.delete(object_id)
+    async fn delete(&self, object_id: &str) -> Result<bool> {
+        self.inner.delete(object_id).await
     }
 
     fn upload_path(&self, upload_id: &str) -> std::path::PathBuf {
@@ -380,41 +388,48 @@ impl ObjectStore for FaultStore {
 
 /// 在 `delete` 入口停住，用来把 GC 的“标记已删 -> 物理 unlink”窗口拉长，
 /// 验证新的 upload 只能等待，不能在窗口里挂出一条指向缺失字节的文件行。
+fn wait_gc_entered(flag: &(Mutex<bool>, std::sync::Condvar)) {
+    let (lock, cv) = flag;
+    let mut entered = lock.lock().unwrap_or_else(|error| error.into_inner());
+    *entered = true;
+    cv.notify_all();
+}
+
+fn wait_gc_release(flag: &(Mutex<bool>, std::sync::Condvar)) {
+    let (lock, cv) = flag;
+    let mut release = lock.lock().unwrap_or_else(|error| error.into_inner());
+    while !*release {
+        release = cv.wait(release).unwrap_or_else(|error| error.into_inner());
+    }
+}
+
 struct GcBlockStore {
     inner: LocalObjectStore,
     entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
     release: Arc<(Mutex<bool>, std::sync::Condvar)>,
 }
 
+#[async_trait]
 impl ObjectStore for GcBlockStore {
-    fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
-        self.inner.put_file(object_id, source)
+    async fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
+        self.inner.put_file(object_id, source).await
     }
-    fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
-        self.inner.put_bytes(object_id, bytes)
+    async fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
+        self.inner.put_bytes(object_id, bytes).await
     }
-    fn open(&self, object_id: &str) -> Result<Option<std::fs::File>> {
-        self.inner.open(object_id)
+    async fn open(&self, object_id: &str) -> Result<Option<std::fs::File>> {
+        self.inner.open(object_id).await
     }
-    fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
-        self.inner.read_range(object_id, start, len)
+    async fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        self.inner.read_range(object_id, start, len).await
     }
-    fn size(&self, object_id: &str) -> Result<Option<u64>> {
-        self.inner.size(object_id)
+    async fn size(&self, object_id: &str) -> Result<Option<u64>> {
+        self.inner.size(object_id).await
     }
-    fn delete(&self, object_id: &str) -> Result<bool> {
-        let (lock, cv) = &*self.entered;
-        let mut entered = lock.lock().unwrap_or_else(|error| error.into_inner());
-        *entered = true;
-        cv.notify_all();
-        drop(entered);
-        let (lock, cv) = &*self.release;
-        let mut release = lock.lock().unwrap_or_else(|error| error.into_inner());
-        while !*release {
-            release = cv.wait(release).unwrap_or_else(|error| error.into_inner());
-        }
-        drop(release);
-        self.inner.delete(object_id)
+    async fn delete(&self, object_id: &str) -> Result<bool> {
+        wait_gc_entered(&self.entered);
+        wait_gc_release(&self.release);
+        self.inner.delete(object_id).await
     }
     fn upload_path(&self, upload_id: &str) -> std::path::PathBuf {
         self.inner.upload_path(upload_id)
@@ -446,7 +461,7 @@ fn wait_for(flag: &Arc<(Mutex<bool>, std::sync::Condvar)>) {
 
 /// 盘上库 + 故障存储：游标是否前进必须由测试另开一条连接去查，
 /// 不能只听被测代码自己报告。
-fn faulty_service_at(root: &Path, faults: Arc<Faults>) -> MediaService {
+async fn faulty_service_at(root: &Path, faults: Arc<Faults>) -> MediaService {
     let objects = root.join("objects");
     let store = Arc::new(FaultStore {
         inner: LocalObjectStore::new(&objects).unwrap(),
@@ -458,6 +473,7 @@ fn faulty_service_at(root: &Path, faults: Arc<Faults>) -> MediaService {
         db.to_str(),
         Arc::new(Port::default()),
     )
+    .await
     .unwrap()
     .with_store(store)
 }
@@ -544,7 +560,7 @@ async fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Ve
         chat_messages(),
         ChatImportReport::default(),
     ));
-    let source = service_at(source_dir).with_chat_port(source_chat);
+    let source = service_at(source_dir).await.with_chat_port(source_chat);
     let first = upload(
         &source,
         "u1",
@@ -565,8 +581,12 @@ async fn two_entry_package(source_dir: &Path) -> (String, std::path::PathBuf, Ve
     .await;
     let summary = source
         .export_backup("u1", "device-a", EncryptionMeta::plaintext())
+        .await
         .unwrap();
-    let package = source.backup_package("u1", &summary.backup_id).unwrap();
+    let package = source
+        .backup_package("u1", &summary.backup_id)
+        .await
+        .unwrap();
     (
         summary.backup_id,
         package,

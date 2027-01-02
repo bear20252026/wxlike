@@ -119,7 +119,7 @@ async fn publish(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Val
         )));
     }
     for mid in &media_ids {
-        if !d.media.owns_uploaded(viewer, mid) {
+        if !d.media.owns_uploaded(viewer, mid).await {
             return Err(ContentError::Forbidden(format!("媒体 {mid} 非本人上传")));
         }
     }

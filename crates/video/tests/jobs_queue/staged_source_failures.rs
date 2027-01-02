@@ -8,6 +8,7 @@ async fn missing_staged_source_is_a_retryable_failure_not_a_panic() {
     let store = store("missing-src");
     let job = store
         .submit_job(&bytes_of("missing"), "tester", None)
+        .await
         .unwrap()
         .job;
     std::fs::remove_file(store.pending_dir(&job.job_id).join("source")).unwrap();
@@ -22,8 +23,8 @@ async fn missing_staged_source_is_a_retryable_failure_not_a_panic() {
         .contains("stat staged source"));
 
     // 已经 running 的作业领不到第二次（CAS），不会静默重跑一遍
-    store.claim_job(&job.job_id).unwrap();
-    assert!(!store.claim_job(&job.job_id).unwrap());
+    store.claim_job(&job.job_id).await.unwrap();
+    assert!(!store.claim_job(&job.job_id).await.unwrap());
 }
 
 #[tokio::test]
@@ -31,6 +32,7 @@ async fn corrupted_staged_source_fails_permanently() {
     let store = store("size-mismatch");
     let job = store
         .submit_job(&bytes_of("size"), "tester", None)
+        .await
         .unwrap()
         .job;
     // 暂存字节被动过（长度与作业记录不符）——重试也没用，直接终态

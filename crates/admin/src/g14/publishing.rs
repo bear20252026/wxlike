@@ -5,8 +5,7 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 
 use crate::auth::{self, Action, Resource};
-use crate::error::{AdminError, Result};
-use crate::offload::offload;
+use crate::error::Result;
 use crate::publishing::{Decision, ItemState, QueueFilter};
 use wxlike_platform::extract::ApiJson;
 
@@ -24,7 +23,7 @@ pub(super) async fn publish_rules(
 ) -> Result<Json<serde_json::Value>> {
     let trace = new_trace();
     let t = trace.clone();
-    offload(move || read_role(&app, &incoming, Resource::Content, &t).map(|_| ())).await?;
+    read_role(&app, &incoming, Resource::Content, &t).await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
         "rules": crate::publishing::rules(),
@@ -39,14 +38,13 @@ pub(super) async fn publish_queue(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
     let filter = QueueFilter {
         kind: qstr(&q, "kind"),
         state: qstr(&q, "state").and_then(|v| ItemState::parse(&v)),
         limit: qusize(&q, "limit"),
         offset: qint(&q, "offset"),
     };
-    offload(move || read_role(&auth_app, &incoming, Resource::Content, &t).map(|_| ())).await?;
+    read_role(&app, &incoming, Resource::Content, &t).await?;
     let page = svc.queue(&filter).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "page": page}),
@@ -60,12 +58,9 @@ pub(super) async fn submit_review(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&auth_app, &incoming, Resource::Content, Action::Write, &t)?;
-        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Content, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let item = svc
         .submit(
             &actor,
@@ -92,13 +87,11 @@ pub(super) async fn decide_item(
     let trace = new_trace();
     let publishing = app.g14().publishing.clone();
     let t = trace.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::Content, Action::Write, &t)?;
-        Ok((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Content, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let decision = Decision::parse(&body.decision)
-        .ok_or_else(|| AdminError::bad_input("decision 只能是 approve/reject/take_down/restore"))?;
+        .ok_or_else(|| crate::error::AdminError::bad_input("decision 只能是 approve/reject/take_down/restore"))?;
     let item = publishing
         .decide(&actor, role, &trace, &id, decision, &body.reason)
         .await?;
@@ -115,8 +108,7 @@ pub(super) async fn list_releases(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    offload(move || read_role(&auth_app, &incoming, Resource::MiniApp, &t).map(|_| ())).await?;
+    read_role(&app, &incoming, Resource::MiniApp, &t).await?;
     let releases = svc.releases(Some(&app_id)).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "releases": releases}),
@@ -131,12 +123,9 @@ pub(super) async fn create_release(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&auth_app, &incoming, Resource::MiniApp, Action::Write, &t)?;
-        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let manifest = crate::publishing::ReleaseManifest {
         name: body.name,
         icon: body.icon,
@@ -169,11 +158,9 @@ pub(super) async fn sign_release(
     let trace = new_trace();
     let publishing = app.g14().publishing.clone();
     let t = trace.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::SignPackage, &t)?;
-        Ok((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::SignPackage, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let release = publishing.sign(&actor, role, &trace, &id).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),
@@ -188,11 +175,9 @@ pub(super) async fn publish_release(
     let trace = new_trace();
     let publishing = app.g14().publishing.clone();
     let t = trace.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t)?;
-        Ok((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let release = publishing.publish(&actor, role, &trace, &id).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),
@@ -207,11 +192,9 @@ pub(super) async fn revoke_release(
     let trace = new_trace();
     let publishing = app.g14().publishing.clone();
     let t = trace.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Destructive, &t)?;
-        Ok((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Destructive, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let release = publishing
         .revoke(&actor, role, &trace, &id, &body.reason)
         .await?;
@@ -228,12 +211,9 @@ pub(super) async fn reconcile_release(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&auth_app, &incoming, Resource::MiniApp, Action::Write, &t)?;
-        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::MiniApp, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let release = svc.reconcile_release(&actor, role, &trace, &id).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "release": release}),
@@ -247,8 +227,7 @@ pub(super) async fn list_services(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    offload(move || read_role(&auth_app, &incoming, Resource::Service, &t).map(|_| ())).await?;
+    read_role(&app, &incoming, Resource::Service, &t).await?;
     let services = svc.services().await?;
     Ok(Json(serde_json::json!({
         "trace": trace.as_ref(),
@@ -265,12 +244,9 @@ pub(super) async fn upsert_service(
     let trace = new_trace();
     let t = trace.clone();
     let svc = app.g14().publishing.clone();
-    let auth_app = app.clone();
-    let (actor, role) = offload(move || {
-        let caller = write_caller(&auth_app, &incoming, Resource::Service, Action::Write, &t)?;
-        Ok::<_, AdminError>((caller.session.actor, caller.session.role))
-    })
-    .await?;
+    let caller = write_caller(&app, &incoming, Resource::Service, Action::Write, &t).await?;
+    let actor = caller.session.actor;
+    let role = caller.session.role;
     let cfg = svc.upsert_service(&actor, role, &trace, &id, body).await?;
     Ok(Json(
         serde_json::json!({"trace": trace.as_ref(), "service": cfg}),

@@ -12,7 +12,7 @@ use g14::Env;
 
 #[tokio::test]
 async fn job_list_is_empty_then_reflects_a_batch() {
-    let mut env = Env::new("g14-05-list");
+    let mut env = Env::new("g14-05-list").await;
     let mod_token = env.ready("mod").await;
     let (st, body) = env
         .call("GET", "/api/g14/jobs", Some(&mod_token), None)
@@ -39,7 +39,7 @@ async fn job_list_is_empty_then_reflects_a_batch() {
 
 #[tokio::test]
 async fn retry_revives_the_same_job_and_duplicate_clicks_are_harmless() {
-    let mut env = Env::new("g14-05-retry");
+    let mut env = Env::new("g14-05-retry").await;
     let mod_token = env.ready("mod").await;
 
     // 让第一条失败，制造一个 failed 作业
@@ -106,9 +106,9 @@ async fn retry_revives_the_same_job_and_duplicate_clicks_are_harmless() {
 
 #[tokio::test]
 async fn privacy_export_token_is_the_only_way_to_fetch() {
-    let mut env = Env::new("g14-05-privacy");
+    let mut env = Env::new("g14-05-privacy").await;
     let root = env.ready("root").await;
-    let mod_token = env.token("mod");
+    let mod_token = env.token("mod").await;
 
     let (st, body) = env
         .call(
@@ -237,8 +237,8 @@ async fn privacy_export_token_is_the_only_way_to_fetch() {
 
 #[tokio::test]
 async fn privacy_requires_step_up_and_the_right_role() {
-    let mut env = Env::new("g14-05-privacy-rbac");
-    let root = env.token("root"); // 没有步进验证
+    let mut env = Env::new("g14-05-privacy-rbac").await;
+    let root = env.token("root").await; // 没有步进验证
     let (st, body) = env
         .call(
             "POST",
@@ -251,7 +251,7 @@ async fn privacy_requires_step_up_and_the_right_role() {
     assert!(body["error"].as_str().unwrap().contains("stepup"), "{body}");
 
     // 只读岗看不到隐私请求列表
-    let view = env.token("view");
+    let view = env.token("view").await;
     let (st, _) = env
         .call("GET", "/api/g14/privacy/requests", Some(&view), None)
         .await;
@@ -260,7 +260,7 @@ async fn privacy_requires_step_up_and_the_right_role() {
 
 #[tokio::test]
 async fn health_summary_checks_the_audit_chain() {
-    let mut env = Env::new("g14-05-health");
+    let mut env = Env::new("g14-05-health").await;
     let root = env.ready("root").await;
     // 造一条审计
     let (st, _) = env

@@ -196,19 +196,21 @@ mod tests {
     use crate::unified::{SearchError, SearchService};
     use serde_json::json;
 
-    fn service_with_content() -> (Arc<Content>, SearchService) {
+    async fn service_with_content() -> (Arc<Content>, SearchService) {
         let content = Arc::new(Content::in_memory().unwrap());
         content
             .moment_publish(
                 "alice",
                 &json!({"text":"rustlang alpha","visibility":"public"}),
             )
+            .await
             .unwrap();
         content
             .moment_publish(
                 "alice",
                 &json!({"text":"secretterm private","visibility":"private"}),
             )
+            .await
             .unwrap();
         let mut svc = SearchService::new(vec![]);
         svc.register_content(Arc::clone(&content));
@@ -217,7 +219,7 @@ mod tests {
 
     #[tokio::test]
     async fn content_provider_authorizes_before_projection() {
-        let (_content, svc) = service_with_content();
+        let (_content, svc) = service_with_content().await;
         assert!(svc.content_available());
         assert!(svc.has_scope("moment"));
 

@@ -397,7 +397,7 @@ async fn postgres_owners_permissions_and_quota() {
 /// 在 `store.pg()=Some` 时必须落到 `PgVideo`，而不是回退同步 SQLite。
 ///
 /// 这是 #684 3B-3c 第二轮的关键回归：第一轮只注入了 `with_pg`，请求/worker 仍走
-/// 同步 store；本测试直接调用 handler/worker 会用到的同一批 `*_async` 方法。
+/// 同步 store；本测试直接调用 handler/worker 会用到的同一批 async 方法。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_store_async_branches_wire_request_and_worker_paths() {
     let Some((pg, tag)) = connect().await else {
@@ -412,7 +412,7 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
     let video_id = format!("{tag}-store-watch");
     let video_dir = root.join(&video_id);
     std::fs::create_dir_all(&video_dir).expect("create video dir");
-    // `record_watch_async` 先校验对象存在（meta.json 落本地对象目录）。
+    // `record_watch` 先校验对象存在（meta.json 落本地对象目录）。
     std::fs::write(video_dir.join("meta.json"), "{}").expect("write meta");
     let event = WatchEvent {
         viewer: "alice".to_string(),
@@ -423,25 +423,25 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
         event_id: "evt-1".to_string(),
     };
     let recorded = store
-        .record_watch_async(&video_id, &event)
+        .record_watch(&video_id, &event)
         .await
         .expect("record watch via async branch");
     // 同一幂等键重放：回执同一行 id，不重复写。
     let replayed = store
-        .record_watch_async(&video_id, &event)
+        .record_watch(&video_id, &event)
         .await
         .expect("replay watch via async branch");
     assert_eq!(recorded.event_id, replayed.event_id);
 
     let stats = store
-        .watch_stats_async(&video_id)
+        .watch_stats(&video_id)
         .await
         .expect("watch stats via async branch");
     assert_eq!(stats.events, 1);
     assert_eq!(stats.unique_viewers, 1);
     assert_eq!(stats.total_watched_ms, 1_000);
     let viewers = store
-        .watch_viewers_async(&video_id, 10)
+        .watch_viewers(&video_id, 10)
         .await
         .expect("watch viewers via async branch");
     assert_eq!(viewers.len(), 1);
@@ -451,23 +451,23 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
     // ── owner / quota（上传 handler 路径）────────────────────────────────────
     let owner = format!("{tag}-store-owner");
     store
-        .set_owner_async(&video_id, &owner, 1_234)
+        .set_owner(&video_id, &owner, 1_234)
         .await
         .expect("set owner via async branch");
     assert!(store
-        .owns_video_async(&video_id, &owner)
+        .owns_video(&video_id, &owner)
         .await
         .expect("owns via async branch"));
     assert!(!store
-        .owns_video_async(&video_id, "stranger")
+        .owns_video(&video_id, "stranger")
         .await
         .expect("not owns via async branch"));
     store
-        .check_upload_quota_async(&owner, 100)
+        .check_upload_quota(&owner, 100)
         .await
         .expect("small upload within quota");
     let over_quota = store
-        .check_upload_quota_async(&owner, 2 * 1024 * 1024 * 1024)
+        .check_upload_quota(&owner, 2 * 1024 * 1024 * 1024)
         .await;
     assert!(over_quota.is_err(), "超出个人额度必须被 PG 配额闸门拒绝");
 
@@ -475,36 +475,36 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
     let source1 = root.join(format!("src-{tag}-1.bin"));
     std::fs::write(&source1, b"hello-video-bytes-one").expect("write source 1");
     let submit1 = store
-        .submit_job_file_pg(&source1, &owner, None)
+        .submit_job_file(&source1, &owner, None)
         .await
         .expect("submit job via PG async branch");
     assert!(submit1.newly_queued, "首次提交应新入队");
     let job1 = submit1.job.job_id.clone();
     let got = store
-        .job_async(&job1)
+        .job(&job1)
         .await
         .expect("job lookup")
         .expect("job exists");
     assert_eq!(got.state, JobState::Pending);
     assert!(store
-        .job_owned_by_async(&job1, &owner)
+        .job_owned_by(&job1, &owner)
         .await
         .expect("job owner"));
     assert!(!store
-        .job_owned_by_async(&job1, "stranger")
+        .job_owned_by(&job1, "stranger")
         .await
         .expect("job not owned by stranger"));
 
     // ── worker 状态机：认领 → 成功 → 回调记账（run_worker_round 内部包装）─────
-    assert!(store.claim_job_async(&job1).await.expect("claim job1"));
+    assert!(store.claim_job(&job1).await.expect("claim job1"));
     let claimed = store
-        .job_async(&job1)
+        .job(&job1)
         .await
         .expect("claimed job")
         .expect("job exists");
     assert_eq!(claimed.state, JobState::Running);
     let succeeded = store
-        .succeed_job_async(&job1, &minimal_ingested(&job1))
+        .succeed_job(&job1, &minimal_ingested(&job1))
         .await
         .expect("succeed via async branch");
     assert_eq!(succeeded.state, JobState::Succeeded);
@@ -514,11 +514,11 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
         "成功后暂存源目录应被清理"
     );
     store
-        .record_callback_async(&job1, &wxlike_video::Delivery::Delivered)
+        .record_callback(&job1, &wxlike_video::Delivery::Delivered)
         .await
         .expect("record callback via async branch");
     let after_cb = store
-        .job_async(&job1)
+        .job(&job1)
         .await
         .expect("job after callback")
         .expect("job exists");
@@ -531,26 +531,26 @@ async fn postgres_store_async_branches_wire_request_and_worker_paths() {
     let source2 = root.join(format!("src-{tag}-2.bin"));
     std::fs::write(&source2, b"hello-video-bytes-two-different").expect("write source 2");
     let submit2 = store
-        .submit_job_file_pg(&source2, &owner, None)
+        .submit_job_file(&source2, &owner, None)
         .await
         .expect("submit job2 via PG async branch");
     let job2 = submit2.job.job_id.clone();
-    assert!(store.claim_job_async(&job2).await.expect("claim job2"));
+    assert!(store.claim_job(&job2).await.expect("claim job2"));
     let failed = store
-        .fail_job_async(&job2, &JobFailure::permanent("transcode boom"))
+        .fail_job(&job2, &JobFailure::permanent("transcode boom"))
         .await
         .expect("fail via async branch");
     assert_eq!(failed.state, JobState::Failed);
     let requeued = store
-        .requeue_job_async(&job2)
+        .requeue_job(&job2)
         .await
         .expect("requeue via async branch")
         .expect("failed job requeued");
     assert_eq!(requeued.state, JobState::Pending);
     assert_eq!(requeued.attempts, 0);
-    assert!(store.claim_job_async(&job2).await.expect("reclaim job2"));
+    assert!(store.claim_job(&job2).await.expect("reclaim job2"));
     let succeeded2 = store
-        .succeed_job_async(&job2, &minimal_ingested(&job2))
+        .succeed_job(&job2, &minimal_ingested(&job2))
         .await
         .expect("succeed job2");
     assert_eq!(succeeded2.state, JobState::Succeeded);

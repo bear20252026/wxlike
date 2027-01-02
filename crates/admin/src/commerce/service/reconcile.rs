@@ -20,7 +20,7 @@ impl CommerceService {
         note: &str,
     ) -> Result<ReconDiff> {
         auth::require(role, Resource::Recon, Action::ApproveMoney)?;
-        self.stepup.require(actor, Action::ApproveMoney)?;
+        self.stepup.require(actor, Action::ApproveMoney).await?;
         if note.trim().is_empty() {
             return Err(AdminError::bad_input("处理差异必须写说明（复核要看）"));
         }
@@ -61,7 +61,7 @@ impl CommerceService {
             .trace(trace)
             .before(serde_json::json!({"state": before.state}))
             .after(serde_json::json!({"state": after.state})),
-        )?;
+        ).await?;
         Ok(after)
     }
 }

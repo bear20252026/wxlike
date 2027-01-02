@@ -36,10 +36,11 @@ impl Commerce {
         if let Some(pg) = &self.pg {
             return pg.redpacket_claim(self, user, packet_id).await;
         }
-        let packet = {
-            let conn = self.lock();
-            load(&conn, packet_id)?.ok_or(CommerceError::NotFound)?
-        };
+        let packet_id = packet_id.to_string();
+        let packet_id_read = packet_id.clone();
+        let packet = self
+            .with_sqlite(move |conn| load(conn, &packet_id_read)?.ok_or(CommerceError::NotFound))
+            .await?;
         // 发送方权威拦截（guard clause，早返回）：规则唯一落点在服务端。
         if packet.sender_id == user {
             return Err(CommerceError::Forbidden);
@@ -51,8 +52,12 @@ impl Commerce {
             return Err(CommerceError::Forbidden);
         }
         let now = self.now();
-        let mut guard = self.lock();
-        let tx = guard.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        self.claim_in_tx(tx, packet_id, user, now)
+        let user = user.to_string();
+        let ctx = self.sqlite_ctx();
+        self.with_sqlite(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            claim_in_tx(&ctx, tx, &packet_id, &user, now)
+        })
+        .await
     }
 }

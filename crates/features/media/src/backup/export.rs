@@ -24,9 +24,8 @@ impl MediaService {
         self.backup_work_dir(backup_id).join(BACKUP_PACKAGE_NAME)
     }
 
-    fn owner_entries(&self, user_id: &str) -> Result<Vec<BackupEntry>> {
-        let c = self.db.lock();
-        let mut stmt = c.prepare(
+    async fn owner_entries(&self, user_id: &str) -> Result<Vec<BackupEntry>> {
+        let mut stmt = self.db.conn().prepare(
             // H-38：按**逻辑文件**的 owner 选，而不是物理 object 的 owner。
             // B 上传与 A 相同的字节时 object.owner 仍是 A，但 B 有
             // media_file；按 object owner 会让 B 的备份静默漏掉这份文件。
@@ -41,16 +40,18 @@ impl MediaService {
              ORDER BY o.created_at, o.object_id
              LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![user_id, BACKUP_MAX_ENTRIES as i64], |row| {
-            Ok(BackupEntry {
-                index: 0,
-                object_id: row.get(0)?,
-                size: row.get::<_, i64>(1)?.max(0) as u64,
-                mime: row.get(2)?,
-                name: row.get(3)?,
-                category: row.get(4)?,
+        let rows = stmt
+            .query_map(params![user_id, BACKUP_MAX_ENTRIES as i64], |row| {
+                Ok(BackupEntry {
+                    index: 0,
+                    object_id: row.get(0)?,
+                    size: row.get::<_, i64>(1)?.max(0) as u64,
+                    mime: row.get(2)?,
+                    name: row.get(3)?,
+                    category: row.get(4)?,
+                })
             })
-        })?;
+            .await?;
         let mut entries = rows.collect::<std::result::Result<Vec<_>, _>>()?;
         for (index, entry) in entries.iter_mut().enumerate() {
             entry.index = index as u32;
@@ -63,7 +64,7 @@ impl MediaService {
     /// ownership again. Runs the exact query sequence prepared by
     /// [`Self::plan_backup_export`], so a plan that said `publishable` lands a
     /// package with the same entry set and payload size.
-    pub fn export_backup(
+    pub async fn export_backup(
         &self,
         user_id: &str,
         device_id: &str,
@@ -73,7 +74,7 @@ impl MediaService {
         if encryption.key_ref.len() > ids::MAX_NAME_CHARS {
             return Err(MediaError::bad("key reference is too long"));
         }
-        let entries = self.owner_entries(user_id)?;
+        let entries = self.owner_entries(user_id).await?;
         let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
         if total_bytes > BACKUP_MAX_BYTES {
             return Err(MediaError::BudgetExceeded("backup payload".into()));
@@ -92,7 +93,7 @@ impl MediaService {
         let dir = self.backup_work_dir(&backup_id);
         std::fs::create_dir_all(&dir)?;
         let package = self.backup_package_path(&backup_id);
-        let (package_digest, package_bytes) = self.write_container(&package, &manifest)?;
+        let (package_digest, package_bytes) = self.write_container(&package, &manifest).await?;
         let summary = BackupSummary {
             backup_id: backup_id.clone(),
             state: STATE_READY.into(),
@@ -104,9 +105,9 @@ impl MediaService {
             encryption,
         };
         let manifest_json = serde_json::to_string(&manifest)?;
-        {
-            let c = self.db.lock();
-            c.execute(
+        self.db
+            .conn()
+            .execute(
                 "INSERT INTO media_backup
                     (backup_id, owner, state, manifest, package_path, package_digest,
                      created_at, updated_at)
@@ -119,15 +120,15 @@ impl MediaService {
                     package_digest,
                     manifest.created_at
                 ],
-            )?;
-        }
+            )
+            .await?;
         Ok(summary)
     }
 
     /// Dry-run of [`Self::export_backup`]: entry set, payload/estimate sizes,
     /// chat snapshot count and an integrity pre-check (every ready row must
     /// still have its blob on the store). Writes nothing.
-    pub fn plan_backup_export(
+    pub async fn plan_backup_export(
         &self,
         user_id: &str,
         device_id: &str,
@@ -137,8 +138,8 @@ impl MediaService {
         if encryption.key_ref.len() > ids::MAX_NAME_CHARS {
             return Err(MediaError::bad("key reference is too long"));
         }
-        let entries = self.owner_entries(user_id)?;
-        let (planned, missing_objects) = self.plan_entries(&entries);
+        let entries = self.owner_entries(user_id).await?;
+        let (planned, missing_objects) = self.plan_entries(&entries).await;
         let payload_bytes: u64 = planned.iter().map(|entry| entry.size).sum();
         let chat_snapshot = self.chat.snapshot(user_id)?;
         let chat_messages = chat_snapshot.len() as u32;
@@ -177,34 +178,33 @@ impl MediaService {
 
     /// Integrity pre-check for a plan: a row counts as present only when the
     /// store still holds a blob of exactly the recorded size.
-    fn plan_entries(&self, entries: &[BackupEntry]) -> (Vec<BackupPlanEntry>, Vec<String>) {
+    async fn plan_entries(&self, entries: &[BackupEntry]) -> (Vec<BackupPlanEntry>, Vec<String>) {
         let mut missing_objects = Vec::new();
-        let planned = entries
-            .iter()
-            .map(|entry| {
-                let present = self
-                    .store
-                    .size(&entry.object_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|size| size == entry.size);
-                if !present && missing_objects.len() < PLAN_MAX_MISSING_REPORTED {
-                    missing_objects.push(entry.object_id.clone());
-                }
-                BackupPlanEntry {
-                    object_id: entry.object_id.clone(),
-                    size: entry.size,
-                    mime: entry.mime.clone(),
-                    name: entry.name.clone(),
-                    category: entry.category.clone(),
-                    present,
-                }
-            })
-            .collect();
+        let mut planned = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let present = self
+                .store
+                .size(&entry.object_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some_and(|size| size == entry.size);
+            if !present && missing_objects.len() < PLAN_MAX_MISSING_REPORTED {
+                missing_objects.push(entry.object_id.clone());
+            }
+            planned.push(BackupPlanEntry {
+                object_id: entry.object_id.clone(),
+                size: entry.size,
+                mime: entry.mime.clone(),
+                name: entry.name.clone(),
+                category: entry.category.clone(),
+                present,
+            });
+        }
         (planned, missing_objects)
     }
 
-    fn write_container(&self, package: &Path, manifest: &BackupManifest) -> Result<(String, u64)> {
+    async fn write_container(&self, package: &Path, manifest: &BackupManifest) -> Result<(String, u64)> {
         let manifest_bytes = serde_json::to_vec(manifest)?;
         if manifest_bytes.len() > u32::MAX as usize {
             return Err(MediaError::PayloadTooLarge);
@@ -221,7 +221,7 @@ impl MediaService {
         )?;
         write_hashed(&mut file, &mut hasher, &manifest_bytes)?;
         for entry in &manifest.entries {
-            written += self.copy_object_into(&mut file, &mut hasher, entry)?;
+            written += self.copy_object_into(&mut file, &mut hasher, entry).await?;
             if written > BACKUP_MAX_BYTES {
                 return Err(MediaError::BudgetExceeded("backup payload".into()));
             }
@@ -235,13 +235,13 @@ impl MediaService {
         Ok((digest, bytes))
     }
 
-    fn copy_object_into(
+    async fn copy_object_into(
         &self,
         file: &mut std::fs::File,
         hasher: &mut Sha256,
         entry: &BackupEntry,
     ) -> Result<u64> {
-        let Some(mut source) = self.store.open(&entry.object_id)? else {
+        let Some(mut source) = self.store.open(&entry.object_id).await? else {
             return Err(MediaError::NotFound);
         };
         let mut buf = vec![0u8; STREAM_BUFFER_BYTES];
@@ -263,16 +263,17 @@ impl MediaService {
         Ok(copied)
     }
 
-    pub fn backup_package(&self, user_id: &str, backup_id: &str) -> Result<PathBuf> {
-        let stored = self.stored_backup(backup_id)?.ok_or(MediaError::NotFound)?;
-        let owned: i64 = {
-            let c = self.db.lock();
-            c.query_row(
+    pub async fn backup_package(&self, user_id: &str, backup_id: &str) -> Result<PathBuf> {
+        let stored = self.stored_backup(backup_id).await?.ok_or(MediaError::NotFound)?;
+        let owned: i64 = self
+            .db
+            .conn()
+            .query_row(
                 "SELECT COUNT(*) FROM media_backup WHERE backup_id = ?1 AND owner = ?2",
                 params![backup_id, user_id],
                 |row| row.get(0),
-            )?
-        };
+            )
+            .await?;
         if owned == 0 {
             return Err(MediaError::NotFound);
         }
@@ -283,19 +284,20 @@ impl MediaService {
         Ok(path)
     }
 
-    fn stored_backup(&self, backup_id: &str) -> Result<Option<StoredBackup>> {
+    async fn stored_backup(&self, backup_id: &str) -> Result<Option<StoredBackup>> {
         Ok(self
             .db
-            .lock()
+            .conn()
             .query_row(
                 "SELECT backup_id FROM media_backup WHERE backup_id = ?1",
                 params![backup_id],
                 |row| {
                     Ok(StoredBackup {
-                        backup_id: row.get(0)?,
+                        backup_id: row.get::<_, String>(0)?,
                     })
                 },
             )
+            .await
             .optional()?)
     }
 

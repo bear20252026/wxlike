@@ -19,31 +19,28 @@ impl rusqlite::ToSql for Value {
     }
 }
 
-pub(crate) fn open_sqlite(path: &std::path::Path) -> Result<crate::Connection, Error> {
-    let conn = SqliteConnection::open(path).map_err(Error::from)?;
-    Ok(crate::Connection::Sqlite(conn))
+pub(crate) fn open_sqlite(path: &std::path::Path) -> Result<SqliteConnection, Error> {
+    SqliteConnection::open(path).map_err(Error::from)
 }
 
 pub(crate) fn open_sqlite_with_flags(
     path: &std::path::Path,
     read_only: bool,
-) -> Result<crate::Connection, Error> {
+) -> Result<SqliteConnection, Error> {
     let flags = if read_only {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
     } else {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
     };
-    let conn = SqliteConnection::open_with_flags(
+    SqliteConnection::open_with_flags(
         path,
         flags | rusqlite::OpenFlags::SQLITE_OPEN_URI | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
-    .map_err(Error::from)?;
-    Ok(crate::Connection::Sqlite(conn))
+    .map_err(Error::from)
 }
 
-pub(crate) fn open_sqlite_in_memory() -> Result<crate::Connection, Error> {
-    let conn = SqliteConnection::open_in_memory().map_err(Error::from)?;
-    Ok(crate::Connection::Sqlite(conn))
+pub(crate) fn open_sqlite_in_memory() -> Result<SqliteConnection, Error> {
+    SqliteConnection::open_in_memory().map_err(Error::from)
 }
 
 fn as_refs(values: &[Value]) -> Vec<&dyn rusqlite::ToSql> {

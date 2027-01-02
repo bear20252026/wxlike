@@ -34,7 +34,7 @@ fn direct_recipients(conv_id: &str, user_id: &str) -> Vec<String> {
 }
 
 /// 取出并校验 media_id，再确认媒体存在且 owner 是当前用户。
-fn load_owned_media(
+async fn load_owned_media(
     deps: &HistoryDeps,
     user_id: &str,
     media_id: &str,
@@ -43,7 +43,7 @@ fn load_owned_media(
         StatusCode::NOT_IMPLEMENTED,
         "MEDIA_PLANE_NOT_CONFIGURED".to_string(),
     ))?;
-    let record = media.object(media_id).map_err(|err| match err {
+    let record = media.object(media_id).await.map_err(|err| match err {
         wxlike_media::MediaError::NotFound => {
             (StatusCode::NOT_FOUND, "MEDIA_NOT_FOUND".to_string())
         }
@@ -68,7 +68,7 @@ fn required_media_id(body: &SendBody) -> Result<&str, (StatusCode, String)> {
 
 /// 图片 ingress（mobile messaging.send(kind:"image", media_id)）：
 /// 用既有 `MsgBody::Bytes` 序列化，hub 落库/扇出/审计与文本同路径。
-fn build_image_envelope(
+async fn build_image_envelope(
     deps: &HistoryDeps,
     body: &SendBody,
     conv_id: &str,
@@ -76,7 +76,7 @@ fn build_image_envelope(
     to: Vec<String>,
 ) -> Result<Envelope, (StatusCode, String)> {
     let media_id = required_media_id(body)?;
-    load_owned_media(deps, user_id, media_id)?;
+    load_owned_media(deps, user_id, media_id).await?;
     Ok(Envelope::with_body(
         conv_id,
         user_id.to_string(),
@@ -88,7 +88,7 @@ fn build_image_envelope(
 
 /// 语音 ingress（mobile send_voice）：媒体用途为 voice 或 MIME 为 audio/*，
 /// 时长/波形校验通过后用 `MsgBody::Custom{kind:"msg.voice", payload:VoicePayload}` 落库。
-fn build_voice_envelope(
+async fn build_voice_envelope(
     deps: &HistoryDeps,
     body: &SendBody,
     conv_id: &str,
@@ -96,14 +96,15 @@ fn build_voice_envelope(
     to: Vec<String>,
 ) -> Result<Envelope, (StatusCode, String)> {
     let media_id = required_media_id(body)?;
-    let record = load_owned_media(deps, user_id, media_id)?;
+    let record = load_owned_media(deps, user_id, media_id).await?;
     let audio_mime = record.mime.starts_with("audio/");
-    let voice_purpose = matches!(
-        deps.media
-            .as_ref()
-            .and_then(|m| m.object_purpose(media_id).ok()),
-        Some(Some(wxlike_media::Purpose::Voice))
-    );
+    let voice_purpose = match deps.media.as_ref() {
+        Some(m) => matches!(
+            m.object_purpose(media_id).await.ok(),
+            Some(Some(wxlike_media::Purpose::Voice))
+        ),
+        None => false,
+    };
     if !audio_mime && !voice_purpose {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -135,7 +136,7 @@ fn build_voice_envelope(
 
 /// 文件 ingress：媒体归当前用户且已就绪；展示名/大小/digest 必须与媒体对象一致
 /// （缺省 size/digest 从对象元数据补齐），落库为 `MsgBody::Custom{kind:"msg.file"}`。
-fn build_file_envelope(
+async fn build_file_envelope(
     deps: &HistoryDeps,
     body: &SendBody,
     conv_id: &str,
@@ -143,7 +144,7 @@ fn build_file_envelope(
     to: Vec<String>,
 ) -> Result<Envelope, (StatusCode, String)> {
     let media_id = required_media_id(body)?;
-    let record = load_owned_media(deps, user_id, media_id)?;
+    let record = load_owned_media(deps, user_id, media_id).await?;
     let name = body
         .name
         .as_deref()
@@ -199,7 +200,7 @@ fn build_file_envelope(
 
 /// 表情 ingress：媒体归当前用户且为 image/* 或 purpose=sticker；落库为
 /// `MsgBody::Custom{kind:"msg.sticker"}`。
-fn build_sticker_envelope(
+async fn build_sticker_envelope(
     deps: &HistoryDeps,
     body: &SendBody,
     conv_id: &str,
@@ -207,13 +208,14 @@ fn build_sticker_envelope(
     to: Vec<String>,
 ) -> Result<Envelope, (StatusCode, String)> {
     let media_id = required_media_id(body)?;
-    let record = load_owned_media(deps, user_id, media_id)?;
-    let sticker_purpose = matches!(
-        deps.media
-            .as_ref()
-            .and_then(|m| m.object_purpose(media_id).ok()),
-        Some(Some(wxlike_media::Purpose::Sticker))
-    );
+    let record = load_owned_media(deps, user_id, media_id).await?;
+    let sticker_purpose = match deps.media.as_ref() {
+        Some(m) => matches!(
+            m.object_purpose(media_id).await.ok(),
+            Some(Some(wxlike_media::Purpose::Sticker))
+        ),
+        None => false,
+    };
     if !record.mime.starts_with("image/") && !sticker_purpose {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -295,10 +297,10 @@ pub(crate) async fn send_message(
     // 三个 build_* 返回同一错误类型；match 臂内不各自 `?`，统一在 match 后传播，
     // 避免每个臂各计一个 `?` 决策点（探针扁平计数），语义不变。
     let built = match kind {
-        "image" => build_image_envelope(&deps, &body, &conv_id, &authed.user_id, to),
-        "voice" => build_voice_envelope(&deps, &body, &conv_id, &authed.user_id, to),
-        "file" => build_file_envelope(&deps, &body, &conv_id, &authed.user_id, to),
-        "sticker" => build_sticker_envelope(&deps, &body, &conv_id, &authed.user_id, to),
+        "image" => build_image_envelope(&deps, &body, &conv_id, &authed.user_id, to).await,
+        "voice" => build_voice_envelope(&deps, &body, &conv_id, &authed.user_id, to).await,
+        "file" => build_file_envelope(&deps, &body, &conv_id, &authed.user_id, to).await,
+        "sticker" => build_sticker_envelope(&deps, &body, &conv_id, &authed.user_id, to).await,
         _ => build_text_envelope(&conv_id, &authed.user_id, to, body.text.trim()),
     };
     let mut env = built?;

@@ -83,7 +83,7 @@ impl App {
     ///
     /// 平台库（只读）与 adminx 库（读写）指向两个文件；G14 的运营域表
     /// （`g14_*`）落在 adminx 库里，与 D1/D2/D3 的账号表同库不同表。
-    pub fn open(cfg: &Config) -> Result<Arc<Self>> {
+    pub async fn open(cfg: &Config) -> Result<Arc<Self>> {
         match wxlike_platform::Platform::open(Some(cfg.platform_db.to_string_lossy().as_ref())) {
             Ok(platform) => Self::open_with_platform(
                 cfg,
@@ -92,13 +92,14 @@ impl App {
                     wxlike_commerce::Commerce::sandbox_in_memory()
                         .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
                 ),
-            ),
+            )
+            .await,
             Err(err) => {
                 tracing::warn!(
                     %err,
                     "平台会话句柄打开失败：HTTP 登录将回退 adminx 本地会话，                     不签发平台 access/refresh 对；请确认平台库已由同版本 server 迁移"
                 );
-                Self::open_local(cfg)
+                Self::open_local(cfg).await
             }
         }
     }
@@ -106,7 +107,7 @@ impl App {
     /// #683 嵌入式部署：复用 server 组合根已经装配好的**同一个**平台句柄
     /// （同一 SQLite/PG 连接与内存态），不再另开一份平台连接；登录签发/吊销
     /// admin 会话直接走该句柄，adminx 仍只读平台库、只写自己的账号库。
-    pub fn open_with_platform(
+    pub async fn open_with_platform(
         cfg: &Config,
         platform: wxlike_platform::PlatformState,
         commerce: std::sync::Arc<wxlike_commerce::Commerce>,
@@ -116,15 +117,15 @@ impl App {
         // 不再另开 SQLite adminx.db 文件；SQLite 分支仅保留给既有单测/夹具。
         let (read, accounts, store) = if let Some(pool) = platform.postgres_pool() {
             let pool = (*pool).clone();
-            let read = PlatformRead::from_pool(pool.clone())?;
-            let accounts = AccountStore::open_pg(pool.clone())?;
-            let store = Store::open_pg(pool)?;
+            let read = PlatformRead::from_pool(pool.clone()).await?;
+            let accounts = AccountStore::open_pg(pool.clone()).await?;
+            let store = Store::open_pg(pool).await?;
             (read, accounts, store)
         } else {
             (
                 PlatformRead::open(&cfg.platform_db)?,
-                AccountStore::open(&cfg.accounts_db)?,
-                Store::open(&cfg.accounts_db)?,
+                AccountStore::open(&cfg.accounts_db).await?,
+                Store::open(&cfg.accounts_db).await?,
             )
         };
         let g14 = G14::with_direct(
@@ -145,10 +146,10 @@ impl App {
         Ok(app)
     }
 
-    fn open_local(cfg: &Config) -> Result<Arc<Self>> {
+    async fn open_local(cfg: &Config) -> Result<Arc<Self>> {
         let read = PlatformRead::open(&cfg.platform_db)?;
-        let accounts = AccountStore::open(&cfg.accounts_db)?;
-        let store = Store::open(&cfg.accounts_db)?;
+        let accounts = AccountStore::open(&cfg.accounts_db).await?;
+        let store = Store::open(&cfg.accounts_db).await?;
         let commerce = std::sync::Arc::new(
             wxlike_commerce::Commerce::sandbox_in_memory()
                 .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
@@ -163,8 +164,8 @@ impl App {
     }
 
     /// 只读测试装配（无平台句柄）：读面可用，写域显式失败关闭。
-    pub fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
-        let store = Store::open(&cfg.accounts_db)?;
+    pub async fn assemble(read: PlatformRead, accounts: AccountStore, cfg: Config) -> Result<Arc<Self>> {
+        let store = Store::open(&cfg.accounts_db).await?;
         let commerce = std::sync::Arc::new(
             wxlike_commerce::Commerce::sandbox_in_memory()
                 .map_err(|e| crate::error::AdminError::upstream(503, e.to_string()))?,
@@ -179,14 +180,14 @@ impl App {
     }
 
     /// 集成测试装配：读面 + 已装配平台句柄，写域进程内直调。
-    pub fn assemble_with_platform(
+    pub async fn assemble_with_platform(
         read: PlatformRead,
         accounts: AccountStore,
         cfg: Config,
         platform: wxlike_platform::PlatformState,
         commerce: std::sync::Arc<wxlike_commerce::Commerce>,
     ) -> Result<Arc<Self>> {
-        let store = Store::open(&cfg.accounts_db)?;
+        let store = Store::open(&cfg.accounts_db).await?;
         let g14 = G14::with_direct(
             store.clone(),
             platform.clone(),

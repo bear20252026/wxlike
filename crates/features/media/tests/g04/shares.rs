@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn shares_are_revocable_bearer_references() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let done = upload(
         &service,
         "u1",
@@ -17,6 +17,7 @@ async fn shares_are_revocable_bearer_references() {
     .await;
     let grant = service
         .create_share("u1", &done.file_id, 60_000, None)
+        .await
         .unwrap();
     assert!(grant.url.contains("share="));
     assert_eq!(
@@ -27,7 +28,10 @@ async fn shares_are_revocable_bearer_references() {
             .object_id,
         done.object_id
     );
-    service.revoke_share("u1", &grant.share_id).unwrap();
+    service
+        .revoke_share("u1", &grant.share_id)
+        .await
+        .unwrap();
     assert!(service.resolve_share(&grant.token, None).await.is_err());
     assert!(service.resolve_share("bogus-token", None).await.is_err());
 }
@@ -35,7 +39,7 @@ async fn shares_are_revocable_bearer_references() {
 #[tokio::test]
 async fn directed_shares_check_the_audience_on_every_resolve() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let done = upload(
         &service,
         "u1",
@@ -53,6 +57,7 @@ async fn directed_shares_check_the_audience_on_every_resolve() {
             60_000,
             Some(Audience::User { id: "u2".into() }),
         )
+        .await
         .unwrap();
     assert!(service
         .resolve_share(&user_grant.token, None)
@@ -79,6 +84,7 @@ async fn directed_shares_check_the_audience_on_every_resolve() {
             60_000,
             Some(Audience::Group { id: "g1".into() }),
         )
+        .await
         .unwrap();
     assert!(service
         .resolve_share(&group_grant.token, Some("u2"))
@@ -93,7 +99,10 @@ async fn directed_shares_check_the_audience_on_every_resolve() {
         .await
         .is_err());
 
-    service.revoke_share("u1", &user_grant.share_id).unwrap();
+    service
+        .revoke_share("u1", &user_grant.share_id)
+        .await
+        .unwrap();
     assert!(service
         .resolve_share(&user_grant.token, Some("u2"))
         .await

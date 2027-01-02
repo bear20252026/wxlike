@@ -29,10 +29,20 @@ struct StatusInput {
 
 impl Content {
     /// 设置/更新我的状态（旧 active 原子清除，新状态 24h 到期）。
-    pub fn status_set(&self, viewer: &str, p: &Value) -> Result<Value> {
-        let input = self.parse_status_input(viewer, p)?;
+    pub async fn status_set(&self, viewer: &str, p: &Value) -> Result<Value> {
+        let input = self.parse_status_input(viewer, p).await?;
         let now = self.now();
         let expires = now + STATUS_TTL_MS;
+        self.status_set_tx(viewer, &input, now, expires)
+    }
+
+    fn status_set_tx(
+        &self,
+        viewer: &str,
+        input: &StatusInput,
+        now: i64,
+        expires: i64,
+    ) -> Result<Value> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         // 同一 owner 旧 active 置 cleared（原子，保证唯一 active）。
@@ -44,7 +54,7 @@ impl Content {
         tx.execute(
             "INSERT INTO statuses(id,owner_id,kind,text,media_id,audience,background_media_id,version,state,created_at,expires_at,cleared_at)
              VALUES(?1,?2,?3,?4,?5,?6,?7,1,'active',?8,?9,NULL)",
-            params![id, viewer, input.kind, input.text, input.media_id, input.audience, input.background, now, expires],
+            params![id, viewer, &input.kind, &input.text, &input.media_id, &input.audience, &input.background, now, expires],
         )?;
         tx.execute(
             "INSERT INTO status_audit(id,status_id,owner_id,action,reason,at_ms) VALUES(?1,?2,?3,'set','',?4)",
@@ -58,7 +68,7 @@ impl Content {
     }
 
     /// 解析并校验状态写入载荷：类型/文案长度/受众枚举，以及媒体与背景图的本人归属。
-    fn parse_status_input(&self, viewer: &str, p: &Value) -> Result<StatusInput> {
+    async fn parse_status_input(&self, viewer: &str, p: &Value) -> Result<StatusInput> {
         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("text");
         if !STATUS_KINDS.contains(&kind) {
             return Err(ContentError::BadInput(format!("非法状态类型: {kind}")));
@@ -75,7 +85,7 @@ impl Content {
             return Err(ContentError::BadInput(format!("非法受众: {audience}")));
         }
         let media_id = p.get("media_id").and_then(Value::as_str).unwrap_or("");
-        if !media_id.is_empty() && !self.media.image_owned(viewer, media_id) {
+        if !media_id.is_empty() && !self.media.image_owned(viewer, media_id).await {
             return Err(ContentError::Forbidden(
                 "状态媒体必须是本人上传的图片".into(),
             ));
@@ -84,7 +94,7 @@ impl Content {
             .get("background_media_id")
             .and_then(Value::as_str)
             .unwrap_or("");
-        if !background.is_empty() && !self.media.image_owned(viewer, background) {
+        if !background.is_empty() && !self.media.image_owned(viewer, background).await {
             return Err(ContentError::Forbidden("背景图必须是本人上传".into()));
         }
         Ok(StatusInput {
@@ -187,8 +197,8 @@ impl Content {
     }
 
     /// 背景草稿保存（本人图片闸；每 owner 保留最新一条）。
-    pub fn status_background_save(&self, viewer: &str, media_id: &str) -> Result<Value> {
-        if media_id.trim().is_empty() || !self.media.image_owned(viewer, media_id) {
+    pub async fn status_background_save(&self, viewer: &str, media_id: &str) -> Result<Value> {
+        if media_id.trim().is_empty() || !self.media.image_owned(viewer, media_id).await {
             return Err(ContentError::Forbidden("背景图必须是本人上传的图片".into()));
         }
         let now = self.now();
@@ -376,12 +386,13 @@ mod security_tests {
         .unwrap()
     }
 
-    fn set_status(content: &Content, owner: &str, audience: &str) -> String {
+    async fn set_status(content: &Content, owner: &str, audience: &str) -> String {
         let v = content
             .status_set(
                 owner,
                 &json!({"kind": "text", "text": "hi", "audience": audience}),
             )
+            .await
             .unwrap();
         v["status_id"].as_str().unwrap().to_string()
     }
@@ -393,7 +404,7 @@ mod security_tests {
             friends: HashSet::new(),
             blocked: HashSet::new(),
         });
-        let sid = set_status(&content, "alice", "friends");
+        let sid = set_status(&content, "alice", "friends").await;
         content
             .lock()
             .execute(
@@ -414,7 +425,7 @@ mod security_tests {
             friends: HashSet::new(),
             blocked: HashSet::new(),
         });
-        let sid = set_status(&content, "alice", "friends");
+        let sid = set_status(&content, "alice", "friends").await;
         assert!(content.status_react("bob", &sid).await.is_err());
 
         let on = content.status_react("alice", &sid).await.unwrap();
@@ -430,7 +441,7 @@ mod security_tests {
             friends: HashSet::new(),
             blocked: HashSet::new(),
         });
-        let sid = set_status(&content, "alice", "public");
+        let sid = set_status(&content, "alice", "public").await;
         let out = content.status_react("bob", &sid).await.unwrap();
         assert_eq!(out["active"], true);
     }
@@ -444,7 +455,7 @@ mod security_tests {
             friends: HashSet::new(),
             blocked,
         });
-        let sid = set_status(&content, "alice", "public");
+        let sid = set_status(&content, "alice", "public").await;
         assert!(
             content.status_react("bob", &sid).await.is_err(),
             "拉黑后公开状态也不得反应"
@@ -508,11 +519,11 @@ mod security_tests {
             .unwrap()
     }
 
-    #[test]
-    fn sweep_expired_writes_audit_and_revokes_status_favorites() {
+    #[tokio::test]
+    async fn sweep_expired_writes_audit_and_revokes_status_favorites() {
         let revoke = Arc::new(RecordingRevoke::default());
         let content = content_with_revoke(revoke.clone());
-        let sid = set_status(&content, "alice", "friends");
+        let sid = set_status(&content, "alice", "friends").await;
         content
             .lock()
             .execute("UPDATE statuses SET expires_at=0 WHERE id=?1", params![sid])
@@ -527,14 +538,14 @@ mod security_tests {
         assert_eq!(calls[0], ("status".to_string(), sid.clone()));
     }
 
-    #[test]
-    fn sweep_revoke_failure_rolls_back_status_and_audit() {
+    #[tokio::test]
+    async fn sweep_revoke_failure_rolls_back_status_and_audit() {
         let revoke = Arc::new(RecordingRevoke {
             fail: true,
             ..Default::default()
         });
         let content = content_with_revoke(revoke);
-        let sid = set_status(&content, "alice", "friends");
+        let sid = set_status(&content, "alice", "friends").await;
         content
             .lock()
             .execute("UPDATE statuses SET expires_at=0 WHERE id=?1", params![sid])
@@ -549,11 +560,11 @@ mod security_tests {
         assert_eq!(audit_count(&content, &sid, "expire", "ttl_24h"), 0);
     }
 
-    #[test]
-    fn manual_clear_writes_audit_but_does_not_revoke_favorites() {
+    #[tokio::test]
+    async fn manual_clear_writes_audit_but_does_not_revoke_favorites() {
         let revoke = Arc::new(RecordingRevoke::default());
         let content = content_with_revoke(revoke.clone());
-        let sid = set_status(&content, "alice", "friends");
+        let sid = set_status(&content, "alice", "friends").await;
 
         let cleared = content.status_clear("alice", &sid).unwrap();
         assert_eq!(cleared["cleared"].as_bool(), Some(true));

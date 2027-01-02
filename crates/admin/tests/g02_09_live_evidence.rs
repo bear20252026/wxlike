@@ -105,12 +105,12 @@ async fn login(base: &str, name: &str) -> String {
 
 /// 建号 → 绑 TOTP → 激活 → 带码登录，返回（后台会话令牌, TOTP 密钥）。
 /// 与 `tests/common::login_mfa` 同一流程，额外回传密钥供 step-up 用。
-fn mfa_session(app: &Arc<App>, name: &str, role: Role) -> (String, String) {
-    app.accounts().add(name, common::PW, role).unwrap();
-    let secret = app.accounts().totp_enroll(name).unwrap();
+async fn mfa_session(app: &Arc<App>, name: &str, role: Role) -> (String, String) {
+    app.accounts().add(name, common::PW, role).await.unwrap();
+    let secret = app.accounts().totp_enroll(name).await.unwrap();
     // confirm/login/随后 step-up 三次消费分配 -1/0/+1 步（同窗口 skew 内）。
     let code = common::code_at_offset(&secret, -1);
-    app.accounts().totp_confirm(name, &code).unwrap();
+    app.accounts().totp_confirm(name, &code).await.unwrap();
     let login_code = common::code_at_offset(&secret, 0);
     let (session, token) = app
         .accounts()
@@ -121,6 +121,7 @@ fn mfa_session(app: &Arc<App>, name: &str, role: Role) -> (String, String) {
             app.config().session_ttl_ms,
             "",
         )
+        .await
         .unwrap();
     assert!(session.mfa, "{name} 的会话必须 mfa=true");
     (token, secret)
@@ -228,7 +229,7 @@ async fn adminx_platform_token_drives_suspend_in_process() {
     let mut cfg = common::cfg(env.db.clone(), accounts_db.clone(), env.base.clone());
     cfg.platform_token = admin_token.clone();
     let read = PlatformRead::open(&env.db).expect("平台在线时应能严格只读打开");
-    let accounts = wxlike_admin::AccountStore::open(&accounts_db).unwrap();
+    let accounts = wxlike_admin::AccountStore::open(&accounts_db).await.unwrap();
     let app = App::assemble_with_platform(
         read,
         accounts,
@@ -236,6 +237,7 @@ async fn adminx_platform_token_drives_suspend_in_process() {
         env.platform.clone(),
         std::sync::Arc::new(wxlike_commerce::Commerce::sandbox_in_memory().unwrap()),
     )
+    .await
     .unwrap();
 
     // (a) 平台进程内公开治理门面：Admin 会话令牌能封禁并撤销会话。
@@ -268,7 +270,7 @@ async fn adminx_platform_token_drives_suspend_in_process() {
     let victim3 = env.platform.register("live-victim-3", "pw").await.unwrap();
     login(&env.base, "live-victim-3").await;
     let router = app.router();
-    let (session, secret) = mfa_session(&app, "ops", Role::Moderator);
+    let (session, secret) = mfa_session(&app, "ops", Role::Moderator).await;
     // confirm(S-1) + login(S) 已消费；step-up 用 S+1（#669 #3 原子消费）。
     let code = common::code_at_offset(&secret, 1);
     let (status, step) = common::call(

@@ -25,8 +25,10 @@ impl AudiencePort for NoConversations {
     }
 }
 
-fn service_at(root: &Path) -> MediaService {
-    MediaService::open(MediaConfig::new(root), None, Arc::new(NoConversations)).unwrap()
+async fn service_at(root: &Path) -> MediaService {
+    MediaService::open(MediaConfig::new(root), None, Arc::new(NoConversations))
+        .await
+        .unwrap()
 }
 
 async fn start(
@@ -70,17 +72,19 @@ async fn upload_full(
                 chunk,
                 Some(&ids::sha256_hex(chunk)),
             )
+            .await
             .unwrap();
     }
     service
         .upload_complete(owner, &session.upload_id, Some(&ids::sha256_hex(bytes)))
+        .await
         .unwrap()
 }
 
 #[tokio::test]
 async fn instant_hit_completes_without_any_chunk() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![7u8; 4096];
     let first = upload_full(&service, "u1", "a.bin", &bytes).await;
     assert!(first.newly_stored, "首次上传应当真的落一份字节");
@@ -109,11 +113,14 @@ async fn instant_hit_completes_without_any_chunk() {
     assert_eq!(second.object_id.as_deref(), Some(first.object_id.as_str()));
 
     // 会话既然已经完结，分片入口就得关上：往里再塞字节没有意义
-    let rejected = service.upload_chunk("u2", &second.upload_id, 0, &bytes[..16], None);
+    let rejected = service
+        .upload_chunk("u2", &second.upload_id, 0, &bytes[..16], None)
+        .await;
     assert!(rejected.is_err(), "秒传命中的会话不该还接收分片");
 
     let done = service
         .upload_complete("u2", &second.upload_id, None)
+        .await
         .unwrap();
     assert!(!done.newly_stored, "秒传不该把同一份字节再存一遍");
     assert_eq!(done.object_id, first.object_id);
@@ -126,19 +133,25 @@ async fn instant_hit_completes_without_any_chunk() {
         .unwrap();
     assert_eq!(grant.object.size, bytes.len() as u64);
     // 去重不转移归属，对象行仍然是第一个把它放进来的人的
-    assert_eq!(service.object(&first.object_id).unwrap().owner, "u1");
+    assert_eq!(
+        service.object(&first.object_id).await.unwrap().owner,
+        "u1"
+    );
 }
 
 #[tokio::test]
 async fn instant_hit_stays_completed_when_cancelled() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![9u8; 1024];
     let first = upload_full(&service, "u1", "a.bin", &bytes).await;
 
     // 同属主重复秒传：授权天然成立，会话直接 completed。
     let second = start(&service, "u1", "copy.bin", &bytes, bytes.len() as u64).await;
-    let after_cancel = service.upload_cancel("u1", &second.upload_id).unwrap();
+    let after_cancel = service
+        .upload_cancel("u1", &second.upload_id)
+        .await
+        .unwrap();
     assert_eq!(
         after_cancel.status,
         UploadStatus::Completed,
@@ -150,7 +163,7 @@ async fn instant_hit_stays_completed_when_cancelled() {
 #[tokio::test]
 async fn cross_user_private_digest_does_not_instant_grant_read() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![11u8; 4096];
     let first = upload_full(&service, "u1", "secret.bin", &bytes).await;
 
@@ -175,13 +188,16 @@ async fn cross_user_private_digest_does_not_instant_grant_read() {
     let done = upload_full(&service, "u2", "copy.bin", &bytes).await;
     assert_eq!(done.object_id, first.object_id);
     assert!(service.authorize_read("u2", &first.object_id).await.is_ok());
-    assert_eq!(service.object(&first.object_id).unwrap().owner, "u1");
+    assert_eq!(
+        service.object(&first.object_id).await.unwrap().owner,
+        "u1"
+    );
 }
 
 #[tokio::test]
 async fn declared_size_mismatch_falls_back_to_chunks() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![3u8; 2048];
     upload_full(&service, "u1", "a.bin", &bytes).await;
 
@@ -197,10 +213,12 @@ async fn declared_size_mismatch_falls_back_to_chunks() {
             &bytes,
             Some(&ids::sha256_hex(&bytes)),
         )
+        .await
         .unwrap();
     // 它是一条**真的**正常会话：字节收下了，但因为与声明大小不符而无法完结
     let error = service
         .upload_complete("u2", &session.upload_id, Some(&ids::sha256_hex(&bytes)))
+        .await
         .unwrap_err();
     assert!(
         matches!(error, MediaError::Conflict(_)),
@@ -211,15 +229,15 @@ async fn declared_size_mismatch_falls_back_to_chunks() {
 #[tokio::test]
 async fn missing_stored_bytes_fall_back_to_chunks() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![5u8; 3000];
     let digest = ids::sha256_hex(&bytes);
     upload_full(&service, "u1", "a.bin", &bytes).await;
-    assert!(service.open_object(&digest).unwrap().is_some());
+    assert!(service.open_object(&digest).await.unwrap().is_some());
 
     // 把媒体仓里的字节抹掉，只留 DB 行：这正是"行在、东西不在"的撕裂状态
     std::fs::remove_file(dir.path().join(&digest[..2]).join(&digest)).unwrap();
-    assert!(service.open_object(&digest).unwrap().is_none());
+    assert!(service.open_object(&digest).await.unwrap().is_none());
 
     let session = start(&service, "u2", "copy.bin", &bytes, bytes.len() as u64).await;
     assert_eq!(
@@ -232,7 +250,7 @@ async fn missing_stored_bytes_fall_back_to_chunks() {
 #[tokio::test]
 async fn unknown_digest_starts_a_normal_session() {
     let dir = tempfile::tempdir().unwrap();
-    let service = service_at(dir.path());
+    let service = service_at(dir.path()).await;
     let bytes = vec![1u8; 512];
     let session = start(&service, "u1", "new.bin", &bytes, bytes.len() as u64).await;
     assert_eq!(session.status, UploadStatus::Open);

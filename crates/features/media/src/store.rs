@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
+use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
 
 use crate::error::{MediaError, Result};
@@ -23,13 +24,14 @@ const SHARD_CHARS: usize = 2;
 /// 缓存 key 最大长度（与 backup 层 `CACHE_KEY_CHARS` 同一真源）。
 pub(crate) const CACHE_KEY_MAX_CHARS: usize = 128;
 
+#[async_trait]
 pub trait ObjectStore: Send + Sync {
-    fn put_file(&self, object_id: &str, source: &Path) -> Result<u64>;
-    fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64>;
-    fn open(&self, object_id: &str) -> Result<Option<File>>;
-    fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>>;
-    fn size(&self, object_id: &str) -> Result<Option<u64>>;
-    fn delete(&self, object_id: &str) -> Result<bool>;
+    async fn put_file(&self, object_id: &str, source: &Path) -> Result<u64>;
+    async fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64>;
+    async fn open(&self, object_id: &str) -> Result<Option<File>>;
+    async fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>>;
+    async fn size(&self, object_id: &str) -> Result<Option<u64>>;
+    async fn delete(&self, object_id: &str) -> Result<bool>;
     fn upload_path(&self, upload_id: &str) -> PathBuf;
     fn work_path(&self, job_id: &str) -> PathBuf;
     /// 内部临时缓存文件（verify/stage）。key 只允许服务端生成的安全 token，
@@ -140,8 +142,9 @@ impl LocalObjectStore {
     }
 }
 
+#[async_trait]
 impl ObjectStore for LocalObjectStore {
-    fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
+    async fn put_file(&self, object_id: &str, source: &Path) -> Result<u64> {
         let mut input = File::open(source)?;
         let tmp = Self::staged_path(&self.root, &random_hex(8));
         let mut output = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
@@ -156,7 +159,7 @@ impl ObjectStore for LocalObjectStore {
         self.publish(object_id, &tmp)
     }
 
-    fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
+    async fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
         let tmp = Self::staged_path(&self.root, &random_hex(8));
         let mut output = OpenOptions::new().create_new(true).write(true).open(&tmp)?;
         output.write_all(bytes)?;
@@ -166,7 +169,7 @@ impl ObjectStore for LocalObjectStore {
         self.publish(object_id, &tmp)
     }
 
-    fn open(&self, object_id: &str) -> Result<Option<File>> {
+    async fn open(&self, object_id: &str) -> Result<Option<File>> {
         let path = self.object_path(object_id)?;
         match File::open(path) {
             Ok(file) => Ok(Some(file)),
@@ -175,8 +178,8 @@ impl ObjectStore for LocalObjectStore {
         }
     }
 
-    fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
-        let Some(mut file) = self.open(object_id)? else {
+    async fn read_range(&self, object_id: &str, start: u64, len: usize) -> Result<Option<Vec<u8>>> {
+        let Some(mut file) = self.open(object_id).await? else {
             return Ok(None);
         };
         let total = file.metadata()?.len();
@@ -190,7 +193,7 @@ impl ObjectStore for LocalObjectStore {
         Ok(Some(buf))
     }
 
-    fn size(&self, object_id: &str) -> Result<Option<u64>> {
+    async fn size(&self, object_id: &str) -> Result<Option<u64>> {
         let path = self.object_path(object_id)?;
         match std::fs::metadata(path) {
             Ok(meta) => Ok(Some(meta.len())),
@@ -199,7 +202,7 @@ impl ObjectStore for LocalObjectStore {
         }
     }
 
-    fn delete(&self, object_id: &str) -> Result<bool> {
+    async fn delete(&self, object_id: &str) -> Result<bool> {
         let path = self.object_path(object_id)?;
         match std::fs::remove_file(path) {
             Ok(()) => Ok(true),
@@ -277,26 +280,26 @@ pub fn tree_bytes(root: &Path) -> u64 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn path_building_rejects_non_content_ids() {
+    #[tokio::test]
+    async fn path_building_rejects_non_content_ids() {
         let dir = std::env::temp_dir().join(format!("wxlike-media-store-{}", random_hex(4)));
         let store = LocalObjectStore::new(&dir).unwrap();
-        assert!(store.put_bytes("../../etc/passwd", b"x").is_err());
-        assert!(matches!(store.size("../../x"), Err(MediaError::NotFound)));
+        assert!(store.put_bytes("../../etc/passwd", b"x").await.is_err());
+        assert!(matches!(store.size("../../x").await, Err(MediaError::NotFound)));
         assert!(store.upload_path("../escape").ends_with("invalid.part"));
         std::fs::remove_dir_all(dir).ok();
     }
 
-    #[test]
-    fn dedup_and_range_reads_are_real() {
+    #[tokio::test]
+    async fn dedup_and_range_reads_are_real() {
         let dir = std::env::temp_dir().join(format!("wxlike-media-range-{}", random_hex(4)));
         let store = LocalObjectStore::new(&dir).unwrap();
         let bytes = b"hello media world";
         let id = crate::ids::sha256_hex(bytes);
-        store.put_bytes(&id, bytes).unwrap();
-        store.put_bytes(&id, bytes).unwrap();
-        assert_eq!(store.size(&id).unwrap(), Some(bytes.len() as u64));
-        let got = store.read_range(&id, 6, 5).unwrap().unwrap();
+        store.put_bytes(&id, bytes).await.unwrap();
+        store.put_bytes(&id, bytes).await.unwrap();
+        assert_eq!(store.size(&id).await.unwrap(), Some(bytes.len() as u64));
+        let got = store.read_range(&id, 6, 5).await.unwrap().unwrap();
         assert_eq!(got, b"media");
         std::fs::remove_dir_all(dir).ok();
     }

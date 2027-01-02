@@ -51,8 +51,9 @@ impl StubMediaAssets {
     }
 }
 
+#[async_trait::async_trait]
 impl MediaAssetPort for StubMediaAssets {
-    fn verify_object(
+    async fn verify_object(
         &self,
         owner: &str,
         object_id: &str,
@@ -80,15 +81,15 @@ impl MediaAssetPort for StubMediaAssets {
         })
     }
 
-    fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
-        self.verify_object(owner, object_id, true)
+    async fn verify_avatar(&self, owner: &str, object_id: &str) -> Result<AvatarAsset, MediaAssetError> {
+        self.verify_object(owner, object_id, true).await
     }
 
-    fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
+    async fn put_artifact(&self, _key: &str, _bytes: &[u8]) -> Result<u64, MediaAssetError> {
         Err(MediaAssetError::Unavailable)
     }
 
-    fn get_artifact(&self, _key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
+    async fn get_artifact(&self, _key: &str) -> Result<Option<Vec<u8>>, MediaAssetError> {
         Ok(None)
     }
 }

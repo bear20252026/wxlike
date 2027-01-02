@@ -177,7 +177,7 @@ async fn upload_status(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
-    map(state.service.upload_status(&auth.0, &id))
+    map(state.service.upload_status(&auth.0, &id).await)
 }
 
 #[derive(Deserialize)]
@@ -198,7 +198,8 @@ async fn upload_chunk(
         .and_then(|value| value.to_str().ok());
     map(state
         .service
-        .upload_chunk(&auth.0, &id, query.offset, &body, declared))
+        .upload_chunk(&auth.0, &id, query.offset, &body, declared)
+        .await)
 }
 
 #[derive(Deserialize)]
@@ -222,13 +223,15 @@ async fn complete_upload(
     let purpose = state
         .service
         .upload_status(&auth.0, &id)
+        .await
         .map_err(map_err)?
         .purpose;
     validate_voice_upload_meta(purpose, body.0.duration_ms, body.0.waveform.as_deref())
         .map_err(map_err)?;
     map(state
         .service
-        .upload_complete(&auth.0, &id, body.0.digest.as_deref()))
+        .upload_complete(&auth.0, &id, body.0.digest.as_deref())
+        .await)
 }
 
 async fn cancel_upload(
@@ -236,7 +239,7 @@ async fn cancel_upload(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<UploadSession>, wxlike_api::ApiError> {
-    map(state.service.upload_cancel(&auth.0, &id))
+    map(state.service.upload_cancel(&auth.0, &id).await)
 }
 
 async fn authorize_download(
@@ -260,6 +263,7 @@ async fn revoke_access(
     let epoch = state
         .service
         .revoke_object_access(&auth.0, &id)
+        .await
         .map_err(map_err)?;
     Ok(Json(EpochView { epoch }))
 }
@@ -329,6 +333,7 @@ async fn resolve_download(
     state
         .service
         .verify_signed(object_id, exp, epoch, sig, crate::db::now_ms())
+        .await
         .map_err(map_err)
 }
 
@@ -368,7 +373,8 @@ async fn stream_object(
 ) -> MediaResult<Response> {
     let file = state
         .service
-        .open_object(object_id)?
+        .open_object(object_id)
+        .await?
         .ok_or(MediaError::NotFound)?;
     let mut file = tokio::fs::File::from_std(file);
     let (status, start, len) = match range {
@@ -448,8 +454,8 @@ async fn patch_file(
     body: Json<FilePatch>,
 ) -> std::result::Result<Json<crate::model::FileItem>, wxlike_api::ApiError> {
     let item = match (body.0.name, body.0.folder) {
-        (Some(name), _) => state.service.rename_file(&auth.0, &id, &name),
-        (None, Some(folder)) => state.service.move_file(&auth.0, &id, &folder),
+        (Some(name), _) => state.service.rename_file(&auth.0, &id, &name).await,
+        (None, Some(folder)) => state.service.move_file(&auth.0, &id, &folder).await,
         (None, None) => Err(MediaError::bad("name or folder is required")),
     };
     map(item)
@@ -460,7 +466,7 @@ async fn trash_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.trash_file(&auth.0, &id).map_err(map_err)?;
+    state.service.trash_file(&auth.0, &id).await.map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -469,7 +475,7 @@ async fn restore_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.restore_file(&auth.0, &id).map_err(map_err)?;
+    state.service.restore_file(&auth.0, &id).await.map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -478,7 +484,7 @@ async fn purge_file(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.purge_file(&auth.0, &id).map_err(map_err)?;
+    state.service.purge_file(&auth.0, &id).await.map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -500,6 +506,7 @@ async fn create_share(
     let grant = state
         .service
         .create_share(&auth.0, &id, ttl, body.0.audience)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::CREATED, Json(grant)))
 }
@@ -509,7 +516,7 @@ async fn revoke_share(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<StatusCode, wxlike_api::ApiError> {
-    state.service.revoke_share(&auth.0, &id).map_err(map_err)?;
+    state.service.revoke_share(&auth.0, &id).await.map_err(map_err)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -537,7 +544,7 @@ async fn job_status(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
-    map(state.service.job_status(&auth.0, &id))
+    map(state.service.job_status(&auth.0, &id).await)
 }
 
 async fn cancel_job(
@@ -545,7 +552,7 @@ async fn cancel_job(
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<crate::processing::JobView>, wxlike_api::ApiError> {
-    map(state.service.cancel_job(&auth.0, &id))
+    map(state.service.cancel_job(&auth.0, &id).await)
 }
 
 #[derive(Deserialize)]
@@ -564,41 +571,37 @@ async fn export_backup(
     let summary = state
         .service
         .export_backup(&auth.0, &body.0.device_id, encryption)
+        .await
         .map_err(map_err)?;
     Ok((StatusCode::CREATED, Json(summary)))
 }
 
-/// ADR-28 (#122): the plan walks every owned object with store stats and the
-/// snapshot port — blocking work that must never run on the async runtime.
+/// The plan walks owned objects through the native async store/DB port; no
+/// blocking offload remains on this path.
 async fn plan_backup(
     State(state): State<AppState>,
     auth: Principal,
     body: Json<ExportBody>,
 ) -> std::result::Result<Json<BackupPlan>, wxlike_api::ApiError> {
     let encryption = body.0.encryption.unwrap_or_else(EncryptionMeta::plaintext);
-    let service = Arc::clone(&state.service);
-    let user = auth.0;
-    let device = body.0.device_id;
-    let plan =
-        tokio::task::spawn_blocking(move || service.plan_backup_export(&user, &device, encryption))
-            .await
-            .map_err(|_| MediaError::internal("backup plan task panicked"))?
-            .map_err(map_err)?;
+    let plan = state
+        .service
+        .plan_backup_export(&auth.0, &body.0.device_id, encryption)
+        .await
+        .map_err(map_err)?;
     Ok(Json(plan))
 }
 
-/// ADR-28 (#122): rollback is multi-statement SQL plus physical GC; offload
-/// it to the blocking pool like every other durable media mutation here.
+/// Rollback is multi-statement SQL plus physical GC over the native async port.
 async fn rollback_backup(
     State(state): State<AppState>,
     auth: Principal,
     Path(id): Path<String>,
 ) -> std::result::Result<Json<RollbackOutcome>, wxlike_api::ApiError> {
-    let service = Arc::clone(&state.service);
-    let user = auth.0;
-    let outcome = tokio::task::spawn_blocking(move || service.rollback_backup_import(&user, &id))
+    let outcome = state
+        .service
+        .rollback_backup_import(&auth.0, &id)
         .await
-        .map_err(|_| MediaError::internal("rollback task panicked"))?
         .map_err(map_err)?;
     Ok(Json(outcome))
 }
@@ -611,6 +614,7 @@ async fn download_backup(
     let path = state
         .service
         .backup_package(&auth.0, &id)
+        .await
         .map_err(map_err)?;
     let file = std::fs::File::open(path).map_err(|err| MediaError::Io(err).into_api())?;
     let stream = ReaderStream::new(tokio::fs::File::from_std(file));

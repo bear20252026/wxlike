@@ -14,8 +14,8 @@ use serde_json::json;
 
 #[tokio::test]
 async fn end_user_tokens_and_unknown_tokens_are_refused() {
-    let mut env = Env::new("g14-01-audience");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-audience").await;
+    let root = env.token("root").await;
 
     // 终端用户令牌：401 AUDIENCE_MISMATCH（第 3 轮统一为 401 + 稳定错误码），
     // 理由说清"走错门"，不是"密码错"。
@@ -47,10 +47,11 @@ async fn end_user_tokens_and_unknown_tokens_are_refused() {
 
 #[tokio::test]
 async fn g14_writes_require_an_mfa_verified_session() {
-    let mut env = Env::new("g14-01-no-mfa");
+    let mut env = Env::new("g14-01-no-mfa").await;
     let accounts = env.app.accounts();
     accounts
         .add("nomfa", common::PW, wxlike_admin::auth::Role::Superadmin)
+        .await
         .unwrap();
     let (session, token) = accounts
         .login(
@@ -60,6 +61,7 @@ async fn g14_writes_require_an_mfa_verified_session() {
             env.app.config().session_ttl_ms,
             "",
         )
+        .await
         .unwrap();
     assert!(!session.mfa, "没有验码的会话必须 mfa=false");
 
@@ -78,7 +80,7 @@ async fn g14_writes_require_an_mfa_verified_session() {
     );
 
     // 同一个角色、验过码的会话可以进入业务层（job 不存在由域侧返回，不是 403）。
-    let root = env.token("root");
+    let root = env.token("root").await;
     let (st, _) = env
         .call("POST", "/api/g14/jobs/job-1/retry", Some(&root), None)
         .await;
@@ -91,7 +93,7 @@ async fn g14_writes_require_an_mfa_verified_session() {
 
 #[tokio::test]
 async fn operator_static_token_reads_but_never_writes() {
-    let env = Env::new("g14-01-operator");
+    let env = Env::new("g14-01-operator").await;
     let op = env.app.config().token.clone();
 
     let (st, body) = env
@@ -117,9 +119,9 @@ async fn operator_static_token_reads_but_never_writes() {
 
 #[tokio::test]
 async fn read_only_role_cannot_write_and_the_denial_is_audited() {
-    let mut env = Env::new("g14-01-rbac");
-    let view = env.token("view");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-rbac").await;
+    let view = env.token("view").await;
+    let root = env.token("root").await;
 
     let (st, body) = env
         .call(
@@ -150,9 +152,9 @@ async fn read_only_role_cannot_write_and_the_denial_is_audited() {
 
 #[tokio::test]
 async fn sensitive_action_needs_step_up_and_records_before_after() {
-    let mut env = Env::new("g14-01-stepup");
-    let mod_token = env.token("mod");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-stepup").await;
+    let mod_token = env.token("mod").await;
+    let root = env.token("root").await;
 
     // 没步进验证：403 + 说清怎么开窗口
     let (st, body) = env
@@ -224,8 +226,8 @@ async fn sensitive_action_needs_step_up_and_records_before_after() {
 
 #[tokio::test]
 async fn audit_chain_verifies_and_tampering_would_show_up() {
-    let mut env = Env::new("g14-01-chain");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-chain").await;
+    let root = env.token("root").await;
     let mod_token = env.ready("mod").await;
 
     for id in ["u_1", "u_2", "u_3"] {
@@ -274,8 +276,8 @@ async fn audit_chain_verifies_and_tampering_would_show_up() {
 
 #[tokio::test]
 async fn parameter_errors_are_422_with_the_fix_in_the_message() {
-    let mut env = Env::new("g14-01-params");
-    let mod_token = env.token("mod");
+    let mut env = Env::new("g14-01-params").await;
+    let mod_token = env.token("mod").await;
 
     // 理由为空
     let (st, body) = env
@@ -316,9 +318,9 @@ async fn parameter_errors_are_422_with_the_fix_in_the_message() {
 
 #[tokio::test]
 async fn upstream_timeout_is_502_and_leaves_a_failed_audit_row() {
-    let mut env = Env::new("g14-01-upstream");
+    let mut env = Env::new("g14-01-upstream").await;
     let mod_token = env.ready("mod").await;
-    let root = env.token("root");
+    let root = env.token("root").await;
 
     // 预览拿令牌
     let (_, body) = env
@@ -364,8 +366,8 @@ async fn upstream_timeout_is_502_and_leaves_a_failed_audit_row() {
 
 #[tokio::test]
 async fn health_summary_never_leaks_secrets() {
-    let mut env = Env::new("g14-01-health");
-    let root = env.token("root");
+    let mut env = Env::new("g14-01-health").await;
+    let root = env.token("root").await;
     let (st, body) = env
         .call("GET", "/api/g14/health/summary", Some(&root), None)
         .await;

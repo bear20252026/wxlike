@@ -454,25 +454,29 @@ struct ContentMediaGate {
     media: Arc<MediaService>,
 }
 
+#[async_trait]
 impl MediaGate for ContentMediaGate {
-    fn owns_uploaded(&self, user: &str, media_id: &str) -> bool {
+    async fn owns_uploaded(&self, user: &str, media_id: &str) -> bool {
         self.media
             .object(media_id)
+            .await
             .map(|o| o.owner == user)
             .unwrap_or(false)
     }
 
-    fn transcode_succeeded(&self, media_id: &str) -> bool {
+    async fn transcode_succeeded(&self, media_id: &str) -> bool {
         // 视频发布门禁：媒体对象状态为 ready（上传/转码完成）才放行；未知/处理中 fail-closed。
         self.media
             .object(media_id)
+            .await
             .map(|o| o.status == "ready")
             .unwrap_or(false)
     }
 
-    fn image_owned(&self, user: &str, media_id: &str) -> bool {
+    async fn image_owned(&self, user: &str, media_id: &str) -> bool {
         self.media
             .object(media_id)
+            .await
             .map(|o| o.owner == user)
             .unwrap_or(false)
     }

@@ -98,13 +98,13 @@ async fn set(d: &PgContentDispatcher, p: &Value, viewer: &str) -> Result<Value, 
     if !STATUS_AUDIENCES.contains(&audience.as_str()) {
         return Err(ContentError::BadInput(format!("非法 audience: {audience}")));
     }
-    if !media_id.is_empty() && !d.media.image_owned(viewer, &media_id) {
+    if !media_id.is_empty() && !d.media.image_owned(viewer, &media_id).await {
         return Err(ContentError::Forbidden(format!(
             "媒体 {media_id} 非本人上传"
         )));
     }
     let background = p_str(p, "background_media_id").unwrap_or("").to_string();
-    if !background.is_empty() && !d.media.image_owned(viewer, &background) {
+    if !background.is_empty() && !d.media.image_owned(viewer, &background).await {
         return Err(ContentError::Forbidden(format!(
             "背景 {background} 非本人上传"
         )));
@@ -167,7 +167,7 @@ async fn background_save(
     viewer: &str,
 ) -> Result<Value, ContentError> {
     let media_id = req_str(p, "media_id")?;
-    if !d.media.image_owned(viewer, &media_id) {
+    if !d.media.image_owned(viewer, &media_id).await {
         return Err(ContentError::Forbidden(format!(
             "媒体 {media_id} 非本人上传"
         )));

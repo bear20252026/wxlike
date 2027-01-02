@@ -402,6 +402,7 @@ mod tests {
                 "alice",
                 &json!({"text":"rustlang alpha","visibility":"public"}),
             )
+            .await
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
@@ -411,6 +412,7 @@ mod tests {
                 "alice",
                 &json!({"text":"secretterm private","visibility":"private"}),
             )
+            .await
             .unwrap()["moment_id"]
             .as_str()
             .unwrap()
@@ -461,6 +463,7 @@ mod tests {
                 "alice",
                 &json!({"text":"persisted moment","visibility":"public"}),
             )
+            .await
             .unwrap()["moment_id"]
                 .as_str()
                 .unwrap()

@@ -1,6 +1,7 @@
 //! commerce 的共享存储工具：ID/摘要/HMAC、账户命名、outbox。
 
 use hmac::{Hmac, Mac as _};
+use std::sync::Arc;
 use rusqlite::{params, Connection};
 use sha2::Sha256;
 use wxlike_ledger::{AccountSpec, AccountType, Currency, FundClass, Money};
@@ -9,6 +10,22 @@ use crate::error::{CommerceError, Result};
 use crate::ports::Entropy;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// 脱离 `&self` 后搬进 `'static` SQLite 闭包的只读配置/端口快照。
+///
+/// 闭包不能借用 `Commerce`，这里只收集真正会在同步 SQL/账本 helper 里用到的
+/// 值：熵源、资金性质、供应商标识。`Arc<dyn Entropy>` 可克隆、可跨线程。
+pub(crate) struct SqliteCtx {
+    pub(crate) entropy: Arc<dyn Entropy>,
+    pub(crate) fund_class: FundClass,
+    pub(crate) provider: &'static str,
+}
+
+impl SqliteCtx {
+    pub(crate) fn entropy(&self) -> &dyn Entropy {
+        self.entropy.as_ref()
+    }
+}
 
 /// 打开 commerce 的连接并建表。
 pub(crate) fn open_conn(path: Option<&str>) -> Result<Connection> {
