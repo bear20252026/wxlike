@@ -27,9 +27,10 @@ const MEDIA_ID: &str = "M009";
 /// M027–M030 由 identity 限流/群成员版本/设备本地消息登记占用，M031 由
 /// commerce PG 对齐迁移占用，M032 由 security 设备密钥 PG 迁移占用，
 /// M033–M038 由 3B-3 offline/video/mini/catalog/history/discovery 占用，
-/// M039 由全局消息搜索 PG 投影占用（media 元数据走基线 #716 根迁移轨道，不占 M 编号），
-/// 故此处随登记表前移到 M040。
-const NEXT_ID: &str = "M040";
+/// M039 由全局消息搜索 PG 投影占用，M040 由 hub 投递 outbox 投影占用
+/// （media 元数据走基线 #716 根迁移轨道，不占 M 编号），
+/// 故此处随登记表前移到 M041。
+const NEXT_ID: &str = "M041";
 /// M009 应当建的 9 张表。
 const MEDIA_TABLES: &[&str] = &[
     "media_object",

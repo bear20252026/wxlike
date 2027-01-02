@@ -10,8 +10,8 @@
 //!
 //! server 装配层经平台 `StorageConnection` 执行端口调用本模块，SQLite 与 PG 走同一份
 //! UPSERT/RETURNING SQL：SQLite 表由 `wxlike_identity::migrate`（本模块 `migrate`）
-//! 幂等建表，PG 表由 `schema/proposals/G02/0011_*.sql` +
-//! `scripts/pg_apply_migrations.sh`（M028）+ `identity_mount::assemble` 的 PG 臂
+//! 幂等建表，PG 表由根迁移 `migrations/0024_identity_sms_resend_cooldown.sql` +
+//! `scripts/pg_apply_root_migrations.sh`（M028）+ `identity_mount::assemble` 的 PG 臂
 //! 幂等创建。server 侧不再保留进程内 map 双路径。
 //!
 //! 该表是操作态限流桶（过期行由 sweep 清理），按 `qr_rate` 先例登记进

@@ -21,7 +21,7 @@ from pathlib import Path
 from wximport.plan import build_plan
 from wximport.snapshot import build_snapshot_database
 
-snapshot = Path("crates/platform/tests/schema_snapshot.txt")
+snapshot = Path("composition/data-import/inventory/sqlite_snapshot.txt")
 tables = build_snapshot_database(snapshot, Path(sys.argv[1]))
 print(f"shape source: {len(tables)} tables")
 

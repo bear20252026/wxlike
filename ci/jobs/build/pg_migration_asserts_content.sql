@@ -141,7 +141,7 @@ BEGIN
 END $$;
 
 -- M014 group_mentions 形状断言（A1 保留在导入计划；对照
--- schema/proposals/G05/0003_content_pg_compat.sql 的建表定义）：
+-- 根迁移 migrations/0013_content_pg_compat.sql 的建表定义）：
 --   5 列（类型 + NOT NULL）、复合主键 (group_id, message_id, mentioned_user_id)、
 --   索引 idx_gm_mention_user(mentioned_user_id, created_at)。
 DO $$

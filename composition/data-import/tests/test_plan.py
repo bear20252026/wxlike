@@ -138,7 +138,7 @@ class A1ImportListTest(unittest.TestCase):
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.snapshot = ROOT / "crates" / "platform" / "tests" / "schema_snapshot.txt"
+        self.snapshot = ROOT / "composition" / "data-import" / "inventory" / "sqlite_snapshot.txt"
         self.sqlite_path = Path(self.temp.name) / "snapshot.sqlite"
         build_snapshot_database(self.snapshot, self.sqlite_path)
         self.plan = build_plan(self.sqlite_path)
@@ -171,7 +171,7 @@ class A1ImportListTest(unittest.TestCase):
         self.assertTrue(all(reason.strip() for _, reason in self.plan.skipped))
 
     def test_manifest_tables_still_exist_in_the_committed_snapshot(self) -> None:
-        # 防过期豁免：清单里的表必须仍在 schema_snapshot.txt 中
+        # 防过期豁免：清单里的表必须仍在 sqlite_snapshot.txt 中
         # （镜像 crates/platform/tests/pg_schema_parity.rs 的豁免存在性测试）。
         snapshot_tables = {
             table.name for table in parse_snapshot(self.snapshot.read_text(encoding="utf-8"))

@@ -24,6 +24,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY server ./server
 COPY scripts ./scripts
+# Plan B B1A-DDL：身份/发布等 crate 在编译期用 include_str! 嵌进根 migrations/ 下的
+# DDL（server/src/identity_mount/mod.rs 等）。context 里少了 migrations/，cargo build
+# 会在编译期报 couldn't read …/migrations/*.sql（与 media 的 schema/ 同性质）。
+COPY migrations ./migrations
+# platform 启动校验在编译期 include_str! 读取割接导入器 reviewed catalog 夹具快照。
+COPY composition/data-import/inventory ./composition/data-import/inventory
 # 见根 Dockerfile 里同一条的注释：media 的 DDL 由 include_str! 从 schema/ 嵌进
 # 二进制，context 里没有它就会在编译 wxlike-media 时报 couldn't read …0001_media.sql。
 COPY schema ./schema

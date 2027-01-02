@@ -1,6 +1,6 @@
 -- G00-04 / M010 PostgreSQL 迁移冒烟断言（CI 可执行，只读）。
 --
--- 执行前提：schema/proposals/G06/0001_ledger_commerce.sql 已被 psql 执行过
+-- 执行前提：根迁移 migrations/0010_ledger_commerce.sql 已被 psql 执行过
 -- （CI 的 pg-migration 作业会连跑两次以验证可重入）。本文件不建表、不改结构，
 -- 只做存在性与不可变性断言；任何一条失败都会 RAISE EXCEPTION，配合
 -- `psql -v ON_ERROR_STOP=1` 让作业非零退出。

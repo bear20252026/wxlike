@@ -1,7 +1,7 @@
 //! #684 Stage 3B-3d：小程序控制面（apps / grants / installs）的原生 PostgreSQL 仓储。
 //!
 //! 与 [`crate::mini_mount::MiniService`]（进程内 Mutex + `mini-state.json`）
-//! 逐语义对齐，表结构见 M035 `schema/proposals/G08/0001_mini_pg.sql`：
+//! 逐语义对齐，表结构见 M035（根迁移 `migrations/0031_mini_control_plane.sql`）：
 //!
 //! * **apps 管理**：`mini_apps` 以 `app_id` 为主键，`upsert_app` 走
 //!   `INSERT ... ON CONFLICT DO UPDATE` 原子上架/更新；`origins`/`releases`
@@ -49,7 +49,7 @@ pub struct MiniPgStore {
 }
 
 impl MiniPgStore {
-    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
+    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_root_migrations.sh`
     /// （M035）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgOfflineStore` 同风格）。
     pub async fn open(url: &str) -> anyhow::Result<Arc<Self>> {
         let shared = wxlike_pg_runtime::SharedPg::connect(url).await?;

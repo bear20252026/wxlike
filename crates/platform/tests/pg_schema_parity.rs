@@ -1,24 +1,34 @@
-//! G00-04 的 PG 覆盖守卫：SQLite 快照里的每张表/视图，都必须在
-//! `schema/proposals/**/*.sql` 里有对应的 PG `CREATE TABLE` / `CREATE VIEW`。
+//! Plan B B1A-DDL（#738/#668/#657）后的根迁移完整性守卫。
 //!
-//! 这不能替代 PG 实跑（列类型、约束、触发器仍由 `pg-migration` 断言），
-//! 但能在本地立刻抓住“新表只加进 SQLite，忘了写 PG 迁移”的漂移。
+//! 历史背景：G00-04 阶段本测试对比“SQLite 快照”与 `schema/proposals/**/*.sql`，
+//! 防止“新表只加进 SQLite、忘了写 PG 迁移”。B1A-DDL 已把旧 proposals 轨道全部
+//! 收拢进根目录 `migrations/NNNN_*.sql`（由 `scripts/pg_apply_root_migrations.sh`
+//! 串行化版本门控应用），SQLite 快照断言随 `schema_snapshot.rs` 一并退役。
 //!
-//! `users` / `sessions` 是 M011 的兼容视图，解析器同样接受
-//! `CREATE OR REPLACE VIEW`。（media 旧兼容视图 M012 已在 #683 退役删除，
-//! 媒体统一到 wxlike-media v1，不再要求 PG 兼容对象。）
+//! 本守卫现在只做离线可跑的根迁移自检（不替代 PG 实跑：列类型/约束/触发器/
+//! 行为仍由 `pg-migration` / `pg-integration` 作业的 `pg_migration_asserts*.sql`
+//! 与真实 PG17 容器验收）：
+//!
+//!   1. 根 `migrations/` 下能解析出一批 `CREATE TABLE` / `CREATE VIEW` 对象；
+//!   2. 必须留在 SQLite / 运行期、不得泄漏进 PG 迁移的对象（引擎账本、服务端
+//!      运行期状态表、设备本地历史表）确实不在根迁移 DDL 里；
+//!   3. 解析器仍正确处理 `IF NOT EXISTS` / `OR REPLACE` / `UNLOGGED`。
+//!
+//! `users` / `sessions` 是 M011 折叠进根迁移 0011 的兼容视图，解析器同样接受
+//! `CREATE OR REPLACE VIEW`。
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// 记账表、"本机态"表与"服务端运行期状态"表的唯一真相源在
-/// `wxlike_platform::storage`：启动期 schema 守卫用同一份常量决定"PG 里必须有
-/// 哪些对象"，本守卫是它的离线版本——两处各写一份清单就一定会漂移。
-use wxlike_platform::storage::{
-    DEVICE_LOCAL_TABLES, ENGINE_BOOKKEEPING_TABLES, SERVER_RUNTIME_TABLES,
-};
+/// 必须留在 SQLite / 运行期、根 PG 迁移不得创建的对象清单。
+use wxlike_platform::storage::{ENGINE_BOOKKEEPING_TABLES, SERVER_RUNTIME_TABLES};
 
-const SQLITE_SNAPSHOT: &str = include_str!("schema_snapshot.txt");
+/// 设备本地历史表（SQLite 设备本机态，不批量导入、不建 PG 物理表）。
+const DEVICE_LOCAL_HISTORY_TABLES: &[&str] = &[
+    "local_history_cursor",
+    "local_history_message",
+    "local_history_retention",
+];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -109,59 +119,42 @@ fn collect_pg_objects(sql: &str) -> BTreeSet<String> {
     objects
 }
 
-fn sqlite_tables() -> BTreeSet<String> {
-    SQLITE_SNAPSHOT
-        .lines()
-        .filter_map(|line| line.split_once('.').map(|(table, _)| table.to_string()))
-        .filter(|table| !table.is_empty())
-        .filter(|table| !ENGINE_BOOKKEEPING_TABLES.contains(&table.as_str()))
-        .filter(|table| !DEVICE_LOCAL_TABLES.contains(&table.as_str()))
-        .filter(|table| !SERVER_RUNTIME_TABLES.contains(&table.as_str()))
-        .collect()
-}
-
-#[tokio::test]
-async fn every_sqlite_table_or_view_has_a_pg_object() {
+#[test]
+fn root_migrations_declare_a_real_pg_schema() {
     let root = repo_root();
     let mut sql = String::new();
-    collect_sql(&root.join("schema/proposals"), &mut sql);
+    collect_sql(&root.join("migrations"), &mut sql);
     let pg = collect_pg_objects(&sql);
     assert!(
         pg.len() > 100,
-        "只解析出 {} 个 PG 对象，解析器可能漏了 CREATE 语句",
+        "根 migrations/ 只解析出 {} 个 PG 对象，解析器可能漏了 CREATE 语句",
         pg.len()
-    );
-
-    let missing: Vec<String> = sqlite_tables()
-        .into_iter()
-        .filter(|table| !pg.contains(table))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "SQLite 快照里有、PG proposals 里没有对应 CREATE TABLE/VIEW：{missing:?}"
     );
 }
 
-/// 豁免项必须真的还在快照里：表被删掉后忘了删豁免，比漏写 PG 迁移更难发现。
-#[tokio::test]
-async fn bookkeeping_exemptions_still_exist_in_the_snapshot() {
-    for table in ENGINE_BOOKKEEPING_TABLES
+#[test]
+fn sqlite_only_objects_are_not_leaked_into_pg_migrations() {
+    let root = repo_root();
+    let mut sql = String::new();
+    collect_sql(&root.join("migrations"), &mut sql);
+    let pg = collect_pg_objects(&sql);
+
+    let forbidden: Vec<&str> = ENGINE_BOOKKEEPING_TABLES
         .iter()
-        .chain(DEVICE_LOCAL_TABLES)
         .chain(SERVER_RUNTIME_TABLES)
-    {
-        let prefix = format!("{table}.");
+        .chain(DEVICE_LOCAL_HISTORY_TABLES.iter())
+        .copied()
+        .collect();
+    for table in forbidden {
         assert!(
-            SQLITE_SNAPSHOT
-                .lines()
-                .any(|line| line.starts_with(&prefix)),
-            "{table} 已不在快照里：删掉这条豁免，别让它挡住真正的漂移"
+            !pg.contains(table),
+            "对象 {table} 必须留在 SQLite/运行期，不应出现在根 PG 迁移里"
         );
     }
 }
 
-#[tokio::test]
-async fn the_parser_understands_if_not_exists_and_or_replace() {
+#[test]
+fn the_parser_understands_if_not_exists_and_or_replace() {
     let objects = collect_pg_objects(
         "-- 注释里的 CREATE TABLE 不算\n\
          CREATE TABLE IF NOT EXISTS plain_table (id TEXT);\n\

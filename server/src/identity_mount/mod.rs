@@ -16,7 +16,7 @@
 //! `wxlike_security::device_keys_pg::rotate_pg`（事务内 `FOR UPDATE` + epoch CAS，
 //! 写 `security_rotation` 审计），SQLite 走既有同步 `wxlike_security::device_keys::rotate`
 //! 经阻塞框架执行。设备不存在→404、身份未变→409、验签/归属失败→400、存储故障→500，
-//! 不回显内部细节。PG 三表由 M032（`schema/proposals/G02/0013_security_device_keys_pg.sql`）
+//! 不回显内部细节。PG 三表由 M032（根迁移 `migrations/0028_security_device_keys.sql`）
 //! 建立，SQLite 由 `wxlike_security::migrate` 幂等建表。
 //!
 //! 子模块按子域拆分：`sms`（登录方式/挑战/校验/重发/密钥轮换）、`qr`（扫码
@@ -73,7 +73,7 @@ pub fn assemble_with_secrets(
     // 这里直接返回错误，让组合根显式暴露迁移问题，而不是带着缺表跑。
     {
         // 走 storage 端口取连接：SQLite 变体执行 wxlike_identity::migrate 建表；
-        // PG 变体的身份表由 scripts/pg_apply_migrations.sh 预应用（PgStorage::open
+        // PG 变体的身份表由 scripts/pg_apply_root_migrations.sh 预应用（PgStorage::open
         // 用 require_objects/require_columns 守卫），这里幂等补跑 identity_job
         // 开放作业部分唯一索引（见下方 PG 臂），不再 warn 跳过。
         match platform.db().acquire() {
@@ -95,36 +95,33 @@ pub fn assemble_with_secrets(
                     .map_err(|e| anyhow::anyhow!("identity/security sqlite migrate: {e}"))?;
             }
             StorageConnection::Postgres(pg) => {
-                // PG 身份 schema 由 scripts/pg_apply_migrations.sh 预应用，
+                // PG 身份 schema 由 scripts/pg_apply_root_migrations.sh 预应用，
                 // PgStorage::open 已用 require_objects/require_columns 守卫；这里幂等
                 // 补跑 identity_job 的开放作业部分唯一索引（对齐 SQLite
                 // ensure_job_open_unique），不再 warn 跳过。其余身份表（user/session/
-                // refresh/challenge/qr/consent/pref/...）由 PG 迁移脚本统一建表。
-                let ddl =
-                    include_str!("../../../schema/proposals/G02/0009_identity_job_open_unique.sql");
+                // refresh/challenge/qr/consent/pref/...）由根迁移统一建表。
+                let ddl = include_str!("../../../migrations/0022_identity_job_open_unique.sql");
                 pg.execute_script(ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg migrate: {e}"))?;
                 // M027 扫码建票共享限流桶（对齐 SQLite qr_rate::migrate 建表）；
                 // QR HTTP 链路在 PG 下经后端无关执行器 UPSERT/RETURNING 写该表。
-                let counter_ddl = include_str!(
-                    "../../../schema/proposals/G02/0010_identity_qr_create_counter_pg.sql"
-                );
+                let counter_ddl =
+                    include_str!("../../../migrations/0023_identity_qr_create_counter.sql");
                 pg.execute_script(counter_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg counter migrate: {e}"))?;
 
                 // M028 短信重发冷却共享表（PG 侧幂等补跑；SQLite 由
                 // wxlike_identity::migrate 建同构表，server 不再保留进程内 map）。
-                let sms_cooldown_ddl = include_str!(
-                    "../../../schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql"
-                );
+                let sms_cooldown_ddl =
+                    include_str!("../../../migrations/0024_identity_sms_resend_cooldown.sql");
                 pg.execute_script(sms_cooldown_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg sms cooldown migrate: {e}"))?;
 
-                // M032 设备密钥轮换三表（#684 3B-2a）：正式 PG 迁移由
-                // scripts/pg_apply_migrations.sh 应用；这里幂等补跑，保证未跑
-                // 迁移脚本的本地/测试 PG 也能直接用 /api/keys/rotate（IF NOT EXISTS）。
+                // M032 设备密钥轮换三表（#684 3B-2a）：正式 PG 迁移由根迁移
+                // 0028 应用；这里幂等补跑，保证未跑迁移脚本的本地/测试 PG 也能直接用
+                // /api/keys/rotate（IF NOT EXISTS）。
                 let security_ddl =
-                    include_str!("../../../schema/proposals/G02/0013_security_device_keys_pg.sql");
+                    include_str!("../../../migrations/0028_security_device_keys.sql");
                 pg.execute_script(security_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg security migrate: {e}"))?;
                 tracing::info!("identity_mount: PostgreSQL identity schema ensured");

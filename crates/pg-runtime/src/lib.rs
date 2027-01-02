@@ -10,6 +10,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 use sqlx::postgres::{PgPool, PgPoolOptions};
 
 const MAX_CONNECTIONS: u32 = 16;

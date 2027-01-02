@@ -25,6 +25,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 COPY server server
 COPY scripts scripts
+# Plan B B1A-DDL：身份等 crate 在编译期用 include_str! 嵌进根 migrations/ 下的 DDL
+# （server/src/identity_mount/mod.rs）。context 里少了 migrations/，cargo build 会在
+# 编译期报 couldn't read …/migrations/*.sql。
+COPY migrations migrations
+# platform 启动校验在编译期 include_str! 读取割接导入器 reviewed catalog 夹具快照。
+COPY composition/data-import/inventory ./composition/data-import/inventory
 # media 域的 DDL 只有一份，住在 schema/proposals/ 里（迁移编号由 G00 在
 # schema/registry/migrations.json 赋予），crate 侧用 include_str! 嵌进去：
 # crates/features/media/src/db.rs:15。少了这一行，镜像构建会在编译 wxlike-media

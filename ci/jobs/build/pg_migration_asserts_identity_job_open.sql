@@ -1,7 +1,7 @@
 -- pg_migration_asserts_identity_job_open.sql
 -- 阶段 4（#545 双 DB 硬要求）：identity_job 的开放作业部分唯一索引在 PG 上必须
 -- 存在且为部分唯一索引，行为与 SQLite ensure_job_open_unique 对齐——同一
--- (user_id, kind) 只允许一条 queued/running。由 scripts/pg_apply_migrations.sh 在
+-- (user_id, kind) 只允许一条 queued/running。由 scripts/pg_apply_root_migrations.sh 在
 -- APPLY_ASSERTS=1 时回放（psql -v ON_ERROR_STOP=1）。
 
 -- 1) 索引存在、唯一、且带部分谓词（indpred IS NOT NULL）。

@@ -6,13 +6,13 @@ postgres/cargo），本测试不执行 PG 测试，只钉住“接线点”，�
 断 gate 依赖、漏 required 登记或把触发条件改回 full_tier 重门：
 
 * 片段 ``ci/jobs/pg-integration/job.yml`` 定义聚焦 job：rust 域触发、postgres
-  service、``WXLIKE_TEST_PG_URL``、复用 ``scripts/pg_apply_migrations.sh`` 与
+  service、``WXLIKE_TEST_PG_URL``、复用 ``scripts/pg_apply_root_migrations.sh`` 与
   ``ci/jobs/build/pg_platform_tests.sh``，且无 ``continue-on-error``；
 * 合成产物 ``ci/jobs/generated/ci.yml`` 携带同一 job；
 * ``required-checks.json`` 登记、``audit/job.yml`` 的 gate ``needs`` 依赖、
   ``gate.py`` 兜底选路表同步；
 * ``paths.json`` 的 rust 目标覆盖 ``crates/**`` 与 PG 迁移目录
-  ``schema/proposals/**``。
+  ``migrations/**``。
 """
 
 from __future__ import annotations
@@ -83,14 +83,14 @@ class PgIntegrationWiringTest(unittest.TestCase):
     def test_fragment_reuses_existing_migration_and_platform_test_scripts(self) -> None:
         job = self._fragment_job()
         script = self._step_script(job)
-        # 复用既有迁移编排（M010-M024 顺序 + 幂等重跑），不内联复制 DDL。
-        self.assertIn("scripts/pg_apply_migrations.sh", script)
+        # 复用根迁移编排（版本门控首跑 + REPLAY_IDEMPOTENT=1 幂等重跑），不内联复制 DDL。
+        self.assertIn("scripts/pg_apply_root_migrations.sh", script)
         # APPLY_ASSERTS=1 回放 pg_migration_asserts*.sql。
         self.assertIn("APPLY_ASSERTS", script)
         # 复用平台 PG 测试入口（内部以 WXLIKE_TEST_PG_URL 真连 PG，0 执行即失败）。
         self.assertIn("ci/jobs/build/pg_platform_tests.sh", script)
         # 被复用的脚本必须随仓存在。
-        self.assertTrue((ROOT / "scripts" / "pg_apply_migrations.sh").is_file())
+        self.assertTrue((ROOT / "scripts" / "pg_apply_root_migrations.sh").is_file())
         self.assertTrue((JOBS / "build" / "pg_platform_tests.sh").is_file())
 
     def test_fragment_has_no_continue_on_error(self) -> None:
@@ -105,7 +105,7 @@ class PgIntegrationWiringTest(unittest.TestCase):
         dumped = yaml.safe_dump(generated_job, allow_unicode=True)
         self.assertIn("WXLIKE_TEST_PG_URL", dumped)
         self.assertIn("pg_platform_tests.sh", dumped)
-        self.assertIn("scripts/pg_apply_migrations.sh", dumped)
+        self.assertIn("scripts/pg_apply_root_migrations.sh", dumped)
         self.assertIn("postgres:", dumped)
         # 合成后的触发条件与片段一致（rust 域，无 full_tier）。
         self.assertIn("rust == 'true'", generated_job.get("if", ""))
@@ -129,8 +129,8 @@ class PgIntegrationWiringTest(unittest.TestCase):
     def test_paths_rust_target_covers_crates_and_pg_migrations(self) -> None:
         rust_targets = self.paths.get("targets", {}).get("rust", [])
         self.assertIn("crates/**", rust_targets)
-        # PG 方言迁移 SQL 是本 job 的输入，显式纳入 rust 触发而非仅靠 fail-safe 全量。
-        self.assertIn("schema/proposals/**", rust_targets)
+        # PG 根迁移 SQL 是本 job 的输入，显式纳入 rust 触发而非仅靠 fail-safe 全量。
+        self.assertIn("migrations/**", rust_targets)
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ pub struct PgDiscoveryFactStore {
 }
 
 impl PgDiscoveryFactStore {
-    /// 连接 PG 并幂等建表（与 M038 迁移同构；CI 已由 pg_apply_migrations.sh 应用，
+    /// 连接 PG 并幂等建表（与 M038 迁移同构；CI 已由 pg_apply_root_migrations.sh 应用，
     /// 这里的 `CREATE TABLE IF NOT EXISTS` 让 env-gated 集成测试与本地 dev 可自举）。
     pub async fn open(url: &str) -> Result<Self> {
         let shared = wxlike_pg_runtime::SharedPg::connect(url)

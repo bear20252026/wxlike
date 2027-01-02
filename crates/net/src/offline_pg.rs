@@ -58,7 +58,7 @@ pub struct PgOfflineStore {
 }
 
 impl PgOfflineStore {
-    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_migrations.sh`
+    /// 连接 PG 并做一次 `SELECT 1` 探活；迁移由 `scripts/pg_apply_root_migrations.sh`
     /// （M033）与 CI 负责，仓储本身不内嵌迁移 runner（与 `PgMessageStore` 同风格）。
     ///
     /// `cap_per_user` 为每用户保留的最新行数（server 组合根传 5_000，与 SQLite

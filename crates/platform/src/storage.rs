@@ -216,7 +216,7 @@ impl PostgresPool {
 
     /// 在专属 runtime 上执行一段多语句 DDL 脚本（simple query 协议，支持 `;` 分隔
     /// 与 `BEGIN/COMMIT`）。供服务端启动时幂等补齐身份域 PG 迁移；常规 PG schema
-    /// 仍由 `scripts/pg_apply_migrations.sh` 预应用，并由 [`Self::require_objects`]
+    /// 仍由 `scripts/pg_apply_root_migrations.sh` 预应用，并由 [`Self::require_objects`]
     /// / [`Self::require_columns`] 在打开连接时守卫。
     pub fn execute_script(&self, sql: &str) -> Result<()> {
         // Multi-instance startup runs the same idempotent DDL from every node.
@@ -583,9 +583,12 @@ fn configure_sqlite(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
-/// SQLite 快照里的全部业务对象名。PG 启动时必须能在 `public` schema 里
-/// 找到同名表/视图；少一个就说明迁移没跑全或连错了库，直接拒绝启动。
-const REQUIRED_PG_OBJECTS: &str = include_str!("../tests/schema_snapshot.txt");
+/// SQLite 参考快照里的全部业务对象名（割接导入器 reviewed catalog 夹具，单份
+/// 真值，位于 `composition/data-import/inventory/sqlite_snapshot.txt`）。PG 启动时
+/// 必须能在 `public` schema 里找到同名表/视图；少一个就说明迁移没跑全或连错了
+/// 库，直接拒绝启动。
+const REQUIRED_PG_OBJECTS: &str =
+    include_str!("../../../composition/data-import/inventory/sqlite_snapshot.txt");
 
 /// 引擎自己的记账表：SQLite 有（M-01 的迁移版本表），PG 侧没有同名对象，
 /// 也不该有——PG 的迁移账本归 `pg-migration`/导入控制表管。启动校验与

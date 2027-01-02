@@ -232,7 +232,7 @@ echo "G00-04 data import smoke: OK"
 echo "G00-04 extended import checks: M024 + census + full shape"
 for _ in 1 2; do
   psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q \
-    -f schema/proposals/G00/0002_import_compat_backfill.sql
+    -f migrations/0038_import_compat_backfill.sql
 done
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -q \
   -f ci/jobs/build/pg_migration_asserts_import_compat.sql
