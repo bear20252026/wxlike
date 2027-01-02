@@ -7,7 +7,7 @@
 
 use std::io::Read as _;
 
-use wxlike_media::{ids, ObjectStore as _, PgObjectStore, PostgresPool};
+use wxlike_media::{ids, ObjectStore as _, PgObjectStore};
 
 fn pg_url() -> Option<String> {
     std::env::var("WXLIKE_TEST_PG_URL")
@@ -21,8 +21,8 @@ async fn postgres_object_store_bytes_are_shared_across_instances() {
         eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
         return;
     };
-    let instance_a = PostgresPool::open(&url).expect("pool a");
-    let instance_b = PostgresPool::open(&url).expect("pool b");
+    let instance_a = sqlx::PgPool::connect(&url).await.expect("pool a");
+    let instance_b = sqlx::PgPool::connect(&url).await.expect("pool b");
     let scratch_a = tempfile::tempdir().expect("scratch a");
     let scratch_b = tempfile::tempdir().expect("scratch b");
     let store_a = PgObjectStore::from_pool(instance_a, scratch_a.path())

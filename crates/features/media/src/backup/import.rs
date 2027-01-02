@@ -7,8 +7,6 @@ use super::*;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use wxlike_sqlstore::{params, OptionalExtension as _};
-
 use crate::access::object_by_id_conn;
 use crate::db::now_ms;
 use crate::error::{MediaError, Result};
@@ -88,52 +86,45 @@ impl MediaService {
     ) -> Result<()> {
         let manifest_json = serde_json::to_string(manifest)?;
         let now = now_ms();
-        self.db
-            .with_tx(|tx| async move {
-                let existing_owner: Option<String> = tx
-                    .query_row(
-                        "SELECT owner FROM media_backup WHERE backup_id = ?1",
-                        params![manifest.backup_id],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .await
-                    .optional()?;
-                if existing_owner.is_some_and(|owner| owner != user_id) {
-                    return Err(MediaError::Forbidden);
-                }
-                tx.execute(
-                    "INSERT INTO media_backup
-                        (backup_id, owner, state, manifest, package_path, package_digest,
-                         created_at, updated_at)
-                     VALUES(?1, ?2, ?3, ?4, '', ?5, ?6, ?6)
-                     ON CONFLICT(backup_id) DO UPDATE SET state = ?3, updated_at = ?6",
-                    params![
-                        manifest.backup_id,
-                        user_id,
-                        STATE_IMPORTING,
-                        manifest_json,
-                        digest,
-                        now
-                    ],
-                )
+        let mut tx = self.db.pool().begin().await?;
+        let existing_owner: Option<String> =
+            sqlx::query_scalar("SELECT owner FROM media.media_backup WHERE backup_id = $1")
+                .bind(manifest.backup_id.clone())
+                .fetch_optional(&mut *tx)
                 .await?;
-                for entry in &manifest.entries {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO media_backup_entry
-                            (backup_id, entry_idx, object_id, digest, size, imported)
-                         VALUES(?1, ?2, ?3, ?3, ?4, 0)",
-                        params![
-                            manifest.backup_id,
-                            i64::from(entry.index),
-                            entry.object_id,
-                            entry.size as i64
-                        ],
-                    )
-                    .await?;
-                }
-                Ok(())
-            })
-            .await
+        if existing_owner.is_some_and(|owner| owner != user_id) {
+            return Err(MediaError::Forbidden);
+        }
+        sqlx::query(
+            "INSERT INTO media.media_backup
+                (backup_id, owner, state, manifest, package_path, package_digest,
+                 created_at, updated_at)
+             VALUES ($1, $2, $3, $4, '', $5, $6, $6)
+             ON CONFLICT(backup_id) DO UPDATE SET state = $3, updated_at = $6",
+        )
+        .bind(manifest.backup_id.clone())
+        .bind(user_id)
+        .bind(STATE_IMPORTING)
+        .bind(manifest_json)
+        .bind(digest)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        for entry in &manifest.entries {
+            sqlx::query(
+                "INSERT INTO media.media_backup_entry
+                    (backup_id, entry_idx, object_id, digest, size, imported)
+                 VALUES ($1, $2, $3, $3, $4, 0) ON CONFLICT DO NOTHING",
+            )
+            .bind(manifest.backup_id.clone())
+            .bind(i64::from(entry.index))
+            .bind(entry.object_id.clone())
+            .bind(entry.size as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Land one entry durably **before** moving its cursor: the blob is
@@ -179,22 +170,21 @@ impl MediaService {
     }
 
     async fn entry_cursor(&self, backup_id: &str, index: u32) -> Result<(i64, String)> {
-        self.db
-            .conn()
-            .query_row(
-                "SELECT e.imported, b.state
-                 FROM media_backup_entry e
-                 JOIN media_backup b ON b.backup_id = e.backup_id
-                 WHERE e.backup_id = ?1 AND e.entry_idx = ?2",
-                params![backup_id, i64::from(index)],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
-            )
-            .await
-            .map_err(MediaError::from)
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT e.imported, b.state
+             FROM media.media_backup_entry e
+             JOIN media.media_backup b ON b.backup_id = e.backup_id
+             WHERE e.backup_id = $1 AND e.entry_idx = $2",
+        )
+        .bind(backup_id)
+        .bind(i64::from(index))
+        .fetch_optional(self.db.pool())
+        .await?;
+        row.ok_or_else(|| MediaError::NotFound)
     }
 
     async fn entry_content_present(&self, object_id: &str, size: u64) -> Result<bool> {
-        let row = object_by_id_conn(&self.db.conn(), object_id).await?;
+        let row = object_by_id_conn(self.db.pool(), object_id).await?;
         Ok(row.is_some_and(|object| object.ready())
             && self
                 .store
@@ -219,31 +209,29 @@ impl MediaService {
         backup_id: &str,
         entry: &BackupEntry,
     ) -> Result<()> {
-        self.db
-            .with_tx(|tx| async move {
-                let guarded: String = tx
-                    .query_row(
-                        "SELECT state FROM media_backup WHERE backup_id = ?1",
-                        params![backup_id],
-                        |row| row.get(0),
-                    )
-                    .await?;
-                if guarded != STATE_IMPORTING {
-                    return Err(MediaError::conflict(format!(
-                        "import {backup_id} changed state under it"
-                    )));
-                }
-                let now = now_ms();
-                restored_object_conn(&tx, user_id, backup_id, entry, now).await?;
-                tx.execute(
-                    "UPDATE media_backup_entry SET imported = 1
-                     WHERE backup_id = ?1 AND entry_idx = ?2",
-                    params![backup_id, i64::from(entry.index)],
-                )
+        let mut tx = self.db.pool().begin().await?;
+        let guarded: String =
+            sqlx::query_scalar("SELECT state FROM media.media_backup WHERE backup_id = $1")
+                .bind(backup_id)
+                .fetch_one(&mut *tx)
                 .await?;
-                Ok(())
-            })
-            .await
+        if guarded != STATE_IMPORTING {
+            return Err(MediaError::conflict(format!(
+                "import {backup_id} changed state under it"
+            )));
+        }
+        let now = now_ms();
+        restored_object_conn(&mut *tx, user_id, backup_id, entry, now).await?;
+        sqlx::query(
+            "UPDATE media.media_backup_entry SET imported = 1
+             WHERE backup_id = $1 AND entry_idx = $2",
+        )
+        .bind(backup_id)
+        .bind(i64::from(entry.index))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     async fn import_chat(
@@ -258,21 +246,17 @@ impl MediaService {
         // concurrent rollback can no longer delete blobs the chat side may
         // already reference. There is no cross-database transaction between
         // media and chat; this state flip is the hand-off point.
-        let claimed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_backup SET state = ?1, updated_at = ?2
-                 WHERE backup_id = ?3 AND state = ?4",
-                params![
-                    STATE_CHAT_COMMITTING,
-                    now_ms(),
-                    manifest.backup_id,
-                    STATE_IMPORTING
-                ],
-            )
-            .await?;
-        if claimed == 0 {
+        let claimed = sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state = $4",
+        )
+        .bind(STATE_CHAT_COMMITTING)
+        .bind(now_ms())
+        .bind(manifest.backup_id.clone())
+        .bind(STATE_IMPORTING)
+        .execute(self.db.pool())
+        .await?;
+        if claimed.rows_affected() == 0 {
             return Err(MediaError::conflict(format!(
                 "import {} lost its state race before chat hand-off",
                 manifest.backup_id
@@ -286,21 +270,17 @@ impl MediaService {
         // The port reported success: only now is the chat cursor committed.
         // If this CAS loses, the state is not chat_committed and the caller
         // must not treat the import as completed.
-        let committed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_backup SET state = ?1, updated_at = ?2
-                 WHERE backup_id = ?3 AND state = ?4",
-                params![
-                    STATE_CHAT_COMMITTED,
-                    now_ms(),
-                    manifest.backup_id,
-                    STATE_CHAT_COMMITTING
-                ],
-            )
-            .await?;
-        if committed == 0 {
+        let committed = sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state = $4",
+        )
+        .bind(STATE_CHAT_COMMITTED)
+        .bind(now_ms())
+        .bind(manifest.backup_id.clone())
+        .bind(STATE_CHAT_COMMITTING)
+        .execute(self.db.pool())
+        .await?;
+        if committed.rows_affected() == 0 {
             return Err(MediaError::conflict(format!(
                 "import {} lost its state race during chat hand-off",
                 manifest.backup_id
@@ -310,16 +290,17 @@ impl MediaService {
     }
 
     async fn finish_import(&self, backup_id: &str, outcome: &mut ImportOutcome) -> Result<()> {
-        let changed = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_backup SET state = ?1, updated_at = ?2
-                 WHERE backup_id = ?3 AND state = ?4",
-                params![STATE_COMPLETED, now_ms(), backup_id, STATE_CHAT_COMMITTED],
-            )
-            .await?;
-        if changed == 0 {
+        let changed = sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state = $4",
+        )
+        .bind(STATE_COMPLETED)
+        .bind(now_ms())
+        .bind(backup_id)
+        .bind(STATE_CHAT_COMMITTED)
+        .execute(self.db.pool())
+        .await?;
+        if changed.rows_affected() == 0 {
             return Err(MediaError::conflict(format!(
                 "import {backup_id} lost its state race"
             )));
@@ -333,15 +314,16 @@ impl MediaService {
     /// demoted — the cursor already moved, recovery there is a resume, not a
     /// rollback.
     async fn mark_import_failed(&self, backup_id: &str) {
-        let _ = self
-            .db
-            .conn()
-            .execute(
-                "UPDATE media_backup SET state = ?1, updated_at = ?2
-                 WHERE backup_id = ?3 AND state = ?4",
-                params![STATE_FAILED, now_ms(), backup_id, STATE_IMPORTING],
-            )
-            .await;
+        let _ = sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state = $4",
+        )
+        .bind(STATE_FAILED)
+        .bind(now_ms())
+        .bind(backup_id)
+        .bind(STATE_IMPORTING)
+        .execute(self.db.pool())
+        .await;
     }
 
     /// Undo a restore that failed before the chat cursor moved. Drops the
@@ -407,50 +389,47 @@ impl MediaService {
         user_id: &str,
         backup_id: &str,
     ) -> Result<(Vec<String>, Vec<String>, u32, u32)> {
-        self.db
-            .with_tx(|tx| async move {
-                let row: Option<(String, String)> = tx
-                    .query_row(
-                        "SELECT owner, state FROM media_backup WHERE backup_id = ?1",
-                        params![backup_id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .await
-                    .optional()?;
-                let (owner, state) = row.ok_or(MediaError::NotFound)?;
-                if owner != user_id {
-                    return Err(MediaError::NotFound);
-                }
-                let claimed = tx
-                    .execute(
-                        "UPDATE media_backup SET state = ?1, updated_at = ?2
-                         WHERE backup_id = ?3 AND state IN (?4, ?5)",
-                        params![
-                            STATE_ROLLING_BACK,
-                            now_ms(),
-                            backup_id,
-                            STATE_IMPORTING,
-                            STATE_FAILED
-                        ],
-                    )
-                    .await?;
-                if claimed == 0 {
-                    return Err(MediaError::conflict(format!(
-                        "backup {state} is not rollback-able (resume it instead)"
-                    )));
-                }
-                let (landed, orphaned, removed_files) =
-                    undo_landed_entries(&tx, user_id, backup_id).await?;
-                tx.execute(
-                    "UPDATE media_backup SET state = ?1, updated_at = ?2
-                     WHERE backup_id = ?3 AND state = ?4",
-                    params![STATE_ROLLED_BACK, now_ms(), backup_id, STATE_ROLLING_BACK],
-                )
+        let mut tx = self.db.pool().begin().await?;
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT owner, state FROM media.media_backup WHERE backup_id = $1")
+                .bind(backup_id)
+                .fetch_optional(&mut *tx)
                 .await?;
-                let reset_entries = landed.len() as u32;
-                Ok((landed, orphaned, removed_files, reset_entries))
-            })
-            .await
+        let (owner, state) = row.ok_or(MediaError::NotFound)?;
+        if owner != user_id {
+            return Err(MediaError::NotFound);
+        }
+        let claimed = sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state IN ($4, $5)",
+        )
+        .bind(STATE_ROLLING_BACK)
+        .bind(now_ms())
+        .bind(backup_id)
+        .bind(STATE_IMPORTING)
+        .bind(STATE_FAILED)
+        .execute(&mut *tx)
+        .await?;
+        if claimed.rows_affected() == 0 {
+            return Err(MediaError::conflict(format!(
+                "backup {state} is not rollback-able (resume it instead)"
+            )));
+        }
+        let (landed, orphaned, removed_files) =
+            undo_landed_entries(&mut *tx, user_id, backup_id).await?;
+        sqlx::query(
+            "UPDATE media.media_backup SET state = $1, updated_at = $2
+             WHERE backup_id = $3 AND state = $4",
+        )
+        .bind(STATE_ROLLED_BACK)
+        .bind(now_ms())
+        .bind(backup_id)
+        .bind(STATE_ROLLING_BACK)
+        .execute(&mut *tx)
+        .await?;
+        let reset_entries = landed.len() as u32;
+        tx.commit().await?;
+        Ok((landed, orphaned, removed_files, reset_entries))
     }
 
     /// Restore keys through the G02 escrow port. The package never contains key

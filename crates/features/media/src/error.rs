@@ -1,6 +1,6 @@
 //! Domain error with an explicit HTTP projection.
 //!
-//! Internal details (SQLite, filesystem paths) are logged at the edge and are
+//! Internal details (SQL, filesystem paths) are logged at the edge and are
 //! never copied into the client-facing `ApiError` message.
 
 use axum::http::StatusCode;
@@ -10,7 +10,7 @@ pub type Result<T> = std::result::Result<T, MediaError>;
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("database failure")]
-    Sqlite(#[from] wxlike_sqlstore::Error),
+    Sqlx(#[from] sqlx::Error),
     #[error("filesystem failure")]
     Io(#[from] std::io::Error),
     #[error("codec failure")]
@@ -45,6 +45,35 @@ pub enum MediaError {
     Internal(String),
 }
 
+/// PostgreSQL SQLSTATE for a unique-constraint violation.
+pub const SQLSTATE_UNIQUE_VIOLATION: &str = "23505";
+/// PostgreSQL SQLSTATE for a serialization failure (retryable transaction conflict).
+pub const SQLSTATE_SERIALIZATION_FAILURE: &str = "40001";
+/// PostgreSQL SQLSTATE for a deadlock detected (retryable transaction conflict).
+pub const SQLSTATE_DEADLOCK: &str = "40P01";
+
+/// Extract the SQLSTATE code from a native sqlx error, if it carries a
+/// database-detected error. Matching is done on the reported code, never on
+/// the driver message text.
+pub fn sqlstate_code(err: &sqlx::Error) -> Option<String> {
+    match err {
+        sqlx::Error::Database(db) => db.code().map(|c| c.to_string()),
+        _ => None,
+    }
+}
+
+pub fn is_unique_violation(err: &sqlx::Error) -> bool {
+    sqlstate_code(err).as_deref() == Some(SQLSTATE_UNIQUE_VIOLATION)
+}
+
+pub fn is_serialization_failure(err: &sqlx::Error) -> bool {
+    sqlstate_code(err).as_deref() == Some(SQLSTATE_SERIALIZATION_FAILURE)
+}
+
+pub fn is_deadlock(err: &sqlx::Error) -> bool {
+    sqlstate_code(err).as_deref() == Some(SQLSTATE_DEADLOCK)
+}
+
 impl MediaError {
     pub fn bad(message: impl Into<String>) -> Self {
         Self::BadInput(message.into())
@@ -71,7 +100,7 @@ impl MediaError {
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::QuotaExceeded | Self::RateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Tampered(_) => StatusCode::BAD_REQUEST,
-            Self::Sqlite(_) | Self::Io(_) | Self::Codec(_) | Self::Internal(_) => {
+            Self::Sqlx(_) | Self::Io(_) | Self::Codec(_) | Self::Internal(_) => {
                 StatusCode::INTERNAL_SERVER_ERROR
             }
         }
@@ -80,7 +109,7 @@ impl MediaError {
     /// A client-safe sentence. SQL/IO text stays in the server log.
     pub fn public_message(&self) -> String {
         match self {
-            Self::Sqlite(_) => "database failure".into(),
+            Self::Sqlx(_) => "database failure".into(),
             Self::Io(_) => "storage failure".into(),
             Self::Codec(_) => "encoding failure".into(),
             Self::Internal(_) => "internal media failure".into(),

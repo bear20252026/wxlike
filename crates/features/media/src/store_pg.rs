@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use wxlike_sqlstore::{Connection, PostgresPool};
+use sqlx::PgPool;
 
 use crate::error::{MediaError, Result};
 use crate::ids::{is_sha256_hex, random_hex};
@@ -28,30 +28,19 @@ const MATERIALIZED_DIR: &str = ".materialized";
 
 /// Content-addressed object bytes stored in PostgreSQL (`media.media_object_blob`).
 pub struct PgObjectStore {
-    conn: Connection,
+    pool: PgPool,
     scratch: LocalObjectStore,
 }
 
 impl PgObjectStore {
-    /// Build from the process-wide PG pool (pinned connection in `media` schema).
+    /// Build from the process-wide PG pool (`media` schema already migrated).
     pub async fn from_pool(
-        pool: PostgresPool,
-        object_root: impl Into<std::path::PathBuf>,
-    ) -> Result<Self> {
-        let conn = Connection::from_postgres_pool(pool, Some("media")).await?;
-        let scratch = LocalObjectStore::new(object_root)?;
-        std::fs::create_dir_all(scratch.root().join(MATERIALIZED_DIR))?;
-        Ok(Self { conn, scratch })
-    }
-
-    #[cfg(test)]
-    async fn from_connection(
-        conn: Connection,
+        pool: PgPool,
         object_root: impl Into<std::path::PathBuf>,
     ) -> Result<Self> {
         let scratch = LocalObjectStore::new(object_root)?;
         std::fs::create_dir_all(scratch.root().join(MATERIALIZED_DIR))?;
-        Ok(Self { conn, scratch })
+        Ok(Self { pool, scratch })
     }
 
     fn validate_id(object_id: &str) -> Result<()> {
@@ -63,19 +52,12 @@ impl PgObjectStore {
     }
 
     async fn select_bytes(&self, object_id: &str) -> Result<Option<Vec<u8>>> {
-        match self
-            .conn
-            .query_row(
-                "SELECT bytes FROM media_object_blob WHERE object_id = ?",
-                [object_id],
-                |row| row.get::<_, Vec<u8>>(0),
-            )
-            .await
-        {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => Ok(None),
-            Err(err) => Err(err.into()),
-        }
+        let row: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT bytes FROM media.media_object_blob WHERE object_id = $1")
+                .bind(object_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(bytes,)| bytes))
     }
 
     fn materialize(&self, object_id: &str, bytes: &[u8]) -> Result<File> {
@@ -129,13 +111,14 @@ impl ObjectStore for PgObjectStore {
 
     async fn put_bytes(&self, object_id: &str, bytes: &[u8]) -> Result<u64> {
         Self::validate_id(object_id)?;
-        self.conn
-            .execute(
-                "INSERT INTO media_object_blob (object_id, bytes) VALUES (?, ?) \
-                 ON CONFLICT (object_id) DO NOTHING",
-                wxlike_sqlstore::params![object_id, bytes.to_vec()],
-            )
-            .await?;
+        sqlx::query(
+            "INSERT INTO media.media_object_blob (object_id, bytes) VALUES ($1, $2) \
+             ON CONFLICT (object_id) DO NOTHING",
+        )
+        .bind(object_id)
+        .bind(bytes.to_vec())
+        .execute(&self.pool)
+        .await?;
         Ok(bytes.len() as u64)
     }
 
@@ -162,32 +145,22 @@ impl ObjectStore for PgObjectStore {
 
     async fn size(&self, object_id: &str) -> Result<Option<u64>> {
         Self::validate_id(object_id)?;
-        let sql = if self.conn.is_postgres() {
-            "SELECT octet_length(bytes) FROM media_object_blob WHERE object_id = ?"
-        } else {
-            "SELECT length(bytes) FROM media_object_blob WHERE object_id = ?"
-        };
-        match self
-            .conn
-            .query_row(sql, [object_id], |row| row.get::<_, i64>(0))
-            .await
-        {
-            Ok(size) => Ok(Some(size.max(0) as u64)),
-            Err(wxlike_sqlstore::Error::QueryReturnedNoRows) => Ok(None),
-            Err(err) => Err(err.into()),
-        }
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT octet_length(bytes) FROM media.media_object_blob WHERE object_id = $1",
+        )
+        .bind(object_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(size,)| size.max(0) as u64))
     }
 
     async fn delete(&self, object_id: &str) -> Result<bool> {
         Self::validate_id(object_id)?;
-        let removed = self
-            .conn
-            .execute(
-                "DELETE FROM media_object_blob WHERE object_id = ?",
-                [object_id],
-            )
+        let removed = sqlx::query("DELETE FROM media.media_object_blob WHERE object_id = $1")
+            .bind(object_id)
+            .execute(&self.pool)
             .await?;
-        Ok(removed > 0)
+        Ok(removed.rows_affected() > 0)
     }
 
     fn upload_path(&self, upload_id: &str) -> std::path::PathBuf {
@@ -212,61 +185,5 @@ impl ObjectStore for PgObjectStore {
             return Err(MediaError::bad("invalid cache entry scope"));
         }
         self.scratch.cache_entry_path(user_id, object_id, key)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    async fn test_conn() -> Connection {
-        let conn = Connection::open_in_memory().expect("sqlite in memory");
-        conn.execute_batch(
-            "CREATE TABLE media_object_blob (\
-                 object_id TEXT PRIMARY KEY,\
-                 bytes BLOB NOT NULL\
-             );",
-        )
-        .await
-        .expect("create table");
-        conn
-    }
-
-    #[tokio::test]
-    async fn object_bytes_round_trip_through_database_not_disk() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let store = PgObjectStore::from_connection(test_conn().await, dir.path())
-            .await
-            .expect("store");
-        let id = crate::ids::sha256_hex(b"hello media");
-        assert_eq!(store.put_bytes(&id, b"hello media").await.unwrap(), 11);
-        assert_eq!(store.size(&id).await.unwrap(), Some(11));
-        assert_eq!(
-            store.read_range(&id, 6, 5).await.unwrap().unwrap(),
-            b"media".to_vec()
-        );
-        let bytes = {
-            use std::io::Read as _;
-            let mut file = store.open(&id).await.unwrap().expect("open");
-            let mut out = Vec::new();
-            file.read_to_end(&mut out).unwrap();
-            out
-        };
-        assert_eq!(bytes, b"hello media");
-        // 内容寻址幂等：同 id 二次写不改大小。
-        assert_eq!(store.put_bytes(&id, b"hello media").await.unwrap(), 11);
-        assert_eq!(store.size(&id).await.unwrap(), Some(11));
-        assert!(store.delete(&id).await.unwrap());
-        assert_eq!(store.size(&id).await.unwrap(), None);
-        assert!(store.open(&id).await.unwrap().is_none());
-        // 校验失败必须是 NotFound，不拼路径、不落到节点目录。
-        assert!(matches!(
-            store.put_bytes("../escape", b"x").await,
-            Err(MediaError::NotFound)
-        ));
-        assert!(matches!(
-            store.size("../escape").await,
-            Err(MediaError::NotFound)
-        ));
     }
 }

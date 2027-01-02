@@ -201,10 +201,11 @@ pub async fn assemble(
     }
     let config = MediaConfig::new(object_root(db_path)).with_signing_key(secret.as_bytes());
     let audience: Arc<dyn AudiencePort> = Arc::new(PlatformAudience::new(platform.clone()));
-    let service = Arc::new(match platform.postgres_pool() {
-        Some(pool) => MediaService::open_pg(config, (*pool).clone(), audience).await?,
-        None => MediaService::open(config, db_path, audience).await?,
-    });
+    // media 域只走原生 PostgreSQL；不再提供 SQLite 回退后端。
+    let Some(pool) = platform.postgres_pool() else {
+        anyhow::bail!("media 域需要 PostgreSQL 连接池（postgres pool 未配置）");
+    };
+    let service = Arc::new(MediaService::open_pg(config, pool.pool().clone(), audience).await?);
     let resolver: Arc<dyn SessionResolver> = Arc::new(PlatformSessions::new(platform.clone()));
     // #683：platform 域的头像校验 / 账号导出产物经端口接到同一个 MediaService
     // （统一对象根、统一上限与失败语义）；未装配时 platform 侧 fail-closed。

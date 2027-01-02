@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use hmac::{Hmac, Mac as _};
 use sha2::Sha256;
-use wxlike_sqlstore::{params, Connection, OptionalExtension as _};
+use sqlx::{Executor, Postgres, Row};
 
 use crate::error::{MediaError, Result};
 use crate::ids;
@@ -73,67 +73,86 @@ pub struct RefSpec<'a> {
     pub purpose: Purpose,
 }
 
-pub async fn object_by_id_conn(c: &Connection, object_id: &str) -> Result<Option<ObjectRecord>> {
-    Ok(c.query_row(
-        "SELECT object_id, owner, size, digest, mime, status, access_epoch, created_at FROM media_object WHERE object_id = ?1",
-        params![object_id],
-        |row| {
-            Ok(ObjectRecord {
-                object_id: row.get(0)?,
-                owner: row.get(1)?,
-                size: row.get::<_, i64>(2)?.max(0) as u64,
-                digest: row.get(3)?,
-                mime: row.get(4)?,
-                status: row.get(5)?,
-                access_epoch: row.get(6)?,
-                created_at: row.get(7)?,
-            })
-        },
-    )
-    .await
-    .optional()?)
+const OBJECT_SELECT: &str =
+    "SELECT object_id, owner, size, digest, mime, status, access_epoch, created_at \
+    FROM media.media_object WHERE object_id = $1";
+
+fn row_to_object(row: &sqlx::postgres::PgRow) -> ObjectRecord {
+    ObjectRecord {
+        object_id: row.get(0),
+        owner: row.get(1),
+        size: row.get::<i64, _>(2).max(0) as u64,
+        digest: row.get(3),
+        mime: row.get(4),
+        status: row.get(5),
+        access_epoch: row.get(6),
+        created_at: row.get(7),
+    }
+}
+
+pub async fn object_by_id_conn<'e, E>(exec: E, object_id: &str) -> Result<Option<ObjectRecord>>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let row = sqlx::query(OBJECT_SELECT)
+        .bind(object_id)
+        .fetch_optional(exec)
+        .await?;
+    Ok(row.as_ref().map(row_to_object))
 }
 
 /// Insert a logical reference. The partial unique index makes a retried
 /// message/file operation a no-op instead of a second retention count.
-pub async fn add_ref_conn(
-    c: &Connection,
+pub async fn add_ref_conn<'e, E>(
+    exec: E,
     object_id: &str,
     spec: &RefSpec<'_>,
     now: i64,
-) -> Result<()> {
+) -> Result<()>
+where
+    E: Executor<'e, Database = Postgres>,
+{
     let ref_id = ids::opaque_id("ref");
-    c.execute(
-        "INSERT OR IGNORE INTO media_ref
+    sqlx::query(
+        "INSERT INTO media.media_ref
             (ref_id, object_id, ref_type, ref_id_ext, owner, audience, purpose, created_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            ref_id,
-            object_id,
-            spec.ref_type.as_str(),
-            spec.ext_id,
-            spec.owner,
-            spec.audience.key(),
-            spec.purpose.as_str(),
-            now
-        ],
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT DO NOTHING",
     )
+    .bind(ref_id)
+    .bind(object_id)
+    .bind(spec.ref_type.as_str())
+    .bind(spec.ext_id)
+    .bind(spec.owner)
+    .bind(spec.audience.key())
+    .bind(spec.purpose.as_str())
+    .bind(now)
+    .execute(exec)
     .await?;
     Ok(())
 }
 
-pub async fn remove_ref_conn(
-    c: &Connection,
+pub async fn remove_ref_conn<'e, E>(
+    exec: E,
     object_id: &str,
     ref_type: RefType,
     ext_id: &str,
     now: i64,
-) -> Result<usize> {
-    Ok(c.execute(
-        "UPDATE media_ref SET deleted_at = ?1 WHERE object_id = ?2 AND ref_type = ?3 AND ref_id_ext = ?4 AND deleted_at IS NULL",
-        params![now, object_id, ref_type.as_str(), ext_id],
+) -> Result<usize>
+where
+    E: Executor<'e, Database = Postgres>,
+{
+    let removed = sqlx::query(
+        "UPDATE media.media_ref SET deleted_at = $1 \
+         WHERE object_id = $2 AND ref_type = $3 AND ref_id_ext = $4 AND deleted_at IS NULL",
     )
-    .await?)
+    .bind(now)
+    .bind(object_id)
+    .bind(ref_type.as_str())
+    .bind(ext_id)
+    .execute(exec)
+    .await?;
+    Ok(removed.rows_affected() as usize)
 }
 
 async fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[String]) -> bool {
@@ -157,7 +176,7 @@ async fn audiences_allow(port: &dyn AudiencePort, user_id: &str, audiences: &[St
 impl MediaService {
     pub async fn object(&self, object_id: &str) -> Result<ObjectRecord> {
         ids::validate_object_id(object_id)?;
-        object_by_id_conn(&self.db.conn(), object_id)
+        object_by_id_conn(self.db.pool(), object_id)
             .await?
             .ok_or(MediaError::NotFound)
     }
@@ -166,16 +185,13 @@ impl MediaService {
     /// "purpose=voice 或 MIME=audio/*" 的二选一归属校验；没有引用时返回 `None`。
     /// 只读，不做鉴权——调用方已先通过 [`MediaService::object`] 拿到 owner。
     pub async fn object_purpose(&self, object_id: &str) -> Result<Option<Purpose>> {
-        let raw: Option<String> = self
-            .db
-            .conn()
-            .query_row(
-                "SELECT purpose FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL LIMIT 1",
-                params![object_id],
-                |row| row.get::<_, String>(0),
-            )
-            .await
-            .optional()?;
+        let raw: Option<String> = sqlx::query(
+            "SELECT purpose FROM media.media_ref WHERE object_id = $1 AND deleted_at IS NULL LIMIT 1",
+        )
+        .bind(object_id)
+        .fetch_optional(self.db.pool())
+        .await?
+        .map(|row| row.get(0));
         match raw {
             Some(value) => Ok(Some(Purpose::parse(&value)?)),
             None => Ok(None),
@@ -186,20 +202,21 @@ impl MediaService {
     /// reference all surface as `NotFound`/`Forbidden` without leaking which.
     pub async fn authorize_read(&self, user_id: &str, object_id: &str) -> Result<AccessGrant> {
         ids::validate_object_id(object_id)?;
-        let conn = self.db.conn();
-        let Some(object) = object_by_id_conn(&conn, object_id).await? else {
+        let Some(object) = object_by_id_conn(self.db.pool(), object_id).await? else {
             return Err(MediaError::NotFound);
         };
         if !object.ready() {
             return Err(MediaError::NotFound);
         }
-        let audiences: Vec<String> = {
-            let mut stmt = conn.prepare(
-                "SELECT audience FROM media_ref WHERE object_id = ?1 AND deleted_at IS NULL",
-            )?;
-            let rows = stmt.query_map(params![object_id], |row| row.get(0)).await?;
-            rows.collect::<std::result::Result<_, _>>()?
-        };
+        let audiences: Vec<String> = sqlx::query(
+            "SELECT audience FROM media.media_ref WHERE object_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(object_id)
+        .fetch_all(self.db.pool())
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
         if object.owner == user_id {
             return Ok(AccessGrant {
                 user_id: user_id.to_string(),
@@ -251,7 +268,7 @@ impl MediaService {
             audience: &Audience::Public,
             purpose: Purpose::Avatar,
         };
-        add_ref_conn(&self.db.conn(), &object_id, &spec, crate::db::now_ms()).await?;
+        add_ref_conn(self.db.pool(), &object_id, &spec, crate::db::now_ms()).await?;
         Ok((object_id, mime, size))
     }
 
@@ -264,7 +281,7 @@ impl MediaService {
         require_image: bool,
     ) -> Result<(String, String, u64)> {
         ids::validate_object_id(object_id)?;
-        let object = object_by_id_conn(&self.db.conn(), object_id)
+        let object = object_by_id_conn(self.db.pool(), object_id)
             .await?
             .ok_or(MediaError::NotFound)?;
         if !object.ready() {
@@ -300,17 +317,18 @@ impl MediaService {
     }
 
     pub async fn revoke_object_access(&self, owner_id: &str, object_id: &str) -> Result<i64> {
-        let conn = self.db.conn();
-        let changed = conn
-            .execute(
-                "UPDATE media_object SET access_epoch = access_epoch + 1 WHERE object_id = ?1 AND owner = ?2 AND status = 'ready'",
-                params![object_id, owner_id],
-            )
-            .await?;
-        if changed == 0 {
+        let changed = sqlx::query(
+            "UPDATE media.media_object SET access_epoch = access_epoch + 1 \
+             WHERE object_id = $1 AND owner = $2 AND status = 'ready'",
+        )
+        .bind(object_id)
+        .bind(owner_id)
+        .execute(self.db.pool())
+        .await?;
+        if changed.rows_affected() == 0 {
             return Err(MediaError::NotFound);
         }
-        Ok(object_by_id_conn(&conn, object_id)
+        Ok(object_by_id_conn(self.db.pool(), object_id)
             .await?
             .map(|row| row.access_epoch)
             .unwrap_or_default())

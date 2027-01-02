@@ -110,7 +110,7 @@ nats = ["wxlike-mq/nats", "dep:async-nats"]
 
 [dev-dependencies]
 wxlike-publishing = { path = "../crates/features/publishing", features = ["sqlite-tests"] }
-wxlike-media = { path = "../crates/features/media", features = ["sqlite-tests"] }
+wxlike-media = { path = "../crates/features/media" }
 wxlike-admin = { path = "../crates/admin", features = ["sqlite-tests"] }
 wxlike-sqlstore = { path = "../crates/sqlstore", features = ["sqlite-tests"] }
 # 集成测试用 `Client::connect`（跳过证书校验）。它只在 `insecure-lab` feature
