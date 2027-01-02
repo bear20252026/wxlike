@@ -8,8 +8,8 @@
 //! 约定与仓内其它 PG 测试一致：
 //!
 //! * DSN 取自 `WXLIKE_TEST_PG_URL`；未设置/空串时 [`PgIsolation::from_env`] 返回
-//!   `None`，调用方在开头 `let Some(iso) = ... else { return; }` 直接跳过，
-//!   不用 `#[ignore]`、不设容错开关。
+//!   `Ok(None)`，调用方直接跳过，不用 `#[ignore]`、不设容错开关；若已请求隔离但
+//!   建库/连接失败，必须把 `Err` 上抛并由调用方 fail-closed，禁止静默退回共享库。
 //! * 基准库必须已经由 `scripts/pg_apply_root_migrations.sh` 应用完全部根迁移；
 //!   克隆库继承基准库的表/视图/索引/触发器/函数。
 //! * 本模块只负责“独立库 + 回收”，不包装仓储、不重写 SQL；业务端口仍走既有
@@ -111,12 +111,17 @@ pub struct PgIsolation {
 }
 
 impl PgIsolation {
-    /// 从 `WXLIKE_TEST_PG_URL` 打开一份克隆隔离库；env 未设置时返回 `None`。
+    /// 从 `WXLIKE_TEST_PG_URL` 打开一份克隆隔离库；env 未设置时返回 `Ok(None)`。
+    /// 一旦设置了 DSN 但建库/连接失败，返回 `Err`，由调用方 fail-closed，绝不静默
+    /// 退回共享基准库。
     ///
     /// 基准库必须已应用完全部根迁移。克隆通过 `CREATE DATABASE ... TEMPLATE`
     /// 完成，继承全部表/视图/索引/触发器/函数。
-    pub fn from_env() -> Option<Self> {
-        Self::open(base_url()?).ok()
+    pub fn from_env() -> Result<Option<Self>, sqlx::Error> {
+        match base_url() {
+            Some(url) => Self::open(url).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// 用给定基准 DSN 打开一份克隆隔离库。

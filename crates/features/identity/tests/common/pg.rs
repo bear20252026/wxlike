@@ -65,7 +65,14 @@ pub async fn with_pg<T: 'static>(
     // 由调用方 early-return 跳过；绝不能走到 open_db_url 内的 expect 而在无 PG 的
     // 主测试 job 里 panic。
     pg_url()?;
-    let isolation = isolation_mode().then(PgIsolation::from_env).flatten();
+    let isolation = if isolation_mode() {
+        Some(
+            PgIsolation::from_env()
+                .expect("isolate PG test database when WXLIKE_TEST_PG_ISOLATION is enabled"),
+        )
+    } else {
+        None
+    };
     let url: String = isolation
         .as_ref()
         .map(|iso| iso.dsn().to_owned())
