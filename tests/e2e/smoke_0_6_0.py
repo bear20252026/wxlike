@@ -83,14 +83,21 @@ def start_server(bin_path: Path, evidence_dir: Path):
     http_port = free_tcp_port()
     quic_port = free_udp_port()
     tmp_dir = Path(tempfile.mkdtemp(prefix="wxlike-smoke-060-"))
-    db_path = tmp_dir / "wxlike.db"
     media_dir = tmp_dir / "media"
     media_dir.mkdir(parents=True, exist_ok=True)
     admin_token = "smoke-admin-" + uuid.uuid4().hex
+    pg_url = os.environ.get("WXLIKE_PG_URL") or os.environ.get("WXLIKE_TEST_PG_URL")
+    if not pg_url:
+        raise SystemExit(
+            "WXLIKE_PG_URL/WXLIKE_TEST_PG_URL 未设置：full-stack 已 PG-only，拒绝回退 SQLite"
+        )
     env = os.environ.copy()
     env.update(
         {
-            "WXLIKE_DB": str(db_path),
+            "WXLIKE_STORAGE": "postgres",
+            "WXLIKE_PG_URL": pg_url,
+            "WXLIKE_TEST_PG_URL": pg_url,
+            "WXLIKE_PG_PARTIAL_OPT_IN": "1",
             "WXLIKE_ALLOW_NONPERSISTENT_CONTENT": "1",
             "WXLIKE_MEDIA_DIR": str(media_dir),
             "WXLIKE_HTTP": f"127.0.0.1:{http_port}",
@@ -497,7 +504,7 @@ def main() -> int:
             print(f"[BLOCKED] {exc}", file=sys.stderr)
             return 2
         started = {"tmp_dir": str(tmp_dir), "server_log": str(log_path), "http_port": http_port}
-        print(f"[smoke-0.6.0] real server started: {base_url} (db={tmp_dir}/wxlike.db)")
+        print(f"[smoke-0.6.0] real server started: {base_url} (postgres)")
         args.admin_token = admin_token
 
     suite = Suite("smoke-0.6.0", base_url, admin_token=args.admin_token, timeout=args.timeout)

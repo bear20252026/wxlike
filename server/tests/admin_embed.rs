@@ -53,6 +53,14 @@ fn status_of(res: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> u16 
     }
 }
 
+/// PG 测试 DSN（`WXLIKE_TEST_PG_URL`）。full-stack 启动已 PG-only：缺 DSN 时由
+/// ubuntu-only PG 作业真实执行，其余 runner 显式 early-return 跳过（不 panic、不静默删覆盖）。
+fn pg_url() -> Option<String> {
+    std::env::var("WXLIKE_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 #[tokio::test]
 async fn non_loopback_admin_bind_is_rejected() {
     for bad in ["0.0.0.0:8090", "[::]:8090", "192.168.1.10:8090"] {
@@ -156,6 +164,14 @@ async fn embedded_admin_listener_is_separate_from_public_router_and_loopback_onl
     .await
     .expect_err("0.0.0.0 绑定必须拒绝");
     assert!(err.to_string().contains("回环"), "{err}");
+
+    // 下面 full-stack 启动需要 PostgreSQL 连接池；无 DSN 的 runner 显式跳过，
+    // 由 ubuntu-only PG 作业真实执行（断言不删除、不降级）。
+    if pg_url().is_none() {
+        eprintln!("WXLIKE_TEST_PG_URL 未设置，跳过 admin full-stack 隔离测试（PG 作业执行）");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
 
     let opts = StackOptions {
         db_path: Some(dir.join("wxlike.db").to_string_lossy().to_string()),

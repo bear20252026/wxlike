@@ -12,6 +12,14 @@ use std::sync::Arc;
 use wxlike_platform::Platform;
 use wxlike_ui_lib::AppState;
 
+/// PG 测试 DSN（`WXLIKE_TEST_PG_URL`）。full-stack 启动已 PG-only：缺 DSN 时由
+/// ubuntu-only PG 作业真实执行，其余 runner 显式 early-return 跳过（不 panic、不静默删覆盖）。
+pub fn pg_url() -> Option<String> {
+    std::env::var("WXLIKE_TEST_PG_URL")
+        .ok()
+        .filter(|s| !s.is_empty())
+}
+
 /// Boots a fresh real server stack per test: platform HTTP + message storage.
 pub async fn stack() -> (String, std::net::SocketAddr, Arc<Platform>) {
     let (http, quic, platform, _commerce) = stack_with_commerce().await;
