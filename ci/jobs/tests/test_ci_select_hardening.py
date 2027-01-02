@@ -137,12 +137,12 @@ class PathsPolicyHardeningTest(unittest.TestCase):
             self.assertTrue(all(result["targets"].values()), path)
 
     def test_schema_and_tauri_force_full_matrix(self):
-        # schema/proposals 影响 pg-migration 等深作业；ui/src-tauri 影响 desktop
+        # 根 migrations/ 影响 pg-migration 等深作业；ui/src-tauri 影响 desktop
         # 作业；quick 档会跳过它们，故显式 full trigger。
-        self.assertIn("schema/proposals/**", self.policy["full_matrix_triggers"])
+        self.assertIn("migrations/**", self.policy["full_matrix_triggers"])
         self.assertIn("ui/src-tauri/**", self.policy["full_matrix_triggers"])
         for path in (
-            "schema/proposals/G06/0001_ledger_commerce.sql",
+            "migrations/0010_ledger_commerce.sql",
             "ui/src-tauri/src/lib.rs",
             "ui/src-tauri/tauri.conf.json",
         ):

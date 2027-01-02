@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a reproducible, NON-PRODUCTION representative SQLite snapshot.
 
-The snapshot shape (the committed ``crates/platform/tests/schema_snapshot.txt``
+The snapshot shape (the committed ``composition/data-import/inventory/sqlite_snapshot.txt``
 catalog inventory, currently 119 tables) is created by
 ``wximport.snapshot.build_snapshot_database`` -- the exact same inventory the CI
 census (``pg_data_import_census.sh``) and full-shape import
@@ -45,7 +45,7 @@ from wximport.snapshot import build_snapshot_database, parse_snapshot  # noqa: E
 
 DEFAULT_OUTPUT = REPO / "var" / "snapshot" / "wxlike-representative.db"
 DEFAULT_MANIFEST = REPO / "var" / "snapshot" / "source-manifest.json"
-SNAPSHOT_TXT = REPO / "crates" / "platform" / "tests" / "schema_snapshot.txt"
+SNAPSHOT_TXT = REPO / "composition" / "data-import" / "inventory" / "sqlite_snapshot.txt"
 
 # Fixed epoch so the fixture is byte/logically reproducible without wall clock.
 BASE_MS = 1_733_000_000_000  # 2024-12-01T00:00:00Z
@@ -805,7 +805,7 @@ def main() -> int:
         "generator": "composition/data-import/build_representative_snapshot.py",
         "generator_seed": args.seed,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "source_schema_inventory": "crates/platform/tests/schema_snapshot.txt",
+        "source_schema_inventory": "composition/data-import/inventory/sqlite_snapshot.txt",
         "source_git_commit": git_commit(),
         "sqlite_file": str(args.output),
         "sqlite_file_sha256": file_sha256(args.output),

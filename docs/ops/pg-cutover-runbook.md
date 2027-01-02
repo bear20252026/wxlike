@@ -58,10 +58,10 @@
 ### 2.2 生产前置检查清单（`owner: dba` / `owner: ops`）
 
 1. PG 版本 ≥ 16（导入器 `preflight.py --min-pg-version 160000`；本演练为 19.0）。
-2. 目标库已按 CI `pg-migration` job 顺序应用 M010–M024 迁移（含幂等重跑）。本地可复用：
+2. 目标库已按 CI `pg-migration` job 顺序应用全部根迁移（含幂等重跑）。本地可复用：
    ```bash
    DATABASE_URL="postgresql://postgres:postgres@<host>:5432/<target_db>" \
-     bash scripts/pg_apply_migrations.sh
+     bash scripts/pg_apply_root_migrations.sh
    # 可选：APPLY_ASSERTS=1 额外跑 ci/jobs/build/pg_migration_asserts*.sql
    ```
 3. `import_run` / `import_table` 控制表存在（M023），`wallet_balances` 视图与 `ledger_entries` 等账本对象存在（M010/M013）。
@@ -128,7 +128,7 @@ PYTHONPATH=composition/data-import \
 | `identity_sms_resend_cooldown` | 短信重发冷却 60s 限流桶，过期行由 GC 删除（PG 由 G02 0011 迁移建表） |
 | `call_session` | **A1 显式剔除的服务端运行期信令状态机**（一通电话一行，终态无读 API；PG 无同名落点，通话历史走异名 G09 `calls` 表）；PG 侧信令从空开始，新呼叫写 PG |
 
-> **A1/A2 裁决（2026-12-13）**：`group_mentions` 是客户端发消息后补写的派生 @提及台账，历史 @ 无法从 `mailbox` 完整重建。**A1（当前落地）保留在导入计划内**（PG 目标 `schema/proposals/G05/0003_content_pg_compat.sql` 已存在，census 形状校验把关），计划数 108；若产品书面确认割接不迁历史 @，再升级 A2（把 `group_mentions` 并入显式 skip，计划数 107，skipped 精确集合变为 12 项）。
+> **A1/A2 裁决（2026-12-13）**：`group_mentions` 是客户端发消息后补写的派生 @提及台账，历史 @ 无法从 `mailbox` 完整重建。**A1（当前落地）保留在导入计划内**（PG 目标 `migrations/0013_content_pg_compat.sql` 已存在，census 形状校验把关），计划数 108；若产品书面确认割接不迁历史 @，再升级 A2（把 `group_mentions` 并入显式 skip，计划数 107，skipped 精确集合变为 12 项）。
 
 ---
 
@@ -186,7 +186,7 @@ PYTHONPATH=composition/data-import python3 composition/data-import/import_all.py
 `wallets`/`ledger` 被通用导入器跳过，需用仓库真实 M013 导入器入账：
 
 ```bash
-python3 schema/proposals/G06/import_ledger_wallets.py \
+python3 composition/data-import/import_ledger_wallets.py \
   --sqlite <snapshot.db> \
   --dsn "$WXLIKE_PG_URL" \
   --batch-size 100 --reset
@@ -388,7 +388,7 @@ SOCKET_DIR=/home/user/pg-drill/run OUTPUT_JSON=/home/user/pg-drill/json/failover
 
 | 脚本/产物 | 作用 | 证据 |
 |---|---|---|
-| `scripts/pg_apply_migrations.sh` | 按 CI 顺序应用 M010–M024 迁移 | `logs/01-migrations.log` |
+| `scripts/pg_apply_root_migrations.sh` | 按 CI 顺序应用全部根迁移（含幂等重放） | `logs/01-migrations.log` |
 | `scripts/pg_reconcile.py` | 三方对账 + 分录守恒 | `json/reconcile.json`、`logs/07-reconcile.log` |
 | `scripts/pg_rowcount_check.py` | 108 表独立行数交叉核对（A1） | `json/rowcount-crosscheck.json` |
 | `scripts/pg_stop_write_window.sh` | 受控停写窗口（非生产） | `json/stop-window.json`、`logs/11-stop-window.log` |

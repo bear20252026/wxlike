@@ -44,7 +44,7 @@ conn.commit()
 conn.close()
 PY
 
-python3 schema/proposals/G06/import_ledger_wallets.py \
+python3 composition/data-import/import_ledger_wallets.py \
     --sqlite "$SQLITE_FILE" \
     --dsn "$DATABASE_URL" \
     --batch-size 10 \

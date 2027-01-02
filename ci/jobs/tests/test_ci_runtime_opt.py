@@ -14,9 +14,9 @@
 
 优化 3（pg-integration / pg-migration 分层去重）：
 * full 档 ``pg-migration`` 与 quick 档 ``pg-integration`` 共用
-  ``scripts/pg_apply_migrations.sh``（单一事实源），迁移/断言不删不减；
-* 脚本仍保留 M010-M024 + M026-M028 全部 DDL、幂等重跑、APPLY_ASSERTS=1
-  与全部 pg_migration_asserts*.sql；
+  ``scripts/pg_apply_root_migrations.sh``（单一事实源），迁移/断言不删不减；
+* 根 runner 按根 ``migrations/`` 编号序应用全部 DDL、REPLAY_IDEMPOTENT=1 幂等重放、
+  APPLY_ASSERTS=1 回放全部 pg_migration_asserts*.sql；
 * ``pg_platform_tests.sh`` 的「0 选中 / 0 执行即失败」语义与真实 PG 守卫保留。
 """
 
@@ -296,7 +296,7 @@ class PgMigrationDedupTest(unittest.TestCase):
         cls.pg_integration = yaml.safe_load(
             (JOBS / "pg-integration" / "job.yml").read_text(encoding="utf-8")
         )["jobs"]["pg-integration"]
-        cls.apply_script = (ROOT / "scripts" / "pg_apply_migrations.sh").read_text(
+        cls.apply_script = (ROOT / "scripts" / "pg_apply_root_migrations.sh").read_text(
             encoding="utf-8"
         )
         cls.platform_script = (BUILD / "pg_platform_tests.sh").read_text(
@@ -315,11 +315,13 @@ class PgMigrationDedupTest(unittest.TestCase):
         mig_text = self._job_combined_text(self.pg_migration)
         integ_text = self._job_combined_text(self.pg_integration)
         for text, label in ((mig_text, "pg-migration"), (integ_text, "pg-integration")):
-            self.assertIn("scripts/pg_apply_migrations.sh", text, label)
+            self.assertIn("scripts/pg_apply_root_migrations.sh", text, label)
             # 合并文本把 step env 格式化为 KEY=value。
             self.assertIn("APPLY_ASSERTS=1", text, label)
             # M017 测试 fixture 仅 CI 显式 opt-in（默认不灌任意 DATABASE_URL）。
             self.assertIn("APPLY_FIXTURES=1", text, label)
+            # 幂等重跑由 REPLAY_IDEMPOTENT=1 显式开启。
+            self.assertIn("REPLAY_IDEMPOTENT=1", text, label)
         # 原始片段 YAML 必须显式把 APPLY_ASSERTS 置为 "1"（回放全部断言）。
         mig_raw = (BUILD / "job.yml").read_text(encoding="utf-8")
         integ_raw = (JOBS / "pg-integration" / "job.yml").read_text(encoding="utf-8")
@@ -331,8 +333,8 @@ class PgMigrationDedupTest(unittest.TestCase):
 
     def test_pg_migration_no_longer_duplicates_inline_ddl(self) -> None:
         mig_text = self._job_combined_text(self.pg_migration)
-        # 旧的内联 DDL 步骤已归并到共享脚本，不应再直接 psql 内联 M010 文件。
-        self.assertNotIn("schema/proposals/G06/0001_ledger_commerce.sql", mig_text)
+        # 旧的内联 DDL 步骤已归并到根迁移轨道，不应再引用 proposals 草稿文件。
+        self.assertNotIn("schema/proposals/", mig_text)
         self.assertNotIn("pg_migration_asserts.sql", mig_text)
         # 但 full 档独有下游演练步骤必须全部保留（不跳数据导入/恢复演练）。
         for retained in (
@@ -350,55 +352,26 @@ class PgMigrationDedupTest(unittest.TestCase):
         self.assertIn("full_tier == 'true'", self.pg_migration.get("if", ""))
         self.assertNotIn("continue-on-error", yaml.safe_dump(self.pg_migration))
 
-    def test_apply_script_keeps_all_migrations_and_idempotent_rerun(self) -> None:
+    def test_apply_script_keeps_all_root_migrations_and_idempotent_rerun(self) -> None:
         script = self.apply_script
         self.assertIn("set -euo pipefail", script)
         self.assertIn("ON_ERROR_STOP=1", script)
-        # M010-M039 迁移文件仍在路径中（不跳任何迁移，含补登的 M025/M029/M030）。
-        # M012（G04/0002 media PG 兼容草案）已在 #683 退役，从脚本与本白名单同步移除；
-        # 编号保留为墓碑（永不复用）。M033 Offline / M034 video / M035 mini / M036 catalog /
-        # M037 history archive / M038 discovery / M039 message search 在本批次一并登记，
-        # registry next_id=M040；media 元数据由基线 #716 根迁移 0003_media_native.sql 覆盖，
-        # 不在此 proposals 轨道。
-        migration_files = [
-            "schema/proposals/G06/0001_ledger_commerce.sql",
-            "schema/proposals/G02/0002_identity_pg_compat.sql",
-            "schema/proposals/G06/0002_ledger_wallets_backfill.sql",
-            "schema/proposals/G05/0003_content_pg_compat.sql",
-            "schema/proposals/G02/0003_identity_retry.sql",
-            "schema/proposals/G02/0004_identity_session_meta.sql",
-            "ci/jobs/build/pg_m017_backfill_fixture.sql",
-            "schema/proposals/G02/0005_identity_session_meta.sql",
-            "schema/proposals/G02/0006_identity_session_meta_cleanup.sql",
-            "schema/proposals/G03/0001_message_timeline.sql",
-            "schema/proposals/G03/0002_message_delivery.sql",
-            "schema/proposals/G02/0007_relations_acs.sql",
-            "schema/proposals/G02/0008_identity_token_serial.sql",
-            "schema/proposals/G02/0009_identity_job_open_unique.sql",
-            "schema/proposals/G02/0010_identity_qr_create_counter_pg.sql",
-            "schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql",
-            "schema/proposals/G02/0012_group_members_version_pg.sql",
-            "schema/proposals/G03/0003_message_device_local.sql",
-            "schema/proposals/G06/0003_commerce_pg_alignment.sql",
-            "schema/proposals/G02/0013_security_device_keys_pg.sql",
-            "schema/proposals/G03/0004_offline_message.sql",
-            "schema/proposals/G10/0001_video_pg.sql",
-            "schema/proposals/G08/0001_mini_pg.sql",
-            "schema/proposals/G07/0001_catalog_orders.sql",
-            "schema/proposals/G03/0004_history_archive_pg.sql",
-            "schema/proposals/G07/0002_discovery_facts.sql",
-            "schema/proposals/G03/0005_message_search_pg.sql",
-            "schema/proposals/G00/0001_import_control.sql",
-            "schema/proposals/G00/0002_import_compat_backfill.sql",
-            "schema/proposals/G00/0003_import_run_lease.sql",
-        ]
-        for path in migration_files:
-            self.assertIn(path, script, f"迁移文件不得从共享脚本消失: {path}")
-        # 幂等重跑保留：M010 显式两次，循环迁移用 `for _ in 1 2`。
-        self.assertEqual(script.count("schema/proposals/G06/0001_ledger_commerce.sql"), 2)
-        self.assertIn("for _ in 1 2", script)
-        self.assertIn("(1/2)", script)
-        self.assertIn("(2/2)", script)
+        # 根迁移目录由脚本 glob 应用；仓内每一个 migrations/*.sql 都必须被带上，
+        # 不允许新增根迁移却漏掉执行器。
+        migrations_dir = ROOT / "migrations"
+        migration_files = sorted(p.name for p in migrations_dir.glob("*.sql"))
+        self.assertGreaterEqual(len(migration_files), 30)
+        self.assertIn('MIGRATIONS_DIR="${REPO_ROOT}/migrations"', script)
+        # 幂等重跑由 REPLAY_IDEMPOTENT 守卫开关触发，重跑循环逐文件回放。
+        self.assertIn('REPLAY_IDEMPOTENT:-0', script)
+        self.assertIn("psql_run", script)
+        # 折叠进根迁移的 M023/M024/M025 导入三件套按编号序保留（0037/0038/0039）。
+        for name in (
+            "0037_import_control.sql",
+            "0038_import_compat_backfill.sql",
+            "0039_import_run_lease.sql",
+        ):
+            self.assertIn(name, migration_files, f"根迁移 {name} 缺失")
 
     def test_apply_script_keeps_all_asserts_and_apply_flag(self) -> None:
         script = self.apply_script
@@ -417,9 +390,11 @@ class PgMigrationDedupTest(unittest.TestCase):
             "ci/jobs/build/pg_m019_m022_behavior.sql",
             "ci/jobs/build/pg_migration_asserts_import.sql",
             "ci/jobs/build/pg_migration_asserts_import_compat.sql",
+            "ci/jobs/build/pg_migration_asserts_g03_device_local.sql",
         ]
         for path in assert_files:
             self.assertIn(path, script, f"断言文件不得从共享脚本消失: {path}")
+            self.assertTrue((ROOT / path).is_file(), f"断言文件不存在: {path}")
 
     def test_m017_fixture_is_ci_only_opt_in_and_defaults_off(self) -> None:
         script = self.apply_script
@@ -435,11 +410,6 @@ class PgMigrationDedupTest(unittest.TestCase):
         self.assertRegex(
             script, r"(?m)^\s+psql_run\b.*pg_m017_backfill_fixture\.sql",
             "fixture 调用必须位于 APPLY_FIXTURES 守卫块内",
-        )
-        # M025（import_run 租约）必须在 M023/M024 之后被应用，且保留首次+重跑。
-        self.assertIn("schema/proposals/G00/0003_import_run_lease.sql", script)
-        self.assertGreaterEqual(
-            script.count("schema/proposals/G00/0003_import_run_lease.sql"), 1
         )
 
     def test_platform_tests_keep_zero_test_failure_semantics(self) -> None:

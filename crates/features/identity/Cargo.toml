@@ -23,3 +23,6 @@ tokio = { workspace = true }
 # 形成仅测试期存在的 dev 环（Cargo 允许 dev-dependency 反向环，正常构建不受影响）。
 [dev-dependencies]
 wxlike-platform = { path = "../../platform" }
+# PG 测试隔离 helper：每测试克隆一份独立数据库（`WXLIKE_TEST_PG_ISOLATION=database`），
+# 仅测试目标启用，正常构建不受影响。
+wxlike-pg-runtime = { path = "../../pg-runtime", features = ["test-support"] }

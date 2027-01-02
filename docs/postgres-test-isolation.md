@@ -51,7 +51,7 @@ docker compose exec -T postgres psql -U wxlike -d postgres -v ON_ERROR_STOP=1 \
   -c "DROP DATABASE ${TEST_DB};"
 ```
 
-迁移类测试（`migrations/` 下的 DDL、`pg_apply_migrations.sh` 等）优先用方案 A：
+迁移类测试（`migrations/` 下的 DDL、`scripts/pg_apply_root_migrations.sh` 等）优先用方案 A：
 每个 run 一个全新库，能真实回放 `CREATE TABLE`/索引/约束与幂等重跑。
 
 ## 3. 方案 B：独立 schema（适合快速单元测试）
@@ -69,10 +69,26 @@ DROP SCHEMA test_<run_id> CASCADE;
 注意：若迁移/代码把对象硬编码建在 `public`（或依赖 `template1` 扩展），schema 隔离
 会失效，此时改用方案 A。
 
-## 4. 边界与约束
+## 4. 标准化 Rust 隔离 helper（`wxlike-pg-runtime`，feature `test-support`）
 
-- 本 helper 是**文档样例**，不为老脚本叠加新抽象；需要自动化时在具体测试/CI 脚本内
-  直接调用 `psql`/`CREATE DATABASE`，不要新建一层通用封装。
+服务端 PG 集成测试用 `crates/pg-runtime/src/test_support.rs` 的
+[`PgIsolation`](../crates/pg-runtime/src/test_support.rs) 做方案 A 隔离：
+
+- DSN 取自 `WXLIKE_TEST_PG_URL`；未设置时 `PgIsolation::from_env()` 返回 `None`，
+  用例开头 early-return 跳过（与仓内其它 PG 测试同一 env-gated 约定），不用 `#[ignore]`。
+- 从**已迁移基准库**克隆独立库（`CREATE DATABASE ... TEMPLATE <base>`，不是 `template0`：
+  parity 用例需要继承全部表/视图/索引/触发器/函数）；库名由 pid + 纳秒 + 进程内计数器
+  生成，并发用例不撞名。
+- 句柄 drop 时先终止克隆库上的其余后端连接，再 `DROP DATABASE` 回收。
+- 现有接线：identity PG 测试 `crates/features/identity/tests/common/pg.rs`；
+  `WXLIKE_TEST_PG_ISOLATION=database`（或 `1`/`true`）开启每用例独立库，缺省沿用
+  基准共享库 + 唯一 tag 既有语义。helper 只做“独立库 + 回收”，不包装仓储、不重写 SQL，
+  不引入第二套后端抽象。
+
+## 5. 边界与约束
+
+- helper 是测试期隔离工具，不为生产路径叠加新抽象；业务端口仍走既有
+  `SharedPg` / `sqlx::PgPool`。
 - 不要在 `docker-compose.yml` 或本文件写死 `postgres/postgres` 弱口令；CI 临时服务
   容器的固定口令只存在于 `ci/jobs/pg-integration/job.yml` 的 ephemeral services 配置，
   与本地 dev compose 无关。

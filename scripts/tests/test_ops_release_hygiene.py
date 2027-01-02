@@ -3,11 +3,11 @@
 
 零 cargo / 零 docker / 零网络，覆盖三件事：
 
-1. ``scripts/pg_apply_migrations.sh`` 的 M017 测试 fixture 必须是 CI 专用
+1. ``scripts/pg_apply_root_migrations.sh`` 的 M017 测试 fixture 必须是 CI 专用
    显式 opt-in（``APPLY_FIXTURES=1``），默认/生产路径绝不向任意 DATABASE_URL
-   灌测试假数据；同时 M025 与 M027-M039 必须在脚本中被应用且幂等。
-2. ``schema/registry/migrations.json`` 必须登记 M027-M039（M025 已在），
-   ``next_id`` 前进到 M040，且每个 module 文件真实存在。
+   灌测试假数据；折叠进根迁移的 M025/M027-M040 文件必须真实落盘且幂等。
+2. ``schema/registry/migrations.json`` 必须登记 M027-M040（M025 已在），
+   ``next_id`` 前进到 M041，且每个 module 文件真实存在。
 3. 根 ``Dockerfile`` 运行时阶段与 ``containers/server/Dockerfile`` 对齐
    （trixie 同 digest、sqlite3+tini、--only-upgrade 定向补丁、STOPSIGNAL/
    tini ENTRYPOINT、10001 非 root、/health 探针），同时保留根镜像自己的
@@ -28,7 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
-PG_SCRIPT = ROOT / "scripts" / "pg_apply_migrations.sh"
+PG_SCRIPT = ROOT / "scripts" / "pg_apply_root_migrations.sh"
 MIGRATIONS_JSON = ROOT / "schema" / "registry" / "migrations.json"
 ROOT_DOCKERFILE = ROOT / "Dockerfile"
 SERVER_DOCKERFILE = ROOT / "containers" / "server" / "Dockerfile"
@@ -38,22 +38,22 @@ PG_INTEGRATION_JOB = ROOT / "ci" / "jobs" / "pg-integration" / "job.yml"
 TRIXIE_DIGEST = "debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
 RUST_BUILD_IMAGE = "rust:1.97.1-bookworm@sha256:0e2bcaef56d041a486784e54104a81aebe0da44bd03019bd70bc0401e42e4a97"
 
-# 脚本必须应用的迁移（编号 -> 相对仓库根的 SQL 文件）。
+# 折叠进根迁移的编号（编号 -> 相对仓库根的根迁移 SQL 文件）。
 REQUIRED_MIGRATIONS = {
-    "M025": "schema/proposals/G00/0003_import_run_lease.sql",
-    "M027": "schema/proposals/G02/0010_identity_qr_create_counter_pg.sql",
-    "M028": "schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql",
-    "M029": "schema/proposals/G02/0012_group_members_version_pg.sql",
-    "M030": "schema/proposals/G03/0003_message_device_local.sql",
-    "M031": "schema/proposals/G06/0003_commerce_pg_alignment.sql",
-    "M032": "schema/proposals/G02/0013_security_device_keys_pg.sql",
-    "M033": "schema/proposals/G03/0004_offline_message.sql",
-    "M034": "schema/proposals/G10/0001_video_pg.sql",
-    "M035": "schema/proposals/G08/0001_mini_pg.sql",
-    "M036": "schema/proposals/G07/0001_catalog_orders.sql",
-    "M037": "schema/proposals/G03/0004_history_archive_pg.sql",
-    "M038": "schema/proposals/G07/0002_discovery_facts.sql",
-    "M039": "schema/proposals/G03/0005_message_search_pg.sql",
+    "M025": "migrations/0039_import_run_lease.sql",
+    "M027": "migrations/0023_identity_qr_create_counter.sql",
+    "M028": "migrations/0024_identity_sms_resend_cooldown.sql",
+    "M029": "migrations/0025_group_members_version.sql",
+    "M030": "migrations/0026_message_device_local.sql",
+    "M031": "migrations/0027_commerce_pg_alignment.sql",
+    "M032": "migrations/0028_security_device_keys.sql",
+    "M033": "migrations/0029_offline_message.sql",
+    "M034": "migrations/0030_video_pg.sql",
+    "M035": "migrations/0031_mini_control_plane.sql",
+    "M036": "migrations/0032_catalog_orders.sql",
+    "M037": "migrations/0033_history_archive.sql",
+    "M038": "migrations/0034_discovery_facts.sql",
+    "M039": "migrations/0035_message_search.sql",
 }
 
 
@@ -84,26 +84,34 @@ class PgApplyMigrationsScriptTest(unittest.TestCase):
         self.assertIn('[[ "${APPLY_ASSERTS:-0}" == "1" ]]', self.script)
         self.assertIn("pg_migration_asserts", self.script)
 
-    def test_required_migrations_applied_and_files_exist(self) -> None:
+    def test_required_migrations_files_exist(self) -> None:
+        # 根迁移由执行器 glob 应用；登记的折叠迁移文件必须真实落盘。
         for mid, rel_path in REQUIRED_MIGRATIONS.items():
-            self.assertIn(rel_path, self.script, f"{mid} 必须在脚本中应用: {rel_path}")
             self.assertTrue((ROOT / rel_path).is_file(), f"{mid} 迁移文件缺失: {rel_path}")
 
-    def test_every_referenced_schema_sql_exists(self) -> None:
-        # 脚本 -f 引用的所有 schema/proposals/*.sql 都必须真实存在（防编号/路径漂移）。
-        referenced = re.findall(r"-f\s+(schema/proposals/\S+\.sql)", self.script)
-        self.assertTrue(referenced, "脚本应至少引用一个 schema 迁移文件")
-        for rel_path in referenced:
-            self.assertTrue((ROOT / rel_path).is_file(), f"脚本引用了不存在的迁移: {rel_path}")
+    def test_runner_globs_root_migrations_and_not_proposals(self) -> None:
+        # 执行器只认根 migrations/ 目录；可执行语句不得再回指 schema/proposals 草稿轨道
+        # （注释里的历史沿革说明不算引用）。
+        self.assertIn('MIGRATIONS_DIR="${REPO_ROOT}/migrations"', self.script)
+        code_lines = [
+            line.split("#", 1)[0] for line in self.script.splitlines()
+        ]
+        code_body = "\n".join(code_lines)
+        self.assertNotIn("schema/proposals/", code_body)
+        migration_files = sorted((ROOT / "migrations").glob("*.sql"))
+        self.assertGreaterEqual(len(migration_files), 30)
 
     def test_m025_applied_after_m023_m024(self) -> None:
-        # M025 依赖 M023 建出的 import_run，必须排在 M023/M024 之后。
-        pos_m023 = self.script.find("G00/0001_import_control.sql")
-        pos_m024 = self.script.find("G00/0002_import_compat_backfill.sql")
-        pos_m025 = self.script.find("G00/0003_import_run_lease.sql")
-        self.assertGreater(pos_m023, 0)
-        self.assertGreater(pos_m024, pos_m023)
-        self.assertGreater(pos_m025, pos_m024)
+        # M025（import_run 租约）依赖 M023/M024，根迁移编号序 0037 < 0038 < 0039。
+        ordered = sorted(p.name for p in (ROOT / "migrations").glob("003[789]_*.sql"))
+        self.assertEqual(
+            ordered,
+            [
+                "0037_import_control.sql",
+                "0038_import_compat_backfill.sql",
+                "0039_import_run_lease.sql",
+            ],
+        )
 
 
 class MigrationsRegistryTest(unittest.TestCase):
@@ -119,11 +127,11 @@ class MigrationsRegistryTest(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)), "迁移 id 不得重复")
         for mid in (
             "M025", "M027", "M028", "M029", "M030", "M031", "M032",
-            "M033", "M034", "M035", "M036", "M037", "M038", "M039",
+            "M033", "M034", "M035", "M036", "M037", "M038", "M039", "M040",
         ):
             self.assertIn(mid, ids)
-        # 整合预演：M001-M039 连续登记，next_id 前进到 M040。
-        self.assertEqual(self.data["next_id"], "M040")
+        # 折叠后 M001-M040 连续登记，next_id 前进到 M041。
+        self.assertEqual(self.data["next_id"], "M041")
 
     def test_registered_modules_exist_and_fields_complete(self) -> None:
         for entry in self.data["migrations"]:
@@ -131,8 +139,8 @@ class MigrationsRegistryTest(unittest.TestCase):
                 self.assertTrue(str(entry.get(key, "")).strip(), f"{entry.get('id')} 缺字段 {key}")
             module = entry["module"]
             # M001-M009 的 module 是 Rust 内嵌 SCHEMA/迁移函数的描述串，不是文件路径；
-            # 仅对 schema/ 前缀的真实 SQL 模块做文件存在性校验。
-            if module.startswith("schema/"):
+            # 仅对 schema/ 与 migrations/ 前缀的真实 SQL 模块做文件存在性校验。
+            if module.startswith(("schema/", "migrations/")):
                 self.assertTrue(
                     (ROOT / module).is_file(),
                     f"{entry['id']} 登记的 module 文件不存在: {module}",
@@ -201,7 +209,7 @@ class CiCallSiteOptInTest(unittest.TestCase):
     def test_both_pg_jobs_opt_in_fixtures_and_asserts(self) -> None:
         for job_path in (BUILD_JOB, PG_INTEGRATION_JOB):
             text = job_path.read_text(encoding="utf-8")
-            self.assertIn("scripts/pg_apply_migrations.sh", text, f"{job_path} 必须调用共享脚本")
+            self.assertIn("scripts/pg_apply_root_migrations.sh", text, f"{job_path} 必须调用共享脚本")
             self.assertIn('APPLY_FIXTURES: "1"', text, f"{job_path} 必须显式开启 CI fixture")
             self.assertIn('APPLY_ASSERTS: "1"', text, f"{job_path} 必须显式开启迁移断言")
 

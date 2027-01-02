@@ -61,7 +61,7 @@ class SnapshotDatabaseTest(unittest.TestCase):
 
     def test_platform_snapshot_matches_current_inventory(self) -> None:
         tables = parse_snapshot(
-            (ROOT / "crates" / "platform" / "tests" / "schema_snapshot.txt").read_text(
+            (ROOT / "composition" / "data-import" / "inventory" / "sqlite_snapshot.txt").read_text(
                 encoding="utf-8"
             )
         )

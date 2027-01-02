@@ -95,19 +95,19 @@ pub fn assemble_with_secrets(
                     .map_err(|e| anyhow::anyhow!("identity/security sqlite migrate: {e}"))?;
             }
             StorageConnection::Postgres(pg) => {
-                // PG 身份 schema 由 scripts/pg_apply_migrations.sh 预应用，
+                // PG 身份 schema 由 scripts/pg_apply_root_migrations.sh 预应用，
                 // PgStorage::open 已用 require_objects/require_columns 守卫；这里幂等
                 // 补跑 identity_job 的开放作业部分唯一索引（对齐 SQLite
                 // ensure_job_open_unique），不再 warn 跳过。其余身份表（user/session/
-                // refresh/challenge/qr/consent/pref/...）由 PG 迁移脚本统一建表。
+                // refresh/challenge/qr/consent/pref/...）由根迁移统一建表。
                 let ddl =
-                    include_str!("../../../schema/proposals/G02/0009_identity_job_open_unique.sql");
+                    include_str!("../../../migrations/0022_identity_job_open_unique.sql");
                 pg.execute_script(ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg migrate: {e}"))?;
                 // M027 扫码建票共享限流桶（对齐 SQLite qr_rate::migrate 建表）；
                 // QR HTTP 链路在 PG 下经后端无关执行器 UPSERT/RETURNING 写该表。
                 let counter_ddl = include_str!(
-                    "../../../schema/proposals/G02/0010_identity_qr_create_counter_pg.sql"
+                    "../../../migrations/0023_identity_qr_create_counter.sql"
                 );
                 pg.execute_script(counter_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg counter migrate: {e}"))?;
@@ -115,16 +115,16 @@ pub fn assemble_with_secrets(
                 // M028 短信重发冷却共享表（PG 侧幂等补跑；SQLite 由
                 // wxlike_identity::migrate 建同构表，server 不再保留进程内 map）。
                 let sms_cooldown_ddl = include_str!(
-                    "../../../schema/proposals/G02/0011_identity_sms_resend_cooldown_pg.sql"
+                    "../../../migrations/0024_identity_sms_resend_cooldown.sql"
                 );
                 pg.execute_script(sms_cooldown_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg sms cooldown migrate: {e}"))?;
 
-                // M032 设备密钥轮换三表（#684 3B-2a）：正式 PG 迁移由
-                // scripts/pg_apply_migrations.sh 应用；这里幂等补跑，保证未跑
-                // 迁移脚本的本地/测试 PG 也能直接用 /api/keys/rotate（IF NOT EXISTS）。
+                // M032 设备密钥轮换三表（#684 3B-2a）：正式 PG 迁移由根迁移
+                // 0028 应用；这里幂等补跑，保证未跑迁移脚本的本地/测试 PG 也能直接用
+                // /api/keys/rotate（IF NOT EXISTS）。
                 let security_ddl =
-                    include_str!("../../../schema/proposals/G02/0013_security_device_keys_pg.sql");
+                    include_str!("../../../migrations/0028_security_device_keys.sql");
                 pg.execute_script(security_ddl)
                     .map_err(|e| anyhow::anyhow!("identity pg security migrate: {e}"))?;
                 tracing::info!("identity_mount: PostgreSQL identity schema ensured");

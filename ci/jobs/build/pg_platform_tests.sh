@@ -32,7 +32,7 @@
 #
 # 前提：
 #   1. WXLIKE_TEST_PG_URL 指向一个已按 .github/workflows/ci.yml 的 pg-migration
-#      顺序应用完 schema/proposals/G02|G04|G05|G06|G00（及 G03、m017 fixture）的库；
+#      顺序应用完根 migrations/（含 m017 fixture 回放）的库；
 #   2. cargo 可用（CI 上已装 Rust toolchain）。
 #
 # 退出码：0 = 选中的 PG 测试全部通过；非 0 = 编译/测试失败、没有选中任何测试，

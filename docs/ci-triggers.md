@@ -448,7 +448,7 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
 ### 6.2 选路与路径分类（#639 A1–A4）
 
 - `paths.json`：`security/**`、`tests/security/**` 从 ignore 移入 `full_matrix_triggers`；
-  `schema/proposals/**`、`ui/src-tauri/**` 进 `full_matrix_triggers`；`contract`/`mobile` 去掉
+  `migrations/**`、`ui/src-tauri/**` 进 `full_matrix_triggers`；`contract`/`mobile` 去掉
   `archive/flutter-mobile/**`（移除后未分类 → fail-safe 升级 full 矩阵）。
 - **反向依赖闭包**：quick 档 `packages` 不再只是改动文件最近的 manifest，而是
   `workspace_impact.reverse_dependency_closure` 的传递闭包（tomllib 解析根 `Cargo.toml`
@@ -479,9 +479,9 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml')); print
   `runs-on` 固定改到 `ubuntu-latest`，避免 no-op 腿占用 macOS/Windows runner
   排队后被容量取消、连带拖红 gate。`gate` 仍按 job id
   `test` 聚合，job 结果取所有 matrix 腿汇总。
-- **pg-migration 迁移归并（优化 3）**：full 档 `pg-migration` 内联的 M010–M024 DDL + 断言步骤
-  归并为调用 quick 档同款 `scripts/pg_apply_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源；
-  并补齐原 full 档缺失的 M026–M028 与对应断言（不删任何迁移/断言，幂等重跑保留）。
+- **pg-migration 迁移归并（优化 3）**：full 档 `pg-migration` 内联的 DDL + 断言步骤
+  归并为调用根迁移执行器 `scripts/pg_apply_root_migrations.sh`（`APPLY_ASSERTS=1`），单一事实源；
+  旧 `schema/proposals/` 草稿轨道已折叠进根 `migrations/`（M010–M040，0010–0039），幂等重跑保留。
 - **mobile-android Gradle 缓存（优化 2）**：`setup-java` 后接
   `gradle/actions/setup-gradle@v4`（SHA `ed408507eac070d1f99cc633dbcf757c94c7933a`，已入
   `ci/jobs/policy/action-pins.json`）；仅加缓存，断言步骤不变。

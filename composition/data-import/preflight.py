@@ -67,7 +67,7 @@ def preflight_payload(
     if journal_mode.lower() == "wal" and wal_path.exists():
         warnings.append(f"WAL file present ({wal_path.stat().st_size} bytes); checkpoint before the stop-write window")
 
-    # 与 crates/platform/tests/schema_snapshot.txt 当前基线（115 张表）及
+    # 与 composition/data-import/inventory/sqlite_snapshot.txt 当前基线（115 张表）及
     # wximport.plan 的显式 skip（8 张既有 skip + call_session 运行期 = 9）
     # 对齐；A1 计划数 = 115 - 1 引擎账本 - 9 skip = 105。仅告警，不阻断。
     if len(tables) != 115:

@@ -14,7 +14,7 @@ OUT="$(mktemp /tmp/wxlike-census-XXXXXX.json)"
 trap 'rm -f "$OUT"' EXIT
 
 PYTHONPATH=composition/data-import python3 composition/data-import/census.py \
-  --snapshot crates/platform/tests/schema_snapshot.txt \
+  --snapshot composition/data-import/inventory/sqlite_snapshot.txt \
   --output "$OUT"
 
 python3 - "$OUT" <<'PY'

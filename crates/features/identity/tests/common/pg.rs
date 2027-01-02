@@ -20,6 +20,7 @@ use std::pin::Pin;
 use wxlike_identity::sqlport::{SqlExec, SqlParam};
 use wxlike_platform::storage::{StorageConnection, StorageProfile};
 use wxlike_platform::Db;
+use wxlike_pg_runtime::test_support::PgIsolation;
 
 /// 读取 PG DSN；空串视为未设置。
 pub fn pg_url() -> Option<String> {
@@ -28,26 +29,58 @@ pub fn pg_url() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// 打开一个已迁移的 PG 后端 `Db`。调用方须先确认 [`pg_url`] 为 `Some`。
+/// 是否启用每测试独立数据库隔离（`WXLIKE_TEST_PG_ISOLATION=database` 或 `1`）。
+///
+/// 默认关闭：沿用基准共享库 + 唯一 tag 的既有语义；显式开启后每个用例从已迁移
+/// 基准库克隆一份独立数据库，用例结束自动回收，用例之间互不污染、可并行。
+fn isolation_mode() -> bool {
+    match std::env::var("WXLIKE_TEST_PG_ISOLATION").ok().as_deref() {
+        Some("database") | Some("1") | Some("true") => true,
+        _ => false,
+    }
+}
+
+/// 用给定 DSN 打开一个 PG 后端 `Db`。
+fn open_db_url(url: &str) -> Db {
+    Db::open_profile(
+        StorageProfile::Postgres {
+            url: url.to_owned(),
+        },
+        None,
+    )
+    .expect("open pg db")
+}
+
+/// 打开一个已迁移的 PG 后端 `Db`（基准共享库）。调用方须先确认 [`pg_url`] 为 `Some`。
 pub fn open_db() -> Db {
     let url = pg_url().expect("pg url checked before open");
-    Db::open_profile(StorageProfile::Postgres { url }, None).expect("open pg db")
+    open_db_url(&url)
 }
 
 /// 在 PG 执行器上运行一段 identity 域脚本；`WXLIKE_TEST_PG_URL` 缺失时返回 `None`。
 ///
 /// 闭包内全部走 `&dyn SqlExec`，与 SQLite 测试里的 `SqliteExec(&conn)` 同一端口。
 /// 闭包返回值 `T` 会被原样带回（测试通常返回 `()`）。
+///
+/// 开启隔离模式时，先用 [`PgIsolation`] 克隆独立数据库并在整个用例期间持有句柄，
+/// 用例结束（本函数返回后）drop 句柄即回收克隆库。
 pub async fn with_pg<T: 'static>(
     f: impl for<'a> FnOnce(&'a StorageConnection) -> Pin<Box<dyn Future<Output = T> + Send + 'a>>,
 ) -> Option<T> {
     // 必须先确认 env 存在再连库：缺 `WXLIKE_TEST_PG_URL` 时在此静默返回 `None`，
-    // 由调用方 early-return 跳过；绝不能走到 `open_db()` 内的 expect 而在无 PG 的
+    // 由调用方 early-return 跳过；绝不能走到 open_db_url 内的 expect 而在无 PG 的
     // 主测试 job 里 panic。
     pg_url()?;
-    let db = open_db();
+    let isolation = isolation_mode().then(PgIsolation::from_env).flatten();
+    let url = isolation
+        .as_ref()
+        .map(PgIsolation::dsn)
+        .unwrap_or_else(|| pg_url().expect("pg url checked before open"));
+    let db = open_db_url(url);
     let conn = db.acquire();
-    Some(f(&conn).await)
+    let out = f(&conn).await;
+    // `isolation` 在此 drop：克隆库被结束时回收。
+    Some(out)
 }
 
 /// 生成进程内唯一的测试前缀，避免持久 PG 上重复运行互相干扰。

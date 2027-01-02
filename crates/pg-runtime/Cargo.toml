@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# 仅测试期：暴露每测试独立数据库的隔离 helper（见 `test_support` 模块）。
+test-support = []
+
 [dependencies]
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres"] }
 tokio = { workspace = true }

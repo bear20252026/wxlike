@@ -309,12 +309,13 @@ jobs:
     - name: 等 PostgreSQL 就绪
       shell: bash
       run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
-    - name: PG 方言迁移（M010-M030 幂等重跑）+ CI fixture + 全部迁移断言回放（共享脚本）
+    - name: 根迁移（幂等重跑）+ CI fixture + 全部迁移断言回放（共享脚本）
       shell: bash
       env:
         APPLY_FIXTURES: '1'
         APPLY_ASSERTS: '1'
-      run: bash scripts/pg_apply_migrations.sh
+        REPLAY_IDEMPOTENT: '1'
+      run: bash scripts/pg_apply_root_migrations.sh
     - name: 全量导入 catalog 普查（A1 计划 107 表，精确 skip 集合断言）
       run: bash ci/jobs/build/pg_data_import_census.sh
     - name: 全量导入（空快照真实跑通 DELETE/COPY/回读/序列，107 表）
@@ -422,12 +423,13 @@ jobs:
     - name: 等 PostgreSQL 就绪
       shell: bash
       run: "set -euo pipefail\nfor _ in $(seq 1 30); do\n  if pg_isready -h localhost -p 5432 -U postgres -d wxlike >/dev/null 2>&1; then\n    exit 0\n  fi\n  sleep 2\ndone\necho \"postgres did not become ready\" >&2\nexit 1\n"
-    - name: PG 方言迁移（M010-M030 幂等）+ CI fixture + 迁移断言回放
+    - name: 根迁移（幂等重跑）+ CI fixture + 迁移断言回放
       shell: bash
       env:
         APPLY_FIXTURES: '1'
         APPLY_ASSERTS: '1'
-      run: bash scripts/pg_apply_migrations.sh
+        REPLAY_IDEMPOTENT: '1'
+      run: bash scripts/pg_apply_root_migrations.sh
     - name: toolchain
       shell: bash
       run: 'rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
