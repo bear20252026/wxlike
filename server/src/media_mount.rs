@@ -624,25 +624,24 @@ mod tests {
     static PG_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// 接入真实 PG 隔离环境（`WXLIKE_TEST_PG_URL`）打开平台；DSN 缺失返回 `None`
-    /// 以便本地无 PG 时跳过。返回的 guard 串行化进程内 `WXLIKE_*` 环境变量改写，
-    /// 必须存活到测试结束。
-    fn pg_platform_with(
-        options: PlatformOptions,
-    ) -> Option<(PlatformState, std::sync::MutexGuard<'static, ()>)> {
-        let guard = PG_ENV_LOCK.lock().unwrap();
+    /// 以便本地无 PG 时跳过。锁只覆盖 env 改写与平台打开这段同步临界区，打开后即
+    /// 释放——guard 绝不跨 `.await` 存活（避免 `clippy::await-holding-lock`）。
+    fn pg_platform_with(options: PlatformOptions) -> Option<PlatformState> {
         let url = std::env::var("WXLIKE_TEST_PG_URL").ok()?;
         if url.trim().is_empty() {
             eprintln!("skip: WXLIKE_TEST_PG_URL not set (env-gated PG integration test)");
             return None;
         }
-        std::env::set_var("WXLIKE_STORAGE", "postgres");
-        std::env::set_var("WXLIKE_PG_URL", &url);
-        let platform =
-            Platform::open_with(None, options).expect("open PG platform for media mount");
-        Some((platform.shared(), guard))
+        let platform = {
+            let _guard = PG_ENV_LOCK.lock().unwrap();
+            std::env::set_var("WXLIKE_STORAGE", "postgres");
+            std::env::set_var("WXLIKE_PG_URL", &url);
+            Platform::open_with(None, options).expect("open PG platform for media mount")
+        };
+        Some(platform.shared())
     }
 
-    fn pg_default_platform() -> Option<(PlatformState, std::sync::MutexGuard<'static, ()>)> {
+    fn pg_default_platform() -> Option<PlatformState> {
         pg_platform_with(PlatformOptions {
             session_ttl_ms: TEST_TTL_MS,
             pbkdf2_rounds: TEST_ROUNDS,
@@ -808,7 +807,7 @@ mod tests {
     /// 挂载后的路由真的会拒绝匿名、真的会落到 handler（oneshot，不起端口）。
     #[tokio::test]
     async fn mounted_router_gates_anonymous_and_serves_the_session_owner() {
-        let Some((platform, _guard)) = pg_default_platform() else {
+        let Some(platform) = pg_default_platform() else {
             return;
         };
         let (app, _service) = assemble(&platform, None).await.unwrap();
@@ -870,7 +869,7 @@ mod tests {
     /// 期望业务层 404 而非鉴权 401，证明鉴权已通过）。
     #[tokio::test]
     async fn parts_routes_default_deny_without_valid_session() {
-        let Some((platform, _guard)) = pg_default_platform() else {
+        let Some(platform) = pg_default_platform() else {
             return;
         };
         let (app, _service) = assemble(&platform, None).await.unwrap();
@@ -949,7 +948,7 @@ mod tests {
     /// 换成随机值，"abc" 这种 3 字符密钥会原样留下——正是部署方手滑的样子。
     #[tokio::test]
     async fn weak_or_absent_secret_refuses_to_assemble() {
-        let Some((weak, _guard)) = pg_platform_with(PlatformOptions {
+        let Some(weak) = pg_platform_with(PlatformOptions {
             media_signing_key: "abc".into(),
             ..Default::default()
         }) else {
@@ -966,7 +965,7 @@ mod tests {
             "报错要点名 env，实际：{err}"
         );
 
-        let Some((empty, _guard2)) = pg_platform_with(PlatformOptions {
+        let Some(empty) = pg_platform_with(PlatformOptions {
             media_signing_key: "   ".into(),
             ..Default::default()
         }) else {
