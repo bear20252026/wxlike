@@ -338,7 +338,7 @@
       "commit": "cb48a92f0afe7b5b2ba8d876d4f326e9f645b13e",
       "decision": "adapted",
       "license_spdx": "Apache-2.0",
-      "local_sha256": "d1c7e6b2a76dc798dc86ec239ef68fad60ada2e574e94c1dd169211dadf71b87",
+      "local_sha256": "4f0fc0e662480a9ca5bbf48b1de38715470818561f04f566377ed8f61288de84",
       "patchlog": "third_party/reviews/patches/UP-BLNK-replay-legs.md",
       "used_by": "commerce 幂等入口：replay() 摘要形状检查 + 新增 replay_legs()/Leg/is_canonical_digest()，全部腿落库才算重放"
     },
