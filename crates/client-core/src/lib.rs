@@ -28,6 +28,7 @@
 #![warn(missing_docs)]
 
 pub mod avalanche;
+pub mod bridge;
 pub mod cache_cipher;
 pub mod cancel;
 // #685：Feature-gated E2EE / 秘密聊天纯策略内核（身份钉扎、群重放水位、

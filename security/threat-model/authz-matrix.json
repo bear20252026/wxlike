@@ -209,6 +209,19 @@
     },
     {
       "method": "GET",
+      "path": "/api/call/session/{id}",
+      "handler": "get_session",
+      "module": "crates/platform/src/call/signaling.rs",
+      "auth": "user",
+      "object": "object",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route",
+        "invite_ringing_participants_can_read_third_party_404"
+      ]
+    },
+    {
+      "method": "GET",
       "path": "/api/call/{conv}",
       "handler": "state",
       "module": "crates/platform/src/call.rs",
@@ -277,6 +290,19 @@
       "scope": "owner",
       "tests": [
         "unauth_sweep_rejects_every_private_route"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/call/{conv}/livekit-token",
+      "handler": "livekit_token",
+      "module": "crates/platform/src/call/room.rs",
+      "auth": "user",
+      "object": "conversation",
+      "scope": "owner",
+      "tests": [
+        "unauth_sweep_rejects_every_private_route",
+        "livekit_room_issues_scoped_token_and_respects_mute"
       ]
     },
     {
